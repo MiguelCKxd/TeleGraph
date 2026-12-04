@@ -681,3 +681,20 @@
 680|HD · Alta qualità
 681|Originale come file
 682|La didascalia viene allegata al primo file. Foto e video formano un album; gli altri file misti vengono inviati come documenti.
+683|Notizie
+684|Aggiunti
+685|Per te
+686|Sponsorizzato
+687|Consigliato
+688|Per leggere le notizie serve Telegram Premium.
+689|Le notizie non sono disponibili per questo account.
+690|Questa versione non supporta le notizie di Telegram.
+691|Nessun post.
+692|Impossibile caricare le notizie.
+693|Apri il post
+694|Apri il canale
+695|Informazioni sullo sponsor
+696|Mostra su Apple TV
+697|Vuoi mostrare questo post su Apple TV?
+698|Post condiviso con Apple TV.
+699|Apri link esterno

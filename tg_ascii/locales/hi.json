@@ -1431,5 +1431,22 @@
   "SD · Standard": "SD · मानक",
   "HD · High quality": "HD · उच्च गुणवत्ता",
   "Original as file": "मूल फ़ाइल के रूप में",
-  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "कैप्शन पहली फ़ाइल से जुड़ता है। फ़ोटो और वीडियो एक एल्बम बनाते हैं; अन्य मिश्रित फ़ाइलें दस्तावेज़ों के रूप में भेजी जाती हैं।"
+  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "कैप्शन पहली फ़ाइल से जुड़ता है। फ़ोटो और वीडियो एक एल्बम बनाते हैं; अन्य मिश्रित फ़ाइलें दस्तावेज़ों के रूप में भेजी जाती हैं।",
+  "News": "समाचार",
+  "Added": "जोड़े गए",
+  "For you": "आपके लिए",
+  "Sponsored": "प्रायोजित",
+  "Recommended": "सुझाया गया",
+  "News requires Telegram Premium.": "समाचार पढ़ने के लिए Telegram Premium चाहिए।",
+  "News is unavailable for this account.": "इस खाते पर समाचार उपलब्ध नहीं हैं।",
+  "This version does not support Telegram News.": "यह संस्करण Telegram के समाचार का समर्थन नहीं करता।",
+  "No posts.": "कोई पोस्ट नहीं है।",
+  "Could not load news.": "समाचार लोड नहीं हो सके।",
+  "Open post": "पोस्ट खोलें",
+  "Open channel": "चैनल खोलें",
+  "Sponsor information": "प्रायोजक की जानकारी",
+  "Show on Apple TV": "Apple TV पर दिखाएँ",
+  "Show this post on Apple TV?": "यह पोस्ट Apple TV पर दिखाएँ?",
+  "Post shared with Apple TV.": "पोस्ट Apple TV के साथ साझा की गई।",
+  "Open external link": "बाहरी लिंक खोलें"
 }

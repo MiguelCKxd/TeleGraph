@@ -1431,5 +1431,22 @@
   "SD · Standard": "SD · มาตรฐาน",
   "HD · High quality": "HD · คุณภาพสูง",
   "Original as file": "ต้นฉบับเป็นไฟล์",
-  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "คำบรรยายแนบกับไฟล์แรก รูปภาพและวิดีโอรวมเป็นอัลบั้ม ส่วนไฟล์ประเภทอื่นที่ปะปนกันจะส่งเป็นเอกสาร"
+  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "คำบรรยายแนบกับไฟล์แรก รูปภาพและวิดีโอรวมเป็นอัลบั้ม ส่วนไฟล์ประเภทอื่นที่ปะปนกันจะส่งเป็นเอกสาร",
+  "News": "ข่าวสาร",
+  "Added": "ที่เพิ่มไว้",
+  "For you": "สำหรับคุณ",
+  "Sponsored": "ได้รับการสนับสนุน",
+  "Recommended": "แนะนำ",
+  "News requires Telegram Premium.": "ต้องใช้ Telegram Premium เพื่ออ่านข่าวสาร",
+  "News is unavailable for this account.": "บัญชีนี้ไม่สามารถใช้งานข่าวสารได้",
+  "This version does not support Telegram News.": "เวอร์ชันนี้ไม่รองรับข่าวสารของ Telegram",
+  "No posts.": "ไม่มีโพสต์",
+  "Could not load news.": "ไม่สามารถโหลดข่าวสารได้",
+  "Open post": "เปิดโพสต์",
+  "Open channel": "เปิดช่อง",
+  "Sponsor information": "ข้อมูลผู้สนับสนุน",
+  "Show on Apple TV": "แสดงบน Apple TV",
+  "Show this post on Apple TV?": "แสดงโพสต์นี้บน Apple TV หรือไม่",
+  "Post shared with Apple TV.": "แชร์โพสต์กับ Apple TV แล้ว",
+  "Open external link": "เปิดลิงก์ภายนอก"
 }

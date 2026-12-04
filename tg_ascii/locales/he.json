@@ -1431,5 +1431,22 @@
   "SD · Standard": "SD · רגילה",
   "HD · High quality": "HD · איכות גבוהה",
   "Original as file": "מקור כקובץ",
-  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "הכיתוב מצורף לקובץ הראשון. תמונות וסרטונים יוצרים אלבום; קבצים מעורבים אחרים נשלחים כמסמכים."
+  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "הכיתוב מצורף לקובץ הראשון. תמונות וסרטונים יוצרים אלבום; קבצים מעורבים אחרים נשלחים כמסמכים.",
+  "News": "חדשות",
+  "Added": "נוספו",
+  "For you": "בשבילך",
+  "Sponsored": "ממומן",
+  "Recommended": "מומלץ",
+  "News requires Telegram Premium.": "כדי לקרוא חדשות נדרש Telegram Premium.",
+  "News is unavailable for this account.": "החדשות אינן זמינות בחשבון הזה.",
+  "This version does not support Telegram News.": "הגרסה הזו אינה תומכת בחדשות של טלגרם.",
+  "No posts.": "אין פוסטים.",
+  "Could not load news.": "לא ניתן לטעון את החדשות.",
+  "Open post": "פתיחת הפוסט",
+  "Open channel": "פתיחת הערוץ",
+  "Sponsor information": "מידע על המפרסם",
+  "Show on Apple TV": "הצגה ב-Apple TV",
+  "Show this post on Apple TV?": "להציג את הפוסט הזה ב-Apple TV?",
+  "Post shared with Apple TV.": "הפוסט שותף עם Apple TV.",
+  "Open external link": "פתיחת קישור חיצוני"
 }

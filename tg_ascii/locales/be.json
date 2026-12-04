@@ -1431,5 +1431,22 @@
   "SD · Standard": "SD · Стандартная",
   "HD · High quality": "HD · Высокая якасць",
   "Original as file": "Арыгінал як файл",
-  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "Подпіс дадаецца да першага файла. Фота і відэа ўтвараюць альбом; іншыя змешаныя файлы адпраўляюцца як дакументы."
+  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "Подпіс дадаецца да першага файла. Фота і відэа ўтвараюць альбом; іншыя змешаныя файлы адпраўляюцца як дакументы.",
+  "News": "Навіны",
+  "Added": "Дададзеныя",
+  "For you": "Для вас",
+  "Sponsored": "Рэклама",
+  "Recommended": "Рэкамендавана",
+  "News requires Telegram Premium.": "Для прагляду навін патрэбны Telegram Premium.",
+  "News is unavailable for this account.": "Навіны недаступныя для гэтага ўліковага запісу.",
+  "This version does not support Telegram News.": "Гэта версія не падтрымлівае навіны Telegram.",
+  "No posts.": "Няма публікацый.",
+  "Could not load news.": "Не ўдалося загрузіць навіны.",
+  "Open post": "Адкрыць публікацыю",
+  "Open channel": "Адкрыць канал",
+  "Sponsor information": "Звесткі пра рэкламадаўцу",
+  "Show on Apple TV": "Паказаць на Apple TV",
+  "Show this post on Apple TV?": "Паказаць гэтую публікацыю на Apple TV?",
+  "Post shared with Apple TV.": "Публікацыя адпраўлена на Apple TV.",
+  "Open external link": "Адкрыць вонкавую спасылку"
 }

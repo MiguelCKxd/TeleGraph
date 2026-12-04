@@ -1431,5 +1431,22 @@
   "SD · Standard": "SD · Standaard",
   "HD · High quality": "HD · Hoge kwaliteit",
   "Original as file": "Origineel als bestand",
-  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "Het bijschrift wordt aan het eerste bestand toegevoegd. Foto’s en video’s vormen een album; andere gemengde bestanden worden als documenten verstuurd."
+  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "Het bijschrift wordt aan het eerste bestand toegevoegd. Foto’s en video’s vormen een album; andere gemengde bestanden worden als documenten verstuurd.",
+  "News": "Nieuws",
+  "Added": "Toegevoegd",
+  "For you": "Voor jou",
+  "Sponsored": "Gesponsord",
+  "Recommended": "Aanbevolen",
+  "News requires Telegram Premium.": "Voor Nieuws is Telegram Premium vereist.",
+  "News is unavailable for this account.": "Nieuws is niet beschikbaar voor dit account.",
+  "This version does not support Telegram News.": "Deze versie ondersteunt het nieuws van Telegram niet.",
+  "No posts.": "Geen berichten.",
+  "Could not load news.": "Het nieuws kon niet worden geladen.",
+  "Open post": "Bericht openen",
+  "Open channel": "Kanaal openen",
+  "Sponsor information": "Informatie over de sponsor",
+  "Show on Apple TV": "Op Apple TV tonen",
+  "Show this post on Apple TV?": "Dit bericht op Apple TV tonen?",
+  "Post shared with Apple TV.": "Bericht gedeeld met Apple TV.",
+  "Open external link": "Externe link openen"
 }

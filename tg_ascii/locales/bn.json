@@ -1431,5 +1431,22 @@
   "SD · Standard": "SD · সাধারণ",
   "HD · High quality": "HD · উচ্চ মান",
   "Original as file": "মূলটি ফাইল হিসেবে",
-  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "ক্যাপশনটি প্রথম ফাইলের সঙ্গে যুক্ত হয়। ছবি ও ভিডিও মিলে একটি অ্যালবাম হয়; অন্য মিশ্র ফাইলগুলো নথি হিসেবে পাঠানো হয়।"
+  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "ক্যাপশনটি প্রথম ফাইলের সঙ্গে যুক্ত হয়। ছবি ও ভিডিও মিলে একটি অ্যালবাম হয়; অন্য মিশ্র ফাইলগুলো নথি হিসেবে পাঠানো হয়।",
+  "News": "সংবাদ",
+  "Added": "যোগ করা হয়েছে",
+  "For you": "আপনার জন্য",
+  "Sponsored": "স্পনসরকৃত",
+  "Recommended": "প্রস্তাবিত",
+  "News requires Telegram Premium.": "সংবাদ দেখতে Telegram Premium প্রয়োজন।",
+  "News is unavailable for this account.": "এই অ্যাকাউন্টে সংবাদ পাওয়া যাচ্ছে না।",
+  "This version does not support Telegram News.": "এই সংস্করণে Telegram সংবাদ সমর্থিত নয়।",
+  "No posts.": "কোনো পোস্ট নেই।",
+  "Could not load news.": "সংবাদ লোড করা যায়নি।",
+  "Open post": "পোস্ট খুলুন",
+  "Open channel": "চ্যানেল খুলুন",
+  "Sponsor information": "স্পনসরের তথ্য",
+  "Show on Apple TV": "Apple TV-তে দেখান",
+  "Show this post on Apple TV?": "এই পোস্টটি Apple TV-তে দেখাবেন?",
+  "Post shared with Apple TV.": "পোস্টটি Apple TV-র সঙ্গে শেয়ার করা হয়েছে।",
+  "Open external link": "বাহ্যিক লিঙ্ক খুলুন"
 }

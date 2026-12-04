@@ -1431,5 +1431,22 @@
   "SD · Standard": "SD · Standard",
   "HD · High quality": "HD · Hög kvalitet",
   "Original as file": "Original som fil",
-  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "Bildtexten bifogas den första filen. Foton och videor bildar ett album; andra blandade filer skickas som dokument."
+  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "Bildtexten bifogas den första filen. Foton och videor bildar ett album; andra blandade filer skickas som dokument.",
+  "News": "Nyheter",
+  "Added": "Tillagda",
+  "For you": "För dig",
+  "Sponsored": "Sponsrat",
+  "Recommended": "Rekommenderat",
+  "News requires Telegram Premium.": "Nyheter kräver Telegram Premium.",
+  "News is unavailable for this account.": "Nyheter är inte tillgängliga för det här kontot.",
+  "This version does not support Telegram News.": "Den här versionen stöder inte Telegrams nyheter.",
+  "No posts.": "Inga inlägg.",
+  "Could not load news.": "Det gick inte att läsa in nyheterna.",
+  "Open post": "Öppna inlägg",
+  "Open channel": "Öppna kanal",
+  "Sponsor information": "Information om sponsorn",
+  "Show on Apple TV": "Visa på Apple TV",
+  "Show this post on Apple TV?": "Vill du visa det här inlägget på Apple TV?",
+  "Post shared with Apple TV.": "Inlägget har delats med Apple TV.",
+  "Open external link": "Öppna extern länk"
 }

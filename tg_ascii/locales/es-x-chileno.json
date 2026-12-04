@@ -1431,5 +1431,22 @@
   "SD · Standard": "SD · Estándar",
   "HD · High quality": "HD · Alta calidad",
   "Original as file": "Original como archivo",
-  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "El texto se adjunta al primer archivo. Las fotos y los vídeos forman un álbum; las demás mezclas de archivos se envían como documentos."
+  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "El texto se adjunta al primer archivo. Las fotos y los vídeos forman un álbum; las demás mezclas de archivos se envían como documentos.",
+  "News": "Noticias",
+  "Added": "Añadidos",
+  "For you": "Para ti",
+  "Sponsored": "Patrocinado",
+  "Recommended": "Recomendado",
+  "News requires Telegram Premium.": "Noticias requiere Telegram Premium.",
+  "News is unavailable for this account.": "Noticias no está disponible en esta cuenta.",
+  "This version does not support Telegram News.": "Esta versión no admite Noticias de Telegram.",
+  "No posts.": "No hay publicaciones.",
+  "Could not load news.": "No se pudieron cargar las noticias.",
+  "Open post": "Abrir publicación",
+  "Open channel": "Abrir canal",
+  "Sponsor information": "Información del patrocinador",
+  "Show on Apple TV": "Mostrar en Apple TV",
+  "Show this post on Apple TV?": "¿Mostrar esta publicación en Apple TV?",
+  "Post shared with Apple TV.": "Publicación compartida con Apple TV.",
+  "Open external link": "Abrir enlace externo"
 }

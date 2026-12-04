@@ -1431,5 +1431,22 @@
   "SD · Standard": "SD · Tiêu chuẩn",
   "HD · High quality": "HD · Chất lượng cao",
   "Original as file": "Bản gốc dưới dạng tệp",
-  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "Chú thích được đính kèm vào tệp đầu tiên. Ảnh và video tạo thành một album; các loại tệp hỗn hợp khác được gửi dưới dạng tài liệu."
+  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "Chú thích được đính kèm vào tệp đầu tiên. Ảnh và video tạo thành một album; các loại tệp hỗn hợp khác được gửi dưới dạng tài liệu.",
+  "News": "Tin tức",
+  "Added": "Đã thêm",
+  "For you": "Dành cho bạn",
+  "Sponsored": "Được tài trợ",
+  "Recommended": "Được đề xuất",
+  "News requires Telegram Premium.": "Bạn cần Telegram Premium để xem tin tức.",
+  "News is unavailable for this account.": "Tin tức không khả dụng cho tài khoản này.",
+  "This version does not support Telegram News.": "Phiên bản này không hỗ trợ tin tức Telegram.",
+  "No posts.": "Không có bài đăng.",
+  "Could not load news.": "Không thể tải tin tức.",
+  "Open post": "Mở bài đăng",
+  "Open channel": "Mở kênh",
+  "Sponsor information": "Thông tin nhà tài trợ",
+  "Show on Apple TV": "Hiển thị trên Apple TV",
+  "Show this post on Apple TV?": "Hiển thị bài đăng này trên Apple TV?",
+  "Post shared with Apple TV.": "Đã chia sẻ bài đăng với Apple TV.",
+  "Open external link": "Mở liên kết ngoài"
 }

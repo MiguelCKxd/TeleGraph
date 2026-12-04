@@ -681,3 +681,20 @@
 680|HD · Alta qualidade
 681|Original como arquivo
 682|A legenda é anexada ao primeiro arquivo. Fotos e vídeos formam um álbum; outras combinações de arquivos são enviadas como documentos.
+683|Notícias
+684|Adicionados
+685|Para si
+686|Patrocinado
+687|Recomendado
+688|É necessário o Telegram Premium para ver as notícias.
+689|As notícias não estão disponíveis nesta conta.
+690|Esta versão não suporta as notícias do Telegram.
+691|Não há publicações.
+692|Não foi possível carregar as notícias.
+693|Abrir publicação
+694|Abrir canal
+695|Informações sobre o patrocinador
+696|Mostrar na Apple TV
+697|Mostrar esta publicação na Apple TV?
+698|A publicação foi partilhada com a Apple TV.
+699|Abrir ligação externa

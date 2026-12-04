@@ -1431,5 +1431,22 @@
   "SD · Standard": "SD · Karaniwan",
   "HD · High quality": "HD · Mataas na kalidad",
   "Original as file": "Orihinal bilang file",
-  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "Idinadagdag ang caption sa unang file. Bumubuo ng album ang mga larawan at video; ipinapadala bilang mga dokumento ang iba pang magkakahalong file."
+  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "Idinadagdag ang caption sa unang file. Bumubuo ng album ang mga larawan at video; ipinapadala bilang mga dokumento ang iba pang magkakahalong file.",
+  "News": "Mga balita",
+  "Added": "Mga idinagdag",
+  "For you": "Para sa iyo",
+  "Sponsored": "Naka-sponsor",
+  "Recommended": "Inirerekomenda",
+  "News requires Telegram Premium.": "Kailangan ng Telegram Premium para mabasa ang mga balita.",
+  "News is unavailable for this account.": "Hindi available ang mga balita sa account na ito.",
+  "This version does not support Telegram News.": "Hindi sinusuportahan ng bersiyong ito ang mga balita ng Telegram.",
+  "No posts.": "Walang mga post.",
+  "Could not load news.": "Hindi ma-load ang mga balita.",
+  "Open post": "Buksan ang post",
+  "Open channel": "Buksan ang channel",
+  "Sponsor information": "Impormasyon tungkol sa sponsor",
+  "Show on Apple TV": "Ipakita sa Apple TV",
+  "Show this post on Apple TV?": "Ipakita ang post na ito sa Apple TV?",
+  "Post shared with Apple TV.": "Naibahagi ang post sa Apple TV.",
+  "Open external link": "Buksan ang panlabas na link"
 }

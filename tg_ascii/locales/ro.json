@@ -1431,5 +1431,22 @@
   "SD · Standard": "SD · Standard",
   "HD · High quality": "HD · Calitate înaltă",
   "Original as file": "Original ca fișier",
-  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "Descrierea este atașată primului fișier. Fotografiile și videoclipurile formează un album; celelalte fișiere mixte sunt trimise ca documente."
+  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "Descrierea este atașată primului fișier. Fotografiile și videoclipurile formează un album; celelalte fișiere mixte sunt trimise ca documente.",
+  "News": "Știri",
+  "Added": "Adăugate",
+  "For you": "Pentru tine",
+  "Sponsored": "Sponsorizat",
+  "Recommended": "Recomandat",
+  "News requires Telegram Premium.": "Pentru știri ai nevoie de Telegram Premium.",
+  "News is unavailable for this account.": "Știrile nu sunt disponibile pentru acest cont.",
+  "This version does not support Telegram News.": "Această versiune nu acceptă știrile Telegram.",
+  "No posts.": "Nu există postări.",
+  "Could not load news.": "Știrile nu au putut fi încărcate.",
+  "Open post": "Deschide postarea",
+  "Open channel": "Deschide canalul",
+  "Sponsor information": "Informații despre sponsor",
+  "Show on Apple TV": "Afișează pe Apple TV",
+  "Show this post on Apple TV?": "Afișezi această postare pe Apple TV?",
+  "Post shared with Apple TV.": "Postarea a fost partajată cu Apple TV.",
+  "Open external link": "Deschide linkul extern"
 }

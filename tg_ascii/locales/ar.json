@@ -1431,5 +1431,22 @@
   "SD · Standard": "SD · قياسية",
   "HD · High quality": "HD · جودة عالية",
   "Original as file": "الأصل كملف",
-  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "يُرفق الوصف بالملف الأول. تشكّل الصور والفيديوهات ألبومًا؛ وتُرسل الملفات المختلطة الأخرى كمستندات."
+  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "يُرفق الوصف بالملف الأول. تشكّل الصور والفيديوهات ألبومًا؛ وتُرسل الملفات المختلطة الأخرى كمستندات.",
+  "News": "الأخبار",
+  "Added": "المضافة",
+  "For you": "لك",
+  "Sponsored": "إعلان ممول",
+  "Recommended": "موصى به",
+  "News requires Telegram Premium.": "تتطلب الأخبار اشتراك Telegram Premium.",
+  "News is unavailable for this account.": "الأخبار غير متاحة لهذا الحساب.",
+  "This version does not support Telegram News.": "لا يدعم هذا الإصدار أخبار تيليجرام.",
+  "No posts.": "لا توجد منشورات.",
+  "Could not load news.": "تعذر تحميل الأخبار.",
+  "Open post": "فتح المنشور",
+  "Open channel": "فتح القناة",
+  "Sponsor information": "معلومات المعلن",
+  "Show on Apple TV": "عرض على Apple TV",
+  "Show this post on Apple TV?": "هل تريد عرض هذا المنشور على Apple TV؟",
+  "Post shared with Apple TV.": "تمت مشاركة المنشور مع Apple TV.",
+  "Open external link": "فتح رابط خارجي"
 }

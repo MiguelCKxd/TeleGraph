@@ -681,3 +681,20 @@
 680|HD · Alta calidade
 681|Orixinal como ficheiro
 682|O texto engádese ao primeiro ficheiro. As fotos e os vídeos forman un álbum; as demais mesturas de ficheiros envíanse como documentos.
+683|Novas
+684|Engadidos
+685|Para ti
+686|Patrocinado
+687|Recomendado
+688|Cómpre Telegram Premium para ver as novas.
+689|As novas non están dispoñibles para esta conta.
+690|Esta versión non admite as novas de Telegram.
+691|Non hai publicacións.
+692|Non se puideron cargar as novas.
+693|Abrir a publicación
+694|Abrir a canle
+695|Información sobre o patrocinador
+696|Amosar en Apple TV
+697|Queres amosar esta publicación en Apple TV?
+698|Compartiuse a publicación con Apple TV.
+699|Abrir unha ligazón externa

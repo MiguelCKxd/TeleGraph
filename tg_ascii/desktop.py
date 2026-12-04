@@ -707,6 +707,8 @@ class Desktop(DesktopFeatures):
             self.settings_page = ttk.Frame(self.notebook, padding=16)
             for page, label in [(self.chat_page, 'Chats'), (self.story_page, 'Historias'), (self.settings_page, 'Ajustes')]:
                 self.notebook.add(page, text=tr(label))
+            from .desktop_news import NewsTab
+            NewsTab(self)
             panes = ttk.Panedwindow(self.chat_page, orient='horizontal')
             panes.pack(fill='both', expand=True)
             self.chat_panes = panes

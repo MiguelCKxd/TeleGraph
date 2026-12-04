@@ -1431,5 +1431,22 @@
   "SD · Standard": "SD · Normaali",
   "HD · High quality": "HD · Korkea laatu",
   "Original as file": "Alkuperäinen tiedostona",
-  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "Kuvateksti liitetään ensimmäiseen tiedostoon. Kuvat ja videot muodostavat albumin; muut sekoitetut tiedostot lähetetään asiakirjoina."
+  "The caption is attached to the first file. Photos and videos form an album; other mixed files are sent as documents.": "Kuvateksti liitetään ensimmäiseen tiedostoon. Kuvat ja videot muodostavat albumin; muut sekoitetut tiedostot lähetetään asiakirjoina.",
+  "News": "Uutiset",
+  "Added": "Lisätyt",
+  "For you": "Sinulle",
+  "Sponsored": "Sponsoroitu",
+  "Recommended": "Suositeltu",
+  "News requires Telegram Premium.": "Uutisiin tarvitaan Telegram Premium.",
+  "News is unavailable for this account.": "Uutiset eivät ole saatavilla tällä tilillä.",
+  "This version does not support Telegram News.": "Tämä versio ei tue Telegramin uutisia.",
+  "No posts.": "Ei julkaisuja.",
+  "Could not load news.": "Uutisia ei voitu ladata.",
+  "Open post": "Avaa julkaisu",
+  "Open channel": "Avaa kanava",
+  "Sponsor information": "Sponsorin tiedot",
+  "Show on Apple TV": "Näytä Apple TV:ssä",
+  "Show this post on Apple TV?": "Näytetäänkö tämä julkaisu Apple TV:ssä?",
+  "Post shared with Apple TV.": "Julkaisu jaettiin Apple TV:hen.",
+  "Open external link": "Avaa ulkoinen linkki"
 }
