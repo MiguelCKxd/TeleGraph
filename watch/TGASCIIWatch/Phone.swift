@@ -102,6 +102,7 @@ enum PhoneError: LocalizedError {
 final class Phone: NSObject, ObservableObject, WCSessionDelegate {
     static let shared = Phone()
     @Published var reachable = false
+    @Published var newsRevision = ""
 
     override init() {
         super.init()
@@ -127,7 +128,15 @@ final class Phone: NSObject, ObservableObject, WCSessionDelegate {
     }
 
     func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
-        DispatchQueue.main.async { self.reachable = session.isReachable }
+        DispatchQueue.main.async {
+            self.reachable = session.isReachable
+            self.newsRevision = session.receivedApplicationContext["newsRevision"] as? String ?? ""
+        }
+    }
+
+    func session(_ session: WCSession, didReceiveApplicationContext context: [String: Any]) {
+        guard let revision = context["newsRevision"] as? String else { return }
+        DispatchQueue.main.async { self.newsRevision = revision }
     }
 
     func sessionReachabilityDidChange(_ session: WCSession) {

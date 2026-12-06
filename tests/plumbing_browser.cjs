@@ -8,8 +8,14 @@ const web = path.join(__dirname, '../src/tg_ascii_mobile/web');
 const snapshot = {account: 'a', stage: 'ready', language: 'en', rtl: false, locked: false,
   connection: 'online', accounts: [], appearance: {}, lock: {}, settings: {font_size: 12}};
 const requests = [];
+const slowPreviews = new Map();
 const server = http.createServer((req, res) => {
   const pathname = new URL(req.url, 'http://localhost').pathname;
+  if (pathname.startsWith('/qa-preview/')) {
+    slowPreviews.set(pathname, res);
+    res.on('close', () => slowPreviews.delete(pathname));
+    return;
+  }
   if (pathname === '/events') {
     res.writeHead(200, {'Content-Type': 'text/event-stream'}); res.write(': ready\n\n'); return;
   }
@@ -145,6 +151,29 @@ const server = http.createServer((req, res) => {
     });
     assert.deepEqual(detachedImages, {observed: 0, roots: 0, revived: 40});
     checks.push('removed image panes release all 40 pending observations and roots; reused rows resume loading');
+    async function showPreviews(screen) {
+      await page.evaluate(screen => {
+        document.querySelector('#qa-previews')?.remove();
+        const pane = h('div', {id:'qa-previews', class:'scroll', style:'position:fixed;inset:0'});
+        for (let i=0; i<5; i++) pane.append(lazySrc(h('img', {width:20,height:20}), '/qa-preview/'+screen+'/'+i));
+        document.body.append(pane);
+      }, screen);
+    }
+    await showPreviews('a');
+    await page.waitForFunction(() => document.querySelectorAll('#qa-previews img[src]').length === 3);
+    await showPreviews('b');
+    await page.waitForFunction(() => document.querySelectorAll('#qa-previews img[src]').length === 1,
+                               null, {timeout: 5000});
+    assert.equal((await page.evaluate(() => api('state'))).stage, 'ready');
+    await showPreviews('c');
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.locator('#qa-previews img[src]').count(), 0);
+    assert.equal(slowPreviews.size, 4);
+    slowPreviews.values().next().value.end();
+    await page.waitForFunction(() => !!document.querySelector('#qa-previews img[src]'), null, {timeout: 5000});
+    await page.evaluate(() => document.querySelector('#qa-previews').remove());
+    for (const response of slowPreviews.values()) response.end();
+    checks.push('three slow previews allow one request in the new chat; further navigation stays bounded and the API remains usable');
     const empty = await page.evaluate(() => {
       const box = document.createElement('div'); box.id = 'attachments'; document.body.append(box);
       const node = document.createElement('div'); node.innerHTML = '<div class="wincompose"><div class="context"></div></div>';

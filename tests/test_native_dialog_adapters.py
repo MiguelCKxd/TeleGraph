@@ -52,6 +52,39 @@ class NativeAdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await task, native_dialogs.CANCELLED)
             await asyncio.sleep(0)
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'Foundation is available on Apple platforms')
+    async def test_foundation_response_through_rubicon(self):
+        try:
+            import rubicon.objc as objc
+        except ImportError:
+            self.skipTest('requires Rubicon-ObjC')
+        block = None
+
+        class Factory:
+            @staticmethod
+            def presentFromWebView_request_completion_(web, request, completion):
+                nonlocal block
+                block = completion
+                return SimpleNamespace(cancel=lambda: None)
+
+        # Only the UIKit presenter is replaced. Both the Foundation dictionary
+        # and its NSNumber fields take the same conversion path as on iOS.
+        with patch.object(objc, 'ObjCClass', return_value=Factory):
+            native_dialogs.install_ios(self.app)
+        for payload, expected in [
+            ({'handled': True, 'cancelled': True}, native_dialogs.CANCELLED),
+            ({'handled': True, 'cancelled': False, 'index': 0, 'text': 'Nuevo'},
+             {'handled': True, 'cancelled': False, 'index': 0, 'text': 'Nuevo'}),
+            ({'handled': False}, native_dialogs.UNHANDLED),
+            ({'handled': 'true', 'cancelled': False, 'index': 0}, native_dialogs.CANCELLED),
+            ({'handled': True, 'cancelled': 2, 'index': 0, 'text': 'No'}, native_dialogs.CANCELLED),
+        ]:
+            with self.subTest(payload=payload):
+                task = await self.start()
+                dictionary = objc.ns_from_py(payload)
+                block.func(dictionary.ptr)
+                self.assertEqual(await asyncio.wait_for(task, 1), expected)
+
     async def test_ios_cancel_before_main_queue_runs_never_presents(self):
         queued = []
         self.app.on_main_thread = queued.append

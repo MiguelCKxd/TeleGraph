@@ -11,16 +11,28 @@
     state.stage === 'ready' && !state.locked && !unavailableWindow() && !document.hidden &&
     !document.querySelector('dialog[open]') && document.getElementById('sheet-layer').hidden &&
     document.getElementById('call-layer').hidden && document.getElementById('group-call-layer').hidden;
+  function placeholder(node) {
+    const saved = metadata.get(node);
+    if (saved.mirrored) return;
+    saved.aria = node.getAttribute('aria-hidden');
+    saved.tab = node.getAttribute('tabindex');
+    saved.mirrored = true;
+    node.inert = true;
+    node.classList.add('native-glass-control');
+    node.setAttribute('aria-hidden', 'true');
+    node.setAttribute('tabindex', '-1');
+  }
   const restore = node => {
     const saved = metadata.get(node);
     if (!saved?.mirrored) return;
     node.classList.remove('native-glass-control');
+    node.inert = false;
     for (const [name, value] of [['aria-hidden', saved.aria], ['tabindex', saved.tab]]) {
       if (value === null) node.removeAttribute(name); else node.setAttribute(name, value);
     }
     saved.mirrored = false;
+    saved.accepted = 0;
   };
-  const clear = () => { for (const node of nodes.values()) restore(node); nodes.clear(); };
   const schedule = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; refresh(); }); };
   const mutations = new MutationObserver(changes => {
     const toolbar = node => node.nodeType === 1 && (node.matches(surfaces + ', dialog') || node.querySelector(surfaces + ', dialog'));
@@ -56,11 +68,14 @@
     const enabled = state.settings?.advanced_features?.native_liquid_glass === true;
     observe(enabled);
     if (!active()) {
-      clear();
+      // Keep placeholders inert until UIKit has removed its overlay.
       if (lastPayload !== 'disabled') bridge.postMessage({session, enabled: false, revision: ++revision, controls: []});
       lastPayload = 'disabled'; return;
     }
     const controls = [], live = new Set();
+    // render() can replace a bar while its previous native buttons still sit
+    // above the WebView. Keep the replacement slots hidden during the handoff.
+    const replacing = Array.from(nodes.values()).some(node => metadata.get(node)?.mirrored);
     const visual = window.visualViewport;
     // WKWebView can scroll the document for a focused input while reporting
     // that same movement in offsetTop. Rects already exclude document scroll.
@@ -77,17 +92,17 @@
       if (!watchedBars.has(bar)) { sizes.observe(bar); watchedBars.add(bar); }
       for (const node of bar.querySelectorAll(':scope > button:not(.title):not(.peer-control):not(.send-button):not(.voice-button)')) {
         const rect = node.getBoundingClientRect(), style = getComputedStyle(node);
-        if (node.hidden || rect.width < 28 || rect.height < 28 || rect.top < viewport.offsetTop ||
+        if ((node.inert && !metadata.get(node)?.mirrored) || node.hidden || rect.width < 28 || rect.height < 28 || rect.top < viewport.offsetTop ||
             rect.bottom > viewport.offsetTop + viewport.height || rect.left < viewport.offsetLeft ||
             rect.right > viewport.offsetLeft + viewport.width || style.visibility === 'hidden' || controls.length >= 32) continue;
         let data = metadata.get(node);
-        if (!data) { data = {id: ++serial, aria: node.getAttribute('aria-hidden'), tab: node.getAttribute('tabindex')}; metadata.set(node, data); }
+        if (!data) { data = {id: ++serial}; metadata.set(node, data); }
         live.add(data.id); nodes.set(data.id, node);
         const label = (node.getAttribute('aria-label') || node.title || node.textContent).trim().slice(0, 160);
         const text = node.textContent.trim().slice(0, 40);
         const symbols = {'<': 'chevron.left', '›': 'chevron.right', '⋯': 'ellipsis', '≡': 'line.3.horizontal',
           '+': 'plus', 'x': 'xmark', '⧉': 'square.on.square', '🔒': 'lock',
-          contacts: 'person.crop.circle', chats: 'bubble.left.and.bubble.right', settings: 'slider.horizontal.3', calls: 'phone'};
+          news: 'newspaper', contacts: 'person.crop.circle', chats: 'bubble.left.and.bubble.right', settings: 'slider.horizontal.3', calls: 'phone'};
         const symbol = node.dataset.nativeSymbol || (bar.id === 'composer-line' && text === '+' ? 'paperclip'
           : node.matches('.sticker-button') ? 'face.smiling'
           : node.matches('.format-button') ? 'textformat' : symbols[node.dataset.uiIcon || text] || '');
@@ -97,31 +112,37 @@
           font: parseFloat(style.fontSize), family: style.fontFamily.split(',')[0].replace(/[\"']/g, '').trim(), radius: parseFloat(style.borderTopLeftRadius) || 0, color: style.color});
       }
     }
-    for (const [id, node] of nodes) if (!live.has(id)) { restore(node); nodes.delete(id); }
+    for (const [id, node] of nodes) {
+      // A clipped but still attached button must not reappear beneath the old
+      // native surface while the next layout is in flight.
+      if (!live.has(id) && (!node.isConnected || !metadata.get(node)?.mirrored)) {
+        restore(node); nodes.delete(id);
+      }
+    }
     const payload = {enabled: true, controls, viewport, dark: document.documentElement.dataset.theme !== 'light',
       reduceMotion: !!state.settings?.reduce_animations || matchMedia('(prefers-reduced-motion: reduce)').matches};
     const encoded = JSON.stringify(payload);
     if (encoded === lastPayload) return;
+    if (replacing) for (const id of live) placeholder(nodes.get(id));
     lastPayload = encoded;
     bridge.postMessage({...payload, session, revision: ++revision});
   }
   window.tgNativeGlass = {
     refresh,
     acknowledge(current, ids, owner) {
-      if (current !== revision || owner !== session) return;
-      const accepted = new Set(ids);
+      if (current !== revision || owner !== session) return false;
+      const valid = active() && ids.every(id => nodes.get(id)?.isConnected);
+      const accepted = new Set(valid ? ids : []);
       for (const [id, node] of nodes) {
-        if (!accepted.has(id) || !active()) { restore(node); continue; }
-        const data = metadata.get(node);
-        if (!data.mirrored) {
-          data.aria = node.getAttribute('aria-hidden'); data.tab = node.getAttribute('tabindex'); data.mirrored = true;
-          node.classList.add('native-glass-control'); node.setAttribute('aria-hidden', 'true'); node.setAttribute('tabindex', '-1');
-        }
+        if (!accepted.has(id) || !node.isConnected) { restore(node); nodes.delete(id); continue; }
+        placeholder(node);
+        metadata.get(node).accepted = current;
       }
+      return valid;
     },
     activate(id, current, owner) {
       const node = nodes.get(id);
-      if (owner === session && current === revision && active() && node?.isConnected && !node.disabled) node.click();
+      if (owner === session && current === revision && active() && node?.isConnected && metadata.get(node)?.accepted === current && !node.disabled) node.click();
     },
     environment(voiceOver) {
       window.tgNativeAccessibility = {voiceOver};

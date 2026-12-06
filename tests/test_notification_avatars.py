@@ -99,6 +99,35 @@ class LocalAvatarFallbackTests(unittest.IsolatedAsyncioTestCase):
                 if presenter is not None:
                     presenter.assert_called_once_with(content, '7', '-99', '42', b'photo', 'QA group')
 
+    async def test_identified_post_preserves_numeric_account_peer_message_and_carplay_choice(self):
+        module = ast.parse(Path(notify_native.__file__).read_text())
+        install = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == 'install_ios')
+        post = next(node for node in install.body if isinstance(node, ast.AsyncFunctionDef) and node.name == 'post')
+        code = compile(ast.Module(body=[post], type_ignores=[]), str(notify_native.__file__), 'exec')
+        for carplay in (True, False):
+            with self.subTest(carplay=carplay):
+                seen = []
+                def submit(request, center, completed):
+                    seen.append(request)
+                    completed(None)
+                classes = {
+                    'UNMutableNotificationContent': NS(alloc=lambda: NS(init=NS)),
+                    'UNNotificationRequest': NS(requestWithIdentifier_content_trigger_=lambda identifier, content, trigger: NS(identifier=identifier, content=content)),
+                    'TGNotificationPresentation': NS(postLocal_center_completion_=submit),
+                }
+                keep = set()
+                namespace = {'ObjCClass': classes.__getitem__, 'Block': lambda callback, *args: callback, 'objc_id': None,
+                             'keep': keep, 'core': NS(accounts=NS(identities={'a': 77})), 'carplay': carplay,
+                             'decorate': None, 'app': NS(on_main_thread=lambda fn:fn()), 'center': object(),
+                             'notification_id': notify_native.notification_id}
+                exec(code, namespace)
+                await namespace['post']('a', -99, 'QA', 'one', 1, False, sender='42', message_id=11)
+                await namespace['post']('a', -99, 'QA', 'two', 2, False, sender='42', message_id=12)
+                self.assertEqual([r.identifier for r in seen], ['tgas-msg-77:-99:11', 'tgas-msg-77:-99:12'])
+                self.assertEqual(seen[0].content.userInfo['TeleGraphLocalMessage'], [77, -99, 11])
+                self.assertEqual('TeleGraphMessageRoute' in seen[0].content.userInfo, carplay)
+                self.assertFalse(keep)
+
 
 class AvatarCacheTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):

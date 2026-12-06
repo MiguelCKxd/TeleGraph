@@ -75,6 +75,7 @@ class Download:
     exports: int = 0
     released: bool = False
     revision: int = 0
+    started_revision: int = 0
     identity: object = None
     action: str | None = None
     cancel_requested: bool = False
@@ -87,7 +88,7 @@ class Download:
         return {'id': self.id, 'account': self.account, 'peer': self.peer, 'message_id': self.ident,
                 'name': self.name, 'state': self.state, 'bytes': self.current, 'total': self.total,
                 'percent': percent, 'error': self.error, 'attempt': self.attempt,
-                'revision': self.revision, 'action': self.action}
+                'revision': self.revision, 'started_revision': self.started_revision, 'action': self.action}
 
 
 class DownloadManager:
@@ -138,7 +139,7 @@ class DownloadManager:
     def status(self, account):
         return {'account': account, 'revision': self.revision, 'items': self.snapshot(account)}
 
-    def start(self, peer, ident, account, request_id=None):
+    def start(self, peer, ident, account, request_id=None, name=None):
         self.active_account(account)
         peer, ident = int(peer), int(ident)
         backend = self.core.backend
@@ -151,7 +152,7 @@ class DownloadManager:
                 return job.snapshot()
         if sum(job.state in ACTIVE for job in self.jobs.values()) >= self.max_pending:
             raise ValueError('Download queue is full.')
-        job = Download(uuid.uuid4().hex, account, backend, peer, ident)
+        job = Download(uuid.uuid4().hex, account, backend, peer, ident, name=filename(name))
         self.jobs[job.id] = job
         self.launch(job)
         self.trim(job)
@@ -160,6 +161,7 @@ class DownloadManager:
     def launch(self, job):
         job.state, job.current, job.total, job.expected, job.error = 'queued', 0, None, None, None
         job.attempt += 1
+        job.started_revision = self.revision + 1
         job.cancel_requested = False
         job.task = asyncio.create_task(self.run(job))
         self.publish(job)
@@ -442,8 +444,8 @@ class MobileDownloads:
             manager = self._downloads = DownloadManager(self)
         return manager
 
-    async def api_download_start(self, peer, id, account, request_id=None):
-        return self.downloads().start(peer, id, account, request_id)
+    async def api_download_start(self, peer, id, account, request_id=None, name=None):
+        return self.downloads().start(peer, id, account, request_id, name=name)
 
     async def api_download_status(self, account):
         return self.downloads().status(account)

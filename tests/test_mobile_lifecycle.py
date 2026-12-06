@@ -61,6 +61,40 @@ class LifecycleTests(IsolatedAsyncioTestCase):
         await second
         self.core._refresh_chats.assert_awaited_once()
 
+    async def test_overlapping_foreground_events_wake_outbox_once_and_allow_later_recovery(self):
+        release = asyncio.Event()
+        async def ensure(**kwargs):
+            await release.wait()
+        recovery = SimpleNamespace(ensure=AsyncMock(side_effect=ensure), state='online')
+        refreshing, release_refresh = asyncio.Event(), asyncio.Event()
+        async def refresh():
+            refreshing.set()
+            await release_refresh.wait()
+        self.core.accounts.services['a'].recovery = recovery
+        self.core.server = SimpleNamespace(ensure=AsyncMock(return_value=1234))
+        self.core.stage = 'ready'
+        self.core.emit, self.core.outbox, self.core.refresh_chats = Mock(), Mock(), AsyncMock(side_effect=refresh)
+        self.assertEqual(await asyncio.gather(self.core.resume(), self.core.resume()), [1234, 1234])
+        first, = self.core._resume_tasks.values()
+        release.set()
+        await refreshing.wait()
+        self.assertEqual(await self.core.resume(), 1234)
+        self.assertEqual(list(self.core._resume_tasks.values()), [first])
+        release_refresh.set()
+        await first
+        recovery.ensure.assert_awaited_once_with(force=True)
+        self.core.emit.assert_called_once_with('connection', 'online')
+        self.core.outbox.kick.assert_called_once_with()
+        self.core.refresh_chats.assert_awaited_once_with()
+        self.assertFalse(self.core._resume_tasks)
+        recovery.ensure.side_effect = TimeoutError()
+        await self.core.resume()
+        later, = self.core._resume_tasks.values()
+        await later
+        self.assertEqual(self.core.connection, 'offline')
+        self.assertFalse(self.core._resume_tasks)
+        self.core.outbox.kick.assert_called_once_with()
+
     async def test_old_reconnect_cannot_overwrite_the_new_connection(self):
         entered, release = asyncio.Event(), asyncio.Event()
         async def ensure(**kwargs):
@@ -78,6 +112,29 @@ class LifecycleTests(IsolatedAsyncioTestCase):
         await task
         self.assertEqual(self.core.connection, 'online')
         self.core.emit.assert_called_once_with('connection', 'reconnecting')
+
+    async def test_new_account_resumes_while_first_is_recovering(self):
+        release = asyncio.Event()
+        async def old_recovery(**kwargs):
+            await release.wait()
+        self.core.accounts.services['a'].recovery = SimpleNamespace(ensure=old_recovery, state='offline')
+        self.core.accounts.services['b'].recovery = SimpleNamespace(ensure=AsyncMock(), state='online')
+        self.core.server = SimpleNamespace(ensure=AsyncMock(return_value=1234))
+        self.core.stage = 'ready'
+        self.core.emit, self.core.outbox, self.core.refresh_chats = Mock(), Mock(), AsyncMock()
+        await self.core.resume()
+        old, = self.core._resume_tasks.values()
+        try:
+            self.core.accounts.current = 'b'
+            await self.core.resume()
+            await asyncio.wait_for(self.core._resume_tasks[('b', id(self.second))], 1)
+            self.assertFalse(old.done())
+        finally:
+            release.set()
+            await old
+        self.core.emit.assert_called_once_with('connection', 'online')
+        self.core.outbox.kick.assert_called_once_with()
+        self.assertFalse(self.core._resume_tasks)
 
     async def test_switch_clears_previous_reading_chat(self):
         self.core.open_peer, self.core.preview = 42, True

@@ -72,6 +72,17 @@ const checks = [];
     assert.equal(await page.evaluate(() => fallback), 1);
     checks.push('native unavailable falls back; cancellation never invokes fallback or action');
 
+    for (const answer of [null, {}, {handled: 0}, {handled: 'true', index: 0},
+        {handled: true, index: 0}, {handled: true, cancelled: 0, index: 0}]) {
+      await page.evaluate(answer => {
+        tgNativeDialogs.confirm('Resultado ambiguo', () => acted.push('bad'), '', () => fallback++);
+        complete(answer);
+      }, answer);
+      assert.equal(await page.evaluate(() => fallback), 1);
+      assert.deepEqual(await page.evaluate(() => acted), [1, 'two', 'Nuevo']);
+    }
+    checks.push('incomplete or mistyped replies cannot present HTML or act');
+
     for (const rejected of [false, true]) {
       const before = await page.evaluate(() => calls.length);
       await page.evaluate(rejected => {
@@ -113,7 +124,32 @@ const checks = [];
     assert(!message.controls.some(control => ['Mic', 'Enviar'].includes(control.text)));
     await page.evaluate(() => { const m = glassMessages.at(-1); tgNativeGlass.acknowledge(m.revision, m.controls.map(c => c.id), m.session); });
     assert.equal(await page.locator('.native-glass-control').count(), 7);
+    const handoff = await page.evaluate(() => {
+      const node = document.querySelector('.bar button');
+      node.focus();
+      const focused = document.activeElement === node;
+      let clicks = 0;
+      node.addEventListener('click', () => clicks++);
+      const m = glassMessages.at(-1), id = m.controls[0].id;
+      tgNativeGlass.activate(id, m.revision, 'obsolete');
+      tgNativeGlass.activate(id, m.revision, m.session);
+      return {focused, inert: node.inert, clicks};
+    });
+    assert.deepEqual(handoff, {focused: false, inert: true, clicks: 1});
     assert.equal(await page.locator('.voice-button').getAttribute('aria-hidden'), null);
+    const replacement = await page.evaluate(() => {
+      const old = document.querySelector('.bar button');
+      const next = document.createElement('button'); next.textContent = 'Atrás';
+      old.replaceWith(next); tgNativeGlass.refresh();
+      const packet = glassMessages.at(-1), id = packet.controls.find(item => item.text === 'Atrás').id;
+      let presses = 0; next.onclick = () => presses++;
+      tgNativeGlass.activate(id, packet.revision, packet.session);
+      const during = {inert: next.inert, presses};
+      const installed = tgNativeGlass.acknowledge(packet.revision, packet.controls.map(item => item.id), packet.session);
+      tgNativeGlass.activate(id, packet.revision, packet.session);
+      return {during, installed, presses};
+    });
+    assert.deepEqual(replacement, {during: {inert: true, presses: 0}, installed: true, presses: 1});
     checks.push('native fixed controls include composer and tabs, preserve hold/voice controls');
     await page.evaluate(() => { fakeViewport.offsetTop = 200; fakeViewport.height = 644; fakeViewport.dispatchEvent(new Event('scroll')); });
     await page.waitForFunction(() => glassMessages.at(-1).viewport?.offsetTop === 200);
@@ -121,6 +157,9 @@ const checks = [];
     assert.equal(moved.controls.length, 5);
     assert.equal(moved.controls.find(control => control.text === '+').y, 550);
     assert.equal(moved.viewport.height, 644);
+    assert.equal(await page.locator('.bar .native-glass-control').count(), 2, 'old visible native surface still owns its slots');
+    assert.equal(await page.evaluate(m => tgNativeGlass.acknowledge(m.revision, m.controls.map(c => c.id), m.session), message), false);
+    await page.evaluate(m => tgNativeGlass.acknowledge(m.revision, m.controls.map(c => c.id), m.session), moved);
     assert.equal(await page.locator('.bar .native-glass-control').count(), 0);
     checks.push('viewport scroll reports CSS coordinates and clipping without DOM movement');
     await page.evaluate(() => {
@@ -130,7 +169,7 @@ const checks = [];
     });
     await page.waitForFunction(() => glassMessages.at(-1).viewport?.offsetTop === 0);
     const webkit = await page.evaluate(() => glassMessages.at(-1));
-    assert(webkit.controls.some(control => control.label === 'Volver'));
+    assert(webkit.controls.some(control => control.label === 'Atrás'));
     assert(!webkit.controls.some(control => control.text === 'Chats'));
     checks.push('WebKit keyboard scroll is subtracted once using page origin minus document scroll');
     const idle = await page.evaluate(() => glassMessages.length);

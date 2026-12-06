@@ -55,7 +55,7 @@ function performChatSwipe(chat, action) {
 }
 
 // A row yields to vertical scrolling, selection, and the system's edge gesture.
-function swipeChatRow(row, chat) {
+function swipeChatRow(row, currentChat) {
   row.classList.add('swipe-chat');
   let start = null, shift = 0, blockClickUntil = 0;
   const reset = () => {
@@ -88,7 +88,7 @@ function swipeChatRow(row, chat) {
     reset();
     if (Math.abs(distance) < 56) return;
     blockClickUntil = performance.now() + 500;
-    performChatSwipe(chat, distance > 0 ? state.appearance.swipe_right : state.appearance.swipe_left);
+    performChatSwipe(currentChat(), distance > 0 ? state.appearance.swipe_right : state.appearance.swipe_left);
   });
   row.addEventListener('click', event => {
     if (performance.now() < blockClickUntil) { event.stopImmediatePropagation(); event.preventDefault(); }

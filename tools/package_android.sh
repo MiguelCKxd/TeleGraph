@@ -52,6 +52,7 @@ fi
 
 working=$(mktemp -d "$release_dir/.telegraph-apk.XXXXXX")
 trap 'rm -r "$working"' EXIT
+python3 tools/check_mobile_resources.py "$app" "$unsigned"
 python3 tools/check_android_pages.py "$unsigned"
 python3 tools/android/check_build_paths.py "$unsigned"
 "$sdk_tools/zipalign" -P 16 -f 4 "$unsigned" "$working/aligned.apk"
@@ -76,6 +77,7 @@ fi
 if [[ $make_bundle == --aab ]]; then
   ../beeware-venv/bin/briefcase package android -a "$app" -p aab --no-input
   unsigned_bundle="$here/dist/$formal_name-$version.aab"
+  python3 tools/check_mobile_resources.py "$app" "$unsigned_bundle"
   python3 tools/check_android_pages.py "$unsigned_bundle"
   python3 tools/android/check_build_paths.py "$unsigned_bundle"
   python3 tools/android/check_native_symbols.py "$unsigned_bundle" "$symbols"

@@ -762,6 +762,45 @@ for _language in DATA:
     DATA[_language].append(_BOTH_WALLPAPER[_language])
 
 
+_EXPORT_KEYS = ('Export chat', 'Include media files', 'Maximum size per file (MiB)', 'Public chats export only your own messages.', 'Skipped', 'Cancelled', 'Allow alerts and replies for this chat while both apps are open')
+_EXPORT = {
+    'es': ('Exportar chat', 'Incluir archivos multimedia', 'Tamaño máximo por archivo (MiB)', 'En los chats públicos solo se exportan tus mensajes.', 'Omitidos', 'Cancelado', 'Permitir avisos y respuestas para este chat mientras ambas apps estén abiertas'),
+    'ca': ('Exporta el xat', 'Inclou fitxers multimèdia', 'Mida màxima per fitxer (MiB)', "Als xats públics només s'exporten els teus missatges.", 'Omesos', 'Cancel·lat', 'Permet avisos i respostes per a aquest xat mentre les dues aplicacions estiguin obertes'),
+    'ca-valencia': ('Exporta el xat', 'Inclou fitxers multimèdia', 'Grandària màxima per fitxer (MiB)', "Als xats públics només s'exporten els teus missatges.", 'Omesos', 'Cancel·lat', 'Permet avisos i respostes per a este xat mentre les dos aplicacions estiguen obertes'),
+    'gl': ('Exportar conversa', 'Incluír ficheiros multimedia', 'Tamaño máximo por ficheiro (MiB)', 'Nas conversas públicas só se exportan as túas mensaxes.', 'Omitidos', 'Cancelado', 'Permitir avisos e respostas nesta conversa mentres as dúas aplicacións estean abertas'),
+    'eu': ('Esportatu txata', 'Sartu multimedia-fitxategiak', 'Fitxategi bakoitzaren gehieneko tamaina (MiB)', 'Txat publikoetan zure mezuak bakarrik esportatzen dira.', 'Saltatuak', 'Bertan behera utzita', 'Baimendu txat honetako abisuak eta erantzunak bi aplikazioak irekita dauden bitartean'),
+    'an': ('Exportar chat', 'Incluyir fichers multimedia', 'Grandaria maxima por fichero (MiB)', "En os chats publicos nomás s'exportan os tuyos mensaches.", 'Omitius', 'Cancelau', "Permitir avisos y respuestas d'iste chat mientres as dos aplicacions sigan ubiertas"),
+    'oc-aran': ('Exportar eth chat', 'Includir fichèrs multimèdia', 'Talha maximau per fichèr (MiB)', "Enes chats publics sonque s'expòrten es tòns messatges.", 'Ometudi', 'Anullat', 'Perméter avisi e responses entad aguest chat mentre es dues aplicacions siguen dubèrtes'),
+    'pt': ('Exportar conversa', 'Incluir ficheiros multimédia', 'Tamanho máximo por ficheiro (MiB)', 'Nas conversas públicas, apenas as suas mensagens são exportadas.', 'Ignorados', 'Cancelado', 'Permitir alertas e respostas para esta conversa enquanto ambas as aplicações estiverem abertas'),
+    'it': ('Esporta chat', 'Includi file multimediali', 'Dimensione massima per file (MiB)', 'Nelle chat pubbliche vengono esportati solo i tuoi messaggi.', 'Saltati', 'Annullato', 'Consenti avvisi e risposte per questa chat mentre entrambe le app sono aperte'),
+    'fr': ('Exporter la discussion', 'Inclure les fichiers multimédias', 'Taille maximale par fichier (Mio)', 'Dans les discussions publiques, seuls vos messages sont exportés.', 'Ignorés', 'Annulé', 'Autoriser les alertes et les réponses pour cette discussion lorsque les deux applications sont ouvertes'),
+    'de': ('Chat exportieren', 'Mediendateien einschließen', 'Maximale Größe pro Datei (MiB)', 'In öffentlichen Chats werden nur deine eigenen Nachrichten exportiert.', 'Übersprungen', 'Abgebrochen', 'Hinweise und Antworten für diesen Chat zulassen, solange beide Apps geöffnet sind'),
+    'nl': ('Chat exporteren', 'Mediabestanden opnemen', 'Maximale grootte per bestand (MiB)', 'In openbare chats worden alleen je eigen berichten geëxporteerd.', 'Overgeslagen', 'Geannuleerd', 'Meldingen en antwoorden voor deze chat toestaan zolang beide apps open zijn'),
+    'sv': ('Exportera chatt', 'Ta med mediefiler', 'Maximal storlek per fil (MiB)', 'I offentliga chattar exporteras bara dina egna meddelanden.', 'Överhoppade', 'Avbruten', 'Tillåt aviseringar och svar i den här chatten medan båda apparna är öppna'),
+    'nb': ('Eksporter chat', 'Ta med mediefiler', 'Maksimal størrelse per fil (MiB)', 'I offentlige chatter eksporteres bare dine egne meldinger.', 'Hoppet over', 'Avbrutt', 'Tillat varsler og svar for denne chatten mens begge appene er åpne'),
+    'fi': ('Vie keskustelu', 'Sisällytä mediatiedostot', 'Tiedoston enimmäiskoko (MiB)', 'Julkisista keskusteluista viedään vain omat viestisi.', 'Ohitettu', 'Peruutettu', 'Salli tämän keskustelun ilmoitukset ja vastaukset, kun molemmat sovellukset ovat auki'),
+    'pl': ('Eksportuj czat', 'Dołącz pliki multimedialne', 'Maksymalny rozmiar pliku (MiB)', 'Na czatach publicznych eksportowane są tylko Twoje wiadomości.', 'Pominięto', 'Anulowano', 'Zezwalaj na powiadomienia i odpowiedzi na tym czacie, gdy obie aplikacje są otwarte'),
+    'ru': ('Экспорт чата', 'Включить медиафайлы', 'Максимальный размер файла (МиБ)', 'В публичных чатах экспортируются только ваши сообщения.', 'Пропущено', 'Отменено', 'Разрешить уведомления и ответы в этом чате, пока оба приложения открыты'),
+    'uk': ('Експортувати чат', 'Додати медіафайли', 'Максимальний розмір файлу (МіБ)', 'У публічних чатах експортуються лише ваші повідомлення.', 'Пропущено', 'Скасовано', 'Дозволити сповіщення та відповіді в цьому чаті, поки обидва застосунки відкриті'),
+    'be': ('Экспартаваць чат', 'Уключыць медыяфайлы', 'Максімальны памер файла (МіБ)', 'У публічных чатах экспартуюцца толькі вашы паведамленні.', 'Прапушчана', 'Скасавана', 'Дазволіць апавяшчэнні і адказы ў гэтым чаце, пакуль абедзве праграмы адкрытыя'),
+    'ro': ('Exportă conversația', 'Include fișiere media', 'Dimensiune maximă per fișier (MiB)', 'În conversațiile publice sunt exportate doar mesajele tale.', 'Omise', 'Anulat', 'Permite alerte și răspunsuri pentru această conversație cât timp ambele aplicații sunt deschise'),
+    'el': ('Εξαγωγή συνομιλίας', 'Συμπερίληψη αρχείων πολυμέσων', 'Μέγιστο μέγεθος ανά αρχείο (MiB)', 'Στις δημόσιες συνομιλίες εξάγονται μόνο τα δικά σας μηνύματα.', 'Παραλείφθηκαν', 'Ακυρώθηκε', 'Να επιτρέπονται ειδοποιήσεις και απαντήσεις για αυτή τη συνομιλία όσο και οι δύο εφαρμογές είναι ανοιχτές'),
+    'he': ('ייצוא צ׳אט', 'הכללת קובצי מדיה', 'גודל מרבי לקובץ (MiB)', 'בצ׳אטים ציבוריים מיוצאות רק ההודעות שלך.', 'דולגו', 'בוטל', 'לאפשר התראות ותשובות לצ׳אט הזה כאשר שתי האפליקציות פתוחות'),
+    'ar': ('تصدير المحادثة', 'تضمين ملفات الوسائط', 'الحد الأقصى لحجم الملف (MiB)', 'في المحادثات العامة، يتم تصدير رسائلك فقط.', 'تم التخطي', 'تم الإلغاء', 'السماح بالتنبيهات والردود لهذه المحادثة ما دام التطبيقان مفتوحين'),
+    'ur': ('چیٹ برآمد کریں', 'میڈیا فائلیں شامل کریں', 'ہر فائل کا زیادہ سے زیادہ سائز (MiB)', 'عوامی چیٹس میں صرف آپ کے اپنے پیغامات برآمد ہوتے ہیں۔', 'چھوڑ دیے گئے', 'منسوخ', 'دونوں ایپس کھلی ہونے تک اس چیٹ کے لیے اطلاعات اور جوابات کی اجازت دیں'),
+    'hi': ('चैट निर्यात करें', 'मीडिया फ़ाइलें शामिल करें', 'प्रति फ़ाइल अधिकतम आकार (MiB)', 'सार्वजनिक चैट में केवल आपके अपने संदेश निर्यात होते हैं।', 'छोड़े गए', 'रद्द किया गया', 'दोनों ऐप खुले रहने पर इस चैट के लिए सूचनाओं और जवाबों की अनुमति दें'),
+    'bn': ('চ্যাট রপ্তানি করুন', 'মিডিয়া ফাইল অন্তর্ভুক্ত করুন', 'প্রতি ফাইলের সর্বোচ্চ আকার (MiB)', 'সর্বজনীন চ্যাট থেকে শুধু আপনার নিজের বার্তা রপ্তানি করা হয়।', 'বাদ দেওয়া হয়েছে', 'বাতিল হয়েছে', 'দুটি অ্যাপ খোলা থাকলে এই চ্যাটের বিজ্ঞপ্তি ও উত্তর দেওয়ার অনুমতি দিন'),
+    'th': ('ส่งออกแชต', 'รวมไฟล์สื่อ', 'ขนาดสูงสุดต่อไฟล์ (MiB)', 'ในแชตสาธารณะจะส่งออกเฉพาะข้อความของคุณเอง', 'ข้ามแล้ว', 'ยกเลิกแล้ว', 'อนุญาตการแจ้งเตือนและการตอบกลับสำหรับแชตนี้ขณะที่ทั้งสองแอปเปิดอยู่'),
+    'vi': ('Xuất cuộc trò chuyện', 'Bao gồm tệp đa phương tiện', 'Dung lượng tối đa mỗi tệp (MiB)', 'Trong cuộc trò chuyện công khai, chỉ tin nhắn của bạn được xuất.', 'Đã bỏ qua', 'Đã hủy', 'Cho phép thông báo và trả lời trong cuộc trò chuyện này khi cả hai ứng dụng đang mở'),
+    'fil': ('I-export ang chat', 'Isama ang mga media file', 'Pinakamalaking laki ng bawat file (MiB)', 'Sa mga pampublikong chat, mga sarili mong mensahe lang ang ine-export.', 'Nilaktawan', 'Kinansela', 'Payagan ang mga abiso at tugon sa chat na ito habang bukas ang parehong app'),
+    'zh-Hans': ('导出聊天', '包含媒体文件', '单个文件大小上限（MiB）', '在公开聊天中，只会导出你自己的消息。', '已跳过', '已取消', '两个应用均打开时允许此聊天的提醒和回复'),
+    'ja': ('チャットをエクスポート', 'メディアファイルを含める', 'ファイルごとの最大サイズ（MiB）', '公開チャットでは自分のメッセージだけがエクスポートされます。', 'スキップ済み', 'キャンセル済み', '両方のアプリが開いている間、このチャットの通知と返信を許可する'),
+    'ko': ('채팅 내보내기', '미디어 파일 포함', '파일당 최대 크기(MiB)', '공개 채팅에서는 내 메시지만 내보냅니다.', '건너뜀', '취소됨', '두 앱이 모두 열려 있는 동안 이 채팅의 알림 및 답장 허용'),
+    'es-x-andaluz': ('Exportar chat', 'Incluir archivos multimedia', 'Tamaño máximo por archivo (MiB)', 'En los chats públicos solo se exportan tus mensajes.', 'Omitidos', 'Cancelado', 'Permitir avisos y respuestas para este chat mientras ambas apps estén abiertas'),
+    'es-x-chileno': ('Exportar chat', 'Incluir archivos multimedia', 'Tamaño máximo por archivo (MiB)', 'En los chats públicos solo se exportan tus mensajes.', 'Omitidos', 'Cancelado', 'Permitir avisos y respuestas para este chat mientras ambas apps estén abiertas'),
+}
+
+
 def install(catalogues):
     """Add the mobile texts under each catalogue (desktop entries win).
 
@@ -770,6 +809,7 @@ def install(catalogues):
     from collections import ChainMap
     for language, values in DATA.items():
         mobile = dict(zip(ORDER, values))
+        mobile.update(zip(_EXPORT_KEYS, _EXPORT[language]))
         existing = catalogues.get(language)
         if isinstance(existing, dict):
             for english, text in mobile.items():

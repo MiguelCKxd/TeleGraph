@@ -345,6 +345,19 @@ if platform == 'android':
     if not abis or any(abi not in ('arm64-v8a', 'x86_64') for abi in abis):
         raise ValueError('TELEGRAPH_ANDROID_ABIS accepts arm64-v8a and x86_64')
     text = re.sub(r'abiFilters [^\n]+', 'abiFilters ' + ', '.join(f'"{abi}"' for abi in abis), text)
+    if WATCH and not LEGACY_WEAR:
+        text = text.replace('minifyEnabled false', 'minifyEnabled true')
+        if "'wear-messaging.pro'" not in text:
+            text = text.replace("'proguard-rules.pro'", "'proguard-rules.pro', 'wear-messaging.pro'")
+        shutil.copyfile(Path(__file__).parent / 'android/wear-messaging.pro', gradle.parent / 'wear-messaging.pro')
+    elif WATCH and "'wear-messaging.pro'" in text:
+        text = text.replace(", 'wear-messaging.pro'", '').replace('minifyEnabled true', 'minifyEnabled false')
+    # Run after Chaquopy's install, before it creates requirements-common.imy.
+    resource_rules = "apply from: 'telegraph-resources.gradle'"
+    if resource_rules not in text:
+        text += '\n' + resource_rules + '\n'
+    shutil.copyfile(Path(__file__).parent / 'android/telegraph-resources.gradle',
+                    gradle.parent / 'telegraph-resources.gradle')
     gradle.write_text(text)
     manifest = build / 'android' / 'gradle' / 'app' / 'src' / 'main' / 'AndroidManifest.xml'
     text = manifest.read_text()
@@ -363,6 +376,8 @@ if platform == 'android':
         text = text.replace('android:name="org.beeware.android.MainActivity"',
                             'android:name="org.beeware.android.MainActivity"\n            android:launchMode="singleTask"', 1)
     if WATCH:
+        from prune_wear_web import prune_wear_web
+        prune_wear_web(gradle.parent)
         # A standalone Wear OS app (works without a phone app).
         if 'android.hardware.type.watch' not in text:
             text = text.replace('<application', '<uses-feature android:name="android.hardware.type.watch" />\n    <application', 1)
@@ -446,10 +461,9 @@ if platform == 'android':
     manifest.write_text(android_backup_rules(keyboard_manifest(text), manifest.parent / 'res'))
     import shutil
     res = build / 'android' / 'gradle' / 'app' / 'src' / 'main' / 'res'
-    if not WATCH:
-        drawable = res / 'drawable'
-        drawable.mkdir(exist_ok=True)
-        (drawable / 'ic_telegraph_notification.xml').write_text(android_notification_icon())
+    drawable = res / 'drawable'
+    drawable.mkdir(exist_ok=True)
+    (drawable / 'ic_telegraph_notification.xml').write_text(android_notification_icon())
     formal_name = 'TeleGraph Watch (Legacy)' if LEGACY_WEAR else 'TeleGraph Watch' if WATCH else 'TeleGraph'
     strings = res / 'values' / 'strings.xml'
     strings.write_text(re.sub(r'(<string name="formal_name">).*?(</string>)',
@@ -477,13 +491,57 @@ if platform == 'android':
         for rounded in (False, True):
             suffix = '_round' if rounded else ''
             (vectors / f'ic_launcher_{key}{suffix}.xml').write_text(android_vector(choice, rounded))
-    if not WATCH:
+    if not LEGACY_WEAR:
         local_firebase = Path.home() / '.tg-ascii-lite' / 'firebase-android.json'
         configuration = os.environ.get('TELEGRAPH_FIREBASE_CONFIG') or (local_firebase if local_firebase.is_file() else None)
         android_firebase(build / 'android' / 'gradle', configuration)
+    elif os.environ.get('TELEGRAPH_WEAR_LEGACY_FIREBASE_CONFIG'):
+        android_firebase(build / 'android' / 'gradle', os.environ['TELEGRAPH_WEAR_LEGACY_FIREBASE_CONFIG'])
+    else:
+        android_firebase(build / 'android' / 'gradle', None)
+    # A reply to an already posted notification must work even without Play Services.
+    reply_java = manifest.parent / 'java/org/tgas/push'
+    reply_java.mkdir(parents=True, exist_ok=True)
+    for source in ('ReplyStore.java', 'ReplyDelivery.java', 'TelegraphReplyReceiver.java', 'TelegraphReplyWorker.java'):
+        shutil.copyfile(Path(__file__).parent / 'android' / source, reply_java / source)
+    if LEGACY_WEAR:
+        for name in ('TelegraphReplyWorker.java', 'ReplyBoot.java'):
+            shutil.copyfile(Path(__file__).parent / 'android/wear_jobs' / name, reply_java / name)
+    manifest_text = manifest.read_text()
+    if 'org.tgas.push.TelegraphReplyReceiver' not in manifest_text:
+        manifest_text = manifest_text.replace('</application>', '<receiver android:name="org.tgas.push.TelegraphReplyReceiver" android:exported="false" />\n    </application>', 1)
+    if '"android.permission.POST_NOTIFICATIONS"' not in manifest_text:
+        manifest_text = manifest_text.replace('<application', '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <application', 1)
+    if LEGACY_WEAR:
+        for permission in ('android.permission.RECEIVE_BOOT_COMPLETED', 'android.permission.ACCESS_NETWORK_STATE'):
+            if f'"{permission}"' not in manifest_text:
+                manifest_text = manifest_text.replace('<application', f'<uses-permission android:name="{permission}" />\n    <application', 1)
+    if LEGACY_WEAR and 'org.tgas.push.ReplyBoot' not in manifest_text:
+        manifest_text = manifest_text.replace('</application>', '''<!-- telegraph wear queue -->
+        <service android:name="org.tgas.push.TelegraphReplyWorker" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
+        <receiver android:name="org.tgas.push.ReplyBoot" android:exported="false">
+            <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /></intent-filter>
+        </receiver>
+        <!-- end telegraph wear queue -->
+    </application>''', 1)
+    if not LEGACY_WEAR:
+        (reply_java / 'ReplyBoot.java').unlink(missing_ok=True)
+        manifest_text = re.sub(r'<!-- telegraph wear queue -->.*?<!-- end telegraph wear queue -->', '', manifest_text, flags=re.S)
+    manifest.write_text(manifest_text)
+    work_runtime = '    implementation "androidx.work:work-runtime:2.10.5"\n'
+    gradle_text = gradle.read_text()
+    if LEGACY_WEAR and not os.environ.get('TELEGRAPH_WEAR_LEGACY_FIREBASE_CONFIG'):
+        gradle.write_text(gradle_text.replace(work_runtime, ''))
+    elif work_runtime not in gradle_text:
+        gradle.write_text(gradle_text.replace('dependencies {\n', 'dependencies {\n' + work_runtime, 1))
     print('android id ->', ANDROID_ID, VERSION, VERSION_CODE)
 elif platform == 'ios':
     import plistlib
+    from ios_telethon import telethon_package
+
+    phone = build / 'ios' / 'xcode' / 'TGASCII'
+    for sdk in ('iphoneos', 'iphonesimulator'):
+        telethon_package(phone / ('app_packages.' + sdk), repair=True)
 
     # Telegram attaches the APNs provider certificate to a specific API ID.
     # Stage the iPhone identity in Xcode only. The shared sources also feed Android and watchOS.
@@ -548,6 +606,9 @@ elif platform == 'ios':
         if launch.is_file():
             launch.replace(launch.with_name(f'{IOS_LAUNCH_STORYBOARD}.storyboard'))
         text = text.replace('Launch Screen.storyboard', f'{IOS_LAUNCH_STORYBOARD}.storyboard')
+        if (project.parent.parent / 'Support/Python.xcframework/lib/python3.12').is_dir():
+            from prune_ios_support import clean_incremental_frameworks
+            text = clean_incremental_frameworks(text)
         text = ios_phone_privacy(project, text)
         project.write_text(ios_calls_framework(project, text))
     # ITMS-91061: Apple requires a privacy manifest in every framework that
@@ -629,7 +690,6 @@ elif platform == 'ios':
     # Apple Watch companion (watch/TGASCIIWatch), same version and build.
     import subprocess
     subprocess.run([sys.executable, str(Path(__file__).with_name('add_watch_target.py')), VERSION, IOS_BUILD], check=True)
-    phone = build / 'ios' / 'xcode' / 'TGASCII'
     main = phone / 'main.m'
     source = main.read_text()
     for name in ('TeleGraphTVLink.m', 'TGCallAudio.m', 'TGCallPiP.m'):

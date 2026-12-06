@@ -57,8 +57,18 @@ class TgAsciiMobile(toga.App):
         # Core.start launches its worker and boot task. Resolve shared ObjC
         # superclass caches before that thread can touch any native bridge.
         self.core = get_core(data_folder(self.paths.data, system), system, device_locale())
+        if system == 'iOS':
+            # Toga calls startup synchronously inside didFinishLaunchingWithOptions.
+            # A background text response may arrive as soon as that method returns.
+            try:
+                from . import notify_native
+                notify_native.install_ios(self)
+            except Exception as exc:
+                print('notifications:', type(exc).__name__)
         if companions is not None:
             self.core.loop.call_soon_threadsafe(companions.attach, self.core)
+            from .ios_companions import observe_tv_actions
+            self._tv_action_observer = observe_tv_actions(self.core)
         port = self.core.port
         self.main_window = toga.MainWindow(title=self.formal_name)
         look = launch_appearance(self.core, self.system_dark(system))
@@ -280,14 +290,6 @@ class TgAsciiMobile(toga.App):
             return 0, 0
 
     def adapt_chrome(self, system):
-        if system == 'iOS':
-            # Push must not depend on an optional font, icon, biometric or
-            # presentation bridge succeeding earlier in the setup sequence.
-            try:
-                from . import notify_native
-                notify_native.install_ios(self)
-            except Exception as exc:
-                print('notifications:', type(exc).__name__)
         try:
             if system == 'iOS':
                 from rubicon.objc import ObjCClass
@@ -641,6 +643,49 @@ class TgAsciiMobile(toga.App):
                 return (not app.core.locked and app.core.account == owner
                         and app.core.backend is backend)
 
+            def choose_destination():
+                intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                intent.addCategory(Intent.CATEGORY_OPENABLE)
+                intent.setType('application/zip')
+                intent.putExtra(Intent.EXTRA_TITLE, Path(target).name)
+
+                def complete(code, data):
+                    uri = data.getData() if code == -1 and data is not None else None
+                    if uri is None:
+                        done(None)
+                        return
+                    def copy_zip():
+                        resolver = activity.getContentResolver()
+                        try:
+                            stream = resolver.openOutputStream(uri)
+                            if stream is None:
+                                raise OSError('document unavailable')
+                            try:
+                                with open(target, 'rb') as source:
+                                    while active():
+                                        piece = source.read(64 * 1024)
+                                        if not piece:
+                                            break
+                                        stream.write(piece)
+                                    else:
+                                        raise PermissionError('account')
+                            finally:
+                                stream.close()
+                            done(True)
+                        except Exception:
+                            try:
+                                from android.provider import DocumentsContract
+                                DocumentsContract.deleteDocument(resolver, uri)
+                            finally:
+                                done(False)
+                    threading.Thread(target=copy_zip, name='tg-zip-destination', daemon=True).start()
+                try:
+                    if not active():
+                        raise PermissionError('account')
+                    app._impl.start_activity(intent, on_complete=complete)
+                except Exception:
+                    done(False)
+
             def present(prepared=None, error=None):
                 directory = prepared[2] if prepared else None
                 try:
@@ -689,7 +734,9 @@ class TgAsciiMobile(toga.App):
                     error = exc
                 app.loop.call_soon_threadsafe(present, prepared, error)
 
-            if kind == 'url':
+            if kind == 'choose':
+                app.loop.call_soon_threadsafe(choose_destination)
+            elif kind == 'url':
                 app.loop.call_soon_threadsafe(present)
             else:
                 threading.Thread(target=prepare, name='tg-file-export', daemon=True).start()
@@ -722,10 +769,14 @@ class TgAsciiMobile(toga.App):
                     self.finished()
 
         def opener(kind, target, done, *, release=None):
+            owner, backend = app.core.account, app.core.backend
             def run():
                 completion = None
                 delegate = None
                 try:
+                    if app.core.locked or app.core.account != owner or app.core.backend is not backend:
+                        done(False)
+                        return
                     NSURL = ObjCClass('NSURL')
                     root = app.main_window._impl.native.rootViewController
                     if kind == 'url':
@@ -949,10 +1000,15 @@ class TgAsciiMobile(toga.App):
             return
         core = self.core
 
-        def answer(message):
+        def answer(session, message):
             try:
                 request = json.loads(str(message.objectForKey_('json')))
-                future = asyncio.run_coroutine_threadsafe(core.watch_request(request), core.loop)
+                if request.get('op') == 'offer_chat_export':
+                    from .companion_export import watch_offer
+                    operation = watch_offer(core, request, lambda: bool(session.isReachable()))
+                else:
+                    operation = core.watch_request(request)
+                future = asyncio.run_coroutine_threadsafe(operation, core.loop)
                 result = future.result(timeout=28)
             except Exception as exc:
                 from tg_ascii.auth import error_message
@@ -974,7 +1030,7 @@ class TgAsciiMobile(toga.App):
 
             @objc_method
             def session_didReceiveMessage_replyHandler_(self, session, message, reply) -> None:
-                text = answer(message)
+                text = answer(session, message)
                 answer_dict = ObjCClass('NSDictionary').dictionaryWithObject_forKey_(text, 'json')
                 ObjCBlock(reply, None, objc_id)(answer_dict.ptr)
 
@@ -982,6 +1038,15 @@ class TgAsciiMobile(toga.App):
         session = WCSession.defaultSession
         session.delegate = self._watch_bridge
         session.activateSession()
+
+        def invalidate_news():
+            import uuid
+            try:
+                # Only a revision crosses in the background. The watch fetches content on demand.
+                session.updateApplicationContext_error_({'newsRevision': uuid.uuid4().hex}, None)
+            except Exception:
+                pass  # The watch also revalidates the account on every foreground request.
+        self.core.native_invalidate_watch_news = invalidate_news
 
     def install_android_biometric(self, activity):
         """The system's confirm-credential screen: fingerprint, face, PIN or pattern,

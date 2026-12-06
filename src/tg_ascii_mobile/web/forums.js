@@ -149,9 +149,8 @@ function forumTopicMenu(chat, topic) {
   };
   sheet(topic.title, [
     [t('Abrir tema'), () => openForumTopic(chat, topic)],
-    PLATFORM === 'iOS' ? [t('Compartir con Apple TV'), () => confirmThen(
-      t('Compartir con Apple TV') + ' · ' + topic.title + '?',
-      () => { if (state.account === account && !state.locked) return attempt(() => api('tv_share', {peer: chat.id, topic_id: topic.id, account})); })] : null,
+    [t('Exportar chat'), () => chatExporter.open(chat.id)],
+    PLATFORM === 'iOS' ? [t('Compartir con Apple TV'), () => shareChatWithTV(chat, topic, account)] : null,
     topic.can_edit ? [t('Cambiar nombre'), () => promptThen(t('Nombre del tema'), {value: topic.title}, title => change('edit', {title}))] : null,
     topic.can_edit ? [topic.closed ? t('Reabrir tema') : t('Cerrar tema'), () => change('edit', {closed: !topic.closed})] : null,
     topic.can_hide ? [topic.hidden ? t('Mostrar tema') : t('Ocultar tema'), () => change('edit', {hidden: !topic.hidden})] : null,

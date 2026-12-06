@@ -27,6 +27,7 @@ from tg_ascii.media_cache import has_expiry
 from .siri_vocabulary import SiriVocabulary, suspend_vocabulary
 from .gallery import ProfileGallery
 from .download_manager import MobileDownloads
+from .chat_export import MobileChatExports
 from . import native_dialogs
 from .stories import MobileStories
 from .wallpapers import ChatWallpapers
@@ -159,10 +160,12 @@ def _safe_mimetypes():
         mimetypes.init()
 
 
+from .push_receipt import APNSRegistrationReceipt, ERROR_CODES, RPC_CODES
 from .forums import MobileForums
+from .news import MobileNews
 
 
-class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, MobileForums):
+class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWallpapers, ProfileGallery, MobileForums):
     def __init__(self, data_dir, system, locale=''):
         self.root = Path(data_dir)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -192,6 +195,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         self._save_handle = None
         self._refreshing = {}
         self._history_refreshing = {}
+        self._resume_tasks = {}
         self._snapshot_write_lock = threading.Lock()
         self._snapshot_sequence = 0
         self._snapshot_written = {}
@@ -218,6 +222,8 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         self._push_privacy_warnings = {}
         self._push_status = {'state': 'waiting', 'provider': None, 'phase': None, 'error': None}
         self._push_permission = 'unknown'
+        self._push_receipt = APNSRegistrationReceipt(self.root) if system == 'iOS' else None
+        self._push_receipt_errors = {}
         self.native_push_retry = None
         self.native_incoming_call = None
         self.native_telecom = None
@@ -237,6 +243,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         self.native_window = None  # (peer, name, account, done) -> bool: a chat in its own system window
         self.window_peers = set()
         self.floating_peers = set()
+        self.companion_peers = set()  # chats a watch is reading right now: kept while the request lasts
         self.window_revisions = {}
         self.window_discussions = {}
         self.call_manager = None
@@ -247,6 +254,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         self.native_scan = None    # (done(text or None)) - camera QR scanner
         self.native_notify = None  # (account, peer, title, body, count, sound) - system notification
         self.native_notify_clear = None       # (account, peer)
+        self.native_notify_deleted = None     # authenticated Telegram deletion, scoped to recipient
         self.native_notify_disable = None
         self.native_notify_permission = None  # () - ask once to show notifications
         self.native_notify_refresh = None    # () - recheck OS permission without asking
@@ -295,6 +303,14 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
 
     # -- events to the UI -----------------------------------------------------
     def emit(self, kind, payload=None):
+        if kind in ('stage', 'lock'):
+            news = getattr(self, '_watch_news', None)
+            if news and (self.locked or self.stage != 'ready' or self.account != news.owner
+                         or id(getattr(self.backend, 'client', None)) != news.client_id):
+                self._watch_news = None
+                invalidate = getattr(self, 'native_invalidate_watch_news', None)
+                if invalidate:
+                    invalidate()
         if kind in ('stage', 'lock', 'chats'):
             self.siri_vocabulary.sync(self)
         if self.locked and kind not in ('stage', 'connection', 'lock'):
@@ -464,12 +480,14 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         self._push_stopped = True
         self._push_generation = getattr(self, '_push_generation', 0) + 1
         self._push_privacy_warnings = {}
+        self._push_receipt_errors = {}
         if getattr(self, 'ios_notice_cache', None):
             self.ios_notice_cache.close()
         if getattr(self, '_push_check', None) is not None:
             self._push_check.cancel()
             self._push_check = None
         native_dialogs.cancel(self)
+        self.invalidate_exports()
         await self.close_downloads()
         await self.close_media_requests()
         if self.outbox is not None:
@@ -483,7 +501,8 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
             self.outbox.inflight.clear()
             self.outbox.save()
         refreshing = (list(self._refreshing.values()) + list(self._history_refreshing.values())
-                      + list(self.draft_jobs.values()) + list(self.draft_pull_jobs.values()))
+                      + list(self.draft_jobs.values()) + list(self.draft_pull_jobs.values())
+                      + list(self._resume_tasks.values()))
         if self.qr_task is not None:
             refreshing.append(self.qr_task)
             self.qr_task = None
@@ -491,6 +510,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
             task.cancel()
         if refreshing:
             await asyncio.gather(*refreshing, return_exceptions=True)
+        self._resume_tasks.clear()
         self.draft_jobs.clear()
         self.draft_pull_jobs.clear()
         if self._prune_handle is not None:
@@ -583,7 +603,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
             self.publish_wear_appearance()
             self.loop.create_task(self.enable_call_manager())
             # The local copy first (works offline), then Telegram's list.
-            self.emit('chats', [self.chat_json(chat) for chat in self.visible_chats()])
+            self.emit('chats', self.visible_chat_rows())
             self.outbox.kick()
             self.loop.create_task(self.refresh_chats())
         else:
@@ -617,7 +637,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         from tg_ascii import offline_store
         if peer in self.histories:
             self.histories[peer] = self.histories.pop(peer)
-        protected = self.floating_peers | self.window_peers | {self.open_peer, peer}
+        protected = self.floating_peers | self.window_peers | self.companion_peers | {self.open_peer, peer}
         protected.update(p for account, p, _ in self.history_requests.values() if account == self.account)
         protected.update(key[2] for key in self._history_refreshing if key[0] == self.account)
         limit = offline_store.chat_limit()
@@ -690,7 +710,10 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         read_max = getattr(self.backend, 'read_max', {}).get(chat.id, 0) if self.backend else 0
         return ('read' if preview.get('id') and read_max >= preview['id'] else 'sent'), None
 
-    def chat_json(self, chat):
+    def visible_chat_rows(self, archived=False):
+        return [self.chat_json(chat, listed=True) for chat in self.visible_chats(archived)]
+
+    def chat_json(self, chat, *, listed=False):
         preview = self.previews.get(chat.id) or {}
         status, waiting = self.chat_status(chat, preview)
         if waiting is not None:
@@ -699,6 +722,8 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         from tg_ascii.secret_chats import is_secret_peer
         draft_record = (self.secret_draft(chat.id) if is_secret_peer(chat.id)
                         else self.draft_store.get(self.account, chat.id)) or {}
+        photo = self.entity_photo_id(chat.entity) if listed else self.photo_id(chat.id)
+        admin = getattr(chat.entity, 'admin_rights', None)
         return {'status': status,'id': chat.id, 'name': self.text(chat.name), 'unread': chat.unread, 'pinned': self.is_pinned(chat),
                 'kind': chat.kind, 'muted': chat.muted, 'archived': chat.archived,
                 'forum': bool(getattr(chat, 'forum', False) or getattr(chat.entity, 'forum', False)),
@@ -707,7 +732,10 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
                 'protected': bool(getattr(chat.entity, 'noforwards', False)),
                 'username': getattr(chat.entity, 'username', None),
                 'emoji_status': emoji_status_id(chat.entity),
-                'photo': str(self.photo_id(chat.id) or '') or None,
+                'emoji_status_until': emoji_status_expiry(getattr(chat.entity, 'emoji_status', None)),
+                'photo': str(photo) if photo is not None else None,
+                'delete_received': bool(getattr(chat.entity, 'creator', False) or getattr(admin, 'delete_messages', False)),
+                'delete_local': chat.kind != 'channel' and not (chat.kind == 'group' and chat.id <= -1_000_000_000_000),
                 'online': type(getattr(chat.entity, 'status', None)).__name__ == 'UserStatusOnline',
                 'unread_mark': chat.unread_mark, 'preview': self.text(preview.get('text', '')),
                 'out': preview.get('out', False), 'date': preview.get('date'),
@@ -845,6 +873,9 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         if self.locked or (window_account is not None and window_account != self.account):
             theme = self.prefs.values.get('theme') if self.prefs else None
             return {**snapshot, 'error': '', 'account': None, 'accounts': [], 'settings': {'theme': theme}, 'appearance': {}}
+        manager = self.__dict__.get('_downloads')
+        if self.stage == 'ready' and manager is not None and not manager.closed:
+            snapshot['downloads'] = manager.status(self.account)
         return {**snapshot, 'error': self.error, 'account': self.account, 'accounts': self.account_list(),
                 'settings': self.settings_snapshot(), 'appearance': self.appearance() if self.prefs else {}}
 
@@ -930,6 +961,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
             return
         title = message.sender or ''
         conversation = ''
+        chat = None
         if key == self.account:
             chat = next((item for item in self.chats if item.id == peer), None)
             if chat is not None:
@@ -946,7 +978,8 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         if backend is None:
             return
         try:
-            policy = await backend.notification_policy(peer, platform=self.system)
+            platform = 'Android' if self.system == 'Wear OS' else self.system
+            policy = await backend.notification_policy(peer, platform=platform)
         except Exception:
             policy = {'enabled': True, 'preview': False, 'sound': False}
         sender_id = getattr(message, 'sender_id', None) or (peer if peer > 0 else None)
@@ -962,7 +995,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         if not allowed() or (not banner_visible() and self.native_notify is None):
             return
         receipt = (key, peer, getattr(message, 'id', None))
-        track = self.system == 'Android' and isinstance(receipt[2], int)
+        track = self.system in ('Android', 'Wear OS') and isinstance(receipt[2], int)
         if track and not self.claim_android_notification(receipt):
             return
         delivered = False
@@ -994,15 +1027,36 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
             private = protected or not values.get('notify_preview', True) or not policy['preview']
             body = tr('New message') if private else (self.text(preview_text(message)) or tr('New message'))
             count = self.notify_counts.get((key, peer), 0) + 1
-            if banner:
-                self.emit('message_notice', {'account': key, 'peer': peer, 'title': title or 'TeleGraph',
-                                             'body': body[:400], 'sender': None if private else sender_id,
-                                             'conversation': '' if private else conversation})
+            owner = (getattr(self.accounts, 'identities', None) or {}).get(key)
+            eligible = (type(owner) is int and owner > 0 and type(receipt[2]) is int and receipt[2] > 0
+                        and getattr(chat, 'kind', None) != 'channel' and getattr(chat, 'member', None) is not False
+                        and getattr(message, 'comments_count', None) is None)
+            if eligible:
+                from tg_ascii.peer_tools import is_secret_peer
+                eligible = not is_secret_peer(peer)
+            reply_user = None
+            if self.system in ('Android', 'Wear OS') and self.native_notify and eligible and not protected:
+                can_post_reply = getattr(self, 'native_reply_available', None)
+                if can_post_reply is None or can_post_reply():
+                    reply_user = owner
+            if banner and reply_user is None:
+                if not private and self.system == 'iOS' and getattr(self, '_tv_reply_chats', None):
+                    from .tv import notify_shared_chat
+                    notify_shared_chat(self, key, backend, peer, message)
+                notice = {'account': key, 'peer': peer, 'title': title or 'TeleGraph',
+                          'body': body[:400], 'sender': None if private else sender_id,
+                          'conversation': '' if private else conversation}
+                if not private and eligible:
+                    from .notification_reply import offer_banner_reply
+                    notice['reply'] = offer_banner_reply(self, key, owner, peer, receipt[2])
+                self.emit('message_notice', notice)
             else:
                 details = {} if private or not sender_id else {'sender': str(sender_id), 'picture': picture,
                                                                'conversation': conversation}
                 if self.system == 'iOS' and details and type(receipt[2]) is int:
                     details['message_id'] = receipt[2]
+                if reply_user is not None:
+                    details.update(reply_user=reply_user, message_id=receipt[2])
                 result = self.native_notify(key, peer, title or 'TeleGraph', body[:400], count,
                                             policy['sound'] and values.get('notify_sound', True) is not False,
                                             **details)
@@ -1039,7 +1093,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
     def clear_notifications(self, peer, key=None):
         key = key or self.account
         count = self.notify_counts.pop((key, peer), None)
-        if self.native_notify_clear is not None and (count or self.system == 'Android'):
+        if self.native_notify_clear is not None and (count or self.system in ('Android', 'Wear OS', 'iOS')):
             # A notification may outlive the process that posted it.
             self.native_notify_clear(key, peer)
 
@@ -1083,6 +1137,14 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
             store.discard(*payload)
             from .media_lifetime import purge_cached
             deleted_peer, deleted_ids = payload
+            if deleted_ids and getattr(self, '_notice_replies', None):
+                from .notification_reply import revoke_deleted_banners
+                revoke_deleted_banners(self, key, deleted_peer, deleted_ids)
+            clear_deleted = getattr(self, 'native_notify_deleted', None)
+            if clear_deleted and deleted_ids:
+                recipient = (getattr(self.accounts, 'identities', None) or {}).get(key)
+                if recipient:
+                    clear_deleted(recipient, deleted_peer, deleted_ids)
             temporary = self.__dict__.get('_transient_media')
             if temporary is not None:
                 temporary.revoke(key, deleted_peer, deleted_ids)
@@ -1162,7 +1224,8 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
             chat = next((item for item in self.chats if item.id == peer), None)
             if chat is not None and chat.entity is not None and hasattr(chat.entity, 'emoji_status'):
                 chat.entity.emoji_status = status
-            self.emit('emoji_status', {'peer': peer, 'status': emoji_status_id(types.SimpleNamespace(emoji_status=status))})
+            self.emit('emoji_status', {'peer': peer, 'status': emoji_status_id(types.SimpleNamespace(emoji_status=status)),
+                                      'until': emoji_status_expiry(status)})
         elif kind == 'reaction':
             peer, ident = payload
             self.loop.create_task(self.refresh_message(peer, ident))
@@ -1287,7 +1350,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
                             'date': _timestamp(last.date),
                         }
         self.previews.update(captured)
-        self.emit('chats', [self.chat_json(chat) for chat in self.visible_chats()])
+        self.emit('chats', self.visible_chat_rows())
         self.schedule_save()
         if self.feature('preload_startup'):
             self.loop.create_task(self.preload())
@@ -1363,10 +1426,15 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         return await asyncio.shield(task)
 
     async def _reload_history(self, peer, backend, previous):
+        """Returns the error when Telegram could not be read, so a watch can say why instead of
+        showing an empty chat; screens waiting for the 'history' event receive 'history_error'."""
         try:
             messages = await self.history_page(peer, backend.history(peer), include_new=True)
-        except Exception:
-            return
+        except Exception as error:
+            if backend is self.backend:
+                from tg_ascii.auth import error_message
+                self.emit('history_error', {'peer': peer, 'error': error_message(error)})
+            return error
         if backend is not self.backend or self.histories.get(peer) is not previous:
             return
         self.__dict__.setdefault('history_fresh', {})[peer] = time.monotonic()
@@ -1456,6 +1524,29 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         return True
 
     # -- Apple Watch companion (app.install_watch_bridge) --------------------------------
+    async def watch_older(self, peer, before, owner):
+        """Up to 25 messages older than `before`, read from Telegram for a watch scrolling up.
+        The phone's own copy of the chat is left as it is."""
+        from tg_ascii.secret_chats import is_secret_peer
+        backend = self.backend
+        if backend is None:
+            raise ConnectionError('offline')
+        if is_secret_peer(peer):
+            return []
+        raw = await asyncio.wait_for(backend.client.get_messages(peer, offset_id=before, limit=25), 20)
+        await backend.resolve_missing_senders(raw)
+        if self.locked or self.account != owner or backend is not self.backend:
+            raise PermissionError('The active account changed.')
+        maximum = getattr(backend, 'read_max', {}).get(peer, 0)
+        rows = []
+        for item in reversed(raw):
+            message = backend.message(item)
+            message.read = message.outgoing and message.id <= maximum
+            data = self.message_json(message)
+            if data and not data.get('service'):
+                rows.append(self.watch_message(data))
+        return rows
+
     def watch_message(self, message):
         text = (message.get('caption') if message.get('visual') else message.get('text')) or ''
         if message.get('visual'):
@@ -1617,6 +1708,14 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         if self.stage != 'ready':
             return {'error': tr('Conectando...')}
         op = request.get('op')
+        if op in ('news', 'news_source', 'news_ad', 'news_close'):
+            from .watch_news import watch_news_request
+            return await watch_news_request(self, self.client_for(), self.account, request)
+        if op in ('stories', 'story_preview', 'story_seen', 'story_react', 'story_reply'):
+            # 3.5 (11): stories on the watch through the phone, for the account that asked.
+            from .watch_stories import watch_stories_request
+            owner = self.account
+            return await self.story_call(owner, lambda client: watch_stories_request(client, request, self.text, owner))
         if op == 'avatar':
             import base64
             owner = self.account
@@ -1662,11 +1761,30 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
             if self.locked or self.account != owner:
                 raise ValueError(tr('Unlock your messages'))
         if op == 'messages':
-            if self.backend is not None:
-                await asyncio.wait_for(self.reload_and_read(peer), 25)
-            if self.locked or self.account != owner:
-                raise PermissionError(tr('Unlock your messages'))
-            items = [self.message_json(m) for m in (self.histories.get(peer) or [])[-25:]]
+            before = request.get('before')
+            if before is not None:
+                if type(before) is not int or before <= 0:
+                    raise ValueError(tr('Mensaje no válido.'))
+                return await self.watch_older(peer, before, owner)
+            backend = self.backend
+            if backend is None:
+                raise ConnectionError(tr('Conectando...'))
+            self.companion_peers.add(peer)
+            try:
+                failure = await asyncio.wait_for(self.reload_and_read(peer), 25)
+                if self.locked or self.account != owner or backend is not self.backend:
+                    raise PermissionError(tr('Unlock your messages'))
+                history = self.histories.get(peer)
+                if isinstance(failure, BaseException) and not history:
+                    raise failure
+                if history is None:
+                    # Superseded while reading (account switch, eviction): read the latest page directly.
+                    history = await asyncio.wait_for(self.history_page(peer, backend.history(peer), include_new=True), 20)
+                    if self.locked or self.account != owner:
+                        raise PermissionError(tr('Unlock your messages'))
+                items = [self.message_json(m) for m in history[-25:]]
+            finally:
+                self.companion_peers.discard(peer)
             return [self.watch_message(item) for item in items if item and not item.get('service')]
         if op == 'translate':
             from tg_ascii.i18n import get_language
@@ -2473,29 +2591,39 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         return self.stage
 
     # chats and messages
-    async def api_tv_share(self, peer, account, topic_id=None):
+    async def api_tv_share(self, peer, account, topic_id=None, allow_replies=False):
         from .tv import share_chat
-        return await share_chat(self, peer, account, topic_id)
+        return await share_chat(self, peer, account, topic_id, allow_replies=allow_replies)
+
+    async def api_tv_share_news(self, account, peer, id):
+        from .tv import share_news
+        return await share_news(self, account, peer, id)
 
     async def api_tv_disconnect(self):
         self.disconnect_tv()
         return True
 
     def disconnect_tv(self):
+        self._tv_export_context = None
+        self._tv_export_grants = {}
+        self._tv_reply_chats = set()
+        self._tv_notices = {}
         if getattr(self, 'tv_link', None):
             self.tv_link.disconnect()
 
     async def api_chats(self):
         if self.stage == 'ready' and self.backend is not None:
             self.loop.create_task(self.refresh_chats())
-        return [self.chat_json(chat) for chat in self.visible_chats()]
+        return self.visible_chat_rows()
 
     async def api_archived(self):
-        return [self.chat_json(chat) for chat in self.visible_chats(archived=True)]
+        return self.visible_chat_rows(archived=True)
 
-    async def api_open(self, peer, read=True, window=False):
+    async def api_open(self, peer, read=True, window=False, account=None):
         """Open a chat. read=False is the preview: nothing is marked as read.
         window=True: in its own system window, leaving the main window's chat."""
+        if account is not None:
+            self._news_backend(account)
         if window:
             self.window_peers.add(peer)
             self.window_revisions.pop(peer, None)
@@ -2529,10 +2657,11 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
                 'chat': self.chat_json(chat) if chat is not None else None}
 
     async def reload_and_read(self, peer):
+        """Returns the reading error, if any (see _reload_history)."""
         backend = self.backend
-        await self.refresh_history(peer)
+        failure = await self.refresh_history(peer)
         if backend is None or backend is not self.backend or self.locked or self.is_forum_chat(peer):
-            return
+            return failure
         history = self.histories.get(peer) or []
         incoming = [m.id for m in history if not m.outgoing]
         if incoming:
@@ -2540,6 +2669,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
                 await backend.mark_read(peer, max(incoming))
             except Exception:
                 pass
+        return failure
 
     async def api_close(self, peer=None, window=False):
         if window:
@@ -3243,8 +3373,9 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         self.histories[peer] = list(messages)
         return [self.message_json(m) for m in messages]
 
-    async def api_delete_many(self, peer, ids, everyone=False):
-        ids = [int(item) for item in ids][:100]
+    async def api_delete_many(self, peer, ids, everyone=False, account=None):
+        self.check_active_account(account)
+        ids = list(dict.fromkeys(int(item) for item in ids))
         account = self.account
         result = await self._action(self.backend.delete_selected_messages(peer, ids, bool(everyone)))
         self.on_change(account, 'delete', (peer, tuple(ids)))
@@ -3369,7 +3500,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         self.chats = [chat for chat in self.chats if chat.id != peer]
         self.histories.pop(peer, None)
         self._purge_peer_media(peer)
-        self.emit('chats', [self.chat_json(chat) for chat in self.visible_chats()])
+        self.emit('chats', self.visible_chat_rows())
         self.loop.create_task(self.refresh_chats())
         return result
 
@@ -3382,7 +3513,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
             return result
         self.chats = [chat for chat in self.chats if chat.id != peer]
         self._purge_peer_media(peer)
-        self.emit('chats', [self.chat_json(chat) for chat in self.visible_chats()])
+        self.emit('chats', self.visible_chat_rows())
         self.loop.create_task(self.refresh_chats())
         return result
 
@@ -3437,7 +3568,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
             self.chats = [chat for chat in self.chats if chat.id != peer]
             self.histories.pop(peer, None)
             self._purge_peer_media(peer)
-            self.emit('chats', [self.chat_json(chat) for chat in self.visible_chats()])
+            self.emit('chats', self.visible_chat_rows())
         await self.refresh_chats()
         return True
 
@@ -3559,6 +3690,9 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         if self.lock_record() is not None and not self.locked:
             self.disconnect_tv()
             self.locked = True
+            self.__dict__.pop('_notice_replies', None)
+            self.invalidate_news()
+            self.invalidate_exports()
             native_dialogs.cancel(self)
             self.loop.create_task(self.close_downloads())
             self.loop.create_task(self.close_media_requests())
@@ -3584,6 +3718,8 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         """The app went to the background (keep: a picker of ours is open)."""
         keep = keep or time.monotonic() < self.external_until
         self.hidden_at = None if keep else time.monotonic()
+        if not keep and not self.in_background:
+            self._news_epoch = getattr(self, '_news_epoch', 0) + 1
         self.in_background = not keep
         if self.system == 'iOS':
             self.keep_connected()
@@ -3603,20 +3739,30 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         recovery = getattr(service, 'recovery', None)
         if self.stage == 'ready' and recovery is not None:
             account, backend = self.account, self.backend
+            key = (account, id(backend))
+            previous = self._resume_tasks.get(key)
+            if previous is not None and not previous.done():
+                return port
+
             async def reconnect():
                 try:
-                    await asyncio.wait_for(recovery.ensure(force=True), 60)
-                    connection = getattr(recovery, 'state', 'online') or 'online'
-                except Exception:
-                    connection = 'offline'
-                if self.account != account or self.backend is not backend or self.stage != 'ready':
-                    return
-                self.connection = connection
-                self.emit('connection', self.connection)
-                if self.connection == 'online':
-                    self.outbox.kick()
-                    await self.refresh_chats()
-            self.loop.create_task(reconnect())
+                    try:
+                        await asyncio.wait_for(recovery.ensure(force=True), 60)
+                        connection = getattr(recovery, 'state', 'online') or 'online'
+                    except Exception:
+                        connection = 'offline'
+                    if self.account != account or self.backend is not backend or self.stage != 'ready':
+                        return
+                    self.connection = connection
+                    self.emit('connection', self.connection)
+                    if self.connection == 'online':
+                        self.outbox.kick()
+                        await self.refresh_chats()
+                finally:
+                    self._resume_tasks.pop(key, None)
+
+            # UIKit's foreground notification may overlap Toga's on_show.
+            self._resume_tasks[key] = self.loop.create_task(reconnect())
         return port
 
     async def api_app_visible(self):
@@ -3869,7 +4015,10 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
     def photo_id(self, peer):
         """The chat's current photo id from the list (0: no photo; None: unknown)."""
         chat = next((item for item in self.chats if item.id == peer), None)
-        entity = getattr(chat, 'entity', None)
+        return self.entity_photo_id(getattr(chat, 'entity', None))
+
+    @staticmethod
+    def entity_photo_id(entity):
         if entity is None or not hasattr(entity, 'photo'):
             return None
         photo = entity.photo
@@ -4395,7 +4544,10 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         else:
             self.native_open(action, str(path), done,
                              release=lambda: self.loop.call_soon_threadsafe(release))
-        return {'opened': bool(await future), 'name': path.name}
+        result = await future
+        if action == 'choose':
+            return {'opened': result is True, 'cancelled': result is None, 'name': path.name}
+        return {'opened': bool(result), 'name': path.name}
 
     async def api_open_url(self, url):
         from tg_ascii.links import browser_url
@@ -4458,7 +4610,11 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
     async def api_edit(self, peer, id, text):
         return await self._action(self.backend.edit_existing(peer, id, text))
 
-    async def api_delete(self, peer, id, everyone=False):
+    async def api_delete(self, peer, id, everyone=False, account=None):
+        if int(peer) < 0:
+            # The selection policy also distinguishes channel-wide deletion from local removal.
+            return await self.api_delete_many(peer, [id], everyone, account)
+        self.check_active_account(account)
         account = self.account
         result = await self._action(self.backend.delete_message(peer, id, bool(everyone)))
         self.on_change(account, 'delete', (peer, (id,)))
@@ -4485,7 +4641,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         chat = next((item for item in self.chats if item.id == peer), None)
         if chat is not None:
             setattr(chat, attribute, value)
-            self.emit('chats', [self.chat_json(item) for item in self.visible_chats()])
+            self.emit('chats', self.visible_chat_rows())
             self.schedule_save()
         return await self._action(coroutine)
 
@@ -4499,7 +4655,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
             if pinned:
                 order.insert(0, peer)
             self.local_pins.save_order(account, order)
-            self.emit('chats', [self.chat_json(chat) for chat in self.visible_chats()])
+            self.emit('chats', self.visible_chat_rows())
             return {'queued': False}
         result = await self._action(backend.pin(peer, bool(pinned)))
         if account == self.account and not result['queued']:
@@ -4524,7 +4680,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
                 a, b = order.index(peer), order.index(visible[target])
                 order[a], order[b] = order[b], order[a]
                 self.local_pins.save_order(account, order)
-                self.emit('chats', [self.chat_json(c) for c in self.visible_chats()])
+                self.emit('chats', self.visible_chat_rows())
         return True
 
     async def api_mute_chat(self, peer, muted, duration=None):
@@ -4541,7 +4697,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         marked = bool(getattr(chat, 'unread_mark', False))
         if chat is not None:
             chat.unread, chat.unread_mark = 0, False
-            self.emit('chats', [self.chat_json(item) for item in self.visible_chats()])
+            self.emit('chats', self.visible_chat_rows())
             self.schedule_save()
         if latest:
             await asyncio.wait_for(backend.mark_read(peer, latest[0].id), 20)
@@ -5675,7 +5831,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         if 'local_pins' in changes:
             if changes['local_pins'] and self.chats and self.account not in self.local_pins.values:
                 self.local_pins.save_order(self.account, [c.id for c in self.chats if c.pinned])
-            self.emit('chats', [self.chat_json(c) for c in self.visible_chats()])
+            self.emit('chats', self.visible_chat_rows())
         if changes.get('mobile_features', {}).get('preload_startup'):
             self.loop.create_task(self.preload())
         set_language(self.prefs.values['language'])
@@ -5894,6 +6050,8 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
 
     # accounts
     async def switch_finished(self, state):
+        self.invalidate_exports()
+        self.invalidate_news()
         self.open_peer, self.preview = None, False
         self.open_revision += 1
         self.open_discussion = None
@@ -5903,7 +6061,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         self.window_peers.clear()
         self.floating_peers.clear()
         self.load_snapshot()
-        self.emit('chats', [self.chat_json(chat) for chat in self.visible_chats()])
+        self.emit('chats', self.visible_chat_rows())
         self.after_login(state)
 
     @suspend_vocabulary
@@ -5937,6 +6095,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
     @suspend_vocabulary
     async def api_logout(self, key):
         native_dialogs.cancel(self, account=key)
+        self.invalidate_exports(key)
         await self.close_downloads(key)
         self.disconnect_tv()
         if key == self.account:
@@ -6013,13 +6172,19 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         token = str(token or '').strip()
         if not token:
             return
-        self._push_token = (int(token_type), token, bool(sandbox))
+        info = (int(token_type), token, bool(sandbox))
+        changed = info != getattr(self, '_push_token', None)
+        self._push_token = info
         def accepted():
-            if self._push_stopped:
+            if self._push_stopped or self._push_token != info:
                 return
             self._push_retry_native = False
             self._push_status = {'state': 'registering', 'provider': 'APNs' if token_type == 1 else 'FCM',
                                  'phase': 'telegram', 'error': None}
+            if changed and self._push_receipt is not None:
+                self._push_receipt_errors.clear()
+                self._push_receipt.begin()
+                self.write_push_receipt()
             self.schedule_push_check(0)
         self.loop.call_soon_threadsafe(accepted)
 
@@ -6048,23 +6213,12 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         # Literal codes confirmed by Telegram's registerDevice reference,
         # Telegram-iOS RegisterNotificationToken.swift and tdlib/td#1948.
         # Unknown Telethon errors otherwise collapse to BadRequestError/RPCError.
-        rpc_codes = {'APP_PUSH_APIKEY_MISSING', 'TOKEN_EMPTY', 'TOKEN_INVALID',
-                     'TOKEN_TYPE_INVALID', 'TOKEN_WAS_INVALIDATED'}
         if isinstance(error, RPCError):
             message = error.message
-            if type(message) is str and message in rpc_codes:
+            if type(message) is str and message in RPC_CODES:
                 return message  # Exact equality only; never expose surrounding text.
         code = type(error).__name__ if isinstance(error, BaseException) else error
-        allowed = {'permission_denied', 'permission_not_requested', 'permission_query_failed',
-                   'privacy_registration', 'registration_rejected', 'registration_error',
-                   'TimeoutError', 'OSError', 'ConnectionError', 'ConnectionResetError',
-                   'ConnectionAbortedError', 'BrokenPipeError', 'TypeError', 'ValueError',
-                   'RuntimeError', 'RPCError', 'BadRequestError', 'ServerError', 'RpcCallFailError',
-                   'FloodWaitError', 'FloodPremiumWaitError', 'TokenInvalidError',
-                   'TokenEmptyError', 'TokenTypeInvalidError', 'TokenWasInvalidatedError',
-                   'AppPushApiKeyMissingError', 'AuthKeyUnregisteredError',
-                   'AuthKeyInvalidError', 'AuthKeyDuplicatedError', 'SessionRevokedError', 'SessionExpiredError'}
-        if isinstance(code, str) and (code in allowed or code in rpc_codes or re.fullmatch(r'APNs_-?\d{1,10}', code)):
+        if isinstance(code, str) and (code in ERROR_CODES or code in RPC_CODES or re.fullmatch(r'APNs_-?\d{1,10}', code)):
             return code
         return 'registration_error'
 
@@ -6080,6 +6234,10 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         self._push_status = {'state': 'retrying' if retry else 'unavailable',
                              'provider': provider if provider in {'APNs', 'FCM'} else None,
                              'phase': phase, 'error': code}
+        if native and self._push_receipt is not None:
+            self._push_receipt_errors.clear()
+            self._push_receipt.begin()
+        self.write_push_receipt()
         self._push_retry_native = native
         if retry:
             self.schedule_push_check(self._push_retry_delay)
@@ -6088,11 +6246,37 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
             self._push_check.cancel()
             self._push_check = None
 
+    def write_push_receipt(self):
+        if self._push_receipt is None or self._push_stopped:
+            return
+        token = getattr(self, '_push_token', None)
+        if token and token[0] != 1:
+            return
+        clients = self.push_clients()
+        accepted = self.push_accepted_count(clients, token)
+        failures = [code for key, (client, code) in self._push_receipt_errors.items()
+                    if clients.get(key) is client]
+        warnings = [code for key, (client, _, generation, code) in self._push_privacy_warnings.items()
+                    if clients.get(key) is client and generation == self._push_generation]
+        errors = list(failures)
+        if self._push_status.get('phase') in ('permission', 'native'):
+            errors.append(self._push_status.get('error'))
+        if self._push_permission in ('denied', 'not_requested'):
+            errors.append('permission_' + self._push_permission)
+        environment = ('development' if token[2] else 'production') if token else 'unknown'
+        self._push_receipt.write(environment, accepted, len(clients) - accepted, len(failures), errors, warnings)
+
+    def push_accepted_count(self, clients, token):
+        if not token:
+            return 0
+        return sum(self._push_registered.get(key) == (client, token, self.push_other_users(key, clients))
+                   for key, client in clients.items())
+
     async def api_notification_status(self):
         clients = self.push_clients()
         token = getattr(self, '_push_token', None)
-        registered = sum(self._push_registered.get(key) == (client, token, self.push_other_users(key, clients))
-                         for key, client in clients.items()) if token else 0
+        registered = self.push_accepted_count(clients, token)
+        self.write_push_receipt()
         return {**self._push_status, 'permission': self._push_permission,
                 'token_received': bool(token), 'registered_accounts': registered,
                 'connected_accounts': len(clients), 'pending_accounts': len(clients) - registered,
@@ -6251,6 +6435,16 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
             failure = None
             failure_phase = None
             now = time.monotonic()
+            cycle_started = False
+
+            def begin_receipt_cycle():
+                nonlocal cycle_started
+                if self._push_receipt is not None and not cycle_started:
+                    cycle_started = True
+                    self._push_receipt_errors.clear()
+                    self._push_receipt.begin()
+                    self.write_push_receipt()
+
             for key in set(self._push_registered_at) - live.keys():
                 self._push_registered_at.pop(key, None)
             warnings = self._push_privacy_warnings
@@ -6273,19 +6467,22 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
                 if token_type == 1 and self.prefs:
                     period = 0 if self.lock_record() or not self.prefs.values.get('notify_preview', True) else -1
                     if self._push_privacy.get(key) != (client, period):
+                        begin_receipt_cycle()
                         privacy_error = 'privacy_registration'
                         try:
                             updated = await asyncio.wait_for(client(functions.account.UpdateDeviceLockedRequest(period)), 8)
                         except Exception as error:
                             updated = False
                             privacy_error = self.push_error_code(error)
-                        if not current():
+                        if not current() or self._push_token != info:
                             return
                         warnings.pop(key, None)
                         if updated:
                             self._push_privacy[key] = (client, period)
                         elif period == 0:
                             failure, failure_phase = privacy_error, 'privacy'
+                            if self._push_receipt is not None:
+                                self._push_receipt_errors[key] = (client, privacy_error)
                         else:
                             # Previews allowed: this request hides nothing, so its failure
                             # must not deny an accepted registerDevice. Kept as a warning and
@@ -6295,6 +6492,8 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
                             # Retry on reconnect before enabling previews on a protected device.
                             if await self.remove_push_registration(previous or registration, ()):
                                 self._push_registered.pop(key, None)
+                            if self._push_token == info and current():
+                                self.write_push_receipt()
                             continue
                 if previous == registration and now - self._push_registered_at.get(key, 0) < 23 * 3600:
                     continue
@@ -6305,6 +6504,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
                     self._push_registered.pop(key, None)
                 if self._push_token != info or self.push_clients().get(key) is not client:
                     continue
+                begin_receipt_cycle()
                 try:
                     result = await asyncio.wait_for(client(functions.account.RegisterDeviceRequest(
                         token_type=token_type, token=token, app_sandbox=sandbox,
@@ -6314,14 +6514,22 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
                     if result:
                         self._push_registered[key] = registration
                         self._push_registered_at[key] = time.monotonic()
-                    else:
+                    elif self._push_token == info:
                         failure, failure_phase = 'registration_rejected', 'telegram'
+                        if self._push_receipt is not None:
+                            self._push_receipt_errors[key] = (client, failure)
                 except Exception as error:
                     failure, failure_phase = self.push_error_code(error), 'telegram'
-            if not current():
+                    if self._push_receipt is not None and current() and self._push_token == info:
+                        self._push_receipt_errors[key] = (client, failure)
+                if self._push_token != info or not current():
+                    return
+                self.write_push_receipt()
+            if not current() or self._push_token != info:
                 return
             if self.prefs and not self.prefs.values.get('notifications', True):
                 warnings.clear()
+                self._push_receipt_errors.clear()
                 if self._push_check is not None:
                     self._push_check.cancel()
                     self._push_check = None
@@ -6336,6 +6544,7 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
                 renewal = min(max(1, 23 * 3600 - (time.monotonic() - self._push_registered_at.get(key, 0))) for key in live)
                 # A pending privacy warning must not wait for the 23 h renewal.
                 self.schedule_push_check(min(renewal, self.PUSH_PRIVACY_RETRY) if warnings else renewal)
+            self.write_push_receipt()
 
     @staticmethod
     async def remove_push_registration(registration, others):
@@ -6352,9 +6561,19 @@ class Core(MobileDownloads, MobileStories, ChatWallpapers, ProfileGallery, Mobil
         async with self._push_gate:
             self._push_privacy.pop(key, None)
             self._push_privacy_warnings.pop(key, None)
+            self._push_receipt_errors.pop(key, None)
             registration = self._push_registered.pop(key, None)
+            self.write_push_receipt()
             if registration:
                 await self.remove_push_registration(registration, self.push_other_users(key, self.push_clients()))
+
+    async def api_reply_to_notice(self, token, text):
+        from .notification_reply import reply_to_banner
+        return await reply_to_banner(self, token, text)
+
+    async def reply_from_notification(self, user_id, peer, message_id, text, action_id, *, still_authorized=None):
+        from .notification_reply import send_reply
+        return await send_reply(self, user_id, peer, message_id, text, action_id, still_authorized=still_authorized)
 
     def receive_push_payload(self, payload):
         return asyncio.run_coroutine_threadsafe(self._handle_push_payload(payload), self.loop)
@@ -6504,20 +6723,23 @@ def mobile_features(values):
     return features
 
 
+def emoji_status_expiry(status):
+    from datetime import datetime, timezone
+    until = getattr(status, 'until', None)
+    if isinstance(until, datetime):
+        return (until if until.tzinfo else until.replace(tzinfo=timezone.utc)).timestamp()
+    return int(until) if until is not None else None
+
+
 def emoji_status_id(entity):
     """The custom emoji id of a user's (or channel's) emoji status, while it lasts."""
     status = getattr(entity, 'emoji_status', None)
     ident = getattr(status, 'document_id', None)
-    until = getattr(status, 'until', None)
     if not ident:
         return None
-    if until is not None:
-        import datetime as _dt
-        moment = until if isinstance(until, _dt.datetime) else _dt.datetime.fromtimestamp(int(until), _dt.timezone.utc)
-        if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=_dt.timezone.utc)
-        if moment <= _dt.datetime.now(_dt.timezone.utc):
-            return None
+    until = emoji_status_expiry(status)
+    if until is not None and until <= time.time():
+        return None
     return str(ident)
 
 

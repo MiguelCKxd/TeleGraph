@@ -19,7 +19,7 @@ pack_modules() {
 install_stdlib "$support"
 for stdlib in "${CODESIGNING_FOLDER_PATH:?}"/python/lib/python3.*; do
     [[ -d "$stdlib/lib-dynload" ]] || exit 1
-    rm -rf "$stdlib/test"
+    rm -rf "$stdlib/test" "$stdlib/ensurepip" "$stdlib/idlelib"
     # Remove CPython's C API regression tests and sample extension modules.
     # Incremental builds can still contain framework copies from an older build.
     for module in _ctypes_test _testbuffer _testcapi _testclinic _testimportmultiple _testinternalcapi \
@@ -32,7 +32,6 @@ for stdlib in "${CODESIGNING_FOLDER_PATH:?}"/python/lib/python3.*; do
     pack_modules "$stdlib" python-stdlib.zip -x 'lib-dynload/' 'lib-dynload/*'
     find "$stdlib" -mindepth 1 -maxdepth 1 ! -name lib-dynload -exec rm -rf {} +
 done
-for directory in app app_packages; do
-    pack_modules "$CODESIGNING_FOLDER_PATH/$directory" "$directory.zip"
-    rm -rf "$CODESIGNING_FOLDER_PATH/$directory"
-done
+pack_modules "$CODESIGNING_FOLDER_PATH/app" app.zip
+pack_modules "$CODESIGNING_FOLDER_PATH/app_packages" app_packages.zip -x 'qrcode/tests/' 'qrcode/tests/*'
+rm -rf "$CODESIGNING_FOLDER_PATH/app" "$CODESIGNING_FOLDER_PATH/app_packages"
