@@ -11,6 +11,32 @@ from xml.sax.saxutils import escape
 
 APP_ID = 'org.tgas.desktop'
 
+# 3.5: macOS relaunches TeleGraph to deliver a reply typed on a card from an earlier run.
+# That process has no callback for it: (text, token) waits here until the app can route it
+# through its reply store (notification_targets) or, failing that, show the text to copy.
+_orphans, _orphan_listener, _orphan_lock = [], None, threading.Lock()
+
+
+def orphaned_reply(text, token=None):
+    if not isinstance(text, str) or not text.strip():
+        return
+    with _orphan_lock:
+        listener = _orphan_listener
+        if listener is None:
+            _orphans.append((text, token))
+            del _orphans[:-20]
+    if listener is not None:
+        listener((text, token))
+
+
+def set_orphan_listener(listener):
+    global _orphan_listener
+    with _orphan_lock:
+        _orphan_listener = listener
+        waiting, _orphans[:] = list(_orphans), []
+    for text in waiting if listener is not None else ():
+        listener(text)
+
 
 def notification_key(account, peer):
     # Keep account identifiers out of OS metadata and respect Windows' tag length.
@@ -48,6 +74,20 @@ class WindowsCenter:
         if not locked:
             return
         # Explicit app identity restricts removal to this client's notifications.
+        from winrt.windows.ui.notifications import ToastNotificationManager
+        try:
+            ToastNotificationManager.history.clear_with_id(APP_ID)
+        finally:
+            for toast in tuple(self.retained.values()):
+                try:
+                    self.notifier.hide(toast)
+                except Exception:
+                    pass
+            self.retained.clear()
+
+    def withdraw_all(self):
+        # 3.5: a toast's reply handler lives in this process (no COM activator), so a card left in
+        # the Action Center after quitting could take a reply nobody receives. Remove them all.
         from winrt.windows.ui.notifications import ToastNotificationManager
         try:
             ToastNotificationManager.history.clear_with_id(APP_ID)
@@ -103,6 +143,21 @@ class WindowsCenter:
 
 
 _mac_delegate_class = None
+_early_mac = None
+
+
+def install_early():
+    """3.5, macOS, first thing at startup, before Tk finishes launching the app. When a reply typed
+    on a card relaunches TeleGraph, macOS delivers it only to a delegate set by then; one installed
+    later never receives it. Until the app sets up its notifications, the reply waits in the orphan
+    queue. Elsewhere, and in an unbundled run, this does nothing."""
+    global _early_mac
+    if sys.platform != 'darwin' or _early_mac is not None:
+        return
+    try:
+        _early_mac = MacCenter()
+    except Exception:
+        _early_mac = None
 
 
 class MacCenter:
@@ -152,11 +207,38 @@ class MacCenter:
                 action['reply'] = None
             self.center.removeAllPendingNotificationRequests()
             self.center.removeAllDeliveredNotifications()
+        targets = getattr(self, 'targets', None)
+        if targets is not None:
+            targets.clear()  # Locking forgets every pending reply, also those of earlier runs.
+
+    @property
+    def keeps_cards(self):
+        # With a persistent reply store a card stays answerable after quitting: macOS relaunches
+        # TeleGraph with the reply and the store routes it. Without one, quitting withdraws them.
+        targets = getattr(self, 'targets', None)
+        return bool(targets is not None and targets.persistent)
 
     def handle_reply(self, token, text):
-        with self.lock: action = self.actions.pop(token, {})
+        with self.lock:
+            known = token in self.actions
+            action = self.actions.pop(token, {})
+        if not known:
+            # A card from an earlier run (quit, crash or update). The app resolves the token
+            # through its reply store and checks everything again; otherwise it shows the text.
+            orphaned_reply(text, token)
+            return
         callback=action.get('reply') if not getattr(self, 'privacy_locked', False) else None
         if callback: callback(text)
+
+    def withdraw_all(self):
+        with self.lock:
+            for action in self.actions.values():
+                action['reply'] = None
+            self.actions.clear()
+            self.pending.clear()
+            self.privacy_generation = getattr(self, 'privacy_generation', 0) + 1
+        self.center.removeAllPendingNotificationRequests()
+        self.center.removeAllDeliveredNotifications()
 
     def handle_open(self, token):
         with self.lock: action = self.actions.pop(token, {})
@@ -176,6 +258,9 @@ class MacCenter:
             if getattr(self, 'privacy_locked', False):
                 title, body, reply = APP_NAME, tr('New message'), None
             if reply or activate: self.actions[token] = {'reply':reply,'open':activate}
+            target, targets = getattr(reply, 'target', None), getattr(self, 'targets', None)
+            if reply and target is not None and targets is not None:
+                targets.put(token, *target)
             while len(self.actions) > 500: self.actions.popitem(last=False)
             self.pending[key] = (title, body, report, token if reply or activate else None, bool(reply), sound)
             while len(self.pending) > 50: self.pending.popitem(last=False)
@@ -259,6 +344,9 @@ class LinuxCenter:
         for ident in ids:
             self._close(ident)
 
+    def withdraw_all(self):
+        self.set_locked(True)
+
     def _close(self, ident):
         if not self.gdbus or not ident:
             return
@@ -333,6 +421,7 @@ class LinuxCenter:
 class NotificationCenter:
     def __init__(self, report):
         self.report = report
+        self.targets = None  # 3.5: ReplyTargets, set by the app before the first card
         self.adapter = None
         self.unavailable = False
         self.retry_at = 0.0
@@ -350,10 +439,44 @@ class NotificationCenter:
         except Exception as exc:
             self.report(str(exc))
 
+    def withdraw_all(self):
+        """3.5: quitting removes this app's cards, so none can take a reply after the process is gone,
+        except where the system relaunches TeleGraph with the reply and a stored target can route it."""
+        try:
+            if self.adapter is not None and not getattr(self.adapter, 'keeps_cards', False):
+                self.adapter.withdraw_all()
+        except Exception as exc:
+            self.report(str(exc))
+
+    def clear_previous(self):
+        """3.5, at startup. macOS: take over the delegate install_early set before Tk, so a reply that
+        relaunched TeleGraph is routed; earlier cards stay answerable through the reply store. Windows: remove cards a
+        crashed or killed run left behind, whose handlers died with it. D-Bus ties a card to its
+        sender's connection, so Linux needs nothing."""
+        if not (sys.platform == 'darwin' or sys.platform == 'win32'):
+            return
+        try:
+            if self.adapter is None:
+                self._create_adapter()
+                self.adapter.set_locked(self.locked)
+            if not getattr(self.adapter, 'keeps_cards', False):
+                self.adapter.withdraw_all()
+        except Exception:
+            self.adapter = None  # Not available in this run (unbundled source, no Windows identity).
+
     def _create_adapter(self):
-        if sys.platform == 'darwin': self.adapter = MacCenter()
+        if sys.platform == 'darwin':
+            global _early_mac
+            self.adapter, _early_mac = _early_mac or MacCenter(), None
+            self.adapter.targets = getattr(self, 'targets', None)
         elif sys.platform == 'win32': self.adapter = WindowsCenter()
-        elif sys.platform.startswith('linux'): self.adapter = LinuxCenter()
+        elif sys.platform.startswith('linux'):
+            # 3.5: D-Bus first, for replies (KDE text field, GNOME reply button); notify-send otherwise.
+            try:
+                from .linux_notifications import create
+                self.adapter = create(self.report)
+            except Exception:
+                self.adapter = LinuxCenter()
         else: raise RuntimeError('Native notifications are supported on macOS, Windows and Linux.')
 
     def show(self, title, body, key, reply=None, activate=None, *, sound=False, on_failed=None):

@@ -167,6 +167,24 @@ def add_table(table):
         for code, value in zip(('ru', 'pl', 'ca', 'uk'), parts[1:]):
             CATALOGUES[code][parts[0]] = value
 add_table(_TABLE)
+add_table('''News|Новости|Aktualności|Notícies|Новини
+Added|Добавленные|Dodane|Afegits|Додані
+For you|Для вас|Dla Ciebie|Per a tu|Для вас
+Sponsored|Реклама|Sponsorowane|Patrocinat|Реклама
+Recommended|Рекомендуемое|Polecane|Recomanat|Рекомендовано
+News requires Telegram Premium.|Для просмотра новостей нужен Telegram Premium.|Aktualności wymagają Telegram Premium.|Cal Telegram Premium per veure les notícies.|Для перегляду новин потрібен Telegram Premium.
+News is unavailable for this account.|Новости недоступны для этого аккаунта.|Aktualności są niedostępne dla tego konta.|Les notícies no estan disponibles per a aquest compte.|Новини недоступні для цього облікового запису.
+This version does not support Telegram News.|Эта версия не поддерживает новости Telegram.|Ta wersja nie obsługuje aktualności Telegrama.|Aquesta versió no admet les notícies de Telegram.|Ця версія не підтримує новини Telegram.
+No posts.|Нет публикаций.|Brak postów.|No hi ha publicacions.|Немає дописів.
+Could not load news.|Не удалось загрузить новости.|Nie udało się wczytać aktualności.|No s’han pogut carregar les notícies.|Не вдалося завантажити новини.
+Open post|Открыть публикацию|Otwórz post|Obre la publicació|Відкрити допис
+Open channel|Открыть канал|Otwórz kanał|Obre el canal|Відкрити канал
+Load more|Загрузить ещё|Wczytaj więcej|Carrega’n més|Завантажити ще
+Sponsor information|О рекламодателе|Informacje o sponsorze|Informació del patrocinador|Інформація про рекламодавця
+Show on Apple TV|Показать на Apple TV|Pokaż na Apple TV|Mostra a l’Apple TV|Показати на Apple TV
+Show this post on Apple TV?|Показать эту публикацию на Apple TV?|Pokazać ten post na Apple TV?|Vols mostrar aquesta publicació a l’Apple TV?|Показати цей допис на Apple TV?
+Post shared with Apple TV.|Публикация отправлена на Apple TV.|Post został udostępniony na Apple TV.|S’ha compartit la publicació amb l’Apple TV.|Допис надіслано на Apple TV.
+Open external link|Открыть внешнюю ссылку|Otwórz link zewnętrzny|Obre l’enllaç extern|Відкрити зовнішнє посилання''')
 add_table('''
 Cancel|Отмена|Anuluj|Cancel·la|Скасувати
 Close|Закрыть|Zamknij|Tanca|Закрити
@@ -554,6 +572,10 @@ from .translations_forums import extend as extend_forums
 extend_forums(CATALOGUES)
 from .translations_v34 import extend as extend_v34
 extend_v34(CATALOGUES)
+from .translations_v35_desktop import extend as extend_v35_desktop
+extend_v35_desktop(CATALOGUES)
+from .translations_v351 import extend as extend_v351
+extend_v351(CATALOGUES)
 for _code, _message in {
     'es': 'La llamada continúa en segundo plano.', 'ca': 'La trucada continua en segon pla.',
     'ca-valencia': 'La telefonada continua en segon pla.', 'ru': 'Звонок продолжается в фоновом режиме.',
