@@ -6,7 +6,7 @@
     ['iOS', 'Android'].includes(PLATFORM) && WINDOW_CHAT === null && state.stage === 'ready' && !state.locked &&
     !document.hidden && !document.querySelector('dialog[open]');
   const context = () => JSON.stringify([state.account, state.accountRevision, state.view,
-    state.open?.peer, state.open?.thread?.root, state.open?.topic?.id, state.profile?.id]);
+    state.open?.peer, state.open?.thread?.root, state.open?.topic?.id, state.profile?.id, state.settingsTab, state.profileSection]);
   const current = item => pending === item && enabled() && item.context === context();
   function cancel() {
     const item = pending;
@@ -16,8 +16,10 @@
     return true;
   }
   function start(request, action, fallback) {
-    if (!enabled() || !document.getElementById('sheet-layer').hidden) return false;
+    const layer = document.getElementById('sheet-layer');
+    if (!enabled() || !layer.hidden) return false;
     if (pending) return true; // Ignore a rapid second tap while presentation starts.
+    if (layer.classList.contains('closing-sheet')) closeSheet(true);
     const id = [...crypto.getRandomValues(new Uint8Array(16))].map(value => value.toString(16).padStart(2, '0')).join('');
     const item = {id, account: state.account, context: context()};
     pending = item;
@@ -26,8 +28,8 @@
     api('native_dialog', {request, account: item.account}).then(result => {
       if (!current(item)) return;
       pending = null;
-      if (!result?.handled) { fallback(); return; }
-      if (!result.cancelled) attempt(() => action(result));
+      if (result?.handled === false) fallback();
+      else if (result?.handled === true && result.cancelled === false) attempt(() => action(result));
     }).catch(() => {
       if (!current(item)) return;
       // A failed transport does not tell us whether UIKit/Android still shows
@@ -62,7 +64,10 @@
           if (result.index === 0 && typeof result.text === 'string' && result.text.length <= maximum) return action(result.text);
         }, fallback);
     },
-    sync() { if (pending && !current(pending)) cancel(); },
+    sync() {
+      if (pending && !current(pending)) cancel();
+      return !!pending;
+    },
     cancel,
   };
   document.addEventListener('visibilitychange', () => { if (document.hidden) cancel(); });

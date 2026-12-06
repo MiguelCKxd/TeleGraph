@@ -29,7 +29,7 @@ XCODE = ROOT / 'build' / 'tg_ascii_mobile' / 'ios' / 'xcode'
 PROJECT = XCODE / 'TG-ASCII.xcodeproj' / 'project.pbxproj'
 IOS_TARGET = '60796EE119190F4100A9926B'
 MARK = 'TGASCIIWatch'
-SWIFT = ('TGASCIIWatchApp.swift', 'Phone.swift', 'Views.swift', 'Engine.swift', 'SettingsView.swift', 'LogoView.swift', 'LogoVariants.swift')
+SWIFT = ('TGASCIIWatchApp.swift', 'Phone.swift', 'Views.swift', 'Engine.swift', 'SettingsView.swift', 'LogoView.swift', 'LogoVariants.swift', 'WatchNewsView.swift', 'WatchStoriesView.swift')
 C_FILES = ('PythonBridge.c',)
 # Pure-Python packages the watch's own connection needs (from the iOS app's).
 PACKAGES = ('telethon', 'pyaes', 'rsa', 'pyasn1', 'rubicon', 'qrcode')
@@ -90,6 +90,9 @@ def copy_python():
         shutil.rmtree(target)
     ignore_bytecode = shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo')
     shutil.copytree(PYTHON_SOURCE, target / 'app', ignore=ignore_bytecode)
+    shutil.copy2(ROOT / 'src/tg_ascii_mobile/watch_news.py', target / 'app/tgwatch/watch_news.py')
+    for module in ('watch_stories.py', 'story_actions.py'):
+        shutil.copy2(ROOT / 'src/tg_ascii_mobile' / module, target / 'app/tgwatch' / module)
     for module in ('message_translation.py', 'pin_order.py'):
         shutil.copy2(ROOT / 'src' / 'tg_ascii' / module, target / 'app' / 'tgwatch' / module)
     copy_forum_core(ROOT / 'src' / 'tg_ascii', target / 'app' / 'tg_ascii')
@@ -114,7 +117,7 @@ def copy_forum_core(shared, watch_shared):
     watch_shared.mkdir()
     (watch_shared / '__init__.py').touch()
     modules = ('forum_topics', 'peer_tools', 'community_management', 'profile_details', 'sticker_search',
-               'capability_cache', 'transfers')
+               'capability_cache', 'transfers', 'news_feed')
     keys = set()
     for name in modules:
         source = shared / (name + '.py')

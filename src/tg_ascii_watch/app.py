@@ -32,6 +32,7 @@ ANDROID_FAMILIES = {'condensed': 'sans-serif-condensed', 'light': 'sans-serif-li
                     'smallcaps': 'sans-serif-smallcaps', 'typewriter': 'serif-monospace', 'casual': 'casual',
                     'handwriting': 'cursive', 'noto_serif': 'serif'}
 QUICK = ('👍', '❤', '😂', 'OK', '¿?')
+KEEP = 120  # messages kept on the watch screen, earlier pages included (bounded memory)
 # Round screens: keep everything inside the circle.
 SIDE, TOP = 32, 30
 BUTTON_INSET = 5  # characters taken by a button's own side padding
@@ -50,6 +51,15 @@ def tr(text):
         return translate(text)
     except Exception:
         return text
+
+
+def chat_rows(chats):
+    rows = []
+    for chat in chats[:40]:
+        unread = chat.get('unread') or ('•' if chat.get('unread_mark') else '')
+        title = chat['name'][:26] + (f'  [{unread}]' if unread else '')
+        rows.append((chat['id'], title, bool(unread)))
+    return rows
 
 
 class Events(queue.Queue):
@@ -116,9 +126,9 @@ class Events(queue.Queue):
 class TgAsciiWatch(toga.App):
     def startup(self):
         from tg_ascii_mobile.app import data_folder, device_locale
-        from tg_ascii_mobile.core import Core
-        self.core = Core(data_folder(self.paths.data, 'Android'), 'Wear OS', device_locale())
-        self.core.start()
+        from tg_ascii_mobile.runtime import get_core
+        self.core = get_core(data_folder(self.paths.data, 'Android'), 'Wear OS', device_locale())
+        self.core.in_background = False
         self.phone_look = None
         self.phone_revision = 0
         self.wear_link_available = False
@@ -249,12 +259,14 @@ class TgAsciiWatch(toga.App):
         self.route()
 
     def resync_events(self):
+        self.news_page_data = {}
         self.navigation += 1
         self.open_peer = self.topic = self.forum_chat = self.screen = None
         self.messages = []
         self.loop.create_task(self.refresh())
 
     def show_locked(self):
+        self.news_page_data = {}
         self.navigation += 1
         self.active_account = self.open_peer = self.topic = self.forum_chat = None
         self.chats, self.messages, self.translations, self.chat_draft = [], [], {}, ''
@@ -280,10 +292,16 @@ class TgAsciiWatch(toga.App):
             return
         if kind == 'stage':
             if data['stage'] == 'choose_account':
+                if self.screen in ('news', 'news_source'):
+                    self.navigation += 1
+                    self.news_page_data = {}
+                    self.screen = None
+                    self.show_note(tr('Cargando...'))
                 self.loop.create_task(self.refresh())
                 return
             changed = data['stage'] != self.stage or data.get('account') != self.active_account
             if changed:
+                self.news_page_data = {}
                 self.navigation += 1
                 self.open_peer = self.topic = self.forum_chat = None
                 self.messages = []
@@ -293,27 +311,35 @@ class TgAsciiWatch(toga.App):
                 self.route(data.get('error', ''))
         elif kind == 'qr' and self.stage == 'qr':
             self.show_qr(data['url'])
+        elif kind == 'chat_export' and self.screen == 'export' and getattr(self, 'export_screen', None):
+            self.export_screen.update(data)
         elif kind == 'chats':
-            self.chats = data
-            if self.screen == 'chats':
-                self.show_chats()
+            self.update_chat_list(data)
         elif kind == 'chat':
             index = next((i for i, c in enumerate(self.chats) if c['id'] == data['id']), 0)
-            self.chats = [chat for chat in self.chats if chat['id'] != data['id']]
+            chats = [chat for chat in self.chats if chat['id'] != data['id']]
             if not data.get('archived'):
-                pinned = sum(1 for chat in self.chats if chat.get('pinned'))
-                self.chats.insert(index if data.get('pinned') else pinned, data)
-            if self.screen == 'chats':
-                self.show_chats()
+                pinned = sum(1 for chat in chats if chat.get('pinned'))
+                chats.insert(index if data.get('pinned') else pinned, data)
+            self.update_chat_list(chats)
         elif kind == 'message' and self.screen == 'chat' and data['peer'] == self.open_peer:
             message = data.get('message')
             if message and (not self.topic or message.get('topic_id') == self.topic['id']) and not any(item['id'] == message['id'] for item in self.messages):
                 self.messages.append(data['message'])
-                del self.messages[:-20]
+                del self.messages[:-KEEP]
                 self.show_chat()
         elif kind == 'history' and self.screen == 'chat' and not self.topic and data['peer'] == self.open_peer:
-            self.messages = data['messages'][-20:]
-            self.show_chat()
+            latest = data['messages'][-KEEP:]
+            oldest = latest[0]['id'] if latest else None
+            # Earlier pages loaded on the watch stay above the refreshed latest page.
+            earlier = [m for m in self.messages if oldest is not None and m['id'] < oldest]
+            self.messages = (earlier + latest)[-KEEP:]
+            self.history_loaded, self.chat_error = True, ''
+            self.show_chat(scroll_to_latest=not earlier)
+        elif kind == 'history_error' and self.screen == 'chat' and not self.topic and data.get('peer') == self.open_peer:
+            if not self.messages:
+                self.chat_error = data.get('error') or tr('Could not load this chat.')
+                self.show_chat()
         elif kind == 'forum_topics' and self.screen == 'topics' and self.forum_chat and data.get('peer') == self.open_peer:
             self.open_topics(self.forum_chat)
         elif kind == 'connection' and self.screen == 'chats':
@@ -342,12 +368,16 @@ class TgAsciiWatch(toga.App):
             self.show_note(tr('Conectando...'))
 
     def got_chats(self, chats):
+        if self.screen == 'chats':
+            self.update_chat_list(chats)
+            return
         self.chats = chats
-        if self.screen not in ('chat', 'topics', 'logos'):
+        if self.screen not in ('chat', 'topics', 'logos', 'news', 'news_source', 'stories', 'story'):
             self.show_chats()
 
     # -- layout helpers --------------------------------------------------------------
     def page(self, *children, scroll=True):
+        self._list_context = None
         box = toga.Box(children=list(children),
                        style=Pack(direction='column', background_color=self.colour(BG), margin=(TOP, SIDE, TOP + 10, SIDE)))
         content = toga.ScrollContainer(content=box, horizontal=False, style=Pack(background_color=self.colour(BG), flex=1)) if scroll else box
@@ -487,20 +517,322 @@ class TgAsciiWatch(toga.App):
         else:
             self.route()
 
+    def chat_list_context(self):
+        from tg_ascii.i18n import get_language
+        return (self.active_account, self.core.connection, self.display_name,
+                get_language(), self.colour(STRONG))
+
+    def update_chat_list(self, chats):
+        previous, self.chats = self.chats, chats
+        if self.screen == 'chats' and (self._list_context != self.chat_list_context()
+                                       or chat_rows(previous) != chat_rows(chats)):
+            self.show_chats()
+
+    def open_list_chat(self, account, ident):
+        if self.screen == 'chats' and self.active_account == account:
+            chat = next((item for item in self.chats if item['id'] == ident), None)
+            if chat is not None:
+                self.open_chat(chat)
+
     def show_chats(self):
         self.screen = 'chats'
         offline = self.core.connection in ('offline', 'reconnecting')
         children = [self.logo_row(),
                     self.label(self.display_name + ('  ○' if offline else ''), 13, STRONG, True, text_align='center'),
+                    self.button(tr('Noticias'), self.open_news),
+                    self.button(tr('Stories'), self.open_stories),
                     self.button(tr('App logos'), self.show_logos),
                     self.button(tr('Accent color'), self.show_accents)]
         if not self.chats:
             children.append(self.label(tr('Cargando...') if not offline else tr('Sin conexion'), 10, MUTED, text_align='center'))
-        for chat in self.chats[:40]:
-            unread = chat.get('unread') or ('•' if chat.get('unread_mark') else '')
-            title = chat['name'][:26] + (f'  [{unread}]' if unread else '')
-            children.append(self.button(title, lambda chat=chat: self.open_chat(chat), color=STRONG if unread else FG))
+        owner = self.active_account
+        for ident, title, unread in chat_rows(self.chats):
+            children.append(self.button(title, lambda ident=ident: self.open_list_chat(owner, ident),
+                                        color=STRONG if unread else FG))
         self.page(*children)
+        self._list_context = self.chat_list_context()
+
+    def news_control(self, widget, text, lines=None):
+        # Android's intrinsic width for a long caption may be wider than a round screen.
+        width = max(60, self.main_window.size.width - SIDE * 2)
+        widget.style.width = width
+        native = widget._impl.native
+        native.setSingleLine(False)
+        native.setHorizontallyScrolling(False)
+        if lines:
+            from android.text import TextUtils
+            native.setMaxLines(lines)
+            native.setEllipsize(TextUtils.TruncateAt.END)
+        native.setText(text)
+        from android.view import View
+        from math import ceil
+        density = native.getResources().getDisplayMetrics().density
+        spec = View.MeasureSpec
+        native.measure(spec.makeMeasureSpec(round(width * density), spec.EXACTLY),
+                       spec.makeMeasureSpec(0, spec.UNSPECIFIED))
+        widget.style.height = ceil(native.getMeasuredHeight() / density)
+        widget.refresh()
+        return widget
+
+    def news_button(self, text, action):
+        return self.news_control(self.button(text, action), text, lines=3)
+
+    def news_label(self, text, *args):
+        return self.news_control(self.label(text, *args), text)
+
+    def open_news(self, section='added'):
+        import uuid
+        self.navigation += 1
+        self.news_visit = uuid.uuid4().hex
+        self.news_section, self.news_page_data, self.news_step = section, {}, 0
+        self.load_news(0)
+
+    def refresh_news(self):
+        # A new visit from the newest posts; the previous visit's memory is released.
+        self.run('watch', request={'op': 'news_close', 'visit': self.news_visit, 'account': self.active_account})
+        self.open_news(self.news_section)
+
+    def close_news(self):
+        self.navigation += 1
+        self.run('watch', request={'op': 'news_close', 'visit': self.news_visit, 'account': self.active_account})
+        self.news_page_data = {}
+        self.show_chats()
+
+    def load_news(self, step, row=None):
+        self.navigation += 1
+        navigation = self.navigation
+        self.screen = 'news_source' if row else 'news'
+        back = self.draw_news if row else self.close_news
+        self.page(self.news_button('< ' + tr('Noticias'), back), self.news_label(tr('Cargando...')))
+        body = {'visit': self.news_visit, 'section': self.news_section, 'account': self.active_account,
+                'op': 'news_source' if row else 'news', 'step': step}
+        if row:
+            body.update(peer=row['peer'], id=row['id'], thumbnail=self.look.get('photo_previews') is not False)
+        async def load():
+            try:
+                data = await self.call('watch', request=body)
+                if data.get('error'):
+                    raise ValueError(data['error'])
+            except Exception:
+                if self.navigation == navigation:
+                    self.page(self.news_button('< ' + tr('Noticias'), back), self.news_label(tr('Sin conexion')),
+                              self.news_button(tr('Reintentar'), lambda: self.load_news(step, row)))
+                return
+            if self.navigation != navigation or self.active_account != body['account']:
+                return
+            if row:
+                widgets = [self.news_button('< ' + tr('Noticias'), self.draw_news), self.news_label(row['channel'], 12, STRONG)]
+                if data.get('status') == 'ok':
+                    widgets.append(self.news_label(data.get('text') or data.get('media') or tr('Mensaje')))
+                    if data.get('image'):
+                        import base64
+                        image = toga.Image(base64.b64decode(data['image']))
+                        widgets.append(toga.ImageView(image=image, style=Pack(height=88)))
+                    widgets.append(self.news_button(tr('Abrir canal'), lambda: self.open_chat(
+                        {'name': row['channel'], 'id': row['peer'], 'kind': 'channel'})))
+                else:
+                    widgets.append(self.news_label(tr('No disponible')))
+                self.page(*widgets)
+                return
+            self.news_step, self.news_page_data = step, data
+            self.draw_news()
+        self.loop.create_task(load())
+
+    def draw_news(self):
+        self.navigation += 1
+        self.screen = 'news'
+        data = self.news_page_data
+        widgets = [self.news_button('↻ ' + tr('Actualizar'), self.refresh_news)]
+        ad = data.get('ad')
+        if ad:
+            attribution = 'Recomendado' if ad.get('recommended') else 'Patrocinado'
+            label = self.news_label(tr(attribution) + ' · ' + ad['title'], 13, STRONG, True)
+            widgets.extend([label, self.news_label(ad['text'])])
+            widgets.extend(self.news_label(value, 10, MUTED) for value in (ad.get('info'), ad.get('additional_info')) if value)
+            widgets.append(self.news_button(ad['button'] or tr('Open'), lambda: self.watch_ad(ad, True)))
+        else:
+            widgets.extend([self.news_label(tr('Añadidos' if self.news_section == 'added' else 'Para ti'), 13, STRONG, True),
+                            self.news_button(tr('Para ti' if self.news_section == 'added' else 'Añadidos'),
+                                        lambda: self.open_news('for_you' if self.news_section == 'added' else 'added'))])
+            for row in data.get('rows', []):
+                title = row['channel'] + '\n' + (row['text'] or row['media'] or tr('Mensaje'))
+                widgets.append(self.news_button(title[:85], lambda row=row: self.load_news(self.news_step, row)))
+            if not data.get('rows'):
+                state = data.get('status')
+                message = 'Noticias requiere Telegram Premium.' if state == 'premium_required' else (
+                    'Sin resultados.' if state == 'ok' else 'Noticias no está disponible en esta cuenta.')
+                widgets.append(self.news_label(tr(message), 11, MUTED))
+        if data.get('more'):
+            widgets.append(self.news_button(tr('Más'), lambda: self.load_news(self.news_step + 1)))
+        widgets.append(self.news_button('< ' + tr('Chats'), self.close_news))
+        self.page(*widgets)
+        if ad:
+            self.loop.create_task(self.watch_ad_if_visible(label, ad, self.navigation))
+
+    async def watch_ad_if_visible(self, label, ad, navigation):
+        # Wait for the newly mounted native label to be laid out before recording its impression.
+        await asyncio.sleep(.15)
+        if navigation != self.navigation or self.screen != 'news':
+            return
+        from android.graphics import Rect
+        rect, native = Rect(), label._impl.native
+        if native.hasWindowFocus() and native.isShown() and native.getGlobalVisibleRect(rect) and rect.height() >= max(1, native.getHeight() // 2):
+            self.watch_ad(ad, False)
+
+    def watch_ad(self, ad, clicked):
+        navigation = self.navigation
+        def finish(result):
+            if navigation != self.navigation or not clicked or not result.get('url'):
+                return
+            from android.content import Intent
+            from android.net import Uri
+            try:
+                self._impl.native.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(result['url'])))
+            except Exception:
+                self.toast(tr('No disponible'))
+        self.run('watch', done=finish, request={'op': 'news_ad', 'visit': self.news_visit,
+                 'account': self.active_account, 'id': ad['id'], 'clicked': clicked})
+
+    # -- stories (3.5, build 11) ------------------------------------------------------
+    def open_stories(self):
+        """Active stories through the phone, grouped by account with what is new first."""
+        self.navigation += 1
+        navigation, owner = self.navigation, self.active_account
+        self.screen = 'stories'
+        self.page(self.button('< ' + tr('Chats'), self.show_chats, color=STRONG),
+                  self.label(tr('Cargando...'), 10, MUTED, text_align='center'))
+
+        async def load():
+            try:
+                answer = await self.call('watch', request={'op': 'stories', 'account': owner})
+                if not isinstance(answer, dict) or 'groups' not in answer:
+                    raise ValueError((answer or {}).get('error') if isinstance(answer, dict) else tr('Sin conexion'))
+                groups = answer['groups']
+            except Exception as exc:
+                from tg_ascii.auth import error_message
+                if self.navigation == navigation:
+                    self.page(self.button('< ' + tr('Chats'), self.show_chats, color=STRONG),
+                              self.label(error_message(exc), 10, MUTED, text_align='center'),
+                              self.button(tr('Reintentar'), self.open_stories))
+                return
+            if self.navigation != navigation or self.active_account != owner:
+                return
+            self.story_groups = groups
+            self.draw_stories()
+        self.loop.create_task(load())
+
+    @staticmethod
+    def fresh_stories(group):
+        return [s for s in group['stories'] if not group['own'] and s['id'] > group['read_max']]
+
+    def draw_stories(self):
+        self.navigation += 1
+        self.screen = 'stories'
+        widgets = [self.button('< ' + tr('Chats'), self.show_chats, color=STRONG),
+                   self.button('↻ ' + tr('Actualizar'), self.open_stories)]
+        for index, group in enumerate(getattr(self, 'story_groups', [])):
+            fresh = len(self.fresh_stories(group))
+            count = len(group['stories'])
+            detail = tr('{count} new').format(count=fresh) if fresh else (
+                tr('1 story') if count == 1 else tr('{count} stories').format(count=count))
+            name = tr('Your stories') if group['own'] else group['name']
+            widgets.append(self.button(('● ' if fresh else '') + name[:24] + '\n' + detail,
+                                       lambda index=index: self.open_story(index), color=STRONG if fresh else FG))
+        if not getattr(self, 'story_groups', None):
+            widgets.append(self.label(tr('No active stories.'), 10, MUTED, text_align='center'))
+        self.page(*widgets)
+
+    def open_story(self, group_index, story_index=None):
+        groups = getattr(self, 'story_groups', [])
+        if not 0 <= group_index < len(groups):
+            self.draw_stories()
+            return
+        group = groups[group_index]
+        if story_index is None:
+            fresh = self.fresh_stories(group)
+            story_index = group['stories'].index(fresh[0]) if fresh else 0
+        if not 0 <= story_index < len(group['stories']):
+            # Past the last story of this account: the next account, or back to the list.
+            if story_index >= len(group['stories']) and group_index + 1 < len(groups):
+                self.open_story(group_index + 1)
+            else:
+                self.draw_stories()
+            return
+        story = group['stories'][story_index]
+        self.navigation += 1
+        navigation, owner = self.navigation, self.active_account
+        self.screen = 'story'
+        name = tr('Your stories') if group['own'] else group['name']
+        widgets = [self.button('< ' + tr('Stories'), self.draw_stories, color=STRONG),
+                   self.label('%s · %d/%d' % (name[:22], story_index + 1, len(group['stories'])), 11, STRONG, True,
+                              text_align='center')]
+        picture = toga.ImageView(style=Pack(height=120, margin_bottom=4))
+        widgets.append(picture)
+        caption = self.label(story['caption'] or (tr('Video') if story['kind'] == 'video' else ''), 10, FG)
+        widgets.append(caption)
+        if story['reaction']:
+            widgets.append(self.label(tr('You reacted {emoji}').format(emoji=story['reaction']), 10, MUTED))
+        if group['own'] and story.get('views') is not None:
+            widgets.append(self.label(tr('{count} views').format(count=story['views']), 10, MUTED))
+        if not group['own']:
+            reactions = toga.Box(style=Pack(direction='row', margin_bottom=4))
+            for emoji in ('❤️', '👍', '🔥', '😂'):
+                reactions.add(self.button(emoji, lambda emoji=emoji: self.react_story(group, story, emoji, navigation)))
+            widgets.append(reactions)
+            if story['reaction']:
+                widgets.append(self.button(tr('Remove reaction'), lambda: self.react_story(group, story, None, navigation)))
+            if group['kind'] == 'user':
+                field = self.text_input(placeholder=tr('Reply privately…'), size=11, margin_bottom=5)
+
+                def reply(_widget=None):
+                    text = (field.value or '').strip()
+                    if not text:
+                        return
+                    def sent(result):
+                        if isinstance(result, dict) and result.get('error'):
+                            self.toast(result['error'])
+                            return
+                        field.value = ''
+                        self.toast(tr('Reply sent.'))
+                    self.run('watch', done=sent, request={'op': 'story_reply', 'peer': group['peer'], 'id': story['id'],
+                                                          'text': text, 'account': owner})
+                field.on_confirm = reply
+                widgets.extend([field, self.button(tr('Enviar'), reply)])
+        if story_index > 0:
+            widgets.append(self.button(tr('Previous'), lambda: self.open_story(group_index, story_index - 1)))
+        widgets.append(self.button(tr('Next'), lambda: self.open_story(group_index, story_index + 1)))
+        self.page(*widgets)
+        if not group['own'] and story['id'] > group['read_max']:
+            group['read_max'] = story['id']
+            group['unread'] = bool(self.fresh_stories(group))
+            self.run('watch', request={'op': 'story_seen', 'peer': group['peer'], 'id': story['id'], 'account': owner})
+
+        async def preview():
+            try:
+                data = await self.call('watch', request={'op': 'story_preview', 'peer': group['peer'], 'id': story['id'],
+                                                          'account': owner})
+            except Exception:
+                data = {}
+            if self.navigation != navigation or self.active_account != owner:
+                return
+            if isinstance(data, dict) and data.get('image'):
+                import base64
+                picture.image = toga.Image(base64.b64decode(data['image']))
+            else:
+                caption.text = caption.text or tr('Media unavailable.')
+        self.loop.create_task(preview())
+
+    def react_story(self, group, story, emoji, navigation):
+        def done(result):
+            if not isinstance(result, dict) or result.get('error'):
+                self.toast((result or {}).get('error') if isinstance(result, dict) else tr('No disponible'))
+                return
+            story['reaction'] = result.get('reaction')
+            self.toast(tr('Reaction sent.') if emoji else tr('Reaction removed.'))
+            if navigation == self.navigation and self.screen == 'story':
+                self.open_story(self.story_groups.index(group), group['stories'].index(story))
+        self.run('watch', done=done, request={'op': 'story_react', 'peer': group['peer'], 'id': story['id'],
+                                              'emoji': emoji, 'account': self.active_account})
 
     def show_accents(self):
         choices = [('Default', ''), ('Blue', '#58aaff'), ('Orange', '#ffb347'), ('Pink', '#ff9ad5'), ('Red', '#ff7777')]
@@ -608,6 +940,9 @@ class TgAsciiWatch(toga.App):
         self.loop.create_task(load())
 
     def open_chat(self, chat, topic=None):
+        if self.screen == 'news_source':
+            self.run('watch', request={'op': 'news_close', 'visit': self.news_visit, 'account': self.active_account})
+            self.news_page_data = {}
         if chat.get('forum') and topic is None:
             self.open_topics(chat)
             return
@@ -618,7 +953,15 @@ class TgAsciiWatch(toga.App):
         self.open_kind = chat.get('kind')
         self.chat_draft, self.translations = '', {}
         self.chat_ready = self.translating = False
+        self.history_loaded, self.chat_error, self.loading_older, self.no_older = False, '', False, False
         self.show_chat()
+
+        def give_up():
+            # No answer from Telegram in time (offline, or the read failed before this screen listened).
+            if self.navigation == navigation and self.screen == 'chat' and not self.history_loaded and not self.messages:
+                self.chat_error = tr('Could not load this chat.')
+                self.show_chat()
+        self.loop.call_later(30, give_up)
 
         def opened(data):
             if self.navigation != navigation:
@@ -631,7 +974,9 @@ class TgAsciiWatch(toga.App):
                 self.open_kind = data['chat']['kind']
             if data.get('topic'):
                 self.topic = data['topic']
-            self.messages = (data.get('messages') or [])[-20:]
+            self.messages = (data.get('messages') or [])[-KEEP:]
+            if topic:
+                self.history_loaded = True
             self.show_chat()
         if topic:
             self.run('forum_open', done=opened, peer=chat['id'], topic_id=topic['id'], account=self.active_account)
@@ -706,6 +1051,12 @@ class TgAsciiWatch(toga.App):
                          topic_id=topic_id, account=self.active_account)
         is_secret = getattr(self, 'open_kind', None) == 'secret'
         children = [self.button('< ' + self.open_name[:22], self.close_chat, color=STRONG)]
+        if not is_secret:
+            def export_chat():
+                from .chat_export import ExportScreen
+                self.export_screen = ExportScreen(self, tr)
+                self.export_screen.open()
+            children.append(self.button(tr('Exportar chat'), export_chat))
         chat = next((c for c in self.chats if c['id'] == self.open_peer), {})
         if chat.get('has_link') and not self.topic:
             children.append(self.button(tr('Linked discussion / channel'), lambda: self.open_linked(chat)))
@@ -718,9 +1069,20 @@ class TgAsciiWatch(toga.App):
         elif getattr(self, 'open_kind', None) == 'user':
             children.append(self.button('🔒 ' + tr('Iniciar chat secreto'), self.start_secret_chat, color=MUTED, size=10))
         if not self.messages:
-            children.append(self.label(tr('Cargando...'), 10, MUTED))
+            if getattr(self, 'chat_error', ''):
+                children.append(self.label(self.chat_error, 10, MUTED))
+                chat_row = next((c for c in self.chats if c['id'] == self.open_peer), None) or {
+                    'id': self.open_peer, 'name': self.open_name, 'kind': self.open_kind}
+                children.append(self.button(tr('Reintentar'), lambda: self.open_chat(chat_row, self.topic)))
+            elif getattr(self, 'history_loaded', False):
+                children.append(self.label(tr('No messages in this chat.'), 10, MUTED))
+            else:
+                children.append(self.label(tr('Cargando...'), 10, MUTED))
+        elif not self.topic and not is_secret and not getattr(self, 'no_older', False):
+            children.append(self.button(tr('Cargando...') if getattr(self, 'loading_older', False)
+                                        else tr('Older messages'), self.load_older, color=MUTED, size=10))
         translatable = []
-        visible = self.messages[-20:]
+        visible = self.messages
         def join(first, second):
             if self.open_kind != 'group' or not first or not second or first.get('service') or second.get('service'):
                 return False
@@ -782,6 +1144,36 @@ class TgAsciiWatch(toga.App):
         self.loop.call_later(0.25, to_bottom)
         self.loop.call_later(0.8, to_bottom)
         return box
+
+    def load_older(self):
+        if self.loading_older or not self.messages or self.open_peer is None:
+            return
+        self.loading_older = True
+        peer, navigation, first = self.open_peer, self.navigation, self.messages[0]['id']
+        self.show_chat(scroll_to_latest=False)
+
+        async def load():
+            try:
+                rows = await self.call('watch', request={'op': 'messages', 'peer': peer, 'before': first,
+                                                         'account': self.active_account})
+            except Exception as exc:
+                from tg_ascii.auth import error_message
+                rows = {'error': error_message(exc)}
+            if navigation != self.navigation or peer != self.open_peer:
+                return
+            self.loading_older = False
+            if isinstance(rows, dict):
+                self.toast(rows.get('error') or tr('Could not load this chat.'))
+            else:
+                known = {m['id'] for m in self.messages}
+                added = [m for m in rows if m['id'] not in known]
+                self.no_older = not added
+                # Older rows use the watch format; the chat screen reads the same fields.
+                # The page just loaded stays; past the limit the newest rows give way (they come back
+                # with the next refresh) instead of the rows the person asked for.
+                self.messages = (added + self.messages)[:KEEP]
+            self.show_chat(scroll_to_latest=False)
+        self.loop.create_task(load())
 
     def toggle_translation(self, ident):
         if ident in self.translations:
@@ -879,13 +1271,30 @@ class TgAsciiWatch(toga.App):
             window.getDecorView().setBackgroundColor(Color.parseColor(BG))
             from tg_ascii_mobile.app import TgAsciiMobile
             TgAsciiMobile.install_icon_switcher(self, activity)
+            TgAsciiMobile.install_android_opener(self, activity)
+            from tg_ascii_mobile.notify_native import install_wear_notifications
+            install_wear_notifications(self, activity)
             self.install_back(activity)
             from tg_ascii_mobile.wear_sync import PACKAGE, watch_listener
+            def visible(widget=None, **kwargs):
+                asyncio.run_coroutine_threadsafe(self.core.api_app_visible(), self.core.loop)
+
+            def hidden(widget=None, **kwargs):
+                asyncio.run_coroutine_threadsafe(self.core.api_app_hidden(), self.core.loop)
+
+            self.main_window.on_show = visible
+            self.main_window.on_hide = hidden
             if activity.getPackageName() == PACKAGE:
                 start, stop = watch_listener(self, activity, self.receive_wear_look)
                 self.wear_link_available = True
-                self.main_window.on_show = start
-                self.main_window.on_hide = stop
+                def show(widget=None, **kwargs):
+                    visible()
+                    start()
+                def hide(widget=None, **kwargs):
+                    hidden()
+                    stop()
+                self.main_window.on_show = show
+                self.main_window.on_hide = hide
                 self.apply_wear_look()
                 start()
         except Exception as exc:
@@ -902,12 +1311,20 @@ class TgAsciiWatch(toga.App):
         class Back(dynamic_proxy(OnBackInvokedCallback)):
             def onBackInvoked(self):
                 def go_back():
-                    if app.screen == 'secret_info':
+                    if app.screen in ('secret_info', 'export'):
                         app.show_chat(scroll_to_latest=False)
                     elif app.screen in ('chat', 'topics'):
                         app.close_chat()
+                    elif app.screen == 'news_source':
+                        app.draw_news()
+                    elif app.screen == 'news':
+                        app.close_news()
                     elif app.screen == 'logos':
                         app.close_logos()
+                    elif app.screen == 'story':
+                        app.draw_stories()
+                    elif app.screen == 'stories':
+                        app.show_chats()
                     elif app.stage == 'qr':
                         app.stage = 'phone'
                         app.run('login.qr_cancel', done=lambda _: app.route())

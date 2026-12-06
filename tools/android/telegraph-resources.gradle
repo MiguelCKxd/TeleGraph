@@ -1,0 +1,15 @@
+// Omit qrcode's own regression suite from the installed Python dependencies.
+tasks.matching { it.name ==~ /install(Debug|Release)PythonRequirements/ }.configureEach { task ->
+    def variant = task.name == 'installReleasePythonRequirements' ? 'release' : 'debug'
+    def qr = layout.buildDirectory.dir("python/pip/${variant}/common/qrcode")
+    doLast {
+        def directory = qr.get().asFile
+        if (!new File(directory, 'main.py').isFile() && !new File(directory, 'main.pyc').isFile()) {
+            throw new GradleException("Missing runtime QR package in ${variant} staging")
+        }
+        def fixtures = new File(directory, 'tests')
+        if (fixtures.exists() && !fixtures.deleteDir()) {
+            throw new GradleException('Could not remove QR regression fixtures')
+        }
+    }
+}

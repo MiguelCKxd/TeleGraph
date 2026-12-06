@@ -28,7 +28,8 @@ def _android_core(context, root):
     from java.util import Locale
     from .notify_native import android_message_poster
 
-    return get_core(root, 'Android', str(Locale.getDefault().toLanguageTag()), android_message_poster(context))
+    system = 'Wear OS' if context.getPackageManager().hasSystemFeature('android.hardware.type.watch') else 'Android'
+    return get_core(root, system, str(Locale.getDefault().toLanguageTag()), android_message_poster(context))
 
 
 def android_push(context, payload):
@@ -71,3 +72,25 @@ def android_refresh_token(context, token):
     except TimeoutError:
         job.cancel()
         return 2
+
+
+def android_reply(context, user_id, peer, message_id, text, action_id):
+    """The encrypted WorkManager queue owns retries. Only the account loop sends."""
+    import asyncio
+    lock = context.getSystemService('keyguard')
+    manager = context.getSystemService('notification')
+
+    def allowed():
+        return bool(lock and not lock.isDeviceLocked() and manager and manager.areNotificationsEnabled())
+
+    if not allowed():
+        return 'locked' if lock and lock.isDeviceLocked() else 'unavailable'
+    core = _android_core(context, _android_root(context))
+    job = asyncio.run_coroutine_threadsafe(core.reply_from_notification(
+        int(user_id), int(peer), int(message_id), str(text), str(action_id), still_authorized=allowed), core.loop)
+    try:
+        result = job.result(timeout=90)
+        return 'locked' if result == 'unavailable' and lock.isDeviceLocked() else result
+    except TimeoutError:
+        job.cancel()
+        return 'offline'

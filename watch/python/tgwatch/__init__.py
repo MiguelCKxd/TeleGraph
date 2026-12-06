@@ -13,6 +13,7 @@ queue (PythonBridge.c).
 import asyncio
 import json
 import os
+import sys
 import threading
 import time
 
@@ -285,6 +286,10 @@ async def _handle(body):
     from telethon import errors
     op = body.get('op')
     os.environ['TGWATCH_LANGUAGE'] = 'es' if body.get('interface_language') == 'es' else 'en'
+    if op == 'news_close':
+        from .watch_news import watch_news_request
+        # Closing only releases local memory, even with no transport or login.
+        return await watch_news_request(sys.modules[__name__], None, None, body)
     client = await _ensure_client()
     if op == 'status':
         authorized = await client.is_user_authorized()
@@ -316,7 +321,33 @@ async def _handle(body):
         if _secret_mgr:
             _secret_mgr.purge_all()
         _client = _qr = _secret_mgr = None
+        sys.modules[__name__]._watch_news = None
         return {'ok': True}
+    if op in ('news', 'news_source', 'news_ad'):
+        from .watch_news import watch_news_request
+        me = getattr(client, '_self_id', None)
+        if not me:
+            user = await client.get_me()
+            me = getattr(user, 'id', None)
+        owner = f'watch:{me}'
+        if not me or body.get('account', owner) != owner:
+            raise PermissionError('The active account changed.')
+        result = await watch_news_request(sys.modules[__name__], client, owner, body)
+        if client is not _client:
+            raise PermissionError('The active account changed.')
+        return result
+    if op in ('stories', 'story_preview', 'story_seen', 'story_react', 'story_reply'):
+        # 3.5 (11): the same story requests the phone answers (watch_stories ships next to this file).
+        from .watch_stories import watch_stories_request
+        me = getattr(client, '_self_id', None)
+        if not me:
+            me = getattr(await client.get_me(), 'id', None)
+        if not me or body.get('account', f'watch:{me}') != f'watch:{me}':
+            raise PermissionError('The active account changed.')
+        result = await watch_stories_request(client, body, account=f'watch:{me}')
+        if client is not _client:
+            raise PermissionError('The active account changed.')
+        return result
     if op == 'avatar':
         import base64
         data = await client.download_profile_photo(int(body['peer']), bytes, download_big=False)
@@ -335,6 +366,17 @@ async def _handle(body):
         from .pin_order import move_pinned
         await move_pinned(client, int(body['peer']), int(body['direction']))
         return {'ok': True}
+    if op in ('chats', 'linked_discussion', 'export_owner'):
+        uid = getattr(client, '_self_id', None)
+        if not uid:
+            uid = getattr(await client.get_me(), 'id', None)
+        if not uid or client is not _client:
+            raise PermissionError('The active account changed.')
+        owner = f'watch:{uid}'
+        if op == 'export_owner':
+            if body.get('account') != owner:
+                raise PermissionError('The active account changed.')
+            return {'account': owner}
     if op == 'chats':
         dialogs = await client.get_dialogs(limit=40, folder=0)
         items = []
@@ -347,13 +389,13 @@ async def _handle(body):
             kind = 'channel' if dialog.is_channel and not dialog.is_group else ('group' if dialog.is_group else 'user')
             items.append({'pinned': bool(dialog.pinned), 'id': dialog.id, 'name': dialog.name or '', 'unread': dialog.unread_count or 0,
                           'preview': _text(dialog.message) if dialog.message else '', 'kind': kind,
-                          'forum': bool(getattr(dialog.entity, 'forum', False)), 'has_link': bool(getattr(dialog.entity, 'has_link', False))})
+                          'account': owner, 'forum': bool(getattr(dialog.entity, 'forum', False)), 'has_link': bool(getattr(dialog.entity, 'has_link', False))})
         return sorted(items, key=lambda chat: not chat.get('pinned', False))
     if op == 'linked_discussion':
         from .forum_client import WatchForums
         link = await WatchForums.for_client(client).linked_discussion(int(body['peer']))
         return {'chat': None if not link else {'id': link['peer'], 'name': link['title'], 'kind': link['kind'],
-                                               'forum': link['forum'], 'unread': 0, 'preview': ''}}
+                                               'account': owner, 'forum': link['forum'], 'unread': 0, 'preview': ''}}
     if op in ('topics', 'messages', 'send'):
         peer = int(body['peer'])
         topic = body.get('topic_id')
@@ -383,7 +425,12 @@ async def _handle(body):
             return [{'id': m.id, 'sender': m.sender, 'text': m.text, 'time': m.time,
                      'out': bool(m.outgoing), 'translatable': False} for m in _secret_mgr.history(peer)[-25:]]
         from telethon import functions, types, utils
-        messages = await client.get_messages(peer, limit=25)
+        before = body.get('before')
+        if before is not None and (type(before) is not int or before <= 0):
+            raise ValueError('Invalid message.')
+        if before is not None and peer < -2_000_000_000_000:
+            return []
+        messages = await client.get_messages(peer, limit=25, offset_id=before or 0)
         read_max = None
         try:
             info = await client(functions.messages.GetPeerDialogsRequest([
@@ -393,7 +440,8 @@ async def _handle(body):
         except (OSError, errors.RPCError):
             pass
         try:
-            await client.send_read_acknowledge(peer)
+            if before is None:
+                await client.send_read_acknowledge(peer)
         except Exception:
             pass
         result = []

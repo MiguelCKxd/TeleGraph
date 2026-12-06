@@ -136,7 +136,10 @@ const server = http.createServer(async (req, res) => {
     await number('button_height', 60); measured.buttons = await metrics();
     for (const key of ['buttonHeight','headerButtonHeight','menuItemHeight','tabHeight']) assert.ok(measured.buttons[key] >= 60, key);
     await choose('controls', 'icons'); await choose('navigation','tabs');
-    assert.equal(await page.locator('.app-navigation [data-ui-icon]').count(), 4);
+    const tabIcons = await page.locator('.app-navigation button[data-ui-icon]').evaluateAll(nodes =>
+      nodes.map(node => node.dataset.uiIcon));
+    assert.deepEqual(tabIcons, ['contacts', 'calls', 'chats', 'news', 'settings']);
+    assert.equal(await page.getByRole('navigation').getByRole('button', {name: 'Noticias'}).count(), 1);
     checks.push('button target height is adjustable above 44px and navigation preserves native icon hooks');
     const keyboardSlider = (await field('message_font_size')).locator('input[type=range]');
     await keyboardSlider.focus(); await keyboardSlider.press('ArrowRight'); await settle();

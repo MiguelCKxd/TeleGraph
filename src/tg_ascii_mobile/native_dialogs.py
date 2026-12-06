@@ -55,14 +55,15 @@ class DialogService:
         self.core, self.present, self.timeout = core, present, timeout
         self.pending = None
 
-    def permitted(self, account, backend):
+    def current(self, account, backend):
         return (account == self.core.account and backend is self.core.backend and
-                self.core.stage == 'ready' and not self.core.locked and
-                self.core.appearance().get('native_dialogs') is True)
+                self.core.stage == 'ready' and not self.core.locked)
 
     async def request(self, request, account):
         backend = self.core.backend
-        if not self.permitted(account, backend):
+        if not self.current(account, backend):
+            return dict(CANCELLED)
+        if self.core.appearance().get('native_dialogs') is not True:
             return dict(UNHANDLED)
         data = validated(request)
         if self.pending:
@@ -76,11 +77,12 @@ class DialogService:
         def finish(result):
             if future.done():
                 return
-            if not self.permitted(account, backend):
+            if not self.current(account, backend) or self.core.appearance().get('native_dialogs') is not True:
                 result = dict(CANCELLED)
-            elif not isinstance(result, dict) or result.get('handled') is not True:
+            elif isinstance(result, dict) and result.get('handled') is False:
                 result = dict(UNHANDLED)
-            elif result.get('cancelled') is True:
+            elif (not isinstance(result, dict) or result.get('handled') is not True or
+                  result.get('cancelled') is not False):
                 result = dict(CANCELLED)
             else:
                 index = result.get('index')
@@ -113,8 +115,9 @@ class DialogService:
         except asyncio.CancelledError:
             raise
         except Exception:
-            # Never log request/response values: prompts may contain private text.
-            return dict(UNHANDLED)
+            # Presentation may already have started. Only an explicit refusal
+            # from an adapter allows the page to present the same dialog again.
+            return dict(CANCELLED)
         finally:
             if self.pending is pending:
                 self.pending = None
@@ -122,9 +125,10 @@ class DialogService:
 
     @staticmethod
     def dismiss(pending):
-        if pending['cancel']:
+        dismiss = pending.pop('cancel', None)
+        if dismiss:
             try:
-                pending['cancel']()
+                dismiss()
             except Exception:
                 pass  # A closed native UI must not interrupt account shutdown.
 
@@ -157,7 +161,17 @@ def install_ios(app):
 
         def completed(result):
             try:
-                done(py_from_ns(ObjCInstance(result)))
+                answer = py_from_ns(ObjCInstance(result))
+                if isinstance(answer, dict):
+                    # Rubicon can decode Foundation's NSNumber booleans as int.
+                    for key in ('handled', 'cancelled'):
+                        flag = answer.get(key)
+                        if type(flag) is int and flag in (0, 1):
+                            answer[key] = bool(flag)
+            except Exception:
+                answer = dict(CANCELLED)
+            try:
+                done(answer)
             finally:
                 handle['session'] = handle['block'] = None
 
@@ -173,7 +187,7 @@ def install_ios(app):
                     done(dict(UNHANDLED))
             except Exception:
                 handle['session'] = handle['block'] = None
-                done(dict(UNHANDLED))
+                done(dict(CANCELLED))
 
         def dismiss():
             handle['cancelled'] = True
