@@ -3,6 +3,14 @@ from datetime import datetime, timezone
 from telethon import functions as f, types as t, utils
 from .i18n import tr
 
+# Local-only identifiers reserved by the secret chat store (never an MTProto peer).
+SECRET_PEER_OFFSET = -2_000_000_000_000
+
+
+def is_secret_peer(peer_id) -> bool:
+    return isinstance(peer_id, int) and not isinstance(peer_id, bool) and peer_id < SECRET_PEER_OFFSET
+
+
 MUTE_PRESETS = ((3600, 'Silenciar 1 hora'), (28800, 'Silenciar 8 horas'),
                 (172800, 'Silenciar 2 días'), (-1, 'Silenciar para siempre'))
 

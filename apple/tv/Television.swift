@@ -5,13 +5,54 @@ import DeviceDiscoveryUI
 private struct SharedChat: Decodable {
     let id: Int64
     let topic_id: Int64?
-    var key: String { "\(id)/\(topic_id.map(String.init) ?? "")" }
+    var news_id: Int64? = nil
+    var key: String {
+        if let news_id { return "news/\(id)/\(news_id)" }
+        return "\(id)/\(topic_id.map(String.init) ?? "")"
+    }
     let title: String
     let messages: [String]
-    let appearance: TelevisionLook?
+    var appearance: TelevisionLook?
+    var export_token: UUID? = nil
 }
 
-private struct TelevisionLook: Codable {
+private struct PhoneActionPacket: Decodable {
+    var notice: UUID?
+    var chat_token: UUID?
+    var export_reply: UUID?
+    var accepted: Bool?
+    var reply_result: UUID?
+    var status: String?
+}
+
+private enum PhonePacket: Decodable {
+    case action(PhoneActionPacket)
+    case snapshot(SharedChat)
+
+    private enum Keys: String, CodingKey { case notice, export_reply, reply_result }
+
+    init(from decoder: Decoder) throws {
+        let keys = try decoder.container(keyedBy: Keys.self)
+        if keys.contains(.notice) || keys.contains(.export_reply) || keys.contains(.reply_result) {
+            self = .action(try PhoneActionPacket(from: decoder))
+        } else {
+            self = .snapshot(try SharedChat(from: decoder))
+        }
+    }
+}
+
+private enum PhoneAction {
+    case export, reply
+}
+
+private struct PendingPhoneAction {
+    let request: UUID
+    let chat: UUID
+    let grant: UUID
+    let kind: PhoneAction
+}
+
+private struct TelevisionLook: Codable, Equatable {
     var name = "TeleGraph", bg = "#08100c", text = "#8cf5a6", strong = "#bdffcd"
     var font = "", scale = 1.0
     var logo: Data?
@@ -58,12 +99,22 @@ final class Television: UITableViewController {
     private var look = UserDefaults.standard.data(forKey: "tvLook").flatMap {
         try? JSONDecoder().decode(TelevisionLook.self, from: $0)
     } ?? TelevisionLook()
+    private var savedAppearanceThisRun = false
     private var connection: NWConnection?
     private var pickerTask: Task<Void, Never>?
     private var selectionGeneration = UUID()
     private var chats: [SharedChat] = []
+    private var pendingAction: PendingPhoneAction?
+    private var actionTimeout: Task<Void, Never>?
+    private var notices: [UUID: UUID] = [:]
+    private var feedback: [UUID: String] = [:]
+    private var showingNews = false
+    private var displayed: [SharedChat] { chats.filter { ($0.news_id != nil) == showingNews } }
     private var selected: String?
-    private var chat: SharedChat? { chats.first { $0.key == selected } }
+    private var chat: SharedChat? {
+        guard let selected else { return nil }
+        return chats.first { $0.key == selected }
+    }
     private var status = "Conectar con el iPhone"
 
     override func viewDidLoad() {
@@ -75,7 +126,7 @@ final class Television: UITableViewController {
     }
 
     private func applyAppearance() {
-        title = chat?.title ?? look.name
+        title = chat?.title ?? (showingNews ? "Noticias" : look.name)
         tableView.backgroundColor = TelevisionLook.color(look.bg)
         navigationController?.view.tintColor = TelevisionLook.color(look.strong)
         let bar = UINavigationBarAppearance()
@@ -108,10 +159,16 @@ final class Television: UITableViewController {
         let previous = connection
         connection = nil
         previous?.cancel()
+        actionTimeout?.cancel()
+        actionTimeout = nil
+        pendingAction = nil
+        notices.removeAll()
+        feedback.removeAll()
         if presentedViewController is UIAlertController || presentedViewController is DDDevicePickerViewController {
             dismiss(animated: false)
         }
         chats.removeAll()
+        showingNews = false
         selected = nil
         applyAppearance()
         status = label
@@ -119,16 +176,44 @@ final class Television: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        1 + (chat?.messages.count ?? chats.count)
+        if let chat {
+            guard chat.news_id == nil, let token = chat.export_token else { return 1 + chat.messages.count }
+            return 2 + chat.messages.count + (notices[token] == nil ? 0 : 1)
+        }
+        return showingNews ? 1 + max(1, displayed.count) : 2 + displayed.count
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "row", for: indexPath)
         var text = cell.defaultContentConfiguration()
         if let chat {
-            text.text = indexPath.row == 0 ? "Volver a los chats" : chat.messages[indexPath.row - 1]
+            if indexPath.row == 0 {
+                text.text = showingNews ? "Volver a Noticias" : "Volver a los chats"
+            } else if indexPath.row <= chat.messages.count {
+                text.text = chat.messages[indexPath.row - 1]
+            } else if indexPath.row == chat.messages.count + 1 {
+                text.text = "Exportar chat completo en el iPhone"
+            } else {
+                text.text = "Nuevo mensaje · Responder"
+            }
+            if indexPath.row == 0, let token = chat.export_token { text.secondaryText = feedback[token] }
         } else {
-            text.text = indexPath.row == 0 ? status : chats[indexPath.row - 1].title
+            if showingNews {
+                text.text = indexPath.row == 0 ? "Volver" : (displayed.isEmpty
+                    ? "Desde Noticias en el iPhone, elige una publicación y pulsa Mostrar en Apple TV."
+                    : displayed[indexPath.row - 1].title)
+            } else {
+                switch indexPath.row {
+                case 0: text.text = status
+                case 1: text.text = "Noticias"
+                default:
+                    let item = displayed[indexPath.row - 2]
+                    text.text = item.title
+                    if let token = item.export_token {
+                        text.secondaryText = feedback[token] ?? (notices[token] == nil ? nil : "Nuevo mensaje")
+                    }
+                }
+            }
         }
         text.textProperties.numberOfLines = 3
         text.textProperties.color = TelevisionLook.color(look.text)
@@ -139,6 +224,15 @@ final class Television: UITableViewController {
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         if indexPath.row > 0, let chat {
+            if indexPath.row > chat.messages.count {
+                guard chat.news_id == nil, let token = chat.export_token else { return }
+                if indexPath.row == chat.messages.count + 1 {
+                    requestAction(.export, chat: token, grant: token)
+                } else if let notice = notices[token] {
+                    compose(chat: chat, notice: notice)
+                }
+                return
+            }
             let reader = UIAlertController(title: chat.title, message: chat.messages[indexPath.row - 1], preferredStyle: .alert)
             reader.addAction(UIAlertAction(title: "Volver", style: .default))
             present(reader, animated: true)
@@ -150,8 +244,16 @@ final class Television: UITableViewController {
             tableView.reloadData()
             return
         }
+        if (showingNews && indexPath.row == 0) || (!showingNews && indexPath.row == 1) {
+            showingNews.toggle()
+            applyAppearance()
+            tableView.reloadData()
+            return
+        }
         if indexPath.row > 0 {
-            let choice = chats[indexPath.row - 1]
+            let index = indexPath.row - (showingNews ? 1 : 2)
+            guard displayed.indices.contains(index) else { return }
+            let choice = displayed[index]
             selected = choice.key
             title = choice.title
             tableView.reloadData()
@@ -159,6 +261,115 @@ final class Television: UITableViewController {
         }
         if connection != nil { clearSession(); return }
         choosePhone()
+    }
+
+    private func compose(chat: SharedChat, notice: UUID) {
+        guard let token = chat.export_token, notices[token] == notice, connection != nil else { return }
+        let editor = UIAlertController(title: "Responder en " + chat.title,
+                                      message: "La respuesta se enviará al mensaje que originó el aviso.",
+                                      preferredStyle: .alert)
+        editor.addTextField { field in field.placeholder = "Tu respuesta" }
+        editor.addAction(UIAlertAction(title: "Cancelar", style: .cancel))
+        editor.addAction(UIAlertAction(title: "Enviar respuesta", style: .default) { [weak self, weak editor] _ in
+            guard let self, self.notices[token] == notice,
+                  let text = editor?.textFields?.first?.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  text.utf16.count <= 4096 else {
+                self?.showFeedback("Escribe de 1 a 4096 caracteres y comprueba que el aviso siga vigente.", chat: token)
+                return
+            }
+            self.requestAction(.reply, chat: token, grant: notice, text: text)
+        })
+        present(editor, animated: true)
+    }
+
+    private func showFeedback(_ message: String, chat token: UUID) {
+        guard let item = chats.first(where: { $0.export_token == token }) else { return }
+        feedback[token] = message
+        tableView.reloadData()
+        UIAccessibility.post(notification: .announcement, argument: message)
+        if viewIfLoaded?.window != nil, presentedViewController == nil {
+            let alert = UIAlertController(title: item.title, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "De acuerdo", style: .default))
+            present(alert, animated: true)
+        }
+    }
+
+    private static func actionFrame(grant: UUID, request: UUID, text: String) -> Data {
+        var g = grant.uuid, r = request.uuid
+        var body = withUnsafeBytes(of: &g) { Data($0) }
+        withUnsafeBytes(of: &r) { body.append(contentsOf: $0) }
+        body.append(contentsOf: text.utf8)
+        var size = UInt32(body.count).bigEndian
+        var packet = withUnsafeBytes(of: &size) { Data($0) }
+        packet.append(body)
+        return packet
+    }
+
+    private func requestAction(_ kind: PhoneAction, chat token: UUID, grant: UUID, text: String = "") {
+        guard let link = connection, link.state == .ready else {
+            showFeedback("Vuelve a conectar el iPhone desbloqueado.", chat: token)
+            return
+        }
+        guard pendingAction == nil else {
+            showFeedback("Espera la respuesta del iPhone.", chat: token)
+            return
+        }
+        let request = UUID()
+        pendingAction = PendingPhoneAction(request: request, chat: token, grant: grant, kind: kind)
+        let frame = Self.actionFrame(grant: grant, request: request, text: text)
+        actionTimeout = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
+            self?.finishAction(request, message: "El iPhone no ha confirmado la solicitud. Comprueba TeleGraph en el teléfono.")
+        }
+        link.send(content: frame, completion: .contentProcessed { [weak self] error in
+            guard error != nil else { return }
+            Task { @MainActor in self?.finishAction(request, message: "Error de conexión. Comprueba el iPhone.") }
+        })
+    }
+
+    private func finishAction(_ request: UUID, message: String) {
+        guard let action = pendingAction, action.request == request else { return }
+        actionTimeout?.cancel()
+        actionTimeout = nil
+        pendingAction = nil
+        showFeedback(message, chat: action.chat)
+    }
+
+    private func receiveAction(_ packet: PhoneActionPacket) -> Bool {
+        if let notice = packet.notice, let token = packet.chat_token {
+            guard let item = chats.first(where: { $0.news_id == nil && $0.export_token == token }),
+                  notices[token] != notice else { return true }
+            notices[token] = notice
+            feedback[token] = nil
+            tableView.reloadData()
+            UIAccessibility.post(notification: .announcement, argument: "Nuevo mensaje en " + item.title)
+            if viewIfLoaded?.window != nil, presentedViewController == nil {
+                let alert = UIAlertController(title: item.title, message: "Nuevo mensaje", preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "Después", style: .cancel))
+                alert.addAction(UIAlertAction(title: "Responder", style: .default) { [weak self] _ in
+                    self?.compose(chat: item, notice: notice)
+                })
+                present(alert, animated: true)
+            }
+            return true
+        }
+        if let request = packet.export_reply, let accepted = packet.accepted {
+            if pendingAction?.kind == .export {
+                finishAction(request, message: accepted ? "Confirma la exportación en el iPhone."
+                             : "La exportación no está disponible. Abre TeleGraph en el iPhone desbloqueado.")
+            }
+            return true
+        }
+        if let request = packet.reply_result, let status = packet.status {
+            if let action = pendingAction, action.kind == .reply, action.request == request {
+                if status == "sent", notices[action.chat] == action.grant { notices.removeValue(forKey: action.chat) }
+                finishAction(request, message: status == "sent" ? "Respuesta enviada." :
+                            (status == "offline" ? "Envío sin confirmar. Comprueba el chat en el iPhone."
+                                                : "No se pudo responder a este aviso. Comprueba el iPhone."))
+            }
+            return true
+        }
+        return false
     }
 
     private func choosePhone() {
@@ -214,7 +425,10 @@ final class Television: UITableViewController {
         }
     }
 
-    private func receiveSharedChat(_ chat: SharedChat) {
+    private func receiveSharedChat(_ packet: SharedChat) {
+        var chat = packet
+        chat.appearance = nil
+
         if let index = chats.firstIndex(where: { $0.key == chat.key }) {
             chats[index] = chat
         } else {
@@ -226,11 +440,21 @@ final class Television: UITableViewController {
             }
             chats.append(chat)
         }
-        if let appearance = chat.appearance, appearance.name.count <= 60,
+        if !notices.isEmpty || !feedback.isEmpty {
+            let tokens = Set(chats.compactMap(\.export_token))
+            notices = notices.filter { tokens.contains($0.key) }
+            feedback = feedback.filter { tokens.contains($0.key) }
+        }
+        if let appearance = packet.appearance, appearance.name.count <= 60,
            appearance.logo.map({ $0.count <= 32768 }) ?? true {
+            let needsSave = !savedAppearanceThisRun || appearance != look
             look = appearance
-            if let data = try? JSONEncoder().encode(appearance) {
-                UserDefaults.standard.set(data, forKey: "tvLook")
+            if needsSave {
+                savedAppearanceThisRun = false
+                if let data = try? JSONEncoder().encode(appearance) {
+                    UserDefaults.standard.set(data, forKey: "tvLook")
+                    savedAppearanceThisRun = true
+                }
             }
             applyAppearance()
         }
@@ -246,10 +470,17 @@ final class Television: UITableViewController {
             guard (1...262144).contains(bytes) else { self.clearSession(); return }
             link.receive(minimumIncompleteLength: bytes, maximumLength: bytes) { [weak self] body, _, ended, error in
                 guard let self, self.connection === link else { return }
-                guard error == nil, !ended, let body, body.count == bytes,
-                      let chat = try? JSONDecoder().decode(SharedChat.self, from: body),
-                      chat.messages.count <= 50 else { self.clearSession(); return }
-                self.receiveSharedChat(chat)
+                guard error == nil, !ended, let body, body.count == bytes else { self.clearSession(); return }
+                guard let packet = try? JSONDecoder().decode(PhonePacket.self, from: body) else { self.clearSession(); return }
+                switch packet {
+                case let .action(action):
+                    guard self.receiveAction(action) else { self.clearSession(); return }
+                case let .snapshot(chat):
+                    guard chat.messages.count <= 50,
+                          chat.news_id.map({ $0 > 0 && $0 <= Int64(Int32.max) && chat.topic_id == nil && chat.messages.count == 1 }) ?? true
+                    else { self.clearSession(); return }
+                    self.receiveSharedChat(chat)
+                }
                 self.readHeader(link)
             }
         }

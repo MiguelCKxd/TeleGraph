@@ -329,8 +329,8 @@ class Server:
             window_account = headers.get('x-tg-window-account', query.get('window_account'))
             if name == 'state' and window_account is not None:
                 params['window_account'] = window_account
-            if name == 'native_dialog':
-                answer = await self.native_dialog_result(writer, params)
+            if name in ('native_dialog', 'news_page'):
+                answer = await self.page_result(writer, name, params)
             else:
                 answer = await self.core.call(name, params)
             result = {'ok': True, 'result': answer}
@@ -344,9 +344,9 @@ class Server:
         data = json.dumps(result, ensure_ascii=False, default=str).encode('utf-8')
         return await self.respond(writer, 200, data, 'application/json; charset=utf-8')
 
-    async def native_dialog_result(self, writer, params):
-        """A system modal belongs to the page request that presented it."""
-        task = asyncio.create_task(self.core.call('native_dialog', params))
+    async def page_result(self, writer, name, params):
+        """Cancel work owned by a page when its HTTP request disconnects."""
+        task = asyncio.create_task(self.core.call(name, params))
         try:
             while not task.done():
                 reader = getattr(writer, 'tg_reader', None)

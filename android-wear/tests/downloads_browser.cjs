@@ -9,20 +9,23 @@ const snapshot = {account: 'qa', stage: 'ready', language: 'es', rtl: false, loc
   connection: 'online', accounts: [], appearance: {}, lock: {}, settings: {font_size: 12, notifications: true}};
 let job = {id: 'download-fixture', account: 'qa', peer: 42, message_id: 7, name: 'fixture.bin',
   state: 'queued', bytes: 0, total: null, percent: null, error: null, attempt: 1, revision: 1};
-let failStatus = false, delayedStart = null, delayStart = false, opened = true;
+let failStatus = false, delayedStart = null, delayStart = false, opened = true, second = null;
+let stream = null;
 const requests = [];
 const server = http.createServer(async (req, res) => {
   const route = new URL(req.url, 'http://localhost').pathname;
-  if (route === '/events') {res.writeHead(200, {'Content-Type': 'text/event-stream'}); res.write(': ready\n\n'); return;}
+  if (route === '/events') {
+    stream = res; res.writeHead(200, {'Content-Type': 'text/event-stream'}); res.write(': ready\n\n'); return;
+  }
   if (route.startsWith('/api/')) {
     const name = route.slice(5);
     let data = ''; for await (const chunk of req) data += chunk;
     const args = data ? JSON.parse(data) : {};
     requests.push({name, args});
     let result = name === 'state' ? snapshot : name === 'strings' ? {} : [];
-    if (name === 'download_start') result = {...job};
-    if (name === 'download_status') result = {account: args.account, revision: job.revision,
-      items: args.account === job.account ? [job] : []};
+    if (name === 'download_start') result = {...(second && args.id === second.message_id ? second : job)};
+    if (name === 'download_status') result = {account: args.account, revision: Math.max(job.revision, second?.revision || 0),
+      items: [second, job].filter(item => item && item.account === args.account)};
     if (name === 'download_cancel') result = job = {...job, state: 'cancelled', revision: job.revision + 1};
     if (name === 'download_retry') result = job = {...job, state: 'queued', bytes: 0, total: null,
       percent: null, error: null, attempt: job.attempt + 1, revision: job.revision + 1};
@@ -145,6 +148,91 @@ const server = http.createServer(async (req, res) => {
     assert.equal(await page.evaluate(() => ['download_open', 'download_cancel', 'download_retry'].every(name => NO_RETRY.has(name))), true);
     checks.push('an explicit action opens the finished result once, with automatic POST replay disabled');
     await panel.getByRole('button', {name: 'Close', exact: true}).click();
+    const indicator = page.locator('.download-indicator');
+    let serial = job.revision;
+    job = {...job, name: 'first.bin', state: 'downloading', bytes: 2, total: 10, percent: 20,
+      revision: ++serial, started_revision: serial};
+    await page.evaluate(() => openFile({id: 7, filename: 'first.bin'}, 42, 'save'));
+    await panel.getByRole('button', {name: 'Close', exact: true}).click();
+    second = {...job, id: 'other-download', name: 'second.bin', message_id: 8,
+      revision: ++serial, started_revision: serial};
+    await page.evaluate(() => openFile({id: 8, filename: 'second.bin'}, 42, 'save'));
+    await panel.getByRole('button', {name: 'Close', exact: true}).click();
+    const payload = () => ({account: 'qa', revision: serial, items: [second, job]});
+    snapshot.downloads = payload();
+    await page.evaluate(() => { listen(); go('settings'); });
+    await page.waitForFunction(() => source.readyState === EventSource.OPEN);
+    const send = () => stream.write('data: ' + JSON.stringify({account: 'qa', type: 'downloads', data: payload()}) + '\n\n');
+    job = {...job, revision: ++serial, bytes: 7, percent: 70};
+    send();
+    await page.waitForFunction(() => document.querySelector('.download-indicator')?.getAttribute('aria-label') === 'Descargas · second.bin · 20%');
+    assert.equal(await indicator.count(), 1);
+    assert.doesNotMatch(await indicator.innerText(), /first.bin|70%/);
+    checks.push('navigation with two transfers shows only the latest start even after progress on the older one');
+    if (process.env.QA_INDICATOR_SCREENSHOT) {
+      await page.screenshot({path: process.env.QA_INDICATOR_SCREENSHOT, animations: 'disabled'});
+    }
+    for (const width of [320, 960, 390]) {
+      await page.setViewportSize({width, height: 844});
+      await page.waitForFunction(() => {
+        const node = document.querySelector('.download-indicator');
+        if (!node || document.querySelectorAll('.download-indicator').length !== 1) return false;
+        const box = node.getBoundingClientRect();
+        return box.width > 0 && box.height >= 44 && box.x >= 0 && box.right <= innerWidth &&
+          document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.closest('.download-indicator') === node;
+      });
+    }
+    checks.push('the indicator remains reachable within the viewport at 320, 390 and 960 CSS pixels');
+    await indicator.click();
+    const firstRow = panel.locator('[data-download="last-download"]');
+    const secondRow = panel.locator('[data-download="other-download"]');
+    await firstRow.getByText('first.bin', {exact: true}).waitFor();
+    await secondRow.getByText('second.bin', {exact: true}).waitFor();
+    await firstRow.getByRole('button', {name: 'Cancelar', exact: true}).click();
+    await firstRow.getByText('Descarga cancelada', {exact: true}).waitFor();
+    assert.ok(requests.some(req => req.name === 'download_cancel' && req.args.id === 'last-download' && req.args.account === 'qa'));
+    checks.push('the global indicator opens both rows and actions remain scoped to the selected transfer');
+    await panel.getByRole('button', {name: 'Close', exact: true}).click();
+    job = {...job, revision: ++serial, started_revision: serial, state: 'queued', bytes: 0, percent: null, total: null};
+    send();
+    await page.waitForFunction(() => document.querySelector('.download-indicator')?.textContent.includes('first.bin'));
+    job = {...job, revision: ++serial, state: 'ready'};
+    send();
+    await page.waitForFunction(() => document.querySelector('.download-indicator')?.textContent.includes('second.bin'));
+    checks.push('retry is a new active attempt and completion promotes the surviving transfer');
+    const pollsBefore = requests.filter(req => req.name === 'download_status').length;
+    await page.waitForTimeout(1100);
+    assert.equal(requests.filter(req => req.name === 'download_status').length, pollsBefore);
+    const oldSnapshot = {...snapshot, downloads: payload()};
+    await page.evaluate(data => {adopt({...data, account: 'other', downloads: undefined}); render();}, oldSnapshot);
+    send();
+    assert.equal(await indicator.count(), 0);
+    await page.evaluate(data => {adopt(data); render();}, oldSnapshot);
+    await indicator.waitFor();
+    await page.evaluate(() => { state.locked = true; render(); });
+    assert.equal(await indicator.count(), 0);
+    await page.evaluate(data => {adopt(data); render();}, oldSnapshot);
+    await indicator.waitFor();
+    second = {...second, state: 'opening', revision: ++serial};
+    send();
+    await indicator.waitFor({state: 'detached'});
+    checks.push('resync restores current-account downloads, lock and foreign events reveal none, and a closed panel has no polling timer');
+    second = null;
+    job = {...job, id: 'delayed-download', revision: ++serial, started_revision: serial, state: 'queued', attempt: 1};
+    delayStart = true;
+    delayedStart = null;
+    const opensBeforeRetry = requests.filter(req => req.name === 'download_open').length;
+    await page.evaluate(() => {window.delayedResponse = openFile({id: 7}, 42, 'share');});
+    const delayedRow = panel.locator('[data-download="delayed-download"]');
+    await delayedRow.getByRole('button', {name: 'Cancelar', exact: true}).click();
+    await delayedRow.getByRole('button', {name: 'Reintentar desde el principio', exact: true}).click();
+    await delayedRow.getByText('En cola', {exact: true}).waitFor();
+    delayedStart();
+    assert.equal(await page.evaluate(() => delayedResponse), true);
+    await progress({state: 'ready', bytes: 10, total: 10, percent: 100});
+    await delayedRow.getByRole('button', {name: 'Share', exact: true}).waitFor();
+    assert.equal(requests.filter(req => req.name === 'download_open').length, opensBeforeRetry);
+    checks.push('a late start reply cannot export an attempt that the user cancelled and retried');
     assert.equal(requests.filter(item => item.name === 'open_file').length, 0);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({passed: checks.length, checks, viewport: {width: 390, height: 844}, bounds}, null, 2));

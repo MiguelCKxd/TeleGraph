@@ -98,7 +98,7 @@ const server = http.createServer((req, res) => {
       const pause = HTMLMediaElement.prototype.pause, load = HTMLMediaElement.prototype.load;
       HTMLMediaElement.prototype.pause = function(){}; HTMLMediaElement.prototype.load = function(){};
       try {
-        storyViewer([{peer:1,id:1,name:'a',video:true},{peer:1,id:2,name:'b',video:true}],0);
+        storyViewer([{peer:1,name:'a',kind:'user',own:false,read_max:0,unread:true,stories:[{id:1,kind:'video',caption:'',reactions:[]},{id:2,kind:'video',caption:'',reactions:[]}]}],0);
         const dialog=document.querySelector('.media-viewer'), first=dialog.querySelector('video');
         [...dialog.querySelectorAll('button')].find(item=>item.textContent==='Next').click();
         const second=dialog.querySelector('video');

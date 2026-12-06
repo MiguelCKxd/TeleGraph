@@ -1,66 +1,28 @@
 {
-  "version": "3.4.2",
-  "status": "release-metadata-ready-pending-publication",
-  "published": false,
-  "push_closed_app_verified": true,
-  "sources": {
-    "desktop": "97b924afe54e040fbcdcf07cf91d61288012f46b",
-    "linux": "28418014a55f5b7bd4748cebebed4d033650790f",
-    "android-wear": "ff1d02b5edcb1ece9460a5e72829886dd05757d1",
-    "apple": "0e1d78bcd0078334b31cb33f3c5b8b21e4529f85"
+  "version": "3.5.0",
+  "public_core_source": "f13a3b81e249e5ee3b0d2edbd31a120bd03a3752",
+  "core_tree": "f908de48d43aa1448eb09979bd299cf64c0f53f7",
+  "tvos_sources": {
+    "branch": "tvos-v3.5-build3-movil11",
+    "commit": "91f6e5d5b10a7f4076378f19bac19cc09c31c372",
+    "directory": "tv",
+    "tree": "643bc7a454a91f9932c81630af4c0d82a961892a"
   },
-  "platform_builds": {
-    "ios_ipados_watchos_notification_extension": 1,
-    "android_wearos": 1,
-    "tvos": 1
+  "sources": {
+    "desktop": "0ced27da50cfaf3c34e65666f9421347e6e436cb",
+    "linux": "d22452c4c8cf844bb59533c33b64a05c3d267f28",
+    "android-wear": "345649211da00c277ba62e36364d7639a1d9dcdd",
+    "apple": "91f6e5d5b10a7f4076378f19bac19cc09c31c372"
   },
   "source_branches": {
-    "desktop": "escritorio-v3.4.2",
-    "linux": "linux-v3.4.2",
-    "android-wear": "movil-v3.4.2-build1",
-    "apple": "apple-v3.4.2-build1"
+    "desktop": "escritorio-v3.5-build11",
+    "linux": "linux-v3.5-build11",
+    "android-wear": "movil-v3.5-build11",
+    "apple": "apple-v3.5-build11"
   },
-  "historical_push_check": {
-    "version": "3.4.1",
-    "ios_build": 2,
-    "closed_app_delivery_observed": true,
-    "scope": "one physical iPhone and tested configuration"
-  },
-  "final_push_check": {
-    "version": "3.4.2",
-    "ios_build": 1,
-    "devices": [
-      "physical_iPhone",
-      "physical_iPad"
-    ],
-    "closed_app_delivery_observed": true,
-    "main_process_absence_samples_per_device": {
-      "before_send": 2,
-      "after_send": 1
-    },
-    "message_count": 1,
-    "observation_surface": "Notification Center",
-    "scope": "Exact final build and tested configuration; not a guarantee for all accounts, networks or system settings",
-    "banner_test_separate": false,
-    "new_background_only_test": false
-  },
-  "known_issues_deferred": [
-    {
-      "issue": "Native iOS dialog Cancel and Confirm/Continue results can be treated as unsupported and open HTML fallback",
-      "target_version": "3.4.2.1",
-      "deferral_explicitly_accepted": true
-    },
-    {
-      "issue": "Sender photo absent in final physical notifications despite profile photo preparation",
-      "target_version": "3.4.2.1",
-      "deferral_explicitly_accepted": true
-    }
-  ],
-  "verification_limits": [
-    "Physical software keyboard not observed",
-    "Final physical iPhone file export smoke not completed",
-    "Extracted Windows Setup normal exit not established; portable normal exit verified",
-    "No physical Apple TV test",
-    "No complete VoiceOver, landscape or all older OS coverage"
-  ]
+  "platform_builds": {
+    "ios_ipados_watchos_notification_extension": 11,
+    "android_wearos": 11,
+    "tvos": 3
+  }
 }

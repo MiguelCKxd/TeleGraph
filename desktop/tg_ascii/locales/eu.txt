@@ -681,3 +681,20 @@
 680|HD · Kalitate handia
 681|Jatorrizkoa fitxategi gisa
 682|Testua lehen fitxategiari eransten zaio. Argazkiek eta bideoek album bat osatzen dute; bestelako fitxategi nahasiak dokumentu gisa bidaltzen dira.
+683|Albisteak
+684|Gehitutakoak
+685|Zuretzat
+686|Babestua
+687|Gomendatua
+688|Albisteak ikusteko, Telegram Premium behar da.
+689|Albisteak ez daude erabilgarri kontu honetan.
+690|Bertsio honek ez ditu onartzen Telegrameko albisteak.
+691|Ez dago argitalpenik.
+692|Ezin izan dira albisteak kargatu.
+693|Ireki argitalpena
+694|Ireki kanala
+695|Babesleari buruzko informazioa
+696|Erakutsi Apple TVn
+697|Argitalpen hau Apple TVn erakutsi nahi duzu?
+698|Argitalpena Apple TVrekin partekatu da.
+699|Ireki kanpoko esteka

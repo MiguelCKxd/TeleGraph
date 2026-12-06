@@ -1,0 +1,263 @@
+import SwiftUI
+
+// 3.5 (11): stories on the Apple Watch. The list groups accounts with what is new first; a story
+// shows a small preview, the quick reactions and a private reply. The iPhone (or the watch's own
+// connection) answers the same requests as on Wear OS (watch_stories.py).
+
+struct StoryEntry: Decodable, Hashable {
+    let id: Int
+    let kind: String?
+    let caption: String
+    let date: Double?
+    var reaction: String?
+    let views: Int?
+}
+
+struct StoryGroup: Decodable, Hashable {
+    let peer: Int64
+    let name: String
+    let own: Bool
+    let kind: String
+    var unread: Bool
+    var read_max: Int
+    var stories: [StoryEntry]
+
+    var fresh: [StoryEntry] { own ? [] : stories.filter { $0.id > read_max } }
+    var title: String { own ? L("Tus historias", "Your stories") : name }
+    var firstIndex: Int { fresh.first.flatMap { first in stories.firstIndex { $0.id == first.id } } ?? 0 }
+}
+
+private struct StoryList: Decodable {
+    let account: String?
+    let groups: [StoryGroup]
+}
+
+private struct StoryPreview: Decodable {
+    let image: Data?
+    let caption: String?
+}
+
+private struct StoryReaction: Decodable { let reaction: String? }
+
+private let quickReactions = ["❤️", "👍", "🔥", "😂", "😮", "😢", "👏", "🎉"]
+
+private func storyRequest(_ op: String, _ group: StoryGroup, _ story: StoryEntry, _ account: String?,
+                          _ extra: [String: Any] = [:]) -> [String: Any] {
+    var body = extra
+    body["op"] = op
+    body["peer"] = group.peer
+    body["id"] = story.id
+    if let account { body["account"] = account }
+    return body
+}
+
+struct WatchStoriesView: View {
+    @EnvironmentObject private var engine: Engine
+    @State private var groups: [StoryGroup] = []
+    @State private var account: String?
+    @State private var loaded = false
+    @State private var loading = true
+    @State private var problem: String?
+
+    var body: some View {
+        List {
+            Button {
+                Task { await load() }
+            } label: {
+                Label(L("Actualizar", "Refresh"), systemImage: "arrow.clockwise")
+            }
+            .disabled(loading)
+            if loading && !loaded {
+                ProgressView()
+            } else if let problem {
+                Text(problem).font(Theme.mono(12)).foregroundStyle(Theme.muted)
+                Button(L("Reintentar", "Retry")) { Task { await load() } }
+            } else if groups.isEmpty {
+                Text(L("No hay historias activas.", "No active stories.")).font(Theme.mono(12)).foregroundStyle(Theme.muted)
+            }
+            ForEach(Array(groups.enumerated()), id: \.element.peer) { index, group in
+                NavigationLink {
+                    WatchStoryView(groups: $groups, account: account, groupIndex: index, storyIndex: group.firstIndex)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            if !group.fresh.isEmpty {
+                                Circle().fill(Theme.strong).frame(width: 7, height: 7)
+                            }
+                            Text(group.title).font(Theme.mono(14, bold: !group.fresh.isEmpty))
+                                .foregroundStyle(group.fresh.isEmpty ? Theme.text : Theme.strong).lineLimit(1)
+                        }
+                        Text(summary(group)).font(Theme.mono(11)).foregroundStyle(Theme.muted)
+                    }
+                }
+                .listRowBackground(Theme.panel)
+            }
+        }
+        .navigationTitle(L("Historias", "Stories"))
+        .task { if !loaded { await load() } }
+    }
+
+    private func summary(_ group: StoryGroup) -> String {
+        if !group.fresh.isEmpty {
+            return L("\(group.fresh.count) nuevas", "\(group.fresh.count) new")
+        }
+        return group.stories.count == 1 ? L("1 historia", "1 story")
+            : L("\(group.stories.count) historias", "\(group.stories.count) stories")
+    }
+
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        do {
+            let list = try await engine.request(["op": "stories"], as: StoryList.self)
+            groups = list.groups
+            account = list.account
+            problem = nil
+            loaded = true
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+}
+
+struct WatchStoryView: View {
+    @Binding var groups: [StoryGroup]
+    let account: String?
+    @State var groupIndex: Int
+    @State var storyIndex: Int
+    @EnvironmentObject private var engine: Engine
+    @Environment(\.dismiss) private var dismiss
+    @State private var preview: StoryPreview?
+    @State private var loading = true
+    @State private var reply = ""
+    @State private var notice: String?
+
+    private var current: (StoryGroup, StoryEntry)? {
+        guard groups.indices.contains(groupIndex), groups[groupIndex].stories.indices.contains(storyIndex) else { return nil }
+        return (groups[groupIndex], groups[groupIndex].stories[storyIndex])
+    }
+
+    var body: some View {
+        List {
+            if let (group, story) = current {
+                Text("\(group.title) · \(storyIndex + 1)/\(group.stories.count)")
+                    .font(Theme.mono(12, bold: true)).foregroundStyle(Theme.strong).lineLimit(2)
+                    .listRowBackground(Color.clear)
+                if loading {
+                    ProgressView()
+                } else if let data = preview?.image, let image = UIImage(data: data) {
+                    Image(uiImage: image).resizable().scaledToFit()
+                        .accessibilityLabel(story.kind == "video" ? L("Vídeo", "Video") : L("Foto", "Photo"))
+                        .listRowBackground(Color.clear)
+                } else {
+                    Text(L("Contenido no disponible.", "Media unavailable.")).font(Theme.mono(11)).foregroundStyle(Theme.muted)
+                }
+                let caption = (preview?.caption).flatMap { $0.isEmpty ? nil : $0 } ?? story.caption
+                if !caption.isEmpty {
+                    Text(caption).font(Theme.mono(12))
+                }
+                if story.kind == "video" {
+                    Text(L("Vídeo: míralo en el teléfono.", "Video: watch it on the phone.")).font(Theme.mono(10)).foregroundStyle(Theme.muted)
+                }
+                if group.own, let views = story.views {
+                    Text(L("\(views) visualizaciones", "\(views) views")).font(Theme.mono(11)).foregroundStyle(Theme.muted)
+                }
+                if !group.own {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 4), spacing: 2) {
+                        ForEach(quickReactions, id: \.self) { emoji in
+                            Button(emoji) { Task { await react(emoji) } }
+                                .buttonStyle(.bordered)
+                                .tint(story.reaction == emoji ? Theme.strong : nil)
+                                .accessibilityAddTraits(story.reaction == emoji ? .isSelected : [])
+                        }
+                    }
+                    .listRowBackground(Color.clear)
+                    if story.reaction != nil {
+                        Button(L("Quitar reacción", "Remove reaction")) { Task { await react(nil) } }
+                    }
+                    if group.kind == "user" {
+                        TextField(L("Responder en privado…", "Reply privately…"), text: $reply)
+                            .onSubmit { Task { await sendReply() } }
+                    }
+                }
+                if let notice {
+                    Text(notice).font(Theme.mono(11)).foregroundStyle(Theme.muted)
+                }
+                HStack {
+                    Button {
+                        move(-1)
+                    } label: {
+                        Image(systemName: "chevron.left").accessibilityLabel(L("Anterior", "Previous"))
+                    }
+                    .disabled(storyIndex == 0)
+                    Button {
+                        move(1)
+                    } label: {
+                        Image(systemName: "chevron.right").accessibilityLabel(L("Siguiente", "Next"))
+                    }
+                }
+                .listRowBackground(Color.clear)
+            }
+        }
+        .navigationTitle(L("Historia", "Story"))
+        .task(id: "\(groupIndex)/\(storyIndex)") { await show() }
+    }
+
+    private func move(_ step: Int) {
+        guard groups.indices.contains(groupIndex) else { dismiss(); return }
+        let next = storyIndex + step
+        if groups[groupIndex].stories.indices.contains(next) {
+            storyIndex = next
+        } else if step > 0 && groups.indices.contains(groupIndex + 1) {
+            // Past this account's last story: the next account, from its first new story.
+            groupIndex += 1
+            storyIndex = groups[groupIndex].firstIndex
+        } else if step > 0 {
+            dismiss()
+        }
+    }
+
+    private func show() async {
+        guard let (group, story) = current else { return }
+        preview = nil
+        notice = nil
+        reply = ""
+        loading = true
+        if !group.own && story.id > group.read_max {
+            groups[groupIndex].read_max = story.id
+            groups[groupIndex].unread = !groups[groupIndex].fresh.isEmpty
+            _ = try? await engine.request(storyRequest("story_seen", group, story, account), as: [String: Bool].self)
+        }
+        let answer = try? await engine.request(storyRequest("story_preview", group, story, account), as: StoryPreview.self)
+        guard let (now, shown) = current, now.peer == group.peer, shown.id == story.id else { return }
+        preview = answer
+        loading = false
+    }
+
+    private func react(_ emoji: String?) async {
+        guard let (group, story) = current else { return }
+        let extra: [String: Any] = emoji.map { ["emoji": $0] } ?? [:]
+        do {
+            let result = try await engine.request(storyRequest("story_react", group, story, account, extra), as: StoryReaction.self)
+            if let index = groups.firstIndex(where: { $0.peer == group.peer }),
+               let item = groups[index].stories.firstIndex(where: { $0.id == story.id }) {
+                groups[index].stories[item].reaction = result.reaction
+            }
+            notice = emoji == nil ? L("Reacción quitada.", "Reaction removed.") : L("Reacción enviada.", "Reaction sent.")
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    private func sendReply() async {
+        let text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let (group, story) = current else { return }
+        do {
+            _ = try await engine.request(storyRequest("story_reply", group, story, account, ["text": text]), as: [String: Bool].self)
+            if reply.trimmingCharacters(in: .whitespacesAndNewlines) == text { reply = "" }
+            notice = L("Respuesta enviada.", "Reply sent.")
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+}

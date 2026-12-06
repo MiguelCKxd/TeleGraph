@@ -1,7 +1,7 @@
 [tool.briefcase]
 project_name = "TG-ASCII"
 bundle = "org.tgas"
-version = "3.4.2"
+version = "3.5.0"
 url = "https://github.com/MiguelCKxd/TeleGraph"
 license.file = "LICENSE"
 author = "TeleGraph"
@@ -13,7 +13,7 @@ description = "TeleGraph, a lightweight Telegram client for phones and tablets"
 long_description = "TeleGraph for Android and iOS shares its messaging core with the desktop app."
 icon = "icons/tg-ascii"
 sources = ["src/tg_ascii_mobile", "src/tg_ascii", "src/pytgcalls"]
-requires = ["Telethon==1.45.0", "Pillow", "qrcode==8.2"]
+requires = ["Telethon @ https://codeberg.org/Lonami/Telethon/archive/478f4fd0024bfbba60c85b2def7b2692f76604da.tar.gz#sha256=210f41d46ba0d89243bbf366cf212e7983d83c39d6e43fbac1cdd45743dfcbe3", "Pillow", "qrcode==8.2"]
 requirement_installer_args = ["--find-links", "wheels"]
 
 [tool.briefcase.app.tg_ascii_mobile.macOS]
@@ -22,7 +22,7 @@ requires = ["toga-cocoa~=0.5.7"]
 [tool.briefcase.app.tg_ascii_mobile.iOS]
 requires = ["toga-iOS~=0.5.7"]
 # iPhone, iPad, Watch and notification extension share the candidate build.
-info."CFBundleVersion" = "1"
+info."CFBundleVersion" = "11"
 info."NSAppTransportSecurity" = { NSAllowsLocalNetworking = true }
 info."UIStatusBarStyle" = "UIStatusBarStyleLightContent"
 splash_background_color = "#08100c"
@@ -51,7 +51,7 @@ description = "TeleGraph, a Telegram client for Wear OS"
 long_description = "Read chats, send messages and reply from your watch with TeleGraph."
 icon = "icons/tg-ascii"
 sources = ["src/tg_ascii_watch", "src/tg_ascii_mobile", "src/tg_ascii"]
-requires = ["Telethon==1.45.0", "Pillow", "qrcode==8.2"]
+requires = ["Telethon @ https://codeberg.org/Lonami/Telethon/archive/478f4fd0024bfbba60c85b2def7b2692f76604da.tar.gz#sha256=210f41d46ba0d89243bbf366cf212e7983d83c39d6e43fbac1cdd45743dfcbe3", "Pillow", "qrcode==8.2"]
 requirement_installer_args = ["--find-links", "wheels"]
 
 [tool.briefcase.app.tg_ascii_watch.android]

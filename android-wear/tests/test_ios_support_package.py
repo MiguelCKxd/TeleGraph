@@ -30,6 +30,28 @@ class IOSSupportPackagingTests(TestCase):
             self.assertEqual((project / 'TGASCII/app/test/needed.json').read_bytes(), b'app data')
             self.assertEqual(module.prune_ios_support(project)['removed_files'], 0)
 
+    def test_tools_and_qr_fixtures_are_excluded_but_runtime_and_licenses_survive(self):
+        with TemporaryDirectory() as directory:
+            project = Path(directory)
+            stdlib = project / 'Support/Python.xcframework/lib/python3.12'
+            for name in ('ensurepip', 'idlelib', 'encodings'):
+                path = stdlib / name
+                path.mkdir(parents=True)
+                (path / '__init__.py').touch()
+            for sdk in ('iphoneos', 'iphonesimulator'):
+                qr = project / 'TGASCII' / ('app_packages.' + sdk) / 'qrcode'
+                (qr / 'tests').mkdir(parents=True)
+                (qr / 'tests/test_example.py').touch()
+                (qr / '__init__.py').touch()
+                (qr / 'LICENSE').touch()
+            self.assertEqual(module.prune_ios_support(project)['removed_files'], 4)
+            self.assertTrue((stdlib / 'encodings/__init__.py').is_file())
+            self.assertFalse((stdlib / 'ensurepip').exists())
+            self.assertFalse((stdlib / 'idlelib').exists())
+            self.assertTrue((qr / '__init__.py').is_file())
+            self.assertTrue((qr / 'LICENSE').is_file())
+            self.assertFalse((qr / 'tests').exists())
+
     def test_support_symlink_cannot_delete_global_runtime_files(self):
         with TemporaryDirectory() as directory, TemporaryDirectory() as external:
             project, global_lib = Path(directory), Path(external)
@@ -93,3 +115,63 @@ class IOSSupportPackagingTests(TestCase):
                 module.prune_ios_support(project)
             self.assertTrue((folder / 'fonttools').exists())
             self.assertEqual((folder / 'qr').read_bytes(), b'Unexpected binary runtime')
+
+    def test_only_named_cpython_312_device_and_simulator_extensions_are_removed(self):
+        with TemporaryDirectory() as directory:
+            project = Path(directory)
+            support = project / 'Support/Python.xcframework'
+            (support / 'lib/python3.12').mkdir(parents=True)
+            for slice_name, arch, sdk in [('ios-arm64', 'arm64', 'iphoneos'),
+                                          ('ios-arm64_x86_64-simulator', 'x86_64', 'iphonesimulator'),
+                                          ('ios-arm64_x86_64-simulator', 'arm64', 'iphonesimulator')]:
+                folder = support / slice_name / ('lib-' + arch) / 'python3.12/lib-dynload'
+                folder.mkdir(parents=True)
+                for name in (*module.NATIVE_TEST_MODULES, '_xxsubinterpreters', '_xxinterpchannels', '_ssl', '_test_unknown'):
+                    (folder / f'{name}.cpython-312-{sdk}.so').write_bytes(b'x')
+            future = support / 'ios-arm64/lib-arm64/python3.13/lib-dynload/_testcapi.cpython-313-iphoneos.so'
+            future.parent.mkdir(parents=True)
+            future.touch()
+            self.assertEqual(module.prune_ios_support(project), {'removed_files':36, 'removed_bytes':36})
+            self.assertEqual(len(list(support.rglob('*.so'))), 13)
+            self.assertTrue(future.is_file())
+            self.assertEqual(module.prune_ios_support(project)['removed_files'], 0)
+
+    def test_linked_native_extension_preserves_every_slice_and_the_external_file(self):
+        with TemporaryDirectory() as directory, TemporaryDirectory() as external:
+            project = Path(directory)
+            support = project / 'Support/Python.xcframework'
+            (support / 'lib/python3.12').mkdir(parents=True)
+            lib = support / 'ios-arm64/lib-arm64/python3.12/lib-dynload'
+            lib.mkdir(parents=True)
+            regular = lib / '_testbuffer.cpython-312-iphoneos.so'
+            regular.touch()
+            host = Path(external) / 'shared-library'
+            host.write_bytes(b'preserve')
+            (lib / '_testcapi.cpython-312-iphoneos.so').symlink_to(host)
+            with self.assertRaises(ValueError):
+                module.prune_ios_support(project)
+            self.assertTrue(regular.exists())
+            self.assertEqual(host.read_bytes(), b'preserve')
+
+    def test_incremental_cleanup_removes_only_the_framework_with_the_expected_origin(self):
+        import json
+        import os
+        import subprocess
+        with TemporaryDirectory() as directory:
+            project = Path(directory)
+            (project / 'Support/Python.xcframework/lib/python3.12').mkdir(parents=True)
+            app = project / 'Synthetic iPhone.app'
+            for name, origin in [('_testcapi', 'python/lib/python3.12/lib-dynload/_testcapi.cpython-312-iphonesimulator.fwork'),
+                                 ('xxlimited', 'app_packages/other/module.fwork'), ('_xxsubinterpreters', 'keep')]:
+                framework = app / 'Frameworks' / f'{name}.framework'
+                framework.mkdir(parents=True)
+                (framework / f'{name}.origin').write_text(origin + '\n')
+            source = 'install_python Support/Python.xcframework app app_packages'
+            patched = module.clean_incremental_frameworks(json.dumps(source))
+            self.assertEqual(patched, module.clean_incremental_frameworks(patched))
+            shell = json.loads(patched).removesuffix(source)
+            subprocess.run(['/bin/sh', '-ec', shell], check=True, env={**os.environ, 'PROJECT_DIR':str(project),
+                           'CODESIGNING_FOLDER_PATH':str(app), 'PLATFORM_NAME':'iphonesimulator'})
+            self.assertFalse((app / 'Frameworks/_testcapi.framework').exists())
+            self.assertTrue((app / 'Frameworks/xxlimited.framework').is_dir())
+            self.assertTrue((app / 'Frameworks/_xxsubinterpreters.framework').is_dir())

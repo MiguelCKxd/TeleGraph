@@ -13,6 +13,12 @@ struct ChatListView: View {
         List {
             WatchLogo()
                 .listRowBackground(Color.clear)
+            NavigationLink { WatchNewsView(openChat: openChat) } label: {
+                Label(L("Noticias", "News"), systemImage: "newspaper")
+            }
+            NavigationLink { WatchStoriesView() } label: {
+                Label(L("Historias", "Stories"), systemImage: "circle.dashed.inset.filled")
+            }
             if let problem {
                 Text(problem).font(Theme.mono(13)).foregroundStyle(Theme.muted)
                 Button("↻") { Task { await load() } }.font(Theme.mono(15))
@@ -95,6 +101,42 @@ struct ChatListView: View {
     }
 }
 
+private struct ChatExportButton: View {
+    let chat: ChatItem
+    @EnvironmentObject private var engine: Engine
+    @State private var waiting = false
+    @State private var result: String?
+
+    var body: some View {
+        Button {
+            guard !waiting else { return }
+            waiting = true
+            Task {
+                defer { waiting = false }
+                do {
+                    guard let owner = chat.account, !owner.isEmpty else {
+                        throw PhoneError.failed(L("Vuelve a abrir la lista de chats.", "Reopen the chat list."))
+                    }
+                    let own = engine.own
+                    if own {
+                        let _: [String: String] = try await engine.request(chat.request("export_owner"), as: [String: String].self)
+                    }
+                    guard engine.own == own else { throw PhoneError.unreachable }
+                    let response = try await Phone.shared.request(chat.request("offer_chat_export", parameters: [
+                        "mode": own ? "own" : "phone", "request_id": UUID().uuidString
+                    ]), as: [String: Bool].self)
+                    guard response["accepted"] == true else { throw PhoneError.unreachable }
+                    result = L("Confirma la exportación en el iPhone.", "Confirm the export on your iPhone.")
+                } catch { result = error.localizedDescription }
+            }
+        } label: {
+            Label(L("Exportar chat completo en iPhone", "Export full chat on iPhone"), systemImage: "square.and.arrow.up")
+        }
+        .disabled(waiting)
+        if let result { Text(result).font(Theme.mono(12)) }
+    }
+}
+
 struct WatchDiscussionLink: View {
     @EnvironmentObject private var engine: Engine
     let chat: ChatItem
@@ -132,6 +174,7 @@ struct WatchTopicsView: View {
 
     var body: some View {
         List {
+            ChatExportButton(chat: chat)
             if chat.has_link == true { WatchDiscussionLink(chat: chat, openChat: openChat) }
             ForEach(topics) { topic in
                 NavigationLink { ChatView(chat: chat, topic: topic, openChat: openChat) } label: {
@@ -191,12 +234,16 @@ struct ChatView: View {
     @State private var translating = false
     @State private var secretInfo: SecretInfoItem?
     @State private var showingSecret = false
+    @State private var loaded = false
+    @State private var loadingOlder = false
+    @State private var noOlder = false
     private let quick = ["👍", "❤️", "😂", "OK", "¿?"]
     private var isSecret: Bool { chat.kind == "secret" || chat.id < -2_000_000_000_000 }
 
     var body: some View {
         ScrollViewReader { proxy in
             List {
+                if !isSecret { ChatExportButton(chat: chat) }
                 if chat.has_link == true && topic == nil { WatchDiscussionLink(chat: chat, openChat: openChat) }
                 if isSecret {
                     Button("🔒 " + L("Clave y autodestrucción", "Encryption key & TTL")) {
@@ -227,6 +274,21 @@ struct ChatView: View {
                         }
                     }
                     .listRowBackground(Theme.panel)
+                }
+                if loaded && !messages.isEmpty && !noOlder && !isSecret && topic == nil {
+                    Button(loadingOlder ? L("Cargando...", "Loading...") : L("Mensajes anteriores", "Earlier messages")) {
+                        Task { await loadOlder() }
+                    }
+                    .font(Theme.mono(11)).disabled(loadingOlder)
+                }
+                if !loaded && problem == nil {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                        Text(L("Cargando...", "Loading...")).font(Theme.mono(11)).foregroundStyle(Theme.muted)
+                    }
+                    .listRowBackground(Color.clear)
+                } else if loaded && messages.isEmpty && problem == nil {
+                    Text(L("No hay mensajes.", "No messages yet.")).font(Theme.mono(11)).foregroundStyle(Theme.muted)
                 }
                 ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                     let group = chat.kind == "group" && !message.out
@@ -269,6 +331,7 @@ struct ChatView: View {
                 }
                 if let problem {
                     Text(problem).font(Theme.mono(11)).foregroundStyle(Theme.muted)
+                    Button(L("Reintentar", "Retry")) { Task { await load() } }.font(Theme.mono(11))
                 }
                 if !messages.isEmpty && !isSecret {
                     Button(L("Traducir mensajes", "Translate messages")) {
@@ -316,6 +379,16 @@ struct ChatView: View {
                 // After the list has laid out the messages: open at the latest one.
                 try? await Task.sleep(nanoseconds: 200_000_000)
                 withAnimation(nil) { proxy.scrollTo("composer", anchor: .bottom) }
+                // While the chat stays open, new messages appear without leaving it.
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 15_000_000_000)
+                    if Task.isCancelled { break }
+                    let newest = messages.last?.id
+                    await load(quiet: true)
+                    if messages.last?.id != newest {
+                        withAnimation { proxy.scrollTo("composer", anchor: .bottom) }
+                    }
+                }
             }
         }
     }
@@ -348,10 +421,31 @@ struct ChatView: View {
         }
     }
 
-    func load() async {
+    /// The latest page. Older pages already loaded stay above it; a quiet refresh keeps the
+    /// current messages when the phone cannot answer for a moment.
+    func load(quiet: Bool = false) async {
+        if !quiet { problem = nil }
         do {
-            messages = try await engine.request(chat.request("messages", topic: topic), as: [MessageItem].self)
+            let latest = try await engine.request(chat.request("messages", topic: topic), as: [MessageItem].self)
+            let oldest = latest.first?.id ?? Int64.max
+            messages = messages.filter { $0.id < oldest } + latest
             problem = nil
+        } catch {
+            if !quiet || messages.isEmpty { problem = error.localizedDescription }
+        }
+        loaded = true
+    }
+
+    func loadOlder() async {
+        guard let first = messages.first, !loadingOlder, topic == nil else { return }
+        loadingOlder = true
+        defer { loadingOlder = false }
+        do {
+            let older = try await engine.request(chat.request("messages", parameters: ["before": first.id]), as: [MessageItem].self)
+            let known = Set(messages.map(\.id))
+            let added = older.filter { !known.contains($0.id) }
+            noOlder = added.isEmpty
+            messages = added + messages
         } catch {
             problem = error.localizedDescription
         }

@@ -681,3 +681,20 @@
 680|HD · Alta calidat
 681|Orichinal como fichero
 682|O texto s’adchunta a o primer fichero. As fotos y os vídeos forman un álbum; as demás mezclas de fichers se ninvian como documentos.
+683|Noticias
+684|Anyadidos
+685|Ta tu
+686|Patrocinau
+687|Recomendau
+688|Ta veyer as noticias cal Telegram Premium.
+689|As noticias no son disponibles ta ista cuenta.
+690|Ista versión no admite as noticias de Telegram.
+691|No i hai publicacions.
+692|No s'han puesto cargar as noticias.
+693|Ubrir a publicación
+694|Ubrir a canal
+695|Información d'o patrocinador
+696|Amostrar en Apple TV
+697|Quiers amostrar ista publicación en Apple TV?
+698|S'ha compartiu a publicación con Apple TV.
+699|Ubrir un vinclo externo

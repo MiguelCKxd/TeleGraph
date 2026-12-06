@@ -18,6 +18,7 @@ cd "$here"
 B=../beeware-venv/bin/briefcase
 export ANDROID_HOME=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}
 
+python3 tools/generate_web_keys.py
 tools/sync_core.sh
 xattr -cr src icons 2>/dev/null || true
 if [[ ! -d build/$app/${platform:l} ]]; then

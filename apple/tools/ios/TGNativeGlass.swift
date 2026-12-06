@@ -156,13 +156,13 @@ private final class GlassCoordinator: NSObject, WKScriptMessageHandler {
                     guard let self, let scene = notification.object as? UIScene,
                           scene === self.webView?.window?.windowScene else { return }
                     if name == UIScene.didActivateNotification { self.environmentChanged() }
-                    else { self.clear() }
+                    else { self.clear(restoringWeb: true) }
                 }
             })
         }
         observers.append(NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification,
             object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.clear() }
+                MainActor.assumeIsolated { self?.clear(restoringWeb: true) }
             })
     }
 
@@ -207,7 +207,7 @@ private final class GlassCoordinator: NSObject, WKScriptMessageHandler {
         let requested = body["enabled"] as? Bool ?? false
         guard requested, !UIAccessibility.isReduceTransparencyEnabled,
               UIApplication.shared.applicationState == .active,
-              webView.window?.windowScene?.activationState == .foregroundActive, installOverlay() else {
+              webView.window?.windowScene?.activationState == .foregroundActive else {
             clear(); acknowledge(revision, ids: [], session: session); return
         }
         guard let viewportData = body["viewport"] as? [String: Any],
@@ -215,21 +215,32 @@ private final class GlassCoordinator: NSObject, WKScriptMessageHandler {
             clear(); acknowledge(revision, ids: [], session: session); return
         }
         let controls = (body["controls"] as? [[String: Any]] ?? []).prefix(32).compactMap { GlassControl($0, viewport: viewport) }
-        enabled = true
+        guard !controls.isEmpty, installOverlay() else {
+            clear(); acknowledge(revision, ids: [], session: session); return
+        }
+        // A new native surface becomes visible and hittable only after this
+        // document has hidden the corresponding web controls.
+        enabled = false
+        overlay.isHidden = true
         model.revision = revision
         model.session = session
         model.dark = body["dark"] as? Bool ?? false
         model.reduceMotion = body["reduceMotion"] as? Bool ?? false
         if model.controls != controls { model.controls = controls }
         overlay.controlRects = controls.map(\.rect)
-        overlay.isHidden = controls.isEmpty
-        acknowledge(revision, ids: controls.map(\.id), session: session)
+        acknowledge(revision, ids: controls.map(\.id), session: session) { [weak self] accepted in
+            guard let self, self.model.revision == revision, self.model.session == session else { return }
+            self.enabled = accepted && !self.model.controls.isEmpty
+            self.overlay.isHidden = !self.enabled
+        }
     }
 
-    private func acknowledge(_ revision: Int, ids: [Int], session: String) {
+    private func acknowledge(_ revision: Int, ids: [Int], session: String, completion: ((Bool) -> Void)? = nil) {
         guard let data = try? JSONSerialization.data(withJSONObject: ids), let encoded = String(data: data, encoding: .utf8) else { return }
         let voiceOver = UIAccessibility.isVoiceOverRunning ? "true" : "false"
-        webView?.evaluateJavaScript("window.tgNativeAccessibility={voiceOver:\(voiceOver)};window.tgNativeGlass?.acknowledge(\(revision),\(encoded),\"\(session)\");", completionHandler: nil)
+        webView?.evaluateJavaScript("window.tgNativeAccessibility={voiceOver:\(voiceOver)};window.tgNativeGlass?.acknowledge(\(revision),\(encoded),\"\(session)\");") { result, error in
+            completion?(error == nil && (result as? Bool) == true)
+        }
     }
 
     private func activate(_ id: Int, revision: Int, session: String) {
@@ -239,8 +250,11 @@ private final class GlassCoordinator: NSObject, WKScriptMessageHandler {
         webView?.evaluateJavaScript("window.tgNativeGlass?.activate(\(id),\(revision),\"\(session)\");", completionHandler: nil)
     }
 
-    private func clear() {
+    private func clear(restoringWeb: Bool = false) {
+        let session = model.session, revision = model.revision
         enabled = false
+        model.revision = 0
+        model.session = ""
         model.controls = []
         overlay.controlRects = []
         overlay.isHidden = true
@@ -250,10 +264,11 @@ private final class GlassCoordinator: NSObject, WKScriptMessageHandler {
         host?.removeFromParent()
         host = nil
         overlay.removeFromSuperview()
+        if restoringWeb && !session.isEmpty { acknowledge(revision, ids: [], session: session) }
     }
 
     @objc func detach() {
-        clear()
+        clear(restoringWeb: true)
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "tgNativeGlass")
         for token in observers { NotificationCenter.default.removeObserver(token) }
         observers.removeAll()

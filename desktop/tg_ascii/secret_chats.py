@@ -33,6 +33,7 @@ from telethon import functions as f, types as t, utils
 from telethon.crypto import AES
 
 from .i18n import tr
+from .peer_tools import SECRET_PEER_OFFSET, is_secret_peer
 from .secret_tl import (
     SECRET_LAYER,
     SecretAction,
@@ -54,7 +55,6 @@ from .secret_tl import (
 
 log = logging.getLogger(__name__)
 
-SECRET_PEER_OFFSET = -2_000_000_000_000
 REKEY_MESSAGE_LIMIT = 100
 REKEY_AGE_SECONDS = 7 * 86400
 MAX_STORED_SENT_LAYERS = 120
@@ -82,13 +82,6 @@ TTL_CHOICES = (
 
 def secret_peer_id(chat_id: int) -> int:
     return SECRET_PEER_OFFSET - abs(int(chat_id))
-
-
-def is_secret_peer(peer_id) -> bool:
-    try:
-        return isinstance(peer_id, int) and not isinstance(peer_id, bool) and peer_id < SECRET_PEER_OFFSET
-    except Exception:
-        return False
 
 
 def secret_chat_id(peer_id: int) -> int:

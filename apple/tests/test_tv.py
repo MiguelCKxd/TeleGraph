@@ -29,6 +29,8 @@ class AppleTVSharingTests(IsolatedAsyncioTestCase):
         self.link.connectionID.assert_called_once_with()
         self.assertEqual(connection, 'paired')
         packet = json.loads(payload)
+        from uuid import UUID
+        self.assertEqual(UUID(packet.pop('export_token')).version, 4)
         appearance = packet.pop('appearance')
         self.assertEqual(packet, {'id': 12, 'title': 'QA', 'messages': ['first', 'latest']})
         self.assertEqual(appearance['name'], 'Nombre QA')
@@ -60,3 +62,26 @@ class AppleTVSharingTests(IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await share_chat(self.core, 12, 'a')
         self.link.share_connection_.assert_not_called()
+
+    async def test_single_article_and_protection_at_point_of_share(self):
+        from datetime import datetime, timezone
+        from telethon import types, utils
+        from tg_ascii_mobile.tv import share_news
+        entity = types.Channel(id=7, title='Synthetic channel', photo=types.ChatPhotoEmpty(),
+                               date=datetime.now(timezone.utc), broadcast=True)
+        peer = utils.get_peer_id(entity)
+        message = types.Message(id=13, peer_id=types.PeerChannel(7),
+                                date=entity.date, message='Selected publication')
+        self.client.get_entity.return_value = entity
+        self.client.get_messages = AsyncMock(return_value=message)
+        await share_news(self.core, 'a', peer, 13)
+        payload = json.loads(self.link.share_connection_.call_args.args[0])
+        self.assertEqual((payload['id'],payload['news_id'],payload['messages']),
+                         (peer,13,['Selected publication']))
+        for changed in ('noforwards','ttl_period','id'):
+            original = getattr(message,changed)
+            setattr(message,changed, 8)
+            with self.assertRaises(ValueError):
+                await share_news(self.core, 'a', peer, 13)
+            setattr(message,changed,original)
+        self.link.share_connection_.assert_called_once()

@@ -48,9 +48,9 @@ class DialogLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.look['native_dialogs'] = False
         self.assertEqual(await self.service.request(request(), 'a'), UNHANDLED)
         self.look['native_dialogs'] = True
-        self.assertEqual(await self.service.request(request(), 'other'), UNHANDLED)
+        self.assertEqual(await self.service.request(request(), 'other'), CANCELLED)
         self.core.locked = True
-        self.assertEqual(await self.service.request(request(), 'a'), UNHANDLED)
+        self.assertEqual(await self.service.request(request(), 'a'), CANCELLED)
         self.assertEqual(self.presented, [])
 
     async def test_accept_once_and_drop_untrusted_extra_response_fields(self):
@@ -85,7 +85,7 @@ class DialogLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.service.cancel('a' * 32, 'b'))
         self.assertTrue(self.service.cancel('a' * 32, 'a'))
         self.assertEqual(await task, CANCELLED)
-        self.assertTrue(self.cancelled)
+        self.assertEqual(self.cancelled, ['a' * 32])
 
     async def test_timeout_or_request_cancellation_dismisses_without_fallback(self):
         self.service.timeout = 0.001
@@ -103,6 +103,14 @@ class DialogLifecycleTests(unittest.IsolatedAsyncioTestCase):
             task = await self.launch(request(kind='prompt', maxlength=1))
             self.presented[-1][1]({'handled': True, 'cancelled': False, **answer})
             self.assertEqual(await task, CANCELLED)
+
+    async def test_ambiguous_answers_from_presenter_consume_interaction(self):
+        for result in (None, {}, {'handled': 0}, {'handled': 1, 'cancelled': 0, 'index': 0},
+                       {'handled': True, 'index': 0}, {'handled': True, 'cancelled': 'false', 'index': 0}):
+            with self.subTest(result=result):
+                task = await self.launch()
+                self.presented[-1][1](result)
+                self.assertEqual(await task, CANCELLED)
 
     async def test_native_unavailable_returns_web_fallback(self):
         task = await self.launch()

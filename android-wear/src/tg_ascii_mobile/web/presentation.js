@@ -17,6 +17,7 @@
     '⋯': '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
     '+': '<path d="m9 17 8-8a3 3 0 0 0-4-4L5 13a5 5 0 0 0 7 7l8-8"/>',
     'contacts': '<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',
+    'news': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h6v5H7zM16 8h2m-2 4h2M7 16h11"/>',
     'chats': '<path d="M21 11a9 9 0 0 1-9 9H4l-3 2 1-7A9 9 0 1 1 21 11Z"/>',
     'settings': '<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/>',
     'calls': '<path d="m6 3 4 4-3 3a17 17 0 0 0 7 7l3-3 4 4-2 3C10 22 2 14 3 5Z"/>',
@@ -107,11 +108,12 @@
     root.querySelectorAll('.app-navigation').forEach(node => node.remove());
     if (p.navigation !== 'tabs' || state.locked || state.stage !== 'ready' || WINDOW_CHAT !== null) return;
     const mode = WIDE() ? listMode() : state.view;
-    if (!['chats','contacts','settings','stories'].includes(mode)) return;
+    if (!['chats','contacts','settings','stories','news'].includes(mode)) return;
     const entries = [
       ['contacts', 'Contactos', () => go('contacts', {contacts:null, search:''})],
       ...(feature('call_history') ? [['calls', 'Calls', () => callsView(false)]] : []),
       ['chats', 'Chats', () => go('chats', {search:''})],
+      ['news', 'Noticias', tgNews.open],
       ['settings', 'Ajustes', () => go('settings')],
     ];
     const navigation = h('nav', {class: 'app-navigation', 'aria-label': t('Navegación principal')}, entries.map(([key,label,action]) =>

@@ -104,13 +104,7 @@ static NSString *connectionID;
                         pending = nil;
                         current = link;
                         connectionID = NSUUID.UUID.UUIDString;
-                        nw_connection_receive(link, 1, 1, ^(dispatch_data_t data, nw_content_context_t context, bool end, nw_error_t err) {
-                            if (link == current) {
-                                nw_connection_cancel(link);
-                                current = nil;
-                                connectionID = nil;
-                            }
-                        });
+                        [self receiveAction:link];
                     } else if (state == nw_connection_state_failed || state == nw_connection_state_cancelled ||
                                (state == nw_connection_state_waiting && link == current)) {
                         if (link == pending) pending = nil;
@@ -123,6 +117,40 @@ static NSString *connectionID;
             nw_listener_start(listener);
         }];
     }
+}
+// A bounded request carries an opaque grant issued on this connection.
+// Telegram account, peer and message identifiers are resolved only on iPhone.
++ (void)receiveAction:(nw_connection_t)link API_AVAILABLE(ios(16.0)) {
+    nw_connection_receive(link, 4, 4, ^(dispatch_data_t header, nw_content_context_t ctx, bool end, nw_error_t error) {
+        if (link != current) return;
+        if (error || end || !header || dispatch_data_get_size(header) != 4) { [self disconnect]; return; }
+        uint32_t size = 0;
+        const void *bytes = NULL;
+        __attribute__((objc_precise_lifetime)) dispatch_data_t mapped = dispatch_data_create_map(header, &bytes, NULL);
+        if (!mapped) { [self disconnect]; return; }
+        memcpy(&size, bytes, 4);
+        size = ntohl(size);
+        // Two UUIDs, optionally followed by up to 4096 UTF-16 units of reply text.
+        if (size < 32 || size > 16416) { [self disconnect]; return; }
+        nw_connection_receive(link, size, size, ^(dispatch_data_t body, nw_content_context_t ctx2, bool done, nw_error_t err) {
+            if (link != current) return;
+            if (done || err || !body || dispatch_data_get_size(body) != size ||
+                !UIApplication.sharedApplication.protectedDataAvailable ||
+                UIApplication.sharedApplication.applicationState != UIApplicationStateActive) { [self disconnect]; return; }
+            const void *raw = NULL;
+            __attribute__((objc_precise_lifetime)) dispatch_data_t content = dispatch_data_create_map(body, &raw, NULL);
+            if (!content) { [self disconnect]; return; }
+            NSUUID *grant = [[NSUUID alloc] initWithUUIDBytes:(const uint8_t *)raw];
+            NSUUID *request = [[NSUUID alloc] initWithUUIDBytes:(const uint8_t *)raw + 16];
+            NSString *text = [[NSString alloc] initWithBytes:(const uint8_t *)raw + 32 length:size-32 encoding:NSUTF8StringEncoding];
+            if (!text || text.length > 4096) { [self disconnect]; return; }
+            [NSNotificationCenter.defaultCenter postNotificationName:@"TeleGraphTVAction" object:nil
+                userInfo:@{@"connection": connectionID, @"grant": grant.UUIDString, @"request": request.UUIDString, @"text": text}];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                if (link == current) [self receiveAction:link];
+            });
+        });
+    });
 }
 + (NSString *)connectionID {
     __block NSString *result;

@@ -350,7 +350,10 @@ class ForumTopics:
             raise _denied()
         peer_id = utils.get_peer_id(entity)
         if bool(entity.forum) != enabled:
-            result = await self.client(f.channels.ToggleForumRequest(entity, enabled, bool(entity.forum_tabs)))
+            options = {'tabs': bool(entity.forum_tabs)}
+            if hasattr(entity, 'forum_sidebar'):
+                options['sidebar'] = bool(entity.forum_sidebar)
+            result = await self.client(f.channels.ToggleForumRequest(entity, enabled, **options))
             confirmed = next((c for c in getattr(result, 'chats', ()) if isinstance(c, t.Channel)
                               and c.id == entity.id and bool(c.forum) == enabled), None)
             if confirmed is None:

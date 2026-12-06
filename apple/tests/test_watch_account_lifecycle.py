@@ -82,13 +82,14 @@ class WatchEventBufferTests(IsolatedAsyncioTestCase):
         self.assertEqual(events.qsize(), 100)
         self.assertTrue(events.would_overflow('x' * (4 * 1024 * 1024)))
 
-    async def test_watch_retains_only_the_twenty_displayable_messages(self):
+    async def test_watch_retains_a_bounded_number_of_messages(self):
+        from tg_ascii_watch.app import KEEP
         app = SimpleNamespace(active_account='a', screen='chat', open_peer=1, topic=None,
                               messages=[], show_chat=Mock())
         for index in range(500):
             TgAsciiWatch.on_event(app, {'type': 'message', 'account': 'a',
                                        'data': {'peer': 1, 'message': {'id': index}}})
-        self.assertEqual([m['id'] for m in app.messages], list(range(480, 500)))
+        self.assertEqual([m['id'] for m in app.messages], list(range(500 - KEEP, 500)))
 
     async def test_lock_event_hides_existing_private_view(self):
         app = SimpleNamespace(active_account='a', show_locked=Mock())

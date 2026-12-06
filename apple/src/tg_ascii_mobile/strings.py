@@ -10,6 +10,20 @@ from functools import lru_cache
 import unicodedata
 
 MOBILE = {
+    'Exportar chat': 'Export chat',
+    'Incluir archivos multimedia': 'Include media files',
+    'Tamaño máximo por archivo (MiB)': 'Maximum size per file (MiB)',
+    'En los chats públicos solo se exportan tus mensajes.': 'Public chats export only your own messages.',
+    'Omitidos': 'Skipped',
+    'Cancelado': 'Cancelled',
+    'Permitir avisos y respuestas para este chat mientras ambos dispositivos estén abiertos': 'Allow alerts and replies for this chat while both apps are open',
+    'Guardar como…': 'Save',
+    'Descartar': 'Remove',
+    'Formato': 'Format',
+    'Archivos': 'Files',
+    'No disponible': 'Unavailable',
+    'Listo': 'Done',
+    'Compartir': 'Share',
     'Tamaño de mensajes (px)': 'Message size (px)',
     'Tamaño de cabecera (px)': 'Header size (px)',
     'Tamaño de nombres (px)': 'Name size (px)',
@@ -288,17 +302,10 @@ _installed = False
 
 @lru_cache(maxsize=1)
 def web_keys():
-    """Return explicit and directly referenced translation keys in app.js."""
-    import re
+    """Read the generated translation index, including on native Wear without a WebView."""
+    import json
     from pathlib import Path
-    script = (Path(__file__).resolve().parent / 'web' / 'app.js').read_text('utf-8')
-    for feature_script in ('stories.js', 'wallpapers.js', 'media_gallery.js', 'mobile_controls.js', 'forums.js', 'presentation.js'):
-        script += (Path(__file__).resolve().parent / 'web' / feature_script).read_text('utf-8')
-    start = script.index('const KEYS = [')
-    block = script[start:script.index('];', start)]
-    explicit = re.findall(r"'([^']*)'", block)
-    literals = re.findall(r"\bt\('((?:[^'\\]|\\.)*)'", script)
-    return tuple(dict.fromkeys(explicit + list(MOBILE) + [re.sub(r"\\(.)", r"\1", key) for key in literals]))
+    return tuple(json.loads(Path(__file__).with_name('web_keys.json').read_bytes()))
 
 
 def install():
@@ -324,6 +331,9 @@ def install():
     # Desktop hint whose Spanish catalogue entry is missing (shown unaccented).
     CATALOGUES['es'].setdefault('Use + and your country calling code: +34 (Spain), +56 (Chile), +1 (US/Canada), etc.',
                                 'Usa + y el prefijo de tu país: +34 (España), +56 (Chile), +1 (EE. UU./Canadá), etc.')
+    # 3.5 (11): stories, News refresh and the watch chat history (entries above win).
+    from . import translations_v351
+    translations_v351.install(CATALOGUES)
     index = {}
     for english, spanish in CATALOGUES.get('es', {}).items():
         index.setdefault(_norm(spanish), english)

@@ -61,3 +61,21 @@ visible; a broken bridge must not be silently presented as initialized.
     if start_tv is not None:
         start_tv()
     return CompanionBridges(vocabulary, television)
+
+
+def observe_tv_actions(core):
+    """Receive the native application-service request on main; resolve grants on Core's loop."""
+    import asyncio
+    from rubicon.objc import Block, ObjCClass, ObjCInstance, objc_id
+    from .tv import answer_tv_request
+
+    def received(pointer):
+        fields = ObjCInstance(pointer).userInfo
+        values = [str(fields.objectForKey_(key)) for key in ('connection', 'grant', 'request', 'text')]
+        asyncio.run_coroutine_threadsafe(answer_tv_request(core, *values), core.loop)
+
+    block = Block(received, None, objc_id)
+    center = ObjCClass('NSNotificationCenter').defaultCenter
+    observer = center.addObserverForName_object_queue_usingBlock_(
+        'TeleGraphTVAction', None, ObjCClass('NSOperationQueue').mainQueue, block)
+    return observer, block

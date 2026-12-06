@@ -2,8 +2,8 @@
 // The controller is created by app.js after its plumbing has been initialized.
 function createDownloadController() {
   let owner = null, accountRevision = -1, revision = -1, panel = null, timer = null;
-  let list = null, notice = null, polling = false;
-  const items = new Map(), rows = new Map(), badges = new Set(), pendingActions = new Map();
+  let list = null, notice = null, polling = false, indicator = null;
+  const items = new Map(), rows = new Map(), pendingActions = new Map(), starting = new Map();
   const errors = {
     permission: 'Este archivo está protegido o la cuenta ya no está disponible.',
     timeout: 'La descarga se interrumpió por falta de respuesta. Puedes reintentarla.',
@@ -18,26 +18,51 @@ function createDownloadController() {
     failed: 'Descarga fallida', cancelling: 'Cancelando…', cancelled: 'Descarga cancelada', opening: 'Abriendo…'};
   const live = () => panel && currentSheetPanel === panel && panel.isConnected && !state.locked &&
     state.account === owner && state.accountRevision === accountRevision;
-  const context = () => !state.locked && state.account === owner && state.accountRevision === accountRevision;
+  const context = () => !state.locked && state.stage === 'ready' && !unavailableWindow() &&
+    state.account === owner && state.accountRevision === accountRevision;
   function announce(message) {
     if (notice) {notice.textContent = message; notice.hidden = !message;}
   }
   function reset() {
     clearTimeout(timer); timer = null; polling = false;
-    pendingActions.clear(); items.clear(); rows.clear(); revision = -1;
+    starting.clear(); pendingActions.clear(); items.clear(); rows.clear(); revision = -1;
     owner = state.account; accountRevision = state.accountRevision;
-    if (panel && currentSheetPanel === panel) closeSheet();
+    if (panel && currentSheetPanel === panel) closeSheet(true);
     panel = list = notice = null;
-    drawBadges();
+    indicator?.remove();
+    indicator = null;
   }
   function ensureContext() {
     if (!context()) reset();
   }
-  function drawBadges() {
-    const count = [...items.values()].filter(item => ['queued', 'downloading', 'cancelling', 'opening'].includes(item.state)).length;
-    for (const node of badges) {
-      if (!node.isConnected) {badges.delete(node); continue;}
-      node.textContent = t('Descargas') + (count ? ' · ' + count : '');
+  function mountIndicator() {
+    let latest = null;
+    if (context()) {
+      for (const item of items.values()) {
+        if (['queued', 'downloading', 'cancelling'].includes(item.state) &&
+            (!latest || item.started_revision > latest.started_revision)) latest = item;
+      }
+    }
+    if (!latest) {
+      indicator?.remove();
+      indicator = null;
+      return;
+    }
+    if (!indicator) {
+      indicator = h('button', {class: 'download-indicator', type: 'button', 'aria-haspopup': 'dialog',
+        'aria-live': 'off', onclick: show}, h('span', {class: 'download-indicator-name', dir: 'auto'}),
+        h('span', {class: 'download-bytes'}));
+    }
+    const name = latest.name || t('File');
+    const progress = Number.isFinite(latest.percent) ? latest.percent + '%' : formatProgress(latest);
+    if (indicator.firstElementChild.textContent !== name) indicator.firstElementChild.textContent = name;
+    if (indicator.lastElementChild.textContent !== progress) indicator.lastElementChild.textContent = progress;
+    const label = [t('Descargas'), name, progress].join(' · ');
+    if (indicator.getAttribute('aria-label') !== label) indicator.setAttribute('aria-label', label);
+    if (!indicator.isConnected) {
+      const pane = root.querySelector(':scope > .pane.main') || root;
+      const bar = pane.querySelector(':scope > .bar, :scope > .winbar');
+      if (bar) bar.after(indicator); else pane.prepend(indicator);
     }
   }
   function accept(item) {
@@ -81,7 +106,7 @@ function createDownloadController() {
     return {node, name, status, amount, progress, error, cancel, retry, open, save, share};
   }
   function draw() {
-    drawBadges();
+    mountIndicator();
     if (!live()) return;
     for (const [id, entry] of rows) if (!items.has(id)) {entry.node.remove(); rows.delete(id);}
     for (const item of items.values()) {
@@ -129,7 +154,7 @@ function createDownloadController() {
   }
   function show() {
     ensureContext();
-    if (state.locked) return;
+    if (!context()) return;
     if (live()) {draw(); return;}
     const layer = document.getElementById('sheet-layer');
     list = h('div', {class: 'download-list'});
@@ -139,7 +164,11 @@ function createDownloadController() {
       h('h3', {}, t('Descargas')), notice, list,
       h('p', {class: 'muted small'}, t('Puedes cerrar este panel. Las descargas continuarán mientras la app esté activa.')),
       h('div', {class: 'actions'}, button(t('Actualizar'), poll), button(t('Close'), closeSheet)));
-    panel.onDismiss = () => {clearTimeout(timer); timer = null; pendingActions.clear();};
+    panel.onDismiss = () => {
+      clearTimeout(timer); timer = null;
+      starting.clear(); pendingActions.clear(); rows.clear();
+      panel = list = notice = null;
+    };
     layer.replaceChildren(panel); activateSheet(layer); layer.onclick = closeSheet;
     draw(); poll();
   }
@@ -147,21 +176,31 @@ function createDownloadController() {
     ensureContext(); show();
     if (!live()) return false;
     const account = owner, generation = accountRevision, target = panel;
+    const key = peer + ':' + message.id, request = Symbol();
+    starting.set(key, request);
     try {
-      const item = await api('download_start', {peer, id: message.id, account});
-      if (!context() || target !== panel || !live() || generation !== accountRevision) return false;
-      pendingActions.set(item.id, action);
-      accept(item); draw();
+      const item = await api('download_start', {peer, id: message.id, account, name: message.filename});
+      if (!context() || generation !== accountRevision || item.account !== owner) return false;
+      accept(item);
+      const current = items.get(item.id);
+      if (starting.get(key) === request && target === panel && live() &&
+          current.attempt === item.attempt && ['queued', 'downloading', 'ready'].includes(current.state))
+        pendingActions.set(item.id, action);
+      draw();
       return true;
     } catch (_) {
       if (target === panel && live() && generation === accountRevision)
         announce(t('No se pudo iniciar la descarga. Comprueba la conexión y vuelve a intentarlo.'));
       return false;
+    } finally {
+      if (starting.get(key) === request) starting.delete(key);
     }
   }
   async function control(id, action) {
+    if (!live() || !items.has(id)) return;
     const account = owner, generation = accountRevision;
-    const attempt = items.get(id)?.attempt;
+    const item = items.get(id), attempt = item.attempt;
+    starting.delete(item.peer + ':' + item.message_id);
     pendingActions.delete(id);
     try {
       const item = await api('download_' + action, {id, account, attempt});
@@ -185,9 +224,5 @@ function createDownloadController() {
       if (live() && generation === accountRevision) announce(t('No se pudo completar esta acción. Vuelve a intentarlo.'));
     }
   }
-  function launcher() {
-    const node = button(t('Descargas'), show); badges.add(node);
-    return node;
-  }
-  return {start, show, update, reset, launcher};
+  return {start, show, update, reset, mountIndicator};
 }

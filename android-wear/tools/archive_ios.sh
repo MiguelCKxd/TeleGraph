@@ -34,6 +34,8 @@ xcodebuild archive -project TG-ASCII.xcodeproj -scheme TG-ASCII -configuration R
   DEVELOPMENT_TEAM="${TELEGRAPH_APPLE_TEAM:?Set your Apple development team}" CODE_SIGN_STYLE=Automatic -allowProvisioningUpdates
 
 phone="$archive/Products/Applications/TG-ASCII.app"
+python3 "$here/tools/ios_telethon.py" "$phone/app_packages"
+python3 "$here/tools/check_mobile_resources.py" ios "$phone"
 watch="$phone/Watch/TGASCIIWatch.app"
 calls="$phone/Frameworks/TeleGraphCalls.framework"
 for file in "$phone/PlugIns/TeleGraphNotificationService.appex/TeleGraphNotificationService" "$phone/PrivacyInfo.xcprivacy" "$watch/PrivacyInfo.xcprivacy" "$watch/Frameworks/Python.framework/Python" "$watch/app.zip" \
@@ -67,10 +69,6 @@ xcrun nm -gU "$calls/TeleGraphCalls" | awk '
   $NF == "_PyInit_ntgcalls" { found = 1 }
   END { if (!found) { print "Missing calls engine Python entry point" > "/dev/stderr"; exit 1 } }
 '
-if [[ -n "$(find "$phone/python/lib" -mindepth 2 -maxdepth 2 -type d -name test -print -quit)" ]]; then
-  echo "CPython regression tests were included in the release archive" >&2
-  exit 1
-fi
 for launcher in fonttools pyftmerge pyftsubset ttx qr pyrsa-decrypt pyrsa-encrypt pyrsa-keygen pyrsa-priv2pub pyrsa-sign pyrsa-verify; do
   if [[ -e "$phone/app_packages/bin/$launcher" || -L "$phone/app_packages/bin/$launcher" ]]; then
     echo "Host-only console launcher was included in the release archive: $launcher" >&2

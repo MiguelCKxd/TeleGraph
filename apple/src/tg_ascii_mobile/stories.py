@@ -1,5 +1,8 @@
-"""Active stories in the mobile client. Telegram owns visibility and posting rights."""
-from types import SimpleNamespace
+"""Active stories in the mobile client. Telegram owns visibility and posting rights.
+
+3.5 (11): stories are grouped by account with what is new first, and every action Telegram allows
+on a story is available (story_actions). The same calls serve the watches through the phone."""
+from . import story_actions as actions
 
 
 class MobileStories:
@@ -8,41 +11,77 @@ class MobileStories:
             raise PermissionError('Stories unavailable')
         return self.backend
 
-    async def api_stories(self, account):
-        from telethon import types, utils
+    async def story_call(self, account, operation):
+        """Run one story request for `account` and refuse an answer that arrives for another one."""
         backend = self.story_backend(account)
-        stories = await backend.stories()
+        result = await operation(backend.client)
         if self.story_backend(account) is not backend:
             raise PermissionError('Account changed')
-        return [{'peer': utils.get_peer_id(item.peer), 'id': item.id, 'name': self.text(item.name),
-                 'caption': self.text(item.caption), 'video': isinstance(item.media, types.MessageMediaDocument)}
-                for item in stories if isinstance(item.media, (types.MessageMediaDocument, types.MessageMediaPhoto))]
+        return result
+
+    async def api_stories(self, account, hidden=False):
+        groups = await self.story_call(account, lambda client: actions.list_stories(client, hidden=bool(hidden)))
+        for group in groups:
+            group['name'] = self.text(group['name'])
+            for story in group['stories']:
+                story['caption'] = self.text(story['caption'])
+        return groups
 
     async def story_file(self, account, peer, ident, directory):
-        from telethon import functions, types
+        from telethon import types
         backend = self.story_backend(account)
-        entity = await backend.client.get_input_entity(peer)
-        result = await backend.client(functions.stories.GetStoriesByIDRequest(entity, [ident]))
-        for item in result.stories:
-            if isinstance(item, types.StoryItem) and item.id == ident:
-                if isinstance(item.media, types.MessageMediaPhoto):
-                    suffix = '.jpg'
-                elif isinstance(item.media, types.MessageMediaDocument):
-                    suffix = '.mp4'
-                else:
-                    break
-                return await backend.download_media(item.media, directory / ('story' + suffix))
-        return None
+        try:
+            item = await actions.story_item(backend.client, peer, ident)
+        except LookupError:
+            return None
+        if isinstance(item.media, types.MessageMediaPhoto):
+            suffix = '.jpg'
+        elif isinstance(item.media, types.MessageMediaDocument):
+            suffix = '.mp4'
+        else:
+            return None
+        return await backend.download_media(item.media, directory / ('story' + suffix))
 
     async def api_story_read(self, account, peer, id):
+        # A creator can replay their own story without registering a viewer or a read receipt, and
+        # nothing is marked seen if the account changed while its identity was being read.
         backend = self.story_backend(account)
-        # A creator can replay their own story without registering a viewer or a read receipt.
         own = await backend.client.get_peer_id('me')
         if self.story_backend(account) is not backend:
             raise PermissionError('Account changed')
-        if int(peer) != own:
-            await backend.view_story(SimpleNamespace(peer=int(peer), id=int(id)))
-        return True
+        return await actions.mark_seen(backend.client, int(peer), int(id), me=own)
+
+    async def api_story_react(self, account, peer, id, emoji=None):
+        return await self.story_call(account, lambda client: actions.react(client, int(peer), int(id), emoji or None))
+
+    async def api_story_reply(self, account, peer, id, text):
+        return await self.story_call(account, lambda client: actions.reply(client, int(peer), int(id), str(text)))
+
+    async def api_story_share(self, account, peer, id, target, caption=''):
+        return await self.story_call(account, lambda client: actions.share(client, int(peer), int(id), int(target),
+                                                                           str(caption or '')[:1024]))
+
+    async def api_story_link(self, account, peer, id):
+        return await self.story_call(account, lambda client: actions.link(client, int(peer), int(id)))
+
+    async def api_story_hide(self, account, peer, hidden=True):
+        return await self.story_call(account, lambda client: actions.set_hidden(client, int(peer), bool(hidden)))
+
+    async def api_story_viewers(self, account, id, offset=''):
+        result = await self.story_call(account, lambda client: actions.viewers(client, int(id), str(offset or '')))
+        for row in result['rows']:
+            row['name'] = self.text(row['name'])
+        return result
+
+    async def api_story_pin(self, account, id, pinned=True):
+        return await self.story_call(account, lambda client: actions.set_pinned(client, int(id), bool(pinned)))
+
+    async def api_story_delete(self, account, id):
+        return await self.story_call(account, lambda client: actions.delete(client, int(id)))
+
+    async def api_story_report(self, account, peer, id, option='', message=''):
+        return await self.story_call(account, lambda client: actions.report(client, int(peer), int(id),
+                                                                            str(option or ''), str(message or '')))
 
     async def api_publish_story(self, account, key, caption='', audience='contacts'):
         backend = self.story_backend(account)

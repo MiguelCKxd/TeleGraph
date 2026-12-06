@@ -1,21 +1,19 @@
-# TeleGraph 3.4.2 para móviles, relojes y Apple TV
+# TeleGraph 3.5 para móviles, relojes y Apple TV
 
-Las aplicaciones de teléfono y reloj comparten el núcleo de escritorio de TeleGraph. El proyecto tvOS muestra los chats que se eligen en un iPhone o iPad vinculado. Esta rama corresponde al candidato 3.4.2: compilación 1 para iOS, iPadOS, Apple Watch y la extensión de notificaciones; compilación 1 para Android, Wear OS y tvOS.
-
-**Candidato local retenido:** la 3.4.2 todavía no se ha publicado. Se observó una entrega con la aplicación cerrada en un iPhone físico con 3.4.1(2) y la configuración de prueba; la 3.4.2(1) debe repetir esa comprobación. Incluye las correcciones de arranque, cabecera y avatar, renovación de fotos antiguas y una pausa acotada tras fallos de descarga de avatares para evitar peticiones repetidas. El resultado previo no identifica una causa concreta del proveedor ni garantiza todas las entregas. Las IPA diagnósticas anteriores no se distribuyen desde esta rama.
+Las aplicaciones de teléfono y reloj comparten el núcleo de escritorio de TeleGraph. Apple TV muestra las conversaciones y publicaciones que elijas compartir desde un iPhone o iPad vinculado. La versión 3.5.0 usa la compilación 11 para iOS, iPadOS, Apple Watch, Android y Wear OS, y la compilación 3 para tvOS.
 
 ## Preparar el código
 
 Desde una misma carpeta, clona el escritorio y esta rama. El sincronizador selecciona la revisión de núcleo usada por esta versión.
 
 ```sh
-git clone --branch escritorio-v3.4.2 https://github.com/MiguelCKxd/TeleGraph escritorio
-git clone --branch movil-v3.4.2-build1 https://github.com/MiguelCKxd/TeleGraph movil
+git clone --branch escritorio-v3.5-build11 https://github.com/MiguelCKxd/TeleGraph escritorio
+git clone --branch movil-v3.5-build11 https://github.com/MiguelCKxd/TeleGraph movil
 cd movil
 export TG_ASCII_DESKTOP="$PWD/../escritorio"
 ```
 
-Prepara Briefcase en `../beeware-venv/`. Indica con `TG_ASCII_DESKTOP_PYTHON` el intérprete que contiene PyTgCalls 3.0.0. El sincronizador copia el núcleo y esa dependencia al directorio de compilación. El clon completo de `main` usa su carpeta `desktop/`; las ramas separadas admiten la carpeta hermana `escritorio/`. Para otro clon del escritorio, usa `TG_ASCII_DESKTOP`. La revisión predeterminada es `97b924afe54e040fbcdcf07cf91d61288012f46b`.
+Prepara Briefcase en `../beeware-venv/`. Indica con `TG_ASCII_DESKTOP_PYTHON` el intérprete que contiene PyTgCalls 3.0.0. El sincronizador copia el núcleo y esa dependencia al directorio de compilación. El clon completo de `main` usa su carpeta `desktop/`; las ramas separadas admiten la carpeta hermana `escritorio/`. Para otro clon del escritorio, usa `TG_ASCII_DESKTOP`. La revisión predeterminada es `f13a3b81e249e5ee3b0d2edbd31a120bd03a3752`.
 
 Para generar tu propio cliente, registra tu aplicación en Telegram y guarda los campos `id` y `hash` en un JSON privado. El sincronizador lo lee desde `TELEGRAPH_API_CONFIG` o desde `~/.tg-ascii-lite/api.json`. Para configurar otra identidad en iPhone, usa `TELEGRAPH_IOS_API_CONFIG`. Quien instala la aplicación compilada introduce su teléfono, el código de Telegram y, si procede, su contraseña de verificación en dos pasos. [Registro de aplicaciones en Telegram](https://core.telegram.org/api/obtaining_api_id)
 

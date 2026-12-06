@@ -25,7 +25,7 @@ class PinAndStartupTests(IsolatedAsyncioTestCase):
         core.accounts = SimpleNamespace(current='qa', services={'qa': SimpleNamespace(backend=self.backend)})
         core.chats = [Chat(i, str(i), pinned=i <= 2) for i in range(1, 12)]
         core.emit = Mock()
-        core.chat_json = lambda c: {'id': c.id, 'pinned': core.is_pinned(c)}
+        core.chat_json = lambda c, **kwargs: {'id': c.id, 'pinned': core.is_pinned(c)}
         core.refresh_chats = AsyncMock()
 
     async def test_local_order_survives_new_activity_relaunch_and_mode_switch(self):

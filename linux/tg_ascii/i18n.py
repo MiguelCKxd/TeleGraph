@@ -14,6 +14,18 @@ def is_rtl(language=None):
     return (language or _language) in RTL_LANGUAGES
 
 TRANSLATIONS = {
+    'Noticias': 'News', 'Añadidos': 'Added', 'Para ti': 'For you', 'Patrocinado': 'Sponsored',
+    'Noticias requiere Telegram Premium.': 'News requires Telegram Premium.',
+    'Noticias no está disponible en esta cuenta.': 'News is unavailable for this account.',
+    'Esta versión no admite Noticias de Telegram.': 'This version does not support Telegram News.',
+    'Abrir publicación': 'Open post', 'Cargar más': 'Load more',
+    'Información del patrocinador': 'Sponsor information',
+    'Mostrar en Apple TV': 'Show on Apple TV',
+    '¿Mostrar esta publicación en Apple TV?': 'Show this post on Apple TV?',
+    'Publicación compartida con Apple TV.': 'Post shared with Apple TV.',
+    'Abrir enlace externo': 'Open external link',
+    'Recomendado': 'Recommended', 'Abrir canal': 'Open channel',
+    'No hay publicaciones.': 'No posts.', 'No se pudieron cargar las noticias.': 'Could not load news.',
     'Imagen dentro de imagen': 'Picture in Picture',
     'La llamada continúa en segundo plano.': 'The call continues in the background.',
     'El sistema no pudo abrir la ventana de vídeo.': 'Picture in Picture is unavailable.',

@@ -681,3 +681,20 @@
 680|HD · Nauta qualitat
 681|Originau coma fichèr
 682|Eth tèxte s’adjunh ath prumèr fichèr. Es fotos e es vidèos formen un àlbum; es autes combinacions de fichèrs s’envien coma documents.
+683|Notícies
+684|Hijudi
+685|Entà tu
+686|Patrocinat
+687|Recomanat
+688|Entà veir es notícies cau Telegram Premium.
+689|Es notícies non son disponibles entad aguest compde.
+690|Aguesta version non admet es notícies de Telegram.
+691|Non i a publicacions.
+692|Non s'an pogut cargar es notícies.
+693|Daurir era publicacion
+694|Daurir eth canau
+695|Informacion deth patrocinador
+696|Mostrar en Apple TV
+697|Vòs mostrar aguesta publicacion en Apple TV?
+698|S'a compartit era publicacion damb Apple TV.
+699|Daurir un ligam extèrn

@@ -111,22 +111,22 @@ const state = {
 
 // -- plumbing -----------------------------------------------------------------
 // Calls that create something are not repeated (a lost answer could mean done).
-const NO_RETRY = new Set(['native_dialog', 'download_open', 'download_cancel', 'download_retry', 'react', 'window_send', 'send_article', 'send_checklist', 'save_to_saved', 'share_contacts', 'bot_button', 'forum_create', 'forum_manage', 'contact_photo', 'suggest_birthday', 'forum_send', 'forum_forward', 'move_pin', 'scheduled_action', 'account.add', 'login.qr', 'restart', 'reset_settings', 'report_message', 'apply_chat_wallpaper', 'publish_story', 'voice_start', 'voice_stop', 'notify_reset', 'group_call_action', 'group_call_manage', 'send', 'send_files', 'send_voice', 'send_sticker', 'send_poll', 'poll_answer', 'poll_close', 'send_contact', 'forward', 'forward_many', 'create_group', 'create_community', 'member_admin', 'member_restrict', 'members_add', 'set_discussion', 'group_change', 'call_action', 'secret_start', 'secret_ttl', 'secret_rekey', 'secret_screenshot', 'secret_discard']);
-async function api(method, params = {}) {
+const NO_RETRY = new Set(['story_react', 'story_reply', 'story_share', 'story_hide', 'story_pin', 'story_delete', 'story_report', 'reply_to_notice', 'delete', 'delete_many', 'news_page', 'news_ad_event', 'native_dialog', 'download_open', 'download_cancel', 'download_retry', 'react', 'window_send', 'send_article', 'send_checklist', 'save_to_saved', 'share_contacts', 'bot_button', 'forum_create', 'forum_manage', 'contact_photo', 'suggest_birthday', 'forum_send', 'forum_forward', 'move_pin', 'scheduled_action', 'account.add', 'login.qr', 'restart', 'reset_settings', 'report_message', 'apply_chat_wallpaper', 'publish_story', 'voice_start', 'voice_stop', 'notify_reset', 'group_call_action', 'group_call_manage', 'send', 'send_files', 'send_voice', 'send_sticker', 'send_poll', 'poll_answer', 'poll_close', 'send_contact', 'forward', 'forward_many', 'create_group', 'create_community', 'member_admin', 'member_restrict', 'members_add', 'set_discussion', 'group_change', 'call_action', 'secret_start', 'secret_ttl', 'secret_rekey', 'secret_screenshot', 'secret_discard']);
+async function api(method, params = {}, signal) {
   const revision = state.accountRevision;
   let response;
   for (let attempt = 0; ; attempt++) {
     try {
-      if (attempt && state.accountRevision !== revision) throw new Error(t('Reconnecting…'));
+      if (signal?.aborted || (attempt && state.accountRevision !== revision)) throw new Error(t('Reconnecting…'));
       response = await fetch('/api/' + method.replace(/\./g, '_'), {
         method: 'POST', headers: {'X-TG-Token': TOKEN, 'Content-Type': 'application/json',
           ...(WINDOW_ACCOUNT === null ? {} : {'X-TG-Window-Account': WINDOW_ACCOUNT})},
-        body: JSON.stringify(params),
+        body: JSON.stringify(params), signal,
       });
       break;
     } catch (error) {
       // The app's local server is being restored (back from the background): wait and retry.
-      if (attempt >= 6 || NO_RETRY.has(method) || state.accountRevision !== revision) throw new Error(t('Reconnecting…'));
+      if (signal?.aborted || attempt >= 6 || NO_RETRY.has(method) || state.accountRevision !== revision) throw new Error(t('Reconnecting…'));
       await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)));
     }
   }
@@ -176,21 +176,28 @@ const IMAGE_SLOTS = 3;
 const imageQueue = new Set();
 const imagesToWatch = new Set();
 const imageObservers = new Map();
-let imagesLoading = 0, imageWatchFrame = 0;
+const loadingImages = new Set();
+let imageWatchFrame = 0;
 function pumpImages() {
+  if (!imageQueue.size || loadingImages.size > IMAGE_SLOTS) return;
+  // A slow preview can still be downloading after its chat was closed. Let the
+  // new screen use one extra slot, leaving a connection for taps besides SSE.
+  const detached = loadingImages.size === IMAGE_SLOTS && [...loadingImages].some(img => !img.isConnected);
+  const limit = detached ? IMAGE_SLOTS + 1 : IMAGE_SLOTS;
+  if (loadingImages.size >= limit) return;
   const ready = [...imageQueue].reverse();  // the most recently shown first
   for (const img of ready) {
-    if (imagesLoading >= IMAGE_SLOTS) return;
+    if (loadingImages.size >= limit) return;
     imageQueue.delete(img);
     const src = img.dataset.src;
     if (!src || !img.isConnected) continue;
     img.lazyObserver?.unobserve(img);
     delete img.dataset.src;
-    imagesLoading++;
+    loadingImages.add(img);
     let released = false;
     const release = () => {
       if (released) return;
-      released = true; clearTimeout(timer); imagesLoading--;
+      released = true; clearTimeout(timer); loadingImages.delete(img);
       img.removeEventListener('load', release); img.removeEventListener('error', release);
       pumpImages();
     };
@@ -240,6 +247,7 @@ function watchImages(scope) {
 // messaging app. Pictures stay in the web view, the core asks Telegram only
 // for what is new, each chat reopens where it was left.
 const keepLoaded = () => !!(state.settings?.advanced_features?.keep_loaded);
+const avatarVersions = new Map(); // Only photos changed explicitly in this account.
 const photoIds = new Map();      // chat -> its current photo id (from the list)
 const chatPlaces = new Map();    // chat -> distance from the newest message when it was left
 function rememberChatPlace() {
@@ -423,7 +431,7 @@ function applySettings() {
 async function loadStrings() {
   const language = state.language;
   const keys = [
-    ...(window.tgPresentation?.labels || []),
+    ...(window.tgPresentation?.labels || []), ...(window.tgNews?.labels || []),
     ...swipeOptions.map(([, label]) => label), 'Al deslizar un chat hacia la derecha', 'Al deslizar un chat hacia la izquierda',
     ...Object.values(CALL_STATUS), ...MOBILE_FEATURES.flatMap(([, label, note]) => [label, note]),
     ...[...PROFILE_SECTIONS, ...SETTINGS_SECTIONS, ...SHARED_KINDS].map(([, label]) => label),
@@ -483,9 +491,12 @@ async function openAndroidNotification() {
 }
 
 const downloads = createDownloadController();
+const chatExporter = createChatExporter();
 
 const EVENTS = {
   downloads(payload) { downloads.update(payload); },
+  chat_export(payload) { chatExporter.update(payload); },
+  companion_export_request(payload) { chatExporter.companion(payload); },
   notification_route() { openAndroidNotification().catch(() => {}); },
   // A draft changed on another device (or was sent from there).
   draft({ account, peer, thread_root, record }) {
@@ -564,11 +575,11 @@ const EVENTS = {
     queueChatList();
   },
   forum_topics({peer, topic_id}) { return refreshOpenForum(peer, topic_id); },
-  emoji_status({peer, status}) {
+  emoji_status({peer, status, until}) {
     for (const list of [state.chats, state.archived, state.contacts, state.global?.chats]) {
       if (!Array.isArray(list)) continue;
       const matching = list.find(item => item.id === peer);
-      if (matching) matching.emoji_status = status;
+      if (matching) Object.assign(matching, {emoji_status: status, emoji_status_until: until});
     }
     if (state.open?.peer === peer && !state.open.thread) {
       state.open.chat.emoji_status = status;
@@ -607,12 +618,7 @@ const EVENTS = {
     // "Activity in the chat list": ··· while someone is typing.
     state.listTyping = state.listTyping || {};
     if (status) state.listTyping[peer] = Date.now() + 6000; else delete state.listTyping[peer];
-    if (state.view === 'chats' && feature('chat_list_activity')) {
-      queueChatList();
-      // One timer clears the expired ··· marks (not one per typing update).
-      clearTimeout(state.listTypingTimer);
-      state.listTypingTimer = setTimeout(() => { if (state.view === 'chats') queueChatList(); }, 6100);
-    }
+    if (feature('chat_list_activity') && document.getElementById('chatlist')) queueChatList();
     if (!state.open || state.open.peer !== peer) return;
     state.open.typing = status;
     clearTimeout(state.open.typingTimer);
@@ -732,24 +738,64 @@ const EVENTS = {
     drawGroupCall();
     if (value) { flushOpenDrafts(); state.bioTried = false; render(); } else resync();
   },
+  notice_revoked(tokens) {
+    const current = document.getElementById('message-notice');
+    if (!current) return;
+    if (tokens.includes(current.nextNotice?.reply)) current.nextNotice = null;
+    if (tokens.includes(current.replyToken)) current.dismiss();
+  },
   message_notice(data) {
     if (WINDOW_CHAT !== null || document.hidden || state.locked) return;
-    document.getElementById('message-notice')?.remove();
-    const notice = h('button', {id: 'message-notice', type: 'button', 'aria-live': 'polite',
-      onclick: () => attempt(async () => {
-        notice.remove();
-        if (state.locked) return;
-        if (state.account !== data.account) {
-          if (!(await flushOpenDrafts())) return;
-          await api('account.select', {key: data.account});
-          await resync();
-        }
-        if (!state.locked && state.account === data.account) await openChat(data.peer);
-      })},
-      data.sender && data.account === state.account ? avatar(data.sender, data.title) : null,
+    const previous = document.getElementById('message-notice');
+    if (previous?.dataset.editing) {
+      previous.nextNotice = data;
+      return;
+    }
+    previous?.remove();
+    const notice = h('div', {id:'message-notice', 'aria-live':'polite'});
+    const dismiss = () => {
+      if (!notice.isConnected) return;
+      notice.remove();
+      if (notice.nextNotice) EVENTS.message_notice(notice.nextNotice);
+    };
+    notice.replyToken = data.reply;
+    notice.dismiss = dismiss;
+    const open = h('button', {class:'notice-open', type:'button', onclick: () => attempt(async () => {
+      notice.remove();
+      if (state.locked) return;
+      if (state.account !== data.account) {
+        if (!(await flushOpenDrafts())) return;
+        await api('account.select', {key:data.account});
+        await resync();
+      }
+      if (!state.locked && state.account === data.account) await openChat(data.peer);
+    })}, data.sender && data.account === state.account ? avatar(data.sender,data.title) : null,
       h('span', {}, h('strong', {}, data.title), data.conversation ? h('small', {}, data.conversation) : null, h('span', {}, data.body)));
+    notice.append(open);
+    const timer = setTimeout(dismiss, 5500);
+    if (data.reply) notice.append(button(t('Reply'), () => {
+      clearTimeout(timer);
+      notice.dataset.editing = 'true';
+      const input = h('textarea', {'aria-label':t('Reply'), rows:2, maxlength:4096});
+      const status = h('small', {role:'status'});
+      const cancel = button(t('Cancelar'), dismiss);
+      const send = button(t('Enviar >'), async () => {
+        if (send.disabled || !input.value.trim() || !notice.isConnected || state.locked) return;
+        send.disabled = true; cancel.disabled = true; input.readOnly = true;
+        let result;
+        try { result = await api('reply_to_notice', {token:data.reply, text:input.value}); }
+        catch (_) { result = 'offline'; }
+        if (!notice.isConnected) return;
+        if (result === 'sent') { dismiss(); return; }
+        status.textContent = t(result === 'offline' ? 'Sin conexion' : 'No disponible');
+        cancel.disabled = false;
+        // A timeout may follow acceptance. Retry only the exact same text and token.
+        send.disabled = result !== 'offline';
+      }, 'primary');
+      notice.replaceChildren(h('strong', {}, data.title), input, status, h('div', {class:'actions'}, cancel, send));
+      input.focus();
+    }));
     document.body.append(notice);
-    setTimeout(() => notice.remove(), 5500);
   },
   toast(data) { toast(data.text, data.kind); },
   status(data) { if (data.text) toast(data.text); },
@@ -768,7 +814,7 @@ function adopt(snapshot) {
     state.folders = []; state.folder = null; state.foldersLoaded = false; state.foldersAt = 0;
     state.settingsQuery = ''; state.listTyping = {}; state.list = 'chats'; state.me = null;
     state.premiumInfo = null; state.shared = null; state.visibleChats = [];
-    photoIds.clear(); chatPlaces.clear();
+    photoIds.clear(); avatarVersions.clear(); chatPlaces.clear(); chatRows.rows.clear(); setChatListExpiry(0);
     state.chats = []; state.archived = state.global = state.results = null;
     state.search = ''; state.selection = state.chatSelection = null;
     state.account = snapshot.account;
@@ -792,6 +838,7 @@ function adopt(snapshot) {
     appearance: snapshot.appearance || {}, lock: snapshot.lock || {},
   });
   if (downloadContextChanged) downloads.reset();
+  if (snapshot.downloads) downloads.update(snapshot.downloads);
   applySettings();
 }
 
@@ -914,6 +961,7 @@ async function back(pop = true) {
 // -- rendering -------------------------------------------------------------------
 const root = document.getElementById('app');
 function listView(view) {
+  if (view === 'news') return tgNews.view();
   if (view === 'stories') return storiesView();
   if (view === 'settings') return settingsView();
   if (view === 'forward') return chatListView(true);
@@ -928,6 +976,7 @@ function render(direction = 'forward') {
     open?.topic?.id, !!open?.forumList, state.view === 'profile' ? state.profile?.id : '', state.view === 'shared' ? state.shared?.kind : ''].join('|');
   const section = state.view === 'settings' ? state.settingsTab || 'appearance' : state.view === 'profile' ? state.profileSection || 'info' : '';
   const changed = screen !== state.lastScreen, sectionChanged = section !== state.lastSection;
+  window.tgNews?.sync();
   const previous = state.lastScreen;
   if (changed) closeSheet(true);
   state.lastScreen = screen;
@@ -943,6 +992,7 @@ function render(direction = 'forward') {
     ? {scroll:previousScroll, composer:root.querySelector(':scope > .composer'),
        pinned:root.querySelector(':scope > #pinned')} : null;
   renderContent(kept);
+  downloads.mountIndicator();
   mountChatView(kept);
   root.mountedConversation = state.locked || state.stage !== 'ready' ? null : open;
   if (position) {
@@ -1009,6 +1059,7 @@ function renderContent(kept = null) {
   if (WINDOW_CHAT !== null && state.view === 'chats' && !state.open)
     return paint(h('div', {class: 'center'}, t('Cargando...')));
   if (LISTS.includes(state.view)) state.list = state.view;
+  if (state.view === 'news') { syncWindows(false); return paint(...tgNews.view()); }
   const detail = (state.view === 'chat' && state.open) || state.view === 'profile' || state.view === 'shared';
   if (!WIDE() || (listCoversAll() && detail)) {
     syncWindows(false);
@@ -1159,17 +1210,21 @@ function initials(name) {
   };
   return (first(words[0]) + (words.length > 1 ? first(words.at(-1)) : '')).toLocaleUpperCase() || '?';
 }
-function avatar(id, name, extra = '', owner = null, color = null) {
+function avatarBackground(id, color) {
   const numeric = Number(id) || 0;
   const raw = numeric <= -1000000000000 ? -numeric - 1000000000000 : Math.abs(numeric);
   const colors = avatarColors[Number.isInteger(color) && color >= 0 && color < avatarColors.length ? color : raw % avatarColors.length];
+  return 'linear-gradient(' + colors.join(',') + ')';
+}
+function avatar(id, name, extra = '', owner = null, color = null) {
+  const numeric = Number(id) || 0;
   const box = h('div', {class: 'avatar' + (extra ? ' ' + extra : ''), 'aria-hidden': 'true',
-    style: 'background:linear-gradient(' + colors.join(',') + ')'}, h('span', {}, initials(name)));
-  if (id != null && id !== '') {
-    const photo = photoIds.get(numeric);
+    style: 'background:' + avatarBackground(id, color)}, h('span', {}, initials(name)));
+  if (id != null && id !== '' && (owner != null || photoIds.get(numeric) !== '0')) {
+    const photo = photoIds.get(numeric), version = avatarVersions.get(numeric);
     const url = owner != null ? '/account-avatar?' + resourceAuth() + '&account=' + encodeURIComponent(owner) :
       '/avatar?' + resourceAuth() + '&peer=' + numeric + '&account_key=' + encodeURIComponent(state.account || '') +
-      (state.avatarVersion ? '&v=' + state.avatarVersion : '') + (photo ? '&p=' + photo : '');
+      (version ? '&v=' + version : '') + (photo ? '&p=' + photo : '');
     const img = lazySrc(h('img', {alt: '', decoding: 'async'}), url);
     img.onload = () => box.classList.add('photo');
     img.onerror = () => img.remove();
@@ -1220,10 +1275,10 @@ async function fetchArchived() {
 }
 
 // Which list is on screen (on wide screens it stays beside an open chat).
-const LISTS = ['stories', 'chats', 'archived', 'contacts', 'settings'];
+const LISTS = ['news', 'stories', 'chats', 'archived', 'contacts', 'settings'];
 function listMode() {
   if (LISTS.includes(state.view) || state.view === 'forward' || state.view === 'devices') return state.view;
-  return state.list || 'chats';
+  return state.list === 'news' ? 'chats' : state.list || 'chats';
 }
 
 // A folder name with its custom emoji (animated unless the folder asks not to).
@@ -1295,36 +1350,118 @@ function queueChatList() {
   chatListFrame = requestAnimationFrame(() => { chatListFrame = 0; drawChatList(); });
 }
 
-// Rows already drawn, by chat: reused while what they show is the same.
-const chatRows = { context: '', rows: new Map() };
+// Keep each row and its controls attached while list events update individual fields.
+const chatRows = {context: '', rows: new Map(), expiry: 0, timer: null};
+function setChatListExpiry(expiry) {
+  if (chatRows.expiry === expiry) return;
+  clearTimeout(chatRows.timer);
+  chatRows.expiry = expiry;
+  if (expiry) chatRows.timer = setTimeout(() => {
+    chatRows.expiry = 0;
+    queueChatList();
+  }, Math.min(2147483647, Math.max(0, expiry - Date.now())));
+}
+
+function rowIndicator(node, parent, before, className, value, title = '') {
+  if (!value) { node?.remove(); return null; }
+  if (!node) {
+    node = h('span');
+    parent.insertBefore(node, before);
+  }
+  node.className = className; node.textContent = value;
+  if (title) node.title = title; else node.removeAttribute('title');
+  return node;
+}
+
 function chatRow(chat, mode, selecting) {
-  const unread = chat.unread || (chat.unread_mark ? '•' : '');
-  let timer = null, held = false;
-  const chosen = selecting && state.chatSelection.has(chat.id);
-  const activity = feature('chat_list_activity');
   const actions = !selecting && mode !== 'forward';
-  const row = peerControl({ class: 'row peer-control' + (state.open && state.open.peer === chat.id && mode !== 'forward' ? ' on' : '') + (chosen ? ' selected' : ''),
-    onclick: () => { if (held) return; if (selecting) { toggleChatSelected(chat.id); return; } mode === 'forward' ? forwardTo(chat) : openChat(chat.id); },
-    oncontextmenu: (event) => { event.preventDefault(); if (mode !== 'forward') chatMenu(chat); },
-    ontouchstart: () => { held = false; timer = setTimeout(() => { held = true; if (mode !== 'forward') chatMenu(chat); }, 550); },
-    ontouchcancel: () => clearTimeout(timer), ontouchend: () => clearTimeout(timer), ontouchmove: () => clearTimeout(timer) },
-    selecting ? h('span', { class: 'mark' }, chosen ? '☑' : '☐') : null,
-    actions ? h('button', {type: 'button', class: 'chat-avatar-button', 'aria-label': t('Menú del chat') + ' · ' + chat.name,
-      onclick: event => { event.stopPropagation(); if (!held) chatMenu(chat); }}, avatar(chat.id, chat.name, '', null, chat.color)) : avatar(chat.id, chat.name, '', null, chat.color),
-    h('div', { class: 'body' },
-      h('div', { class: 'top' }, nameWithStatus(chat.name, chat.emoji_status, true, selecting ? !!chosen : null),
-        activity && (state.listTyping || {})[chat.id] > Date.now() ? h('span', { class: 'activity' }, '···')
-          : activity && chat.online ? h('span', { class: 'activity online', title: t('Online') }, '●') : null,
-        chat.status ? h('span', { class: 'tick ' + chat.status }, TICKS[chat.status]) : null,
-        h('span', { class: 'when' }, shortTime(chat.date))),
-      h('div', { class: 'bottom' },
-        state.drafts[chat.id]?.text ? h('span', { class: 'preview draft' }, t('Draft') + ': ' + state.drafts[chat.id].text)
-          : chat.draft && !state.drafts[chat.id]
-            ? h('span', { class: 'preview draft' }, t('Draft') + ': ' + chat.draft)
-            : h('span', { class: 'preview' }, (chat.out ? t('Tu') + ': ' : ''), richText(chat.preview || '', chat.emojis || [], false)),
-        chat.pinned || chat.muted ? h('span', { class: 'flags' }, (chat.pinned ? '*' : '') + (chat.muted ? '~' : '')) : null,
-        unread ? h('span', { class: 'badge' + (chat.muted ? ' muted' : '') }, unread) : null)));
-  return actions && TOUCH ? swipeChatRow(row, chat) : row;
+  const hold = holdContextMenu(() => { if (mode !== 'forward') chatMenu(chat); }, 550);
+  const mark = selecting ? h('span', {class: 'mark'}) : null;
+  let picture = avatar(chat.id, chat.name, '', null, chat.color);
+  const avatarButton = actions ? h('button', {type:'button', class:'chat-avatar-button',
+    onclick: event => { event.stopPropagation(); if (!hold.fired) chatMenu(chat); }}, picture) : null;
+  const name = nameWithStatus(chat.name, null, true);
+  const label = name.firstElementChild;
+  const when = h('span', {class:'when'}), preview = h('span', {class:'preview'});
+  const top = h('div', {class:'top'}, name, when), bottom = h('div', {class:'bottom'}, preview);
+  let activity = null, tick = null, flags = null, unread = null;
+  const row = peerControl({class:'row peer-control', ...hold.events,
+    onclick: () => {
+      if (hold.fired) return;
+      if (selecting) toggleChatSelected(chat.id);
+      else if (mode === 'forward') forwardTo(chat);
+      else openChat(chat.id);
+    }}, mark, avatarButton || picture, h('div', {class:'body'}, top, bottom));
+  const last = {photo: chat.photo, version: avatarVersions.get(chat.id), name: chat.name, color: chat.color};
+  row.updateChat = (latest, now, showActivity, today) => {
+    chat = latest;
+    const active = state.open?.peer === chat.id && mode !== 'forward';
+    if (last.active !== active) { row.classList.toggle('on', active); last.active = active; }
+    if (mark) {
+      const chosen = state.chatSelection.has(chat.id);
+      if (last.chosen !== chosen) {
+        mark.textContent = chosen ? '☑' : '☐';
+        label.setAttribute('aria-pressed', String(chosen));
+        row.classList.toggle('selected', chosen);
+        last.chosen = chosen;
+      }
+    }
+    const version = avatarVersions.get(chat.id);
+    if (last.photo !== chat.photo || last.version !== version) {
+      const replacement = avatar(chat.id, chat.name, '', null, chat.color);
+      picture.replaceWith(replacement); picture = replacement;
+      last.photo = chat.photo; last.version = version;
+    } else {
+      if (last.name !== chat.name) picture.firstElementChild.textContent = initials(chat.name);
+      if (last.color !== chat.color) picture.style.background = avatarBackground(chat.id, chat.color);
+    }
+    if (last.name !== chat.name) label.textContent = chat.name;
+    if (avatarButton && last.avatarLabel !== chat.name) {
+      avatarButton.setAttribute('aria-label', t('Menú del chat') + ' · ' + chat.name);
+      last.avatarLabel = chat.name;
+    }
+    last.name = chat.name; last.color = chat.color;
+    const status = chat.emoji_status_until && chat.emoji_status_until * 1000 <= now ? null : chat.emoji_status;
+    if (last.status !== status) {
+      name.querySelector('.emoji-status')?.remove();
+      if (status) name.append(emojiStatusBadge(status));
+      last.status = status;
+    }
+    const indicator = showActivity && (state.listTyping || {})[chat.id] > now ? '···' : showActivity && chat.online ? '●' : '';
+    if (last.indicator !== indicator) {
+      activity = rowIndicator(activity, top, tick || when, indicator === '●' ? 'activity online' : 'activity',
+        indicator, indicator === '●' ? t('Online') : '');
+      last.indicator = indicator;
+    }
+    const draft = (state.drafts[chat.id] ? state.drafts[chat.id].text : chat.draft) || '';
+    const emojis = chat.emojis?.length && !draft ? JSON.stringify(chat.emojis) : '';
+    if (last.draft !== draft || (!draft && (last.preview !== chat.preview || last.out !== chat.out || last.emojis !== emojis))) {
+      preview.classList.toggle('draft', !!draft);
+      if (draft) preview.textContent = t('Draft') + ': ' + draft;
+      else preview.replaceChildren(chat.out ? t('Tu') + ': ' : '', ...richText(chat.preview || '', chat.emojis || [], false));
+      last.draft = draft; last.preview = chat.preview; last.out = chat.out; last.emojis = emojis;
+    }
+    if (last.tick !== chat.status) {
+      tick = rowIndicator(tick, top, when, 'tick ' + chat.status, TICKS[chat.status]);
+      last.tick = chat.status;
+    }
+    if (last.date !== chat.date || last.day !== today) {
+      when.textContent = shortTime(chat.date);
+      last.date = chat.date; last.day = today;
+    }
+    const symbols = (chat.pinned ? '*' : '') + (chat.muted ? '~' : '');
+    if (last.flags !== symbols) {
+      flags = rowIndicator(flags, bottom, unread, 'flags', symbols);
+      last.flags = symbols;
+    }
+    const count = chat.unread || (chat.unread_mark ? '•' : '');
+    if (last.count !== count || last.muted !== chat.muted) {
+      unread = rowIndicator(unread, bottom, null, chat.muted ? 'badge muted' : 'badge', count);
+      last.count = count; last.muted = chat.muted;
+    }
+  };
+  row.updateChat(chat, Date.now(), feature('chat_list_activity'), new Date().toDateString());
+  return actions && TOUCH ? swipeChatRow(row, () => chat) : row;
 }
 
 function drawChatList() {
@@ -1333,7 +1470,10 @@ function drawChatList() {
   const query = state.search.trim().toLowerCase();
   const mode = listMode();
   let source = mode === 'archived' ? (state.archived || []) : state.chats;
-  for (const chat of source) if (chat.photo) photoIds.set(chat.id, chat.photo);
+  for (const chat of source) {
+    if (chat.photo != null) photoIds.set(chat.id, chat.photo);
+    else photoIds.delete(chat.id);
+  }
   const folder = mode === 'chats' && state.folder !== null ? state.folders.find((item) => item.id === state.folder) : null;
   if (folder) {
     const ids = new Set(folder.chats);
@@ -1347,6 +1487,7 @@ function drawChatList() {
   const chats = source.filter((chat) => !query || chat.name.toLowerCase().includes(query));
   state.visibleChats = chats.map(chat => chat.id);
   if (!chats.length) {
+    chatRows.rows.clear(); setChatListExpiry(0);
     const loading = !source.length && !folder && state.connection !== 'offline' && (mode !== 'archived' || state.archived === null);
     list.replaceChildren(h('div', { class: 'empty' }, loading ? t('Cargando...') : t('No hay chats.')));
     if (query.length >= 2 && mode === 'chats') drawGlobal(list, query);
@@ -1355,18 +1496,25 @@ function drawChatList() {
   const top = list.scrollTop;
   const selecting = mode !== 'forward' && state.chatSelection;
   const activity = feature('chat_list_activity');
-  const context = [state.account, mode, !!selecting, state.language, state.rtl, state.avatarVersion || 0, activity,
-    state.settings?.ascii_text, state.settings?.photo_previews, animationEnabled(), new Date().toDateString()].join('|');
+  const today = new Date().toDateString();
+  const context = [state.account, mode, !!selecting, state.language, state.rtl,
+    state.settings?.ascii_text, animationEnabled()].join('|');
   if (context !== chatRows.context) { chatRows.context = context; chatRows.rows.clear(); }
   const now = Date.now(), kept = new Map();
-  const rows = chats.map((chat) => {
-    const key = JSON.stringify(chat) + '\u0001' + (state.open?.peer === chat.id) + (selecting ? state.chatSelection.has(chat.id) : '') +
-      (activity && (state.listTyping || {})[chat.id] > now) + '\u0001' + (state.drafts[chat.id]?.text ?? '\u0002') + '\u0001' + shortTime(chat.date);
-    const known = chatRows.rows.get(chat.id);
-    const row = known && known.key === key && !kept.has(chat.id) ? known.node : chatRow(chat, mode, selecting);
-    kept.set(chat.id, { key, node: row });
+  let nextExpiry = 0;
+  const rows = chats.map(chat => {
+    const typingUntil = state.listTyping?.[chat.id];
+    if (typingUntil && typingUntil <= now) delete state.listTyping[chat.id];
+    if (activity && typingUntil > now && (!nextExpiry || typingUntil < nextExpiry)) nextExpiry = typingUntil;
+    const expiry = chat.emoji_status && chat.emoji_status_until * 1000;
+    if (expiry > now && (!nextExpiry || expiry < nextExpiry)) nextExpiry = expiry;
+    let row = !kept.has(chat.id) && chatRows.rows.get(chat.id);
+    if (row) row.updateChat(chat, now, activity, today);
+    else row = chatRow(chat, mode, selecting);
+    kept.set(chat.id, row);
     return row;
   });
+  setChatListExpiry(nextExpiry);
   chatRows.rows = kept;
   reconcile(list, rows);
   watchImages(list);
@@ -1413,6 +1561,7 @@ function chatsMenu() {
   sheet(t('Chats'), [
     [t('Descargas'), () => downloads.show()],
     [t('Contactos'), () => go('contacts', { contacts: null, search: '' })],
+    [t('Noticias'), tgNews.open],
     ...(feature('stories') ? [[t('Stories'), openStories]] : []),
     ...(feature('call_history') ? [[t('Calls'), () => callsView(false)]] : []),
     [t('Saved Messages'), () => attempt(() => api('saved_messages'), (me) => openChat(me.id, true, { id: me.id, name: t('Saved Messages') }))],
@@ -1484,6 +1633,16 @@ function chatMenu(chat) {
 }
 
 // Tools of a chat shared by the list menu and the in-chat ⋯ menu (desktop: chat_menus.in_chat_entries).
+function shareChatWithTV(chat, topic, account) {
+  const revision = state.accountRevision;
+  const [toggle, allowed] = check(t('Permitir avisos y respuestas para este chat mientras ambos dispositivos estén abiertos'));
+  const consent = chat.kind === 'channel' ? [] : [toggle];
+  formSheet(t('Compartir con Apple TV'), [h('p', {}, topic ? chat.name + ' · ' + topic.title : chat.name), ...consent], t('Compartir'), async () => {
+    if (state.locked || account !== state.account || revision !== state.accountRevision) return false;
+    await attempt(() => api('tv_share', {peer: chat.id, account, topic_id: topic?.id ?? null, allow_replies: consent.length > 0 && allowed.checked}));
+  });
+}
+
 function chatTools(chat, inChat) {
   const dial = state.callsAvailable && feature('calls') && chat.kind === 'user' && !chat.self;
   const community = state.groupCallsAvailable && feature('calls') && (chat.kind === 'group' || chat.kind === 'channel');
@@ -1495,11 +1654,10 @@ function chatTools(chat, inChat) {
     community ? [t('Group call'), () => groupCallSheet(chat)] : null,
     chat.kind === 'user' && !chat.self && !chat.bot ? ['🔒 ' + t('Iniciar chat secreto'), () => startSecretChat(chat.id)] : null,
     isSecret ? ['🔒 ' + t('Clave de cifrado y autodestrucción'), () => secretChatSheet(chat)] : null,
+    !isSecret ? [t('Exportar chat'), () => chatExporter.open(chat.id)] : null,
     [t('Profile'), () => openProfile(chat)],
     [t('Buscar en el chat'), async () => { if (!inChat) await openChat(chat.id, true, chat); searchInChat(); }],
-    PLATFORM === 'iOS' && !isSecret ? ['Mostrar en Apple TV', () => confirmThen(
-      '¿Mostrar en el Apple TV conectado los textos recientes de «' + chat.name + '»?',
-      () => attempt(() => api('tv_share', {peer: chat.id, account: state.account})))] : null,
+    PLATFORM === 'iOS' && !isSecret ? [t('Mostrar en Apple TV'), () => shareChatWithTV(chat, null, state.account)] : null,
     PLATFORM === 'iOS' ? ['Desconectar Apple TV', () => attempt(() => api('tv_disconnect'))] : null,
     [t('Shared media'), () => openShared(chat, 'photos')],
     !isSecret ? [t('Pinned messages'), () => pinnedList(chat)] : null,
@@ -1711,18 +1869,18 @@ async function switchAccount(key) {
 }
 
 // conversation --------------------------------------------------------------------
-async function openChat(peer, navigate = true, known = null, preview = false) {
+async function openChat(peer, navigate = true, known = null, preview = false, newsSource = null) {
   if (known?.forum) return openForumList(known, navigate);
   const account = state.account;
   const request = state.openRequest = (state.openRequest || 0) + 1;
-  const current = () => account === state.account && request === state.openRequest && !state.locked && !unavailableWindow();
+  const current = () => account === state.account && request === state.openRequest && !state.locked && !unavailableWindow() && (!newsSource || newsSource.active());
   rememberChatPlace();
   if (state.open && !(await saveDraft())) return;
   if (!current()) return;
   // The fresh history event can arrive before the request returns its cached page.
   const pending = state.openingChat = {account, peer, history: null};
   let data;
-  try { data = await api('open', {peer, read: !preview, window: WINDOW_CHAT === peer}); }
+  try { data = await api('open', {peer, read: !preview, window: WINDOW_CHAT === peer, ...(newsSource ? {account} : {})}, newsSource?.signal); }
   catch (error) { if (current()) toast(error.message, 'error'); return; }
   finally { if (state.openingChat === pending) state.openingChat = null; }
   if (!data || !current()) return;
@@ -1837,6 +1995,7 @@ function writeDraft(peer, record, destination, sourceWindow = null) {
   if (!known && !record.text && !record.files.length && !record.reply) return Promise.resolve(true);
   state.drafts[peer] = record;
   if (!destination.thread_root) {
+    queueChatList();
     for (const win of state.windows) if (win.peer === peer && win !== sourceWindow && !win.sending) restoreWindowDraft(win, record);
     if (sourceWindow && state.open?.peer === peer && !state.open.thread && !state.editing && !state.open.sending) {
       restoreComposer(document.getElementById('field'), record);
@@ -2056,10 +2215,10 @@ function drawSelection() {
 // The tools for the selected messages (desktop: interactions.selection_actions).
 function selectionMenu(ids, clear) {
   const peer = state.open.peer;
-  const chosen = state.open.messages.filter((item) => ids.includes(item.id));
+  const selectedIds = new Set(ids);
+  const chosen = state.open.messages.filter(item => selectedIds.has(item.id));
   const isSecret = state.open.chat?.kind === 'secret';
   const protectedOne = isSecret || chosen.some((item) => item.protected);
-  const own = chosen.every((item) => item.out);
   const items = [
     [t('Select all'), () => { state.selection = new Set(state.open.messages.filter((m) => !m.service).map((m) => m.id)); drawMessages(false); drawSelection(); }],
     [t('Copy text'), () => { copy(chosen.map((m) => m.sender + ': ' + (m.text || '')).join('\n\n')); clear(); }],
@@ -2067,10 +2226,7 @@ function selectionMenu(ids, clear) {
   if (!protectedOne) items.push(
     [t('Forward message'), () => { clear(); chooseForwardTarget({peer, ids}); }],
     [t('Save to Saved Messages'), () => attempt(() => api('forward_many', { account: state.account, peer, ids, destination: 'me' }), (result) => { queuedNote(result); clear(); })]);
-  items.push([t('Delete for me'), () => confirmThen(t('Delete this message for you?') + ' (' + ids.length + ')',
-    () => { attempt(() => api('delete_many', { peer, ids, everyone: false }), queuedNote); clear(); }), 'danger']);
-  if (own || state.open.chat.kind !== 'user') items.push([t('Delete for everyone'), () => confirmThen(t('Delete this message for everyone?') + ' (' + ids.length + ')',
-    () => { attempt(() => api('delete_many', { peer, ids, everyone: true }), queuedNote); clear(); }), 'danger']);
+  if (chosen.length === ids.length) items.push(...deletionItems(state.open, state.open.chat, chosen, clear));
   sheet(t('Selected') + ': ' + ids.length, items);
 }
 
@@ -2167,6 +2323,33 @@ function quickReact(message, node) {
   react(message, value);
 }
 
+// A WebView can emit contextmenu before or after the long-press timer. Both
+// signals belong to the same press; a later pointer or keyboard starts anew.
+function holdContextMenu(action, delay) {
+  let timer, fired = false;
+  const clear = () => clearTimeout(timer);
+  function open(node, vibrate) {
+    clear();
+    if (fired || !node.isConnected) return;
+    fired = true;
+    action(vibrate);
+  }
+  return {
+    get fired() { return fired; },
+    events: {
+      onpointerdown: () => { fired = false; },
+      onkeydown: () => { fired = false; },
+      oncontextmenu: event => { event.preventDefault(); open(event.currentTarget, false); },
+      ontouchstart: event => {
+        clear(); fired = false;
+        const node = event.currentTarget;
+        if (event.touches.length === 1) timer = setTimeout(() => open(node, true), delay);
+      },
+      ontouchend: clear, ontouchmove: clear, ontouchcancel: clear,
+    },
+  };
+}
+
 function messageActionKey(event, action) {
   if (event.target !== event.currentTarget) return;
   if (event.key !== 'Enter' && event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
@@ -2178,7 +2361,12 @@ function messageNode(message) {
   const open = state.open;
   if (message.service) return h('div', { class: 'msg service', id: 'm' + message.id }, message.text);
   const replied = message.reply_to ? open.messages.find((item) => item.id === message.reply_to) : null;
-  let timer = null, held = false;
+  const hold = holdContextMenu(vibrate => {
+    if (state.selection) return;
+    if (vibrate && navigator.vibrate) navigator.vibrate(12);
+    messageMenu(message);
+  }, 500);
+  let held = false;
   // Swipe a message to the side (left; right in RTL languages) to reply.
   let startX = 0, startY = 0, shift = 0, swiping = false, scrolling = false;
   const direction = state.rtl ? 1 : -1;
@@ -2186,25 +2374,25 @@ function messageNode(message) {
     // As on the desktop: a tap selects (in selection mode), a double tap sends the
     // quick reaction, a long press (or right click) opens the message's tools.
     onclick: () => {
-      if (held) return;
+      if (held || hold.fired) return;
       if (state.selection) { toggleSelected(message); return; }
       const now = Date.now();
       if (lastTap.id === message.id && now - lastTap.at < 350) { lastTap.id = null; quickReact(message, node); }
       else { lastTap.id = message.id; lastTap.at = now; }
     },
+    ...hold.events,
     onkeydown: (event) => messageActionKey(event, () => {
       if (state.selection) toggleSelected(message);
       else messageMenu(message);
     }),
-    oncontextmenu: (event) => { event.preventDefault(); if (!state.selection) messageMenu(message); },
     ontouchstart: (event) => {
       held = false; swiping = scrolling = false; shift = 0;
       const point = event.touches[0]; startX = point.clientX; startY = point.clientY;
-      if (!state.selection) timer = setTimeout(() => { held = true; if (navigator.vibrate) navigator.vibrate(12); messageMenu(message); }, 500);
+      if (!state.selection) hold.events.ontouchstart(event);
     },
     ontouchmove: (event) => {
       const point = event.touches[0], dx = point.clientX - startX, dy = point.clientY - startY;
-      if (Math.abs(dx) > 8 || Math.abs(dy) > 8) clearTimeout(timer);
+      if (Math.abs(dx) > 8 || Math.abs(dy) > 8) hold.events.ontouchend();
       if (scrolling || state.selection || state.editing) return;
       if (!swiping) {
         if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) { scrolling = true; return; }
@@ -2215,7 +2403,7 @@ function messageNode(message) {
       node.classList.toggle('swipe-ready', shift > 60);
     },
     ontouchend: () => {
-      clearTimeout(timer);
+      hold.events.ontouchend();
       if (!swiping) return;
       node.style.transition = ''; node.style.transform = ''; node.classList.remove('swipe-ready');
       if (shift > 60) { held = true; startReply(message); setTimeout(() => { held = false; }, 400); }
@@ -3291,7 +3479,6 @@ async function voiceRecorder() {
   const open = state.open;
   const destination = sendDestination(open);
   const capture = crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
-  state.voice = {peer: open.peer, capture};
   const layer = document.getElementById('sheet-layer');
   const clock = h('div', { class: 'voice-clock' }, '0:00');
   const meter = h('div', { class: 'voice-meter' }, '');
@@ -3300,6 +3487,8 @@ async function voiceRecorder() {
   const panel = h('div', { class: 'sheet voice', onclick: (event) => event.stopPropagation() },
     h('h3', {}, t('Voice message')), status, clock, meter, actions);
   layer.replaceChildren(panel); activateSheet(layer);
+  if (!layer.contains(panel)) return;
+  state.voice = {peer: open.peer, capture};
   let timer = null, recorded = null, finished = false, recording = false;
   const close = () => {
     finished = true; recording = false; clearTimeout(timer);
@@ -3521,7 +3710,7 @@ async function avatarViewer(data) {
   const owner = WINDOW_ACCOUNT === null ? '&window_account=' + encodeURIComponent(account) : '';
   const base = resourceAuth() + owner + '&peer=' + peer;
   const url = (item, thumb) => item.current ? '/avatar?' + base + (thumb ? '' : '&big=1') +
-    '&v=' + encodeURIComponent(state.avatarVersion || item.id) :
+    '&v=' + encodeURIComponent(avatarVersions.get(peer) || item.id) :
     '/profile-photo?' + base + '&' + new URLSearchParams({account, photo: item.id, offset: item.offset, thumb: thumb ? 1 : 0});
   presentGallery({layer, title, items: () => entries, selected: entries[0], source: url,
     olderStep: 1, hasMore: () => cursor !== null && state.connection !== 'offline', loadPage: load, active: current,
@@ -3832,11 +4021,9 @@ window.addEventListener('resize', () => fitPrompt());
 
 function sendButton() {
   // Tap: send. Hold (or right click): send without sound / schedule.
-  let timer = null, held = false;
-  return h('button', { class: 'btn primary send-button', onclick: () => { if (!held) send(); },
-    oncontextmenu: (event) => { event.preventDefault(); sendOptions(); },
-    ontouchstart: () => { held = false; timer = setTimeout(() => { held = true; sendOptions(); }, 550); },
-    ontouchend: () => clearTimeout(timer), ontouchmove: () => clearTimeout(timer) }, '>');
+  const hold = holdContextMenu(sendOptions, 550);
+  return h('button', {class: 'btn primary send-button', ...hold.events,
+    onclick: () => { if (!hold.fired) send(); }}, '>');
 }
 
 function sendOptions() {
@@ -4024,6 +4211,7 @@ async function refreshFloatingWindow(win, read = true, navigateForum = false) {
     if (data.chat) {
       redraw ||= win.kind !== data.chat.kind || win.name !== data.chat.name || win.emojiStatus !== data.chat.emoji_status;
       win.name = data.chat.name; win.kind = data.chat.kind; win.emojiStatus = data.chat.emoji_status;
+      win.chat = data.chat;
     }
     if (redraw) { if (win.docked && WIDE()) render(); else drawWindow(win); }
     const key = draftKey(win.peer);
@@ -4141,7 +4329,7 @@ function windowMessageMenu(win, message) {
       win.reply = message; drawWindowContext(win); saveWindowDraft(win); win.node?.querySelector('textarea')?.focus();
     }],
     [t('Copiar'), () => copy(message.visual ? message.caption || '' : message.text || '')],
-    [t('Eliminar'), () => attempt(() => api('delete', { peer: win.peer, id: message.id, everyone: false }), queuedNote), 'danger'],
+    ...deletionItems(win, state.chats.find(chat => chat.id === win.peer) || win.chat || win, [message]),
   ], [...new Set([state.settings?.quick_reaction || '👍', ...QUICK])]
     .map(value => [reactionEmoji(value), () => react(message, value, win.peer)]));
   showMessageDates(message, win.peer, win.kind, false);
@@ -4380,6 +4568,7 @@ function keepUnlocked(seconds = 120) {
 
 // forms in a sheet ---------------------------------------------------------------------
 function formSheet(title, nodes, submitLabel, submit) {
+  if (window.tgNativeDialogs?.sync()) return;
   const layer = document.getElementById('sheet-layer');
   let panel;
   const run = async () => {
@@ -4693,12 +4882,9 @@ function stickerPicker(custom, onChoose = null) {
   };
   const cell = (doc) => {
     if (doc.standard) return h('button', { class: 'sticker-cell standard-emoji', title: doc.emoji, onclick: () => use(doc) }, doc.emoji);
-    let timer = null, held = false;
-    return h('button', { class: 'sticker-cell', title: doc.emoji,
-      onclick: () => { if (!held) use(doc); },
-      oncontextmenu: (event) => { event.preventDefault(); packView(doc, custom); },
-      ontouchstart: () => { held = false; timer = setTimeout(() => { held = true; packView(doc, custom); }, 500); },
-      ontouchend: () => clearTimeout(timer), ontouchmove: () => clearTimeout(timer) },
+    const hold = holdContextMenu(() => packView(doc, custom), 500);
+    return h('button', { class: 'sticker-cell', title: doc.emoji, ...hold.events,
+      onclick: () => { if (!hold.fired) use(doc); } },
       (() => {
         const img = h('img', { src: stickerUrl(doc.id), alt: doc.emoji, onerror: (event) => {
           const img = event.target;  // one retry (first downloads of a pack can queue)
@@ -4857,8 +5043,7 @@ function messageMenu(message) {
     items.push([t('Denunciar mensaje'), () => reportMessage(state.account, state.open.peer, message.id)]);
   items.push([t('Select'), () => toggleSelected(message)]);
   if (!isSecret) items.push([t('Reactions'), () => reactionPicker(message)]);
-  items.push([t('Eliminar'), () => remove(message, false), 'danger']);
-  if (message.out || state.open.chat.kind !== 'user') items.push([t('Eliminar para todos'), () => remove(message, true), 'danger']);
+  items.push(...deletionItems(state.open, state.open.chat, [message]));
   sheet(t('Mensaje'), items, isSecret ? [] : QUICK.map((emoji) => [emoji, () => react(message, emoji)]));
   showMessageDates(message, state.open.peer, state.open.chat.kind, state.open.chat.self || state.open.isSelf);
 }
@@ -4897,8 +5082,37 @@ async function reactionPicker(message) {
   panel.insertBefore(row, panel.querySelector('.item'));
 }
 
-function remove(message, everyone) {
-  attempt(() => api('delete', { peer: state.open.peer, id: message.id, everyone }), queuedNote);
+function deletionItems(view, chat, messages, clearSelection = null) {
+  if (!messages.length) return [];
+  const account = state.account, revision = state.accountRevision;
+  const peer = view.peer, ids = messages.map(message => message.id);
+  // Opening a message link may precede the chat descriptor. A positive marked peer is a user.
+  const kind = chat.kind || (Number.isSafeInteger(peer) && peer > 0 ? 'user' : null);
+  const floating = state.windows.includes(view);
+  const current = () => !state.locked && account === state.account && revision === state.accountRevision &&
+    (floating ? state.windows.includes(view) && view.account === account : state.open === view);
+  const selected = !!clearSelection;
+  const choice = (everyone, label) => [t(label), () => {
+    if (!current()) return;
+    let used = false;
+    const question = t(everyone ? 'Delete this message for everyone?' : 'Delete this message for you?');
+    confirmThen(question + (selected ? ' (' + ids.length + ')' : ''), () => {
+      if (used || !current()) return;
+      used = true;
+      return attempt(() => selected ? api('delete_many', {account, peer, ids, everyone}) :
+        api('delete', {account, peer, id: ids[0], everyone}), result => {
+        if (current()) { queuedNote(result); clearSelection?.(); }
+      });
+    });
+  }, 'danger'];
+  const options = [];
+  if (chat.delete_local !== false && kind !== 'channel')
+    options.push(choice(false, 'Delete for me'));
+  const allOwn = messages.every(message => message.out);
+  if (kind === 'secret' || kind === 'user' || kind === 'bot' ||
+      (['group', 'channel'].includes(kind) && (allOwn || chat.delete_received)))
+    options.push(choice(true, selected ? 'Delete for everyone' : 'Eliminar para todos'));
+  return options;
 }
 
 async function copy(text) {
@@ -4928,6 +5142,9 @@ async function forwardTo(chat, topic_id = null) {
   if (request.people) {
     return attempt(() => api('share_contacts', {...request, target: chat.id, topic_id}), () => toast(t('Contact shared.')));
   }
+  if (request.story) {
+    return attempt(() => api('story_share', {account: request.account, ...request.story, target: chat.id}), () => toast(t('Story shared.')));
+  }
   return attempt(() => api(request.ids ? 'forward_many' : 'forward', {...request, destination: chat.id, topic_id}), (result) => {
     if (result && result.queued) queuedNote(result); else toast(t('Enviado.'));
   });
@@ -4936,6 +5153,11 @@ async function forwardTo(chat, topic_id = null) {
 // sheets ---------------------------------------------------------------------------
 let sheetReturnFocus = null, currentSheetPanel = null;
 function activateSheet(layer) {
+  if (window.tgNativeDialogs?.sync()) {
+    // A rich sheet can arrive asynchronously while the system owns the tap.
+    layer.replaceChildren();
+    return;
+  }
   const previous = currentSheetPanel;
   const replacing = !!previous || layer.classList.contains('closing-sheet');
   layer.classList.remove('closing-sheet');
@@ -4979,6 +5201,7 @@ function activateSheet(layer) {
 }
 
 function sheet(title, items, quick = null, native = true) {
+  if (window.tgNativeDialogs?.sync()) return;
   if (native && window.tgNativeDialogs?.menu(title, items, quick, () => sheet(title, items, quick, false))) return;
   const layer = document.getElementById('sheet-layer');
   const panel = h('div', { class: 'sheet', onclick: (event) => event.stopPropagation() }, h('h3', {}, title));
@@ -5066,12 +5289,12 @@ function drawContacts() {
     [t('Edit contact'), () => contactForm({ id: item.id, first: item.first, last: item.last, phone: item.phone })],
     [t('Delete contact'), () => deleteContact({ id: item.id, name: item.name }), 'danger'],
   ]);
-  list.replaceChildren(...(contacts.length ? contacts.map((item) => { let timer = null, held = false; const on = chosen && chosen.has(item.id);
+  list.replaceChildren(...(contacts.length ? contacts.map((item) => {
+    const hold = holdContextMenu(() => menu(item), 550), on = chosen && chosen.has(item.id);
     return peerControl({ class: 'row peer-control' + (on ? ' selected' : ''),
-    onclick: () => { if (held) return; if (chosen) toggleContactSelected(item.id); else openChat(item.id, true, { id: item.id, name: item.name, kind: 'user' }); },
-    oncontextmenu: (event) => { event.preventDefault(); menu(item); },
-    ontouchstart: () => { held = false; timer = setTimeout(() => { held = true; menu(item); }, 550); },
-    ontouchend: () => clearTimeout(timer), ontouchmove: () => clearTimeout(timer) },
+    ...hold.events,
+    onclick: () => { if (hold.fired) return; if (chosen) toggleContactSelected(item.id); else openChat(item.id, true, { id: item.id, name: item.name, kind: 'user' }); },
+    },
     chosen ? h('span', { class: 'mark' }, on ? '☑' : '☐') : null,
     feature('contact_list_details') ? avatar(item.id, item.name) : null,
     h('div', { class: 'body' }, h('div', { class: 'top' }, nameWithStatus(item.name, item.emoji_status, true, chosen ? !!on : null)),
@@ -5458,7 +5681,7 @@ function profileView() {
     person && !data.has_photo ? button(t('Suggest a photo'), () => contactPhoto(data, true)) : null,
     person ? button(t('Set a photo for this contact'), () => contactPhoto(data, false)) : null,
     person && data.personal_photo ? button(t('Remove the photo you set'), () => confirmThen(t('Remove the photo you set') + '?',
-      () => attempt(() => api('contact_photo', { peer: data.id }), () => { toast(t('Photo removed.')); state.avatarVersion = Date.now(); refreshProfile(); }))) : null,
+      () => attempt(() => api('contact_photo', { peer: data.id }), () => { toast(t('Photo removed.')); avatarVersions.set(data.id, Date.now()); refreshProfile(); }))) : null,
     data.can_leave && data.member !== false && community
       ? button(t('Leave'), () => confirmThen(t('Leave') + ': ' + data.name + '?', () => attempt(() => api('leave_chat', { peer: data.id }), (result) => {
         queuedNote(result); data.member = false; data.can_join = true; render(); })), 'danger') : null,
@@ -5575,12 +5798,12 @@ function manageCommunity(chat) {
     rights.can_edit_info ? [t('Change photo'), async () => {
       const photo = await attempt(() => pickOnePhoto());
       if (photo && await change('photo', null, typeof photo === 'string' ? photo : photo.key)) {
-        state.avatarVersion = Date.now();
+        avatarVersions.set(chat.id, Date.now());
         refreshProfile();
       }
     }] : null,
     rights.can_edit_info && chat.has_photo ? [t('Remove photo'), () => confirmThen(t('Remove photo') + '?', async () => {
-      if (await change('photo', null)) { state.avatarVersion = Date.now(); refreshProfile(); }
+      if (await change('photo', null)) { avatarVersions.set(chat.id, Date.now()); refreshProfile(); }
     })] : null,
     rights.can_change_username ? [t('Change username'), () => textForm('username', t('Change username'), chat.usernames[0] || '', 32)] : null,
     rights.can_set_ttl ? [t('Auto-delete messages'), () => choose('ttl', t('Auto-delete messages'),
@@ -5840,7 +6063,7 @@ async function contactPhoto(data, suggest) {
     [suggest ? t('Suggest') : t('Save'), () => attempt(() => api('contact_photo', { peer: data.id, key, suggest }), () => {
       if (revision !== state.accountRevision || state.locked) return;
       toast(suggest ? t('Photo suggested.') : t('Photo saved.'));
-      if (!suggest) { state.avatarVersion = Date.now(); refreshProfile(); }
+      if (!suggest) { avatarVersions.set(data.id, Date.now()); refreshProfile(); }
     })],
   ]);
   // Cancel throws the picture away.

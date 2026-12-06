@@ -76,12 +76,14 @@ def android_message_poster(activity):
             return ident
         return channel_id
 
-    def post(account, peer, title, body, count, sound, *, sender=None, picture=None, conversation=''):
+    def post(account, peer, title, body, count, sound, *, sender=None, picture=None, conversation='',
+             reply_user=None, message_id=None):
         ident = ensure_channel(sound)
         builder = Builder(activity, ident) if Build.VERSION.SDK_INT >= 26 else Builder(activity)
         if Build.VERSION.SDK_INT < 26 and sound:
             builder.setDefaults(1)  # Notification.DEFAULT_SOUND
-        builder.setSmallIcon(jclass('org.tgas.tg_ascii_mobile.R$drawable').ic_telegraph_notification)
+        icon = activity.getResources().getIdentifier('ic_telegraph_notification', 'drawable', activity.getPackageName())
+        builder.setSmallIcon(icon or activity.getApplicationInfo().icon)
         builder.setContentTitle(title).setContentText(body).setAutoCancel(True)
         builder.setStyle(BigText().bigText(body)).setContentIntent(android_launch_intent(activity))
         if not sender and Build.VERSION.SDK_INT >= 30:
@@ -124,7 +126,11 @@ def android_message_poster(activity):
         builder.setCategory('msg').setGroup(f'tgas-{account}')
         if count > 1:
             builder.setNumber(count)
-        manager.notify(notification_id(account, peer), builder.build())
+        from org.tgas.push import TelegraphReplyReceiver
+        if reply_user and message_id:
+            TelegraphReplyReceiver.add(activity, builder, reply_user, peer, message_id, tr('Reply'), tr('En cola'),
+                                       tr('Unlock the app to continue.'), tr('Sent.'), tr('No disponible'))
+        TelegraphReplyReceiver.post(activity, notification_id(account, peer), builder.build())
     return post
 
 
@@ -150,7 +156,7 @@ def install_android(app, activity):
             activity.requestPermissions([name], 7301)
 
     def clear(account, peer):
-        app.loop.call_soon_threadsafe(lambda: manager.cancel(notification_id(account, peer)))
+        app.loop.call_soon_threadsafe(lambda: TelegraphReplyReceiver.clear(activity, notification_id(account, peer)))
 
     state.update(telecom_token=None, telecom_ready=False, call_notice=None)
 
@@ -327,7 +333,10 @@ def install_android(app, activity):
         app.loop.call_soon_threadsafe(run)
 
     core = app.core
+    from org.tgas.push import TelegraphReplyReceiver
+    TelegraphReplyReceiver.recover(activity)
     core.native_notify = android_message_poster(activity)
+    core.native_reply_available = manager.areNotificationsEnabled
     core.native_notify_clear = clear
     from org.tgas.launcher import LauncherActivity
     LauncherActivity.setConversationListener(Action(lambda: core.loop.call_soon_threadsafe(
@@ -343,27 +352,50 @@ def install_android(app, activity):
     core.native_keep_alive = keep_alive
     core.native_battery_exemption = battery_exemption
 
-    def try_fcm_registration():
-        try:
-            FirebaseMessaging = jclass('com.google.firebase.messaging.FirebaseMessaging')
-            OnCompleteListener = jclass('com.google.android.gms.tasks.OnCompleteListener')
-            class TokenListener(dynamic_proxy(OnCompleteListener)):
-                def onComplete(self, task):
-                    try:
-                        if task.isSuccessful():
-                            token = str(task.getResult() or '').strip()
-                            if token:
-                                core.register_push_token(2, token, sandbox=False)
-                    except Exception:
-                        pass
+    app.loop.call_soon_threadsafe(register_android_push, app)
 
-            app._fcm_listener = TokenListener()
-            FirebaseMessaging.getInstance().getToken().addOnCompleteListener(app._fcm_listener)
-        except Exception:
-            pass  # FCM not bundled; KeepAliveService remains active.
 
-    app.loop.call_soon_threadsafe(try_fcm_registration)
+def install_wear_notifications(app, activity):
+    from android.content import Context
+    from android.os import Build
+    from org.tgas.push import TelegraphReplyReceiver
+    core = app.core
+    TelegraphReplyReceiver.recover(activity)
+    core.native_notify = android_message_poster(activity)
+    core.native_reply_available = activity.getSystemService(Context.NOTIFICATION_SERVICE).areNotificationsEnabled
+    core.native_notify_clear = lambda account, peer: TelegraphReplyReceiver.clear(activity, notification_id(account, peer))
+    asked = False
 
+    def enable():
+        nonlocal asked
+        perm = 'android.permission.POST_NOTIFICATIONS'
+        if Build.VERSION.SDK_INT >= 33 and not asked and activity.checkSelfPermission(perm) != 0:
+            asked = True
+            activity.requestPermissions([perm], 7301)
+    core.loop.call_soon_threadsafe(core.install_notification_permission, lambda: app.loop.call_soon_threadsafe(enable))
+    app.loop.call_soon_threadsafe(register_android_push, app)
+
+
+def register_android_push(app):
+    from java import dynamic_proxy, jclass
+    core = app.core
+    try:
+        FirebaseMessaging = jclass('com.google.firebase.messaging.FirebaseMessaging')
+        OnCompleteListener = jclass('com.google.android.gms.tasks.OnCompleteListener')
+        class TokenListener(dynamic_proxy(OnCompleteListener)):
+            def onComplete(self, task):
+                try:
+                    if task.isSuccessful():
+                        token = str(task.getResult() or '').strip()
+                        if token:
+                            core.register_push_token(2, token, sandbox=False)
+                except Exception:
+                    pass
+
+        app._fcm_listener = TokenListener()
+        FirebaseMessaging.getInstance().getToken().addOnCompleteListener(app._fcm_listener)
+    except Exception:
+        pass  # FCM not bundled; KeepAliveService remains active.
 
 def apns_uses_sandbox(profile, simulator):
     import re
@@ -413,6 +445,12 @@ def install_apns_delegate(app):
         app.core.loop.call_soon_threadsafe(app.core.native_push_failed, 'APNs', f'APNs_{code}', code != 3000, True)
 
     def remote_received(_self, _cmd, _application, user_info, completion):
+        try:
+            bridge = ObjCClass('TGNotificationPresentation')
+            if bridge.consumeDeletionPush_fetchCompletion_(ObjCInstance(user_info), ObjCBlock(completion, None, ctypes.c_ulong)):
+                return
+        except Exception:
+            pass  # Older shells retain the normal Telegram update path.
         # UIKit owns the incoming block only for the duration of this method.
         owned = blocks._Block_copy(completion)
         def finish(result):
@@ -448,19 +486,68 @@ def install_apns_delegate(app):
                remote_received, [None, objc_id, SEL, objc_id, objc_id, objc_block])
 
 
+class _IOSReplyActions:
+    """Run on the account worker. Forget text when its send finishes."""
+    def __init__(self):
+        self.pending = {}
+        self.sent = {}
+
+    async def deliver(self, core, owner, peer, message, text, identifier, deadline):
+        import asyncio
+        import time
+        now = time.monotonic()
+        key = (owner, peer, message, identifier)
+        while self.sent and next(iter(self.sent.values())) <= now:
+            del self.sent[next(iter(self.sent))]
+        if key in self.sent:
+            return 'sent'
+        if key in self.pending:
+            return await asyncio.shield(self.pending[key])
+        if now >= deadline or len(self.pending) >= 32:
+            return 'offline'
+
+        async def send():
+            try:
+                async with asyncio.timeout(deadline - time.monotonic()):
+                    result = await core.reply_from_notification(owner, peer, message, text, identifier,
+                        still_authorized=lambda: time.monotonic() < deadline)
+                if result == 'sent':
+                    if len(self.sent) >= 256:
+                        del self.sent[next(iter(self.sent))]
+                    self.sent[key] = time.monotonic() + 300
+                return result
+            except TimeoutError:
+                return 'offline'
+            finally:
+                self.pending.pop(key, None)
+
+        task = asyncio.create_task(send())
+        self.pending[key] = task
+        return await asyncio.shield(task)
+
+
 def install_ios(app):
     import ctypes
+    import time
     from rubicon.objc import NSObject, ObjCBlock, ObjCClass, ObjCInstance, objc_id, objc_method, Block
     from rubicon.objc.runtime import load_library
 
     load_library('UserNotifications')
     center = ObjCClass('UNUserNotificationCenter').currentNotificationCenter()
     carplay = bool(ObjCClass('NSBundle').mainBundle.objectForInfoDictionaryKey_('TeleGraphCarPlayEnabled'))
-    if carplay:
-        category = ObjCClass('UNNotificationCategory').categoryWithIdentifier_actions_intentIdentifiers_options_(
-            'TeleGraphMessage', [], ['INSearchForMessagesIntent'], 1 << 1)  # allowInCarPlay
-        center.setNotificationCategories_(ObjCClass('NSSet').setWithObject_(category))
+    from tg_ascii.i18n import tr
+    presentation = None
+    try:
+        presentation = ObjCClass('TGNotificationPresentation')
+        presentation.registerReplies_send_carPlay_(tr('Reply'), tr('Enviar >'), carplay)
+    except Exception as error:
+        print('notification reply actions:', type(error).__name__)
+        if carplay:
+            category = ObjCClass('UNNotificationCategory').categoryWithIdentifier_actions_intentIdentifiers_options_(
+                'TeleGraphMessage', [], ['INSearchForMessagesIntent'], 1 << 1)
+            center.setNotificationCategories_(ObjCClass('NSSet').setWithObject_(category))
     keep = set()
+    replies = _IOSReplyActions()
 
     class Presenter(NSObject):
         # The account worker applies mute, open-chat and privacy settings to local notices.
@@ -471,13 +558,87 @@ def install_ios(app):
                 request = notification.request
                 trigger = request.trigger
                 if trigger is not None and trigger.isKindOfClass_(ObjCClass('UNPushNotificationTrigger')):
-                    payload = ios_push_payload(request.content.userInfo)
-                    if payload:
-                        app.core.receive_push_payload(payload)
+                    try:
+                        repeat_options = int(ObjCClass('TGNotificationPresentation').foregroundOptionsForRepeat_(request))
+                    except Exception:
+                        repeat_options = -1
+                    if repeat_options >= 0:
+                        # Keep a replacement for a removed card in the list. An
+                        # overlapping repeat respects the first event's foreground policy.
+                        options = repeat_options
+                    else:
+                        payload = ios_push_payload(request.content.userInfo)
+                        if payload:
+                            app.core.receive_push_payload(payload)
                 else:
                     options = (1 << 1) | (1 << 3) | (1 << 4)  # sound, list, banner
+                    try:
+                        repeat_options = int(ObjCClass('TGNotificationPresentation').foregroundOptionsForRepeat_(request))
+                        if repeat_options >= 0:
+                            options = repeat_options
+                    except Exception:
+                        pass
             finally:
                 ObjCBlock(handler, None, ctypes.c_ulong)(options)
+
+        @objc_method
+        def userNotificationCenter_didReceiveNotificationResponse_withCompletionHandler_(self, center, response, handler) -> None:
+            # UIKit can release the delegate's original completion block as soon as we return.
+            blocks = ctypes.CDLL(None)
+            blocks._Block_copy.argtypes = [objc_id]
+            blocks._Block_copy.restype = objc_id
+            blocks._Block_release.argtypes = [objc_id]
+            blocks._Block_release.restype = None
+            owned = blocks._Block_copy(handler)
+
+            finished = False
+
+            def finish(status=None):
+                nonlocal finished
+                if finished:
+                    return
+                finished = True
+                try:
+                    if status and status != 'sent':
+                        feedback = ObjCClass('UNMutableNotificationContent').alloc().init()
+                        feedback.title = 'TeleGraph'
+                        reason = {'offline': 'Sin conexion', 'locked': 'Locked'}.get(status, 'Unavailable')
+                        feedback.body = tr('Reply') + ' · ' + tr(reason)
+                        ident = ObjCClass('NSUUID').UUID().UUIDString
+                        info = ObjCClass('UNNotificationRequest').requestWithIdentifier_content_trigger_(ident, feedback, None)
+                        center.addNotificationRequest_withCompletionHandler_(info, None)
+                finally:
+                    try:
+                        ObjCBlock(owned, None)()
+                    finally:
+                        blocks._Block_release(owned)
+            try:
+                if (str(response.actionIdentifier) != 'TeleGraphInlineReply'
+                        or not response.isKindOfClass_(ObjCClass('UNTextInputNotificationResponse'))):
+                    finish()
+                    return
+                import asyncio
+                import json
+                request = response.notification.request
+                route = presentation.replyIdentityForRequest_(request)
+                if route is None:
+                    finish('unavailable')
+                    return
+                user_id, peer, message_id = json.loads(ios_push_payload(route))
+                job = asyncio.run_coroutine_threadsafe(replies.deliver(app.core,
+                    user_id, peer, message_id, str(response.userText), str(request.identifier),
+                    time.monotonic() + 18), app.core.loop)
+            except Exception:
+                finish('unavailable')
+                return
+
+            def completed(job):
+                try:
+                    status = job.result()
+                except Exception:
+                    status = 'unavailable'
+                app.on_main_thread(lambda: finish(status))
+            job.add_done_callback(completed)
 
     presenter = Presenter.alloc().init()
     app._notification_presenter = presenter
@@ -498,6 +659,10 @@ def install_ios(app):
             if checking_permission:
                 return
             checking_permission = True
+            try:
+                ObjCClass('TGNotificationPresentation').reconcileDelivered()
+            except Exception:
+                pass
             def checked(settings):
                 nonlocal checking_permission
                 checking_permission = False
@@ -576,9 +741,17 @@ def install_ios(app):
                 content.title = title
                 content.body = body
                 content.threadIdentifier = f'{identity}:{peer}'
-                if carplay and sender and message_id and recipient:
-                    content.categoryIdentifier = 'TeleGraphMessage'
-                    content.userInfo = {'TeleGraphMessageRoute': [recipient, peer, message_id]}
+                identified = bool(sender and message_id and recipient)
+                request_id = f'tgas-{notification_id(account, peer)}'
+                if identified:
+                    route = [recipient, peer, message_id]
+                    metadata = {'TeleGraphLocalMessage': route}
+                    content.categoryIdentifier = 'TeleGraphReply'
+                    request_id = f'tgas-msg-{recipient}:{peer}:{message_id}'
+                    if carplay:
+                        content.categoryIdentifier = 'TeleGraphMessage'
+                        metadata['TeleGraphMessageRoute'] = route
+                    content.userInfo = metadata
                 if sound:
                     content.sound = ObjCClass('UNNotificationSound').defaultSound
                 if sender and decorate is not None:
@@ -589,7 +762,15 @@ def install_ios(app):
                     except Exception as error:
                         print('communication notification:', type(error).__name__)
                 request = ObjCClass('UNNotificationRequest').requestWithIdentifier_content_trigger_(
-                    f'tgas-{notification_id(account, peer)}', content, None)
+                    request_id, content, None)
+                if identified:
+                    try:
+                        post_identified = ObjCClass('TGNotificationPresentation').postLocal_center_completion_
+                    except Exception:
+                        post_identified = None
+                    if post_identified is not None:
+                        post_identified(request, center, block)
+                        return
                 center.addNotificationRequest_withCompletionHandler_(request, block)
             except Exception:
                 submitted(True)
@@ -603,6 +784,13 @@ def install_ios(app):
         def run():
             identifier = f'tgas-{notification_id(account, peer)}'
             center.removeDeliveredNotificationsWithIdentifiers_([identifier])
+            recipient = getattr(core.accounts, 'identities', {}).get(account)
+            if recipient:
+                try:
+                    remove_identified = ObjCClass('TGNotificationPresentation').clearLocalPrefix_center_
+                except Exception:
+                    return
+                remove_identified(f'tgas-msg-{recipient}:{peer}:', center)
         app.on_main_thread(run)
 
     def keep_alive(on, title='', text=''):
@@ -637,6 +825,15 @@ def install_ios(app):
             print('notification group:', type(error).__name__)
         else:
             core.loop.call_soon_threadsafe(core.ios_notice_cache.sync, core)
+    def clear_deleted(recipient, peer, ids):
+        def remove():
+            try:
+                presentation.removeDeletedForAccount_peer_messages_(recipient, peer or 0, list(ids))
+            except Exception as error:
+                print('notification removal:', type(error).__name__)
+        app.on_main_thread(remove)
+
+    core.native_notify_deleted = clear_deleted
     core.native_notify_clear = clear
     def disable_remote():
         def run():

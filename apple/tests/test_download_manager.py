@@ -76,6 +76,20 @@ class DownloadTests(IsolatedAsyncioTestCase):
         gate.set()
         self.assertEqual((await self.done(result)).snapshot()['percent'], 100)
 
+    async def test_latest_attempt_is_stable_across_progress_and_changes_on_retry(self):
+        first = self.manager.start(42, 1, 'a', name='../first.bin')
+        second = self.start(2)
+        self.assertEqual(first['name'], 'first.bin')
+        self.assertLess(first['started_revision'], second['started_revision'])
+        self.assertEqual(self.start(1)['started_revision'], first['started_revision'])
+        job = self.manager.get(first['id'], 'a')
+        self.manager.publish(job)
+        self.assertGreater(job.revision, second['started_revision'])
+        self.assertEqual(job.snapshot()['started_revision'], first['started_revision'])
+        await self.manager.cancel(first['id'], 'a')
+        retried = self.manager.retry(first['id'], 'a')
+        self.assertGreater(retried['started_revision'], second['started_revision'])
+
     async def test_unknown_total_remains_indeterminate_with_bytes(self):
         self.message.file.size = None
         gate = asyncio.Event()
@@ -448,14 +462,20 @@ class DownloadCoreIntegrationTests(IsolatedAsyncioTestCase):
                      checked_message=AsyncMock(return_value=message), download_media=transfer)
         core.accounts = NS(current='qa', services={'qa': NS(backend=backend)})
         core.emit = lambda *args: None
+        core.stage = 'ready'
+        core.account_list = lambda: []
+        self.assertNotIn('downloads', core.state_snapshot())
         result = await core.call('download_start', {'peer': 42, 'id': 7, 'account': 'qa'})
         manager = core.downloads()
         await manager.jobs[result['id']].task
         status = await core.call('download_status', {'account': 'qa'})
         self.assertEqual(status['items'][0]['state'], 'ready')
+        self.assertEqual(core.state_snapshot()['downloads'], status)
+        self.assertNotIn('downloads', core.state_snapshot(window_account='different'))
         directory = manager.jobs[result['id']].directory
         core.lock_record = lambda: {'enabled': True}
         core.lock()
+        self.assertNotIn('downloads', core.state_snapshot())
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         with self.assertRaises(PermissionError):

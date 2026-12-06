@@ -383,7 +383,7 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             loaded(target)
             return
         from .desktop_downloads import enqueue
-        enqueue(self,message,peer,target,done=loaded)
+        enqueue(self,message,peer,target,done=loaded,kind='preview')
 
     def link_inline_preview(self,mark):
         if getattr(self,'selection_kind',None)=='messages':return
@@ -441,6 +441,9 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             from .interface_windows import navigate_from_chat_window
             navigate_from_chat_window(self, peer=peer, message=ident)
             return
+        # 3.5: a forum message opens in its topic, in this window.
+        from .desktop_forums import forum_jump
+        if peer==self.active and forum_jump(self,peer,ident,self.messages): return
         if peer==self.active and self.jump_loaded(ident):
             from .transitions import flash_message
             self.root.after_idle(lambda:flash_message(self,ident))
@@ -465,6 +468,8 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
                     flash_message(self,ident)
             self.root.after(120,reveal)
             self.compact_conversation=True; self.adapt_chat_layout()
+            from .desktop_forums import forum_jump
+            forum_jump(self,peer,ident,data[0])
         self.call(fetch(),loaded,tr('Loading...'))
 
     def chat_tools_menu(self):

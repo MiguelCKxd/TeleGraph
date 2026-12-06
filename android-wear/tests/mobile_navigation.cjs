@@ -118,6 +118,61 @@ const server = http.createServer(async (req, res) => {
     if (!baseline) assert.equal(control, 'settings');
     result.gestures.push({label: 'Range input retains gesture', actual: control});
     await page.close();
+    for (const platform of ['iOS', 'Android']) {
+      const dialogPage = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+      await dialogPage.goto('http://127.0.0.1:' + server.address().port + '/?platform=' + platform + '&t=fixture');
+      await dialogPage.waitForFunction(() => state.started && state.chats.length);
+      if (!baseline) {
+        const tested = await dialogPage.evaluate(async () => {
+          state.appearance.native_dialogs = true;
+          const original = window.api, system = [], actions = [];
+          window.api = (name, args) => name === 'native_dialog'
+            ? new Promise(resolve => system.push({kind: args.request.kind, resolve})) : original(name, args);
+          const layer = document.getElementById('sheet-layer');
+          const menu = () => sheet('Acciones', [['Nombre', () => promptThen('Editar', {}, value => actions.push(value))]]);
+          const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+          menu(); menu();
+          formSheet('Formulario tardío', [], 'OK', () => actions.push('bad'));
+          const suppressedRichSheet = layer.hidden && !layer.children.length;
+          system[0].resolve({handled: true, cancelled: false, index: 0}); await flush();
+          system[1].resolve({handled: true, cancelled: false, index: 0, text: 'Una vez'}); await flush();
+          menu(); system[2].resolve({handled: true, cancelled: true}); await flush();
+          menu(); system[3].resolve(null); await flush();
+          const hiddenAfterCancel = layer.hidden;
+          menu(); system[4].resolve({handled: false}); await flush();
+          const fallback = layer.querySelectorAll('[role=dialog]').length;
+          closeSheet(true);
+          state.appearance.native_dialogs = false;
+          menu();
+          const preferenceOff = !layer.hidden;
+          closeSheet(true);
+          return {suppressedRichSheet, hiddenAfterCancel, fallback, preferenceOff, actions,
+            requests: system.map(entry => entry.kind)};
+        });
+        assert.deepEqual(tested, {suppressedRichSheet: true, hiddenAfterCancel: true, fallback: 1, preferenceOff: true,
+          actions: ['Una vez'], requests: ['menu', 'prompt', 'menu', 'menu', 'menu']}, platform);
+        result.gestures.push({label: platform + ' menu and prompt', requests: tested.requests});
+      }
+      const taps = await dialogPage.evaluate(async () => {
+        let count = 0, sent = 0;
+        window.sendOptions = () => count++; window.send = () => sent++;
+        const node = sendButton(); document.body.append(node);
+        const start = () => node.dispatchEvent(new TouchEvent('touchstart', {touches: [new Touch({
+          identifier: 1, target: node, clientX: 10, clientY: 10})]}));
+        const context = () => node.dispatchEvent(new Event('contextmenu', {cancelable: true}));
+        start(); context(); await new Promise(resolve => setTimeout(resolve, 600)); node.click();
+        start(); await new Promise(resolve => setTimeout(resolve, 600)); context(); node.click();
+        start(); node.dispatchEvent(new Event('touchcancel'));
+        await new Promise(resolve => setTimeout(resolve, 600));
+        node.dispatchEvent(new PointerEvent('pointerdown', {pointerType: 'mouse'})); context();
+        node.dispatchEvent(new PointerEvent('pointerdown', {pointerType: 'mouse'})); node.click();
+        node.remove();
+        return {count, sent};
+      });
+      if (!baseline) assert.deepEqual(taps, {count: 3, sent: 1}, platform);
+      result.gestures.push({label: platform + ' send-button long press', ...taps});
+      await dialogPage.close();
+    }
     if (!baseline) {
       const glass = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
       await glass.addInitScript(() => {

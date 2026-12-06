@@ -1,7 +1,139 @@
 // Append to Television.swift in a disposable simulator harness (without TVApp).
 // Same-file extension exercises the actual controller's private lifecycle code.
 extension Television {
-    @MainActor static func verifySessionLifecycle() throws {
+    @MainActor private static func verifySharedAppearance() throws {
+        let controller = Television(style: .plain)
+        controller.loadViewIfNeeded()
+        var first = TelevisionLook()
+        first.name = "Apariencia de prueba"
+        first.logo = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).pngData { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        }
+        var second = first
+        second.name = "Segundo estilo"
+        second.logo = nil
+
+        func share(_ appearance: TelevisionLook, _ title: String) {
+            controller.receiveSharedChat(SharedChat(id: 91, topic_id: nil, news_id: 7, title: title,
+                                                    messages: ["Artículo de prueba"], appearance: appearance))
+        }
+        func persisted() throws -> TelevisionLook {
+            guard let data = UserDefaults.standard.data(forKey: "tvLook") else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            return try JSONDecoder().decode(TelevisionLook.self, from: data)
+        }
+
+        share(first, "Primer título")
+        let firstOnDisk = try persisted()
+        precondition(firstOnDisk == first && controller.navigationItem.leftBarButtonItem != nil)
+        precondition(controller.chats.count == 1 && controller.chats[0].appearance == nil)
+        controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 1, section: 0))
+        controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 1, section: 0))
+        share(first, "Título actualizado")
+        precondition(controller.title == "Título actualizado" && controller.chat?.messages == ["Artículo de prueba"])
+        share(second, "Sin logotipo")
+        let secondOnDisk = try persisted()
+        precondition(secondOnDisk == second && controller.navigationItem.leftBarButtonItem == nil)
+        share(first, "Estilo restaurado")
+        let restored = try persisted()
+        precondition(restored == first && controller.navigationItem.leftBarButtonItem != nil)
+        precondition(controller.chat?.key == "news/91/7" && controller.title == "Estilo restaurado")
+        let reloaded = Television(style: .plain)
+        reloaded.loadViewIfNeeded()
+        precondition(reloaded.look == first && reloaded.title == first.name && reloaded.navigationItem.leftBarButtonItem != nil)
+        precondition(reloaded.chats.isEmpty && reloaded.chat == nil)
+    }
+
+    // A real loopback Network.framework stream, no Apple ID, BLE or external peer.
+    @MainActor private static func verifyCompanionActions() async throws {
+        func wait(_ condition: () -> Bool) async throws {
+            for _ in 0..<250 {
+                if condition() { return }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            throw CocoaError(.coderValueNotFound)
+        }
+        let tcp = NWParameters.tcp
+        tcp.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: tcp)
+        var remote: NWConnection?
+        listener.newConnectionHandler = { link in
+            MainActor.assumeIsolated { remote = link; link.start(queue: .main) }
+        }
+        listener.start(queue: .main)
+        defer { remote?.cancel(); listener.cancel() }
+        try await wait { listener.port != nil }
+        let controller = Television(style: .plain)
+        controller.loadViewIfNeeded()
+        let link = NWConnection(host: "127.0.0.1", port: listener.port!, using: .tcp)
+        controller.connection = link
+        controller.observe(link)
+        link.start(queue: .main)
+        defer { controller.clearSession() }
+        try await wait { link.state == .ready && remote?.state == .ready }
+        let phone = remote!
+
+        func phonePacket(_ value: [String: Any]) async throws {
+            let body = try JSONSerialization.data(withJSONObject: value)
+            var size = UInt32(body.count).bigEndian
+            var frame = withUnsafeBytes(of: &size) { Data($0) }
+            frame.append(body)
+            try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Void, Error>) in
+                phone.send(content: frame, completion: .contentProcessed { error in
+                    if let error { reply.resume(throwing: error) } else { reply.resume() }
+                })
+            }
+        }
+        func read(_ count: Int) async throws -> Data {
+            try await withCheckedThrowingContinuation { reply in
+                phone.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, error in
+                    if let data, data.count == count { reply.resume(returning: data) }
+                    else { reply.resume(throwing: error as Error? ?? CocoaError(.coderReadCorrupt)) }
+                }
+            }
+        }
+        func verifyCommand(_ grant: UUID, _ text: String) async throws -> UUID {
+            let header = try await read(4)
+            let count = header.reduce(0) { ($0 << 8) | Int($1) }
+            precondition(count == 32 + text.utf8.count)
+            let body = try await read(count)
+            let guid = NSUUID(uuidBytes: Array(body.prefix(16))) as UUID
+            precondition(guid == grant && String(data: Data(body.dropFirst(32)), encoding: .utf8) == text)
+            return NSUUID(uuidBytes: Array(body.dropFirst(16).prefix(16))) as UUID
+        }
+        let token = UUID(), notice = UUID()
+        try await phonePacket(["id": 88, "title": "Synthetic", "messages": ["Example"], "export_token": token.uuidString])
+        try await wait { controller.chats.count == 1 }
+        controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 2, section: 0))
+        precondition(controller.tableView(controller.tableView, numberOfRowsInSection: 0) == 3)
+        controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 2, section: 0))
+        let export = try await verifyCommand(token, "")
+        try await phonePacket(["export_reply": UUID().uuidString, "accepted": true])
+        try await phonePacket(["export_reply": export.uuidString, "accepted": true])
+        try await wait { controller.pendingAction == nil }
+        precondition(controller.feedback[token] == "Confirma la exportación en el iPhone.")
+        try await phonePacket(["notice": notice.uuidString, "chat_token": token.uuidString])
+        try await wait { controller.notices[token] == notice }
+        precondition(controller.tableView(controller.tableView, numberOfRowsInSection: 0) == 4)
+        let text = "Prueba de respuesta 🛰️"
+        controller.requestAction(.reply, chat: token, grant: notice, text: text)
+        let reply = try await verifyCommand(notice, text)
+        try await phonePacket(["reply_result": reply.uuidString, "status": "sent"])
+        try await wait { controller.pendingAction == nil }
+        precondition(controller.notices.isEmpty && controller.feedback[token] == "Respuesta enviada.")
+        try await phonePacket(["notice": UUID().uuidString, "chat_token": UUID().uuidString])
+        try await phonePacket(["id": 91, "news_id": 7, "title": "Artículo", "messages": ["Synthetic"]])
+        try await wait { controller.chats.count == 2 }
+        precondition(controller.notices.isEmpty)
+        controller.clearSession()
+        precondition(controller.pendingAction == nil && controller.notices.isEmpty && controller.feedback.isEmpty)
+    }
+
+    @MainActor static func verifySessionLifecycle() async throws {
+        try await verifyCompanionActions()
+        try verifySharedAppearance()
         let controller = Television(style: .plain)
         controller.loadViewIfNeeded()
         controller.look.logo = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).pngData { ctx in
@@ -28,6 +160,17 @@ extension Television {
         controller.receiveSharedChat(SharedChat(id: 39, topic_id: 10,
                                                 title: "Topic", messages: [], appearance: nil))
         precondition(controller.chats.contains { $0.key == "39/10" }, "Topics retain distinct keys")
+        controller.selected = nil
+        let post = SharedChat(id: -1000000000007, topic_id: nil, news_id: 15,
+                              title: "Test channel", messages: ["Synthetic article"], appearance: nil)
+        controller.receiveSharedChat(post)
+        precondition(!controller.displayed.contains { $0.key == post.key }, "News is listed separately")
+        controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 1, section: 0))
+        precondition(controller.showingNews && controller.displayed.map(\.key) == [post.key])
+        controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 1, section: 0))
+        precondition(controller.chat?.messages == ["Synthetic article"])
+        controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 0, section: 0))
+        precondition(controller.chat == nil && controller.showingNews)
         let generation = controller.selectionGeneration
         let pending = Task<Void, Never> { }
         controller.pickerTask = pending
@@ -36,11 +179,11 @@ extension Television {
         precondition(controller.selectionGeneration != generation, "Old endpoint must be invalidated")
         precondition(controller.chats.isEmpty && controller.selected == nil, "Clear releases shared messages")
         precondition(controller.connection == nil, "Clear disconnects")
-        let result = ["passed": 10, "platform": "tvOS Simulator", "real_device_pairing": false] as [String: Any]
+        let result = ["passed": 22, "duplex_actions_on_loopback": true, "appearance_restored_on_new_controller": true, "platform": "tvOS Simulator", "real_device_pairing": false] as [String: Any]
         let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("tv-session-result.json")
         try JSONSerialization.data(withJSONObject: result, options: .prettyPrinted).write(to: file)
-        print("TeleGraph TV lifecycle: 10 checks passed")
+        print("TeleGraph TV lifecycle: 22 checks passed")
     }
 }
 
@@ -51,7 +194,9 @@ final class TVSessionQAScene: UIResponder, UIWindowSceneDelegate {
         window = UIWindow(windowScene: scene)
         window?.rootViewController = UIViewController()
         window?.makeKeyAndVisible()
-        do { try Television.verifySessionLifecycle() } catch { fatalError("TV lifecycle: \(error)") }
+        Task { @MainActor in
+            do { try await Television.verifySessionLifecycle() } catch { fatalError("TV lifecycle: \(error)") }
+        }
     }
 }
 

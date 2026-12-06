@@ -637,8 +637,12 @@ html[style*="--fx-menu-border:"] .sheet, html[style*="--fx-menu-border:"] .compo
   margin-inline: auto; width: min(calc(100% - 1.2em), 32em); display: flex; align-items: center;
   gap: .65em; padding: .75em; border: 1px solid var(--line); background: var(--panel);
   color: var(--text); font: inherit; text-align: start; border-radius: .6em; }
-#message-notice > span { min-width: 0; }
-#message-notice strong, #message-notice > span > span { display: block; white-space: nowrap;
+#message-notice .notice-open { min-width: 0; flex: 1; display: flex; align-items: center; gap: .65em; color: inherit;
+  font: inherit; text-align: start; border: 0; background: transparent; padding: 0; }
+#message-notice .notice-open > span { min-width: 0; }
+#message-notice[data-editing] { display: grid; }
+#message-notice textarea { width: 100%; box-sizing: border-box; }
+#message-notice strong, #message-notice .notice-open > span > span { display: block; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; }
 
 .winbody { background-size: cover; background-position: center; }
@@ -729,6 +733,14 @@ html.large-type .bar .status-word { display: none; }
 .photo-quality select { width: auto; max-width: 100%; }
 
 /* Explicit downloads: progress updates preserve row and button identity. */
+.download-indicator {
+  display: flex; flex: none; align-items: center; gap: .75em; width: 100%; min-height: var(--control, 44px);
+  padding: .3em max(var(--inset), var(--safe-right)) .3em max(var(--inset), var(--safe-left));
+  background: var(--panel); color: var(--text); border: 0; border-bottom: 1px solid var(--line); cursor: pointer;
+}
+.download-indicator:active { background: var(--selected); }
+.download-indicator-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: start; }
+.download-indicator .download-bytes { color: var(--muted); white-space: nowrap; }
 .download-list { display: flex; flex-direction: column; gap: .8em; }
 .download-row { display: flex; flex-direction: column; gap: .35em; padding: .7em 0; border-bottom: 1px solid var(--line); min-width: 0; }
 .download-name { overflow-wrap: anywhere; }
@@ -742,3 +754,43 @@ html.large-type .bar .status-word { display: none; }
 }
 #sheet-layer .sheet { max-height: min(82%, calc(var(--viewport-height, 100dvh) - var(--top) - 12px)); }
 .call-sheet { max-height: calc(var(--viewport-height, 100dvh) - 2rem); }
+
+.news-tabs, .news-actions { display: flex; flex-wrap: wrap; gap: .45em; }
+.news-tabs { padding-inline: .65em; border-bottom: 1px solid var(--line); }
+.news-tabs [aria-pressed="true"] { font-weight: bold; color: var(--strong); text-decoration: underline; }
+.news-scroll { padding: .2em max(.8em, calc((100% - 48rem) / 2)) calc(var(--bottom) + 1em); }
+.news-post { padding-block: .9em; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.news-post header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .4em; }
+.news-post p { white-space: pre-wrap; margin-block: .6em; }
+.news-creative strong, .news-creative small { display: block; }
+.news-thumb { display: block; max-width: 100%; max-height: 15em; object-fit: contain; }
+.news-status:not(:empty) { padding-block: 1em; }
+
+/* Stories (3.5 build 11): accounts with something new carry a bright ring; the viewer shows a
+   segment per story, taps on the sides move between them, and actions sit below the picture. */
+.story-tools { display: flex; flex-wrap: wrap; gap: .45em; padding: .45em .65em; border-bottom: 1px solid var(--line); }
+.stories .section-title { padding: .7em .7em .2em; color: var(--muted); font-size: .8em; text-transform: uppercase; letter-spacing: .05em; }
+.story-line { display: flex; align-items: stretch; }
+.story-line .story-row { flex: 1; min-width: 0; text-align: start; background: none; color: inherit; font: inherit; border-inline: 0; border-top: 0; }
+.story-line .story-more { flex: none; border: 0; border-bottom: 1px dashed var(--line); padding-inline: .9em; }
+.story-ring { flex: none; display: grid; place-items: center; padding: 2px; border-radius: 50%; border: 2px solid var(--line); }
+.story-ring.unread { border-color: var(--strong); }
+.story-ring .avatar { border-radius: 50%; }
+.story-row.unread .name { text-decoration: underline; text-underline-offset: .2em; }
+.story-reacted { font-weight: 400; }
+.story-progress { display: flex; gap: 3px; padding: .4em .6em 0; }
+.story-progress span { flex: 1; height: 3px; background: var(--line); }
+.story-progress span.done, .story-progress span.current { background: var(--strong); }
+.story-stage { position: relative; }
+.story-tap { position: absolute; top: 0; bottom: 3.5em; width: 30%; background: transparent; border: 0; padding: 0; }
+.story-tap.previous { inset-inline-start: 0; }
+.story-tap.next { inset-inline-end: 0; }
+.story-footer { display: flex; flex-direction: column; gap: .45em; padding: .45em .65em; background: var(--panel); }
+.story-viewer .story-nav { padding-bottom: calc(var(--bottom) + .3em); }
+.story-caption { white-space: pre-wrap; }
+.story-reactions { display: flex; flex-wrap: wrap; gap: .3em; }
+.story-reaction { font-size: 1.25em; padding: .15em .35em; }
+.story-reaction[aria-pressed="true"] { outline: 2px solid var(--strong); }
+.story-reply { display: flex; gap: .45em; }
+.story-reply input { flex: 1; min-width: 0; }
+.story-nav { justify-content: space-between; }

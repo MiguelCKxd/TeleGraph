@@ -8,25 +8,32 @@ const {execFileSync} = require('node:child_process');
 const web = path.join(__dirname, '../src/tg_ascii_mobile/web');
 // Check the real bridge contract, without importing Core or opening an account.
 const safeCodes = JSON.parse(execFileSync(process.env.PYTHON || 'python3', ['-c', `
-import ast, json, pathlib, sys
-tree = ast.parse(pathlib.Path(sys.argv[1]).read_text())
-method = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == 'push_error_code')
-sets = {target.id: ast.literal_eval(node.value) for node in ast.walk(method) if isinstance(node, ast.Assign)
-        for target in node.targets if isinstance(target, ast.Name) and target.id in {'allowed', 'rpc_codes'}}
-assert set(sets) == {'allowed', 'rpc_codes'}
-print(json.dumps(sorted(sets['allowed'] | sets['rpc_codes'])))
-`, path.join(__dirname, '../src/tg_ascii_mobile/core.py')], {encoding: 'utf8'}));
+import json, runpy, sys
+receipt = runpy.run_path(sys.argv[1])
+print(json.dumps(sorted(receipt['ERROR_CODES'] | receipt['RPC_CODES'])))
+`, path.join(__dirname, '../src/tg_ascii_mobile/push_receipt.py')], {encoding: 'utf8'}));
 const snapshot = {account: 'qa', stage: 'ready', language: 'es', rtl: false, locked: false,
   connection: 'online', accounts: [], appearance: {}, lock: {}, settings: {font_size: 12, notifications: true}};
 let status = {state: 'registered', provider: 'APNs', token_received: true, sandbox: false,
   registered_accounts: 1, connected_accounts: 1, token: 'PRIVATE_MUST_NOT_RENDER'};
 let finishDelayed = null, delayStatus = false;
-const requests = [];
+const requests = [], replies = [];
+let replyResult = 'sent';
 const server = http.createServer((req, res) => {
   const route = new URL(req.url, 'http://localhost').pathname;
   if (route === '/events') {res.writeHead(200, {'Content-Type': 'text/event-stream'}); res.write(': ready\n\n'); return;}
   if (route.startsWith('/api/')) {
     const name = route.slice(5); requests.push(name);
+    if (name === 'reply_to_notice') {
+      let body = '';
+      req.on('data', chunk => body += chunk);
+      req.on('end', () => {
+        replies.push(JSON.parse(body));
+        res.writeHead(200, {'Content-Type':'application/json'});
+        res.end(JSON.stringify({ok:true, result:replyResult}));
+      });
+      return;
+    }
     const result = name === 'state' ? snapshot : name === 'strings' ? {} :
       name === 'notification_status' ? status : [];
     const deliver = () => {res.writeHead(200, {'Content-Type': 'application/json'}); res.end(JSON.stringify({ok: true, result}));};
@@ -154,6 +161,44 @@ const server = http.createServer((req, res) => {
     assert.deepEqual(errors, []);
     assert.equal(requests.filter(name => /send|register_device|notify_test/.test(name)).length, 0);
     checks.push('diagnostic only reads state; no push or Telegram message is sent');
+    const notice = page.locator('#message-notice');
+    const show = (body, reply) => page.evaluate(([body, reply]) => EVENTS.message_notice(
+      {account:'qa', peer:23, title:'QA', body, reply}), [body, reply]);
+    await show('Primero', 'one');
+    await notice.locator('button').last().click();
+    await notice.getByRole('textbox').fill('Mensaje 🦊 con acentos');
+    await show('Segundo', 'two');
+    assert.equal(await notice.getByRole('textbox').inputValue(), 'Mensaje 🦊 con acentos');
+    replyResult = 'offline';
+    await notice.locator('.primary').click();
+    await notice.getByRole('status').filter({hasText:/.+/}).waitFor();
+    assert.equal(await notice.getByRole('textbox').evaluate(n => n.readOnly), true);
+    replyResult = 'sent';
+    await notice.locator('.primary').click();
+    await notice.getByText('Segundo').waitFor();
+    assert.deepEqual(replies, Array(2).fill({token:'one', text:'Mensaje 🦊 con acentos'}));
+    checks.push('foreground reply keeps target and draft when another notification arrives; network retry reuses token and text');
+    await notice.locator('button').last().click();
+    await notice.locator('button').first().click();
+    await notice.waitFor({state:'hidden'});
+    await show('Borrado', 'deleted');
+    await notice.locator('button').last().click();
+    await notice.getByRole('textbox').fill('Borrador');
+    await show('Siguiente', 'keep');
+    await page.evaluate(() => EVENTS.notice_revoked(['deleted']));
+    await notice.getByText('Siguiente').waitFor();
+    await page.evaluate(() => EVENTS.notice_revoked(['keep']));
+    await notice.waitFor({state:'hidden'});
+    checks.push('a deleted message closes its editor and preserves the next unrelated banner');
+    await show('Privado', null);
+    assert.equal(await notice.locator('button').count(), 1);
+    await show('Tercero', 'three');
+    await notice.locator('button').last().click();
+    await page.evaluate(() => EVENTS.lock(true));
+    await notice.waitFor({state:'hidden'});
+    assert.equal(replies.length, 2);
+    checks.push('cancel, private preview and locking never submit replies');
+    assert.deepEqual(errors, []);
     console.log(JSON.stringify({passed: checks.length, checks}, null, 2));
   } finally {await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve));}
 })().catch(error => {console.error(error); process.exitCode = 1;});
