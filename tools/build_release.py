@@ -62,10 +62,15 @@ SOURCE_MODULES += ['community_management.py', 'desktop_community.py', 'timestamp
 SOURCE_MODULES += ['desktop_call_pip.py', 'mac_call_pip.py']
 SOURCE_MODULES += ['flood_control.py', 'media_cache.py', 'tk_safety.py', 'media_quality.py']
 SOURCE_MODULES += ['desktop_media_lifetime.py', 'desktop_downloads.py']
+SOURCE_MODULES += ['desktop_news.py', 'news_feed.py']
 SOURCE_MODULES += ['day_separators.py', 'gift_preview.py', 'native_open.py', 'device_contacts.py', 'contact_sync.py',
                    'desktop_contacts.py', 'app_lifecycle.py', 'attachment_preview.py', 'chat_menus.py', 'chat_activity.py',
                    'contact_tools.py', 'contact_list_view.py', 'article_carousel.py', 'translations_v14.py',
                    'translations_v14_world.py', 'contact_search.py']
+# 3.5 (Claude): chat export window and its shared engine (Codex descargas), Linux D-Bus notification replies.
+SOURCE_MODULES += ['desktop_export.py', 'chat_export.py', 'linux_notifications.py', 'translations_v35_desktop.py', 'notification_targets.py', 'windows_activation.py']
+# 3.5 (11): stories with every Telegram action (shared engine and desktop tab).
+SOURCE_MODULES += ['story_actions.py', 'desktop_stories.py', 'translations_v351.py']
 # 1.4.1 / 1.5. A test checks that every tg_ascii module is listed.
 SOURCE_MODULES += ['outbox.py', 'read_visibility.py', 'composer_keys.py', 'message_window.py', 'line_breaking.py',
                    'translations_v15.py', 'resources.py', 'preload.py', 'tree_fit.py', 'row_emoji.py', 'pane_memory.py', 'menu_style.py', 'app_menus.py', 'translations_v151.py', 'custom_menus.py', 'tl_codec.py', 'offline_store.py', 'pending_actions.py', 'app_data.py', 'translations_v153.py', 'autostart.py', 'saved_windows.py', 'window_settings.py', 'translations_v154.py', 'spanish_latam.py', 'linux_runtime.py', 'decode_pool.py', 'translations_v155.py', 'gpu_video.py', 'translations_v155_gpu.py', 'translations_v155_archive.py', 'translations_v156.py', 'devices.py', 'desktop_devices.py', 'emoji_usage.py', 'service_messages.py', 'translations_v30.py', 'secret_tl.py', 'secret_chats.py', 'translations_v3002.py']
@@ -255,6 +260,98 @@ def slim_linux_bundle(app):
     return before - after
 
 
+# 3.5: modules no code path of the app imports at run time.
+# * pip: only a version warning in sdl2dll, already guarded by ImportError.
+# * setuptools, _distutils_hack, pkg_resources: build tools. Bundling them also
+#   added PyInstaller's pyi_rth_setuptools hook, which imported all of
+#   setuptools (~240 modules, ~50 ms) before every launch.
+# numpy stays: soundfile imports it at load time and the audio path needs it.
+UNUSED_RUNTIME_MODULES = ('pip', 'setuptools', '_distutils_hack', 'pkg_resources')
+STUB_SUFFIXES = ('.pyi', '.pxd', '.pyx')
+
+
+def frozen_archive(executable):
+    from PyInstaller.archive.readers import CArchiveReader
+    archive = CArchiveReader(str(executable))
+    scripts = {name for name, entry in archive.toc.items() if entry[-1] == 's'}
+    return archive.open_embedded_archive('PYZ.pyz'), scripts
+
+
+def frozen_modules(executable):
+    """Names in the executable's frozen module archive, and its startup scripts."""
+    pyz, scripts = frozen_archive(executable)
+    return set(pyz.toc), scripts
+
+
+def load_time_imports(executable, packages):
+    """Frozen modules outside ``packages`` whose module-level code imports one of
+    them: an import that runs as soon as the module loads (e.g. soundfile -> numpy).
+    Imports inside functions are lazy and not reported."""
+    import dis
+    pyz, _ = frozen_archive(executable)
+    found = {}
+    for module in sorted(pyz.toc):
+        if module.split('.')[0] in packages:
+            continue
+        try:
+            code = pyz.extract(module)
+        except Exception:
+            continue
+        if code is None:
+            continue
+        names = sorted({i.argval for i in dis.get_instructions(code)
+                        if i.opname == 'IMPORT_NAME' and i.argval.split('.')[0] in packages})
+        if names:
+            found[module] = names
+    return found
+
+
+def slim_python_sources(app, executable, system):
+    """3.5: ``--collect-all`` copies each package's ``.py`` sources next to the
+    bytecode already frozen in the executable, where they are never imported.
+    Remove those copies and the typing/Cython stubs. Sources of modules that are
+    not frozen (e.g. next to PyAV's compiled modules) stay. Links that pointed
+    only at removed files or folders go too. Returns (files removed, bytes saved)."""
+    data = app / 'Contents' / 'Resources' if system == 'darwin' else app / '_internal'
+    frozen, _ = frozen_modules(executable)
+    removed, files, saved = set(), 0, 0
+    for path in sorted(data.rglob('*')):
+        if path.is_symlink() or not path.is_file():
+            continue
+        parts = list(path.relative_to(data).with_suffix('').parts)
+        if parts and parts[-1] == '__init__':
+            parts.pop()
+        duplicate = path.suffix == '.py' and '.'.join(parts) in frozen
+        if duplicate or path.suffix in STUB_SUFFIXES or path.name == 'py.typed':
+            saved += path.stat().st_size
+            files += 1
+            removed.add(path)
+            path.unlink()
+    for folder in sorted({p.parent for p in removed}, key=lambda p: len(p.parts), reverse=True):
+        while folder != data and folder.is_dir() and not any(folder.iterdir()):
+            removed.add(folder)
+            folder.rmdir()
+            folder = folder.parent
+    resolved = {p.resolve(strict=False) for p in removed}
+    for link in sorted(app.rglob('*')):
+        if link.is_symlink() and not link.exists() and link.resolve(strict=False) in resolved:
+            link.unlink()
+    return files, saved
+
+
+def verify_trims(executable):
+    """Fail the build if an excluded module or the setuptools startup hook is
+    still inside the executable, or if a bundled module would import an
+    excluded one as soon as it loads."""
+    frozen, scripts = frozen_modules(executable)
+    left = sorted({name.split('.')[0] for name in frozen} & set(UNUSED_RUNTIME_MODULES))
+    if left or 'pyi_rth_setuptools' in scripts:
+        raise RuntimeError(f'Modulos sin uso dentro del ejecutable: {left or "pyi_rth_setuptools"}')
+    needed = load_time_imports(executable, UNUSED_RUNTIME_MODULES)
+    if needed:
+        raise RuntimeError(f'Modulos excluidos que se importan al cargar: {needed}')
+
+
 def zip_tree(app, archive, label):
     """Zip a portable build keeping its symbolic links (the updater and the
     Debian packager recreate them)."""
@@ -386,6 +483,7 @@ def build(output, credentials=None, demo_only=False, keep_app=False, mac_push_pr
                    '--distpath', str(work / 'dist'), '--workpath', str(work / 'build'),
                    '--specpath', str(work / 'spec'), '--paths', str(source),
                    '--collect-all', 'telethon', '--hidden-import', 'tkinter',
+                   '--hidden-import', 'tg_ascii.chat_export',  # loaded by name in desktop_export
                    '--hidden-import', 'tkinterdnd2', '--collect-all', 'PIL',
                    '--collect-all', 'sounddevice', '--collect-all', 'soundfile',
                    '--collect-all', 'pystray', '--collect-all', 'qrcode',
@@ -396,6 +494,7 @@ def build(output, credentials=None, demo_only=False, keep_app=False, mac_push_pr
                    '--copy-metadata', 'telethon',
                    '--copy-metadata', 'pyaes', '--copy-metadata', 'rsa',
                    '--copy-metadata', 'pyasn1',
+                   *[option for module in UNUSED_RUNTIME_MODULES for option in ('--exclude-module', module)],
                    str(source / 'run.py')]
         if user_api:
             command[-1:-1] = ['--hidden-import', 'tg_ascii._user_api', '--exclude-module', 'tg_ascii._app_credentials']
@@ -455,6 +554,11 @@ def build(output, credentials=None, demo_only=False, keep_app=False, mac_push_pr
                 details = details.replace(credentials[1], '[REDACTED]')
             raise RuntimeError('La compilacion fallo:\n' + details[-7000:])
         app = work / 'dist' / ('TG-ASCII.app' if system == 'darwin' else 'TG-ASCII')
+        frozen_executable = app / ('Contents/MacOS/TG-ASCII' if system == 'darwin' else
+                                   'TG-ASCII.exe' if system == 'windows' else 'TG-ASCII')
+        verify_trims(frozen_executable)
+        files, saved = slim_python_sources(app, frozen_executable, system)
+        print(f'Fuentes duplicadas y stubs retirados: {files} archivos, {saved / 1e6:.1f} MB.', flush=True)
         if system == 'darwin':
             configure_mac_bundle(app, signing)
             subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(app)], check=True, capture_output=True)

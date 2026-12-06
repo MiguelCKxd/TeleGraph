@@ -1,9 +1,16 @@
-"""Owned, bounded desktop downloads; progress never queues one Tk event per chunk."""
+"""Owned, bounded desktop downloads; progress never queues one Tk event per chunk.
+
+3.5: explicit downloads and previews are told apart, a finished file can be
+shown in its folder, and the main window shows the newest active transfer in
+its status bar; a click opens the whole queue.
+"""
 import asyncio
 from dataclasses import dataclass, field
 import errno
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import threading
 import tkinter as tk
@@ -16,6 +23,9 @@ ACTIVE = {'running', 'cancelling'}
 PENDING = ACTIVE | {'queued'}
 MAX_ACTIVE = 2
 MAX_JOBS = 32
+# The state names the mobile download manager publishes for the same steps.
+PUBLIC_STATES = {'running': 'downloading', 'done': 'ready'}
+INDICATOR_NAME = 36
 
 
 def size_text(value):
@@ -50,7 +60,17 @@ class Download:
     task: object = None
     cancelled: bool = False
     generation: int = 0
+    kind: str = 'download'  # 'download': chosen by the user; 'preview': private cache
     lock: object = field(default_factory=threading.Lock)
+
+    def snapshot(self):
+        """A plain record in the shared (mobile) vocabulary: never Tk objects."""
+        with self.lock:
+            current, total = self.current, self.total
+        state = PUBLIC_STATES.get(self.state, self.state)
+        percent = (100 if self.state == 'done' else min(99, current * 100 // total)) if total else None
+        return {'name': self.name, 'state': state, 'kind': self.kind, 'bytes': current,
+                'total': total or None, 'percent': percent}
 
     def report(self, current, total):
         # Called on the worker: update just two numbers, never Tk or its queue.
@@ -67,7 +87,7 @@ class DownloadQueue:
         self.jobs = []
         self.closed = False
 
-    def add(self, key, name, operation, valid, done=None):
+    def add(self, key, name, operation, valid, done=None, kind='download'):
         if self.closed or not valid():
             return None
         previous = next((job for job in self.jobs if job.key == key and job.state in PENDING), None)
@@ -80,7 +100,7 @@ class DownloadQueue:
                 raise ValueError(caption('The download queue is full. Cancel a download first.',
                                          'La cola está llena. Cancela una descarga primero.'))
             self.jobs.remove(old)
-        job = Download(key, Path(name).name, operation, valid, done)
+        job = Download(key, Path(name).name, operation, valid, done, kind=kind)
         self.jobs.append(job)
         self.advance()
         return job
@@ -177,11 +197,67 @@ class DownloadQueue:
         self.jobs.clear()
 
 
+def reveal_in_folder(path):
+    """Show a saved file selected in the system file manager."""
+    path = Path(path)
+    if sys.platform == 'darwin':
+        command = ['/usr/bin/open', '-R', str(path)]
+    elif sys.platform == 'win32':
+        command = ['explorer', '/select,', str(path)]
+    else:
+        command = ['xdg-open', str(path.parent)]
+    subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, close_fds=True)
+
+
+def indicator_text(jobs):
+    """'⬇ newest active · 42%  (+1)', or '' with nothing in progress."""
+    active = [job for job in jobs if job.state in PENDING]
+    if not active:
+        return ''
+    newest = active[-1].snapshot()
+    name = newest['name'] if len(newest['name']) <= INDICATOR_NAME else newest['name'][:INDICATOR_NAME - 1] + '…'
+    detail = f" · {newest['percent']}%" if newest['percent'] is not None else ''
+    if active[-1].state == 'queued':
+        detail = ' · ' + caption('Queued', 'En cola')
+    more = f'  (+{len(active) - 1})' if len(active) > 1 else ''
+    return f'⬇ {name}{detail}{more}'
+
+
 class DownloadCenter:
     def __init__(self, app):
         self.app, self.window, self.timer = app, None, None
         self.queue = DownloadQueue(app.worker, self.schedule)
+        self.indicator = None
         app.root.bind('<Destroy>', lambda event: self.close() if event.widget is app.root else None, add='+')
+
+    def has_indicator(self):
+        """Views with a status bar (the main window) show progress there."""
+        label = getattr(self.app, 'status_label', None)
+        try:
+            return label is not None and bool(label.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def update_indicator(self):
+        if not self.has_indicator():
+            return
+        text = indicator_text([job for job in self.queue.jobs if job.valid()]) if not self.queue.closed else ''
+        button = self.indicator
+        try:
+            if button is None or not button.winfo_exists():
+                if not text:
+                    return
+                button = self.indicator = ttk.Button(self.app.root, command=self.show)
+            if text:
+                if button.cget('text') != text:
+                    button.configure(text=text)
+                if not button.winfo_manager():
+                    button.pack(anchor='e', padx=8, before=self.app.status_label)
+            elif button.winfo_manager():
+                button.pack_forget()
+        except tk.TclError:
+            pass
 
     def schedule(self):
         if self.timer is None and not self.queue.closed:
@@ -194,6 +270,7 @@ class DownloadCenter:
         for job in self.queue.jobs:
             if job.state in PENDING and not job.valid():
                 self.queue.cancel(job)
+        self.update_indicator()
         if self.window is not None and self.window.winfo_exists():
             selected = self.tree.selection()
             keys = {str(id(job)) for job in self.queue.jobs}
@@ -208,7 +285,8 @@ class DownloadCenter:
                           'cancelling': caption('Cancelling…', 'Cancelando…'),
                           'cancelled': caption('Cancelled', 'Cancelada'), 'done': tr('Archivo guardado.'),
                           'failed': caption('Failed', 'Error')}[job.state]
-                values = (job.name, status, progress)
+                name = job.name + (' · ' + caption('preview', 'vista previa') if job.kind == 'preview' else '')
+                values = (name, status, progress)
                 key = str(id(job))
                 if self.tree.exists(key):
                     if tuple(self.tree.item(key, 'values')) != values:
@@ -247,6 +325,9 @@ class DownloadCenter:
         self.retry_button.pack(side='left', padx=6)
         self.open_button = ttk.Button(actions, text=tr('Open'), command=lambda: self.action(self.open))
         self.open_button.pack(side='left')
+        self.folder_button = ttk.Button(actions, text=caption('Show in folder', 'Mostrar en la carpeta'),
+                                        command=lambda: self.action(self.reveal))
+        self.folder_button.pack(side='left', padx=6)
         self.refresh()
 
     def selected(self):
@@ -259,7 +340,13 @@ class DownloadCenter:
         self.cancel_button.configure(state='normal' if job and job.state in PENDING else 'disabled')
         self.retry_button.configure(state='normal' if valid and job.state in ('failed', 'cancelled') else 'disabled')
         self.open_button.configure(state='normal' if valid and job.state == 'done' else 'disabled')
-        text = download_error(job.error) if job and job.error else str(job.path) if valid and job.path else ''
+        # A preview lives in the app's private cache: no folder to show.
+        shown = valid and job.state == 'done' and job.kind == 'download' and job.path is not None
+        self.folder_button.configure(state='normal' if shown else 'disabled')
+        text = (download_error(job.error) if job and job.error else
+                str(job.path) if valid and job.path and job.kind == 'download' else
+                caption('Preview: not saved to your folders.', 'Vista previa: no se guarda en tus carpetas.')
+                if valid and job.kind == 'preview' and job.state == 'done' else '')
         self.details.configure(text=text)
 
     def action(self, callback):
@@ -274,11 +361,31 @@ class DownloadCenter:
             open_with_system(job.path, job.name,
                              on_error=lambda error: self.app.worker.events.put((self.app.show_error, error)))
 
+    def reveal(self, job):
+        if job.valid() and job.kind == 'download' and job.path is not None:
+            if not Path(job.path).is_file():
+                self.app.show_error(FileNotFoundError(caption('The file is no longer there.', 'El archivo ya no está ahí.')))
+                return
+            try:
+                reveal_in_folder(job.path)
+            except OSError as error:
+                self.app.show_error(error)
+
     def close(self):
         self.queue.close()
         if self.timer is not None:
-            self.app.root.after_cancel(self.timer)
+            try:
+                self.app.root.after_cancel(self.timer)
+            except tk.TclError:
+                pass
             self.timer = None
+        self.update_indicator()
+        indicator, self.indicator = self.indicator, None
+        if indicator is not None:
+            try:
+                indicator.destroy()
+            except tk.TclError:
+                pass
 
 
 def center(app):
@@ -305,7 +412,7 @@ def stop_account(app, account):
             stop(view)
 
 
-def enqueue(app, message, peer, destination, *, media=None, filename='', done=None):
+def enqueue(app, message, peer, destination, *, media=None, filename='', done=None, kind='download'):
     """Capture scope once; retry refreshes file references and protected policy."""
     from .app_lock import is_locked
     from .desktop_media_lifetime import export_blocked, source_message
@@ -370,9 +477,12 @@ def enqueue(app, message, peer, destination, *, media=None, filename='', done=No
     key = (account, id(backend), str(Path(destination).absolute()))
     try:
         job = manager.queue.add(key, filename or getattr(message, 'filename', '') or Path(destination).name,
-                                operation, valid, done)
+                                operation, valid, done, kind=kind)
     except ValueError as error:
         app.show_error(error)
         return None
-    manager.show()
+    # 3.5: the status bar follows the transfer; windows without one show the queue.
+    if not manager.has_indicator() and kind == 'download':
+        manager.show()
+    manager.update_indicator()
     return job

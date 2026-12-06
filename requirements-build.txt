@@ -1,6 +1,6 @@
 # Publisher / CI only. End users do not install these tools.
 pyinstaller==6.22.3
-Telethon==1.45.0
+Telethon @ https://codeberg.org/Lonami/Telethon/archive/478f4fd0024bfbba60c85b2def7b2692f76604da.tar.gz#sha256=210f41d46ba0d89243bbf366cf212e7983d83c39d6e43fbac1cdd45743dfcbe3
 Pillow==13.0.0
 tkinterdnd2==0.6.4
 sounddevice==0.5.6

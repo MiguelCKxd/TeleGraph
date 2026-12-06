@@ -189,6 +189,8 @@ class DistributionTests(unittest.TestCase):
                     patch.object(release.importlib.util, 'find_spec', return_value=object()), \
                     patch.dict(sys.modules, {'PIL': SimpleNamespace(Image=MagicMock(open=Mock(return_value=MagicMock())))}), \
                     patch.object(release.subprocess, 'run', side_effect=run), \
+                    patch.object(release, 'verify_trims'), \
+                    patch.object(release, 'slim_python_sources', return_value=(0, 0)), \
                     patch.object(os, 'unlink', side_effect=locked_unlink):
                 if compiler_fails:
                     with self.assertRaisesRegex(RuntimeError, 'original compiler error'):

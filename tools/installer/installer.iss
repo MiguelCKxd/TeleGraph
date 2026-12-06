@@ -59,8 +59,16 @@ Type: filesandordirs; Name: "{app}\_internal"
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "org.tgas.desktop"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "org.tgas.desktop"; Tasks: desktopicon
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "org.tgas.desktop"; AppUserModelToastActivatorCLSID: "1CB125E9-67B5-4D07-BF80-AEE48129FAD2"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "org.tgas.desktop"; AppUserModelToastActivatorCLSID: "1CB125E9-67B5-4D07-BF80-AEE48129FAD2"; Tasks: desktopicon
+
+[Registry]
+; 3.5: the notification activator. A reply typed on a card after TeleGraph quit starts it with the
+; text (tg_ascii/windows_activation.py). The app also writes these keys at runtime (portable ZIP);
+; uninstalling removes them.
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{1CB125E9-67B5-4D07-BF80-AEE48129FAD2}"; ValueType: string; ValueName: ""; ValueData: "TeleGraph notification activator"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{1CB125E9-67B5-4D07-BF80-AEE48129FAD2}\LocalServer32"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\org.tgas.desktop"; ValueType: string; ValueName: "CustomActivator"; ValueData: "{{1CB125E9-67B5-4D07-BF80-AEE48129FAD2}"; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

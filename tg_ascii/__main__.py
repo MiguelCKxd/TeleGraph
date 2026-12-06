@@ -10,6 +10,12 @@ from .i18n import detect_language, set_language
 
 
 def main():
+    if sys.platform == 'win32' and '-Embedding' in sys.argv[1:]:
+        # 3.5: Windows started TeleGraph through its notification activator (a reply typed after quitting).
+        sys.argv = [value for value in sys.argv if value != '-Embedding']
+    if not (len(sys.argv) > 1 and sys.argv[1] in ('--group-calls-worker', '--calls-worker')):
+        from .notifications import install_early
+        install_early()  # 3.5: macOS hands a cold reply only to a delegate set before launch ends.
     from .linux_runtime import prepare as prepare_linux
     prepare_linux()  # 1.5.5: system typelibs for the tray icon (Linux only).
     if len(sys.argv) > 1 and sys.argv[1] == '--group-calls-worker':
@@ -94,7 +100,35 @@ def main():
                 app.apply_format('bold')
                 assert app.snapshot_formats()[0][:3] == (0, 4, 'bold')
                 from .calls_native import engine_available
-                args.self_test.write_text(json.dumps({'version': __version__, 'gui': True, 'demo_chats': len(app.chats), 'drag_drop': app.drop_available, 'audio_codec': True, 'calls_available': engine_available()}), encoding='utf-8')
+                # 3.5: chat export through the real engine, with the demo's synthetic chats only.
+                from .desktop_export import engine as export_engine, export_client, open_export
+                exporter, exported = export_engine(), None
+                if exporter is not None:
+                    import asyncio, zipfile
+                    peer = app.chats[0].id
+                    view = open_export(app, peer)
+                    assert view.start_button.winfo_exists()
+                    view.close()
+                    exported = {}
+                    with tempfile.TemporaryDirectory(prefix='tg-as-export-test-') as folder:
+                        for kind in ('html', 'json'):
+                            target = Path(folder) / f'chat-{kind}.zip'
+                            result = asyncio.run(exporter.export_chat(export_client(app.service.backend), peer, target,
+                                                                      format=kind, include_media=False))
+                            with zipfile.ZipFile(target) as archive:
+                                assert archive.testzip() is None and archive.namelist()
+                                exported[kind] = {'messages': result['messages'], 'entries': len(archive.namelist())}
+                # 3.5: replies from Linux notifications. Only asks the server what it can show.
+                replies = None
+                if sys.platform.startswith('linux') and os.environ.get('DBUS_SESSION_BUS_ADDRESS'):
+                    try:
+                        from .linux_notifications import create as dbus_notifications
+                        adapter = dbus_notifications()
+                        replies = adapter.reply_mode() or 'none'
+                        adapter.transport.stop()
+                    except Exception as error:
+                        replies = 'unavailable: ' + type(error).__name__
+                args.self_test.write_text(json.dumps({'version': __version__, 'gui': True, 'demo_chats': len(app.chats), 'drag_drop': app.drop_available, 'audio_codec': True, 'calls_available': engine_available(), 'chat_export': exported, 'notification_replies': replies}), encoding='utf-8')
                 app.close()
             else:
                 root.after(50, check)
