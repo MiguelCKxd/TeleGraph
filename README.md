@@ -6,9 +6,9 @@ TeleGraph 3.5 incorpora Noticias, la gestión de comunidades con temas y un gest
 
 Abre TeleGraph, introduce tu número con prefijo internacional y el código que te envíe Telegram. Si activaste la verificación en dos pasos, introduce también tu contraseña. Cada instalación guarda su propia sesión.
 
-En Debian o Ubuntu, instala el archivo de tu arquitectura con `sudo apt install ./TeleGraph-3.5.0-linux-amd64.deb` para un PC Intel/AMD o `sudo apt install ./TeleGraph-3.5.0-linux-arm64.deb` para ARM64. APT conserva las actualizaciones de instalaciones existentes.
+En Debian o Ubuntu, instala el archivo de tu arquitectura con `sudo apt install ./TeleGraph-3.5.1-linux-amd64.deb` para un PC Intel/AMD o `sudo apt install ./TeleGraph-3.5.1-linux-arm64.deb` para ARM64. APT conserva las actualizaciones de instalaciones existentes.
 
-## Compilar la versión 3.5.0
+## Compilar la versión 3.5.1
 
 Para crear tu distribución, registra tu aplicación en Telegram, prepara el entorno Python y ejecuta `python tools/build_release.py --output releases`. El empaquetador incorpora la identidad que le proporciones al compilar. Las personas que instalen tu distribución accederán con su cuenta. [Registrar una aplicación](https://core.telegram.org/api/obtaining_api_id).
 

@@ -137,7 +137,7 @@ class ImageTests(TestCase):
                 patch('tg_ascii.media_viewer.tk.Toplevel',return_value=window),\
                 patch('tg_ascii.media_viewer.tk.Canvas',return_value=canvas),\
                 patch('tg_ascii.media_viewer.ttk.Frame'),patch('tg_ascii.media_viewer.ttk.Label'),\
-                patch('tg_ascii.media_viewer.ttk.Button'),patch('PIL.ImageTk.PhotoImage'),\
+                patch('tg_ascii.media_viewer.ttk.Button'),patch('tg_ascii.media_viewer.tk.Button'),patch('PIL.ImageTk.PhotoImage'),\
                 patch('tg_ascii.image_gestures.ImageGestures'),patch('tg_ascii.themes.apply_widget'):
             self.assertIs(show_image(Mock(),'ignored.gif'),window)
             window.after.call_args.args[1]()  # Initial coalesced paint.

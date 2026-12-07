@@ -50,13 +50,25 @@ class DesktopPlus(DesktopModern):
         self.notification_ledger = (owner.notification_ledger if owner is not None else
             DeliveryLedger(None if self.demo else self.preferences.path.parent / 'notification-delivery.sqlite'))
         from .notification_history import NotificationHistory
-        self.notification_history=(owner.notification_history if owner is not None else NotificationHistory(None if self.demo else self.preferences.path.parent/'notification-history.sqlite'))
+        from .history_retention import retention_seconds
+        self.notification_history=(owner.notification_history if owner is not None else NotificationHistory(None if self.demo else self.preferences.path.parent/'notification-history.sqlite',
+            retention=lambda:retention_seconds(self.preferences.values)))
         self.push_status = 'Desactivadas. Se utilizan las notificaciones normales.'
         from .notifications import NotificationCenter, InlineNotice
         self.notification_error = ''
         def report(error):
             self.worker.events.put((self.notification_failed, error))
         self.notification_center = NotificationCenter(report)
+        from .notification_targets import ReplyTargets
+        self.reply_targets = (owner.reply_targets if owner is not None else
+            ReplyTargets(None if self.demo else self.preferences.path.parent / 'notification-replies.sqlite'))
+        self.notification_center.targets = self.reply_targets
+        if owner is None and not self.demo:
+            # 3.5: a reply typed on a card from an earlier run is routed to its message through
+            # the reply store, or its text is shown to copy; never lost, never sent elsewhere.
+            from .notifications import set_orphan_listener
+            set_orphan_listener(lambda payload: self.worker.events.put((self.notification_reply_orphaned, payload)))
+            self.notification_center.clear_previous()
         self.inline_notice = InlineNotice(self.root)
         self.preview_slots = None
         directory = tempfile.TemporaryDirectory(prefix='tg-ascii-preview-', ignore_cleanup_errors=True)
@@ -468,6 +480,15 @@ class DesktopPlus(DesktopModern):
                 used[0] = True
             context = (account, peer, message_id, backend, text)
             self.worker.events.put((self.reply_from_notification, context))
+        def compose(title):
+            # 3.5: Linux servers without a text field (GNOME) offer a Reply button instead.
+            with lock:
+                if used[0]: return
+            from .linux_notifications import open_reply_window
+            context = (account, peer, message_id, backend, str(title), reply)
+            self.worker.events.put((lambda value: open_reply_window(self, value), context))
+        reply.compose = compose
+        reply.target = (account, peer, message_id)  # stored by adapters whose cards outlive the process
         return reply
 
     def reply_from_notification(self, context):
@@ -489,14 +510,83 @@ class DesktopPlus(DesktopModern):
             editor.pack(fill='both', expand=True)
         if not current():
             failed(tr('Inicia sesion de nuevo')); return
-        async def send():
+        from .app_lock import is_locked
+        class Held(Exception):
+            """The app locked again while the reply waited for the worker."""
+        def ready():
             if not current(): raise ValueError(tr('Inicia sesion de nuevo'))
+            if is_locked(self): raise Held()
+        async def send():
+            # 3.5: re-check right before Telegram, on the captured account. The reply
+            # stays directed: it is never sent without its quote, to another chat or
+            # while the app is locked. Limit: a deletion after the last check, while
+            # the request is in flight, is decided by Telegram, which can then reject
+            # the reply or deliver it without the quote.
+            ready()
+            from .secret_chats import is_secret_peer
+            client = getattr(backend, 'client', None)
+            if client is not None and not is_secret_peer(peer):
+                original = await client.get_messages(peer, ids=message_id)
+                if original is None or isinstance(original, types.MessageEmpty):
+                    raise ValueError(tr('The message you replied to was deleted. Your reply was not sent.'))
+                from .chat_capabilities import capabilities_for
+                entity = getattr(backend, '_capability_entities', {}).get(peer)
+                if entity is not None:
+                    caps = capabilities_for(None, entity=entity, full=getattr(backend, '_capability_full', {}).get(peer), premium=True,
+                                            self_id=getattr(getattr(backend, 'account_profile', None), 'user_id', None))
+                    if not caps.writable:
+                        raise ValueError(tr('You can no longer send messages in this chat. Your reply was not sent.'))
+                ready()
             return await backend.send_formatted(peer, text, [], reply_to=message_id)
+        def not_sent(error):
+            if isinstance(error, Held):
+                self.reply_from_notification(context)  # waits for unlock, then checks everything again
+            else:
+                failed(error)
         def sent(message):
             if current() and not self.closed and not self.closing:
                 self.account_event((account, peer, message))
                 self.status.set(tr('Reply sent.'))
-        self.worker.submit(send(), sent, failed)
+        self.worker.submit(send(), sent, not_sent)
+
+    def notification_reply_orphaned(self, payload, attempt=0):
+        """A reply typed on a card of an earlier run (macOS relaunched TeleGraph to deliver it).
+
+        Its token resolves to account, chat and message through the reply store. The reply then
+        waits for unlock and for that account to connect, claims the token once (a duplicated
+        delivery sends nothing) and goes through reply_from_notification, which checks the lock,
+        the account, the original message and the permission again. Without a valid target, or
+        if the account does not come back, the text is shown to copy and nothing is sent.
+        """
+        text, token = payload if isinstance(payload, tuple) else (payload, None)
+        if self.closed or self.closing: return
+        from .app_lock import show_locked
+        if show_locked(self, lambda: self.notification_reply_orphaned(payload, attempt)): return
+        targets = getattr(self, 'reply_targets', None)
+        target = targets.peek(token) if targets is not None and token else None
+        from .notification_targets import TAKEN
+        if target == TAKEN:
+            return  # A duplicated delivery of a reply that is already on its way.
+        if target is not None:
+            account, peer, message_id = target
+            service = self.service.services.get(account)
+            client = getattr(getattr(service, 'backend', None), 'client', None)
+            connected = account in self.service.entries and client is not None and client.is_connected()
+            if not connected and attempt < 90:
+                self.root.after(1000, lambda: self.notification_reply_orphaned(payload, attempt + 1))
+                return
+            if targets.take(token) is None:
+                return  # Another delivery of the same reply already claimed it.
+            if connected:
+                self.reply_from_notification((account, peer, message_id, service.backend, text))
+                return
+        self.reopen_window()
+        window, frame = self.dialog('Reply', '480x320')
+        ttk.Label(frame, text=tr('Reply not sent. You can copy your text below.'), wraplength=420).pack(fill='x')
+        ttk.Label(frame, text=tr('TeleGraph was closed when you replied.'), wraplength=420).pack(fill='x', pady=6)
+        editor = tk.Text(frame, height=6, wrap='word')
+        editor.insert('1.0', text)
+        editor.pack(fill='both', expand=True)
 
     def notification_failed(self, error):
         record_notice(self,'failed',content=str(error))

@@ -6,7 +6,12 @@ Codex team). This module only presents it, following the published contract:
 ``forum_pin``, ``forum_delete`` and ``linked_discussion`` on the backend of
 one account, and ``on_change('forum_topics', (peer, topic_id_or_None))``.
 Topic conversations open in ``LinkedChatWindow`` in topic mode.
+
+3.5: in a window with a chat list, a forum shows its topics in the
+conversation area (``ForumPane``) and a topic opens there too, with its
+composer. A separate window opens only when the user asks for one.
 """
+from collections import OrderedDict
 import tkinter as tk
 from tkinter import ttk
 
@@ -64,9 +69,12 @@ def topic_actions(row):
 
 
 class TopicBrowser:
-    """The topics of one forum group, for one account, in its own window."""
+    """The topics of one forum group, for one account.
 
-    def __init__(self, app, account, peer, title):
+    In its own window, or (3.5) inside ``host``, a frame the caller owns.
+    """
+
+    def __init__(self, app, account, peer, title, host=None):
         self.app, self.account, self.peer = app, account, peer
         self.backend = app.service.backend
         self.rows, self.cursor, self.can_create = [], None, False
@@ -74,15 +82,20 @@ class TopicBrowser:
         self.serial = 0
         self._search_job = None
         self._change_job = None
-        self.window, frame = app.dialog(caption('Topics', 'Temas') + ' · ' + title, '520x560')
+        self.embedded = host is not None
+        if self.embedded:
+            self.window = frame = host
+        else:
+            self.window, frame = app.dialog(caption('Topics', 'Temas') + ' · ' + title, '520x560')
         self.requests = ProfileRequests(app, self.window, account, self.backend)
-        self.window.protocol('WM_DELETE_WINDOW', self.close)
         self.window.bind('<Destroy>', lambda event: self.forget() if event.widget is self.window else None, add='+')
-        from .back_gesture import install as install_back
-        install_back(self.window, self.close)
-        top = ttk.Frame(frame)
-        top.pack(fill='x')
-        ttk.Label(top, text=title, style='Title.TLabel').pack(side='left')
+        if not self.embedded:
+            self.window.protocol('WM_DELETE_WINDOW', self.close)
+            from .back_gesture import install as install_back
+            install_back(self.window, self.close)
+            top = ttk.Frame(frame)
+            top.pack(fill='x')
+            ttk.Label(top, text=title, style='Title.TLabel').pack(side='left')
         self.query = tk.StringVar(master=self.window)
         search = ttk.Frame(frame)
         search.pack(fill='x', pady=(8, 4))
@@ -91,7 +104,7 @@ class TopicBrowser:
         self.query.entry.pack(fill='x')
         self.query.trace_add('write', lambda *_: self.schedule_search())
         self.tree = ttk.Treeview(frame, columns=('unread',), show='tree', selectmode='browse', height=14)
-        self.tree.column('#0', stretch=True, width=380)
+        self.tree.column('#0', stretch=True, width=380 if not self.embedded else 200, minwidth=120)
         self.tree.column('unread', width=60, anchor='e', stretch=False)
         self.tree.pack(fill='both', expand=True, pady=4)
         self.tree.bind('<Double-Button-1>', lambda _: self.open_selected())
@@ -214,7 +227,8 @@ class TopicBrowser:
             return
         self.tree.selection_set(ident)
         row = self.row(ident)
-        entries = [(tr('Abrir chat'), self.open_selected)]
+        entries = [(tr('Abrir chat'), self.open_selected),
+                   (tr('Open chat in new window'), lambda r=row: open_topic(self.app, self.account, self.peer, r, window=True))]
         for label, action, value in topic_actions(row):
             entries.append((label, lambda a=action, v=value, r=row: self.run(r, a, v)))
         from .app_dialogs import popup_menu
@@ -279,10 +293,13 @@ class TopicBrowser:
 
 
 def open_topics(app, peer=None):
-    """Open (or raise) the topic list of the current forum chat."""
+    """Show the topic list of a forum chat: in the window (3.5) or its own."""
     peer = app.active if peer is None else peer
     if peer is None or getattr(app, 'demo', False):
         return None
+    pane = forum_pane(app)
+    if pane is not None:
+        return pane.show(peer)
     for browser in getattr(app, '_topic_browsers', ()):
         if browser.peer == peer and browser.account == app.ui_account and browser.valid():
             browser.window.deiconify()
@@ -292,11 +309,18 @@ def open_topics(app, peer=None):
     return TopicBrowser(app, app.ui_account, peer, getattr(chat, 'name', str(peer)))
 
 
-def open_topic(app, account, peer, row, message=None):
-    """A topic's conversation in its own window; optionally jump to a message."""
+def open_topic(app, account, peer, row, message=None, *, window=False):
+    """A topic's conversation, optionally at a message.
+
+    3.5: in the window that shows the forum unless ``window`` asks for a
+    separate one (or this view cannot host it).
+    """
+    pane = None if window or account != getattr(app, 'ui_account', None) else forum_pane(app)
+    if pane is not None and pane.show(peer) is pane:
+        return pane.open_topic(row, message)
     for window in getattr(app, '_chat_windows', ()):
         if (getattr(window, 'topic_id', None) == row.get('id') and window.peer == peer
-                and window.account == account and not window.closed):
+                and window.account == account and not window.closed and not window.embedded):
             window.window.deiconify()
             window.window.lift()
             if message:
@@ -352,6 +376,9 @@ def reveal_in_context(app, peer, ident, topic_id=None):
     """
     chat = getattr(app, '_chat_by_id', {}).get(peer)
     forum, _ = chat_flags(chat)
+    # 3.5: in a window that hosts topics, General messages open in General too.
+    if forum and not getattr(app, 'demo', False) and open_in_topic(app, peer, ident, topic_id or GENERAL):
+        return
     if forum and topic_id and not getattr(app, 'demo', False):
         account, backend = app.ui_account, app.service.backend
 
@@ -636,3 +663,285 @@ def toggle_topics(app, peer, enabled, basic=False):
         if chat_flags(chat)[0]:
             open_topics(app, chat.id)
     app.call(backend.forum_toggle(peer, enabled, migrate=bool(enabled and basic)), done, tr('Guardando...'))
+
+
+
+# -- 3.5: the forum inside the main window ------------------------------------------------
+PANE_MEMORY = 8      # topics whose last page and position are remembered
+PANE_MESSAGES = 200  # messages kept per remembered topic, as for chats
+
+
+def can_host(app):
+    """A view with a conversation area shows forums in place."""
+    conversation = getattr(app, 'chat_conversation', None)
+    try:
+        return conversation is not None and bool(conversation.winfo_exists())
+    except tk.TclError:
+        return False
+
+
+def forum_pane(app, create=True):
+    pane = getattr(app, '_forum_pane', None)
+    if pane is not None and pane.alive():
+        return pane
+    if not create or getattr(app, 'demo', False) or not can_host(app):
+        return None
+    pane = app._forum_pane = ForumPane(app, app.chat_conversation)
+    return pane
+
+
+class ForumPane:
+    """A forum's topics, then one topic, over the conversation area.
+
+    The chat below is left as it is: hiding the pane shows it again. Every
+    view is scoped to one account and forum; a change of chat or account
+    closes them (drafts are saved by the topic view itself).
+    """
+
+    def __init__(self, app, conversation):
+        self.app = app
+        self.account = self.peer = self.backend = None
+        self.title = ''
+        self.browser = self.view = None
+        self.topic_id = None
+        self.as_messages = False
+        self.memory = OrderedDict()  # (account, peer, topic) -> {'messages', 'position', 'bottom'}
+        self.frame = ttk.Frame(conversation)
+        # The conversation's size and controls are measured without this layer.
+        self.frame.flow_hidden = True
+        header = ttk.Frame(self.frame)
+        header.pack(fill='x', pady=(0, 6))
+        self.back_button = ttk.Button(header, text='← ' + caption('Topics', 'Temas'), command=self.back)
+        self.messages_button = ttk.Button(header, text=caption('View as messages', 'Ver como mensajes'),
+                                          command=self.view_as_messages)
+        self.heading = tk.StringVar(master=self.frame)
+        title_label = getattr(app, 'chat_title_label', None)
+        font = title_label.cget('font') if title_label is not None and title_label.winfo_exists() else ('TkDefaultFont', 15, 'bold')
+        self.heading_label = ttk.Label(header, textvariable=self.heading, font=font)
+        self.heading_label.pack(side='left', padx=(0, 8))
+        self.header = header
+        self.list_frame = ttk.Frame(self.frame)
+        self.topic_frame = ttk.Frame(self.frame)
+        self.frame.bind('<Destroy>', lambda event: self.destroyed() if event.widget is self.frame else None, add='+')
+        self._resize = conversation.bind('<Configure>', lambda _: self.fit(), add='+')
+        from .themes import apply_widget
+        apply_widget(self.frame)
+
+    # -- state -----------------------------------------------------------------------------
+    def alive(self):
+        try:
+            return bool(self.frame.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def shown(self):
+        return self.peer is not None and not self.as_messages and bool(self.frame.winfo_manager())
+
+    def current(self, peer=None):
+        app = self.app
+        return (self.alive() and self.peer is not None and app.ui_account == self.account
+                and app.active == self.peer and (peer is None or peer == self.peer)
+                and getattr(getattr(app, 'service', None), 'backend', None) is self.backend)
+
+    def fit(self):
+        if self.shown():
+            # Wrap the heading to the space the conversation really has.
+            width = max(120, self.frame.winfo_width() - 160)
+            self.heading_label.configure(wraplength=width)
+
+    # -- showing ---------------------------------------------------------------------------
+    def show(self, peer):
+        """Show ``peer``'s topics (or its open topic). ``None`` if it is not the open chat."""
+        app = self.app
+        if peer is None or getattr(app, 'demo', False):
+            return None
+        if app.active != peer:
+            chat = next((item for item in getattr(app, 'chats', ()) if item.id == peer), None)
+            if chat is None or getattr(app, 'busy', False) or not hasattr(app, 'open_resolved'):
+                return None
+            app.open_resolved(chat)  # selecting the chat shows this pane (chat_selected)
+            return self if self.current(peer) else None
+        if not (self.peer == peer and self.account == app.ui_account and self.backend is app.service.backend):
+            self.reset()
+            self.account, self.peer, self.backend = app.ui_account, peer, app.service.backend
+            chat = getattr(app, '_chat_by_id', {}).get(peer) or next(
+                (item for item in getattr(app, 'chats', ()) if item.id == peer), None)
+            self.title = getattr(chat, 'name', None) or str(peer)
+        self.as_messages = False
+        if self.view is None:
+            self.show_list()
+        self.frame.place(x=0, y=0, relwidth=1, relheight=1)
+        self.frame.lift()
+        self.fit()
+        return self
+
+    def show_list(self):
+        self.close_topic()
+        self.topic_frame.pack_forget()
+        self.back_button.pack_forget()
+        self.messages_button.pack(side='right', before=self.heading_label)
+        self.heading.set(self.title)
+        if self.browser is None or not self.browser.valid():
+            for child in self.list_frame.winfo_children():
+                child.destroy()
+            host = ttk.Frame(self.list_frame)
+            host.pack(fill='both', expand=True)
+            self.browser = TopicBrowser(self.app, self.account, self.peer, self.title, host=host)
+            from .themes import apply_widget
+            apply_widget(host)
+        self.list_frame.pack(fill='both', expand=True)
+        try:
+            self.browser.tree.focus_set()
+        except tk.TclError:
+            pass
+
+    def open_topic(self, row, message=None):
+        """Open ``row``'s conversation in this pane; returns the topic view."""
+        if not self.current() or not isinstance(row, dict) or row.get('id') is None:
+            return None
+        self.as_messages = False
+        self.frame.place(x=0, y=0, relwidth=1, relheight=1)
+        self.frame.lift()
+        if self.view is not None and not self.view.closed and self.topic_id == row.get('id'):
+            if message:
+                self.view.reveal_message(message)
+            return self.view
+        self.close_topic()
+        self.list_frame.pack_forget()
+        self.messages_button.pack_forget()
+        self.back_button.pack(side='left', before=self.heading_label)
+        self.topic_id = row['id']
+        self.retitle(row.get('title') or ('General' if row['id'] == GENERAL else '#' + str(row['id'])))
+        for child in self.topic_frame.winfo_children():
+            child.destroy()
+        self.topic_frame.pack(fill='both', expand=True)
+        remembered = self.memory.get((self.account, self.peer, self.topic_id)) or {}
+        from .interface_windows import LinkedChatWindow
+        view = LinkedChatWindow(self.app, self.account, self.peer, topic=row, host=self.topic_frame,
+                                retitled=self.retitled, cached=remembered.get('messages'))
+        if remembered and not message and not remembered.get('bottom', True):
+            view.follow = False
+            view._restore_view = remembered.get('position')
+        self.app.__dict__.setdefault('_chat_windows', []).append(view)
+        self.view = view
+        if message:
+            view.reveal_message(message)
+        try:
+            view.editor.focus_set()
+        except tk.TclError:
+            pass
+        return view
+
+    def retitled(self, text):
+        # The topic view titles "# topic · forum · app"; the pane shows the topic.
+        if text.startswith('# '):
+            topic = text[2:].rsplit(' · ', 2)[0].strip()
+            if topic:
+                self.retitle(topic)
+
+    def retitle(self, topic):
+        self.heading.set(self.title + ' › ' + topic)
+
+    # -- leaving ---------------------------------------------------------------------------
+    def remember(self, view):
+        if view is None or view.closed or view.topic_id is None:
+            return
+        position, bottom = view.view_position()
+        key = (self.account, self.peer, view.topic_id)
+        self.memory.pop(key, None)
+        self.memory[key] = {'messages': list(view.messages)[-PANE_MESSAGES:], 'position': position, 'bottom': bottom}
+        while len(self.memory) > PANE_MEMORY:
+            self.memory.popitem(last=False)
+
+    def close_topic(self):
+        view, self.view, self.topic_id = self.view, None, None
+        if view is None:
+            return
+        if not view.closed:
+            self.remember(view)
+            view.close()
+
+    def back(self):
+        if self.peer is not None and self.current():
+            self.show_list()
+        else:
+            self.hide()
+
+    def view_as_messages(self):
+        """The forum's whole recent history, as before 3.5 (Topics brings this back)."""
+        self.close_topic()
+        self.as_messages = True
+        self.frame.place_forget()
+
+    def hide(self):
+        self.reset()
+        self.frame.place_forget()
+
+    def reset(self):
+        self.close_topic()
+        browser, self.browser = self.browser, None
+        if browser is not None:
+            browser.forget()
+        for child in self.list_frame.winfo_children():
+            child.destroy()
+        self.account = self.peer = None
+        self.backend = None
+        self.as_messages = False
+
+    def destroyed(self):
+        view, self.view = self.view, None
+        if view is not None and not view.closed:
+            view.close(destroy=False)
+        if self.browser is not None:
+            self.browser.forget()
+            self.browser = None
+        self.memory.clear()
+        if getattr(self.app, '_forum_pane', None) is self:
+            self.app._forum_pane = None
+
+
+def chat_selected(app, chat_id):
+    """The main window chose a chat: a forum shows its topics, others hide them."""
+    pane = forum_pane(app, create=False)
+    chat = next((item for item in getattr(app, 'chats', ()) if item.id == chat_id), None)
+    if chat_flags(chat)[0] and not getattr(app, 'demo', False) and can_host(app):
+        forum_pane(app).show(chat_id)
+    elif pane is not None:
+        pane.hide()
+
+
+def sync_pane(app):
+    """Cheap check on every redraw: a pane never outlives its chat or account."""
+    pane = getattr(app, '_forum_pane', None)
+    if pane is not None and pane.peer is not None and not pane.current():
+        pane.hide()
+
+
+def covers_chat(app):
+    """True while the pane hides the chat below it (its messages are not seen)."""
+    pane = getattr(app, '_forum_pane', None)
+    return pane is not None and pane.alive() and pane.shown()
+
+
+def open_in_topic(app, peer, ident, topic_id):
+    """Open message ``ident`` in its topic, in this window. False if it cannot."""
+    pane = forum_pane(app)
+    if pane is None or (pane.peer == peer and pane.as_messages) or pane.show(peer) is not pane:
+        return False
+    row = next((item for item in (pane.browser.rows if pane.browser else ()) if item.get('id') == topic_id), None)
+    view = pane.open_topic(row or {'id': topic_id, 'title': '' if topic_id != GENERAL else 'General'}, ident)
+    if view is not None and row is None:
+        # Fill in title and rights; a failure leaves the page usable.
+        view.call(view.backend.forum_topic(peer, topic_id), view.topic_changed, view.topic_failed)
+    return view is not None
+
+
+def forum_jump(app, peer, ident, messages=()):
+    """A jump to a forum message goes to its topic when the message is known."""
+    chat = next((item for item in getattr(app, 'chats', ()) if item.id == peer), None)
+    if not chat_flags(chat)[0] or getattr(app, 'demo', False) or not can_host(app):
+        return False
+    message = next((item for item in messages or () if getattr(item, 'id', None) == ident), None)
+    if message is None:
+        return False
+    return open_in_topic(app, peer, ident, getattr(message, 'topic_id', None) or GENERAL)

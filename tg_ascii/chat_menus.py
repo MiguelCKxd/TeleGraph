@@ -89,6 +89,11 @@ def in_chat_entries(app, peer, *, include_pin=True):
                 entries.append((tr(label), callback))
     if app.preferences.values['local_pins']:
         entries.append((tr('Pin locally / Unpin locally'), wrap(app.toggle_local_pin)))
+    # 3.5: export the whole chat, as Telegram Desktop does. It does not need the chat open.
+    from .desktop_export import menu_entry
+    export = menu_entry(app, peer)
+    if export:
+        entries.append(export)
     return entries
 
 

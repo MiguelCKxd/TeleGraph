@@ -39,6 +39,7 @@ class NewsTab:
         toolbar.pack(fill='x')
         for section, label in [('added', 'Añadidos'), ('for_you', 'Para ti')]:
             ttk.Button(toolbar, text=tr(label), command=lambda s=section: self.choose(s)).pack(side='left')
+        ttk.Button(toolbar, text='↻ ' + tr('Actualizar'), command=self.refresh).pack(side='right')
         self.status = ttk.Label(self.page, wraplength=420)
         self.status.pack(fill='x', pady=4)
         frame = ttk.Frame(self.page)
@@ -96,6 +97,12 @@ class NewsTab:
         elif self.active and self.page.winfo_exists():
             self.active = False
             self.reset()
+
+    def refresh(self, _event=None):
+        """Start the current section again from the newest posts."""
+        if self.visible():
+            self.reset()
+            self.load()
 
     def choose(self, section):
         if self.section != section:

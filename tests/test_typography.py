@@ -80,9 +80,10 @@ class TypographyTests(unittest.TestCase):
                 patch('tg_ascii.desktop_tools.ttk.Label'), patch('tg_ascii.desktop_tools.Choice') as choice:
             picker, families = DesktopTools.font_picker(app, Mock())
             typography.tkfont.families.assert_called_once_with(root)
-            self.assertEqual(families, ['Consolas', 'New font'])
+            # 3.5.1: «System font» first, then the installed families.
+            self.assertEqual(families, ['@system', 'Consolas', 'New font'])
             self.assertIn('New font', choice.call_args.kwargs['values'])
-            picker.current.assert_called_once_with(2)
+            picker.current.assert_called_once_with(3)
             self.assertIsNone(root._font_configuration)
 
 
