@@ -40,8 +40,8 @@ window.tgNews = (() => {
     render();
     visit?.pages.get(section)?.tabs.querySelector('[aria-pressed="true"]')?.focus({preventScroll: true});
   }
-  function setStatus(p, text, action) {
-    p.status.textContent = text ? t(text) : '';
+  function setStatus(p, text, action, detail) {
+    p.status.textContent = text ? t(text) + (detail ? '\n' + detail : '') : '';
     p.more.hidden = !action;
     p.more.textContent = action ? t(action) : '';
   }
@@ -191,6 +191,7 @@ window.tgNews = (() => {
       const result = await api('news_page', {account: p.account, section: p.section, cursor: p.cursor,
         limit: 20, first: p.first}, request.signal);
       if (p.request !== request || !live(p)) return;
+      p.retried = false;
       if (result?.status !== 'ok') {
         p.morePages = false;
         setStatus(p, messages[result?.status] || messages.unavailable, '');
@@ -216,7 +217,15 @@ window.tgNews = (() => {
       setStatus(p, p.feed.childElementCount ? '' : 'No hay publicaciones.', p.morePages ? 'Cargar más' : '');
       p.inspectAds();
     } catch (error) {
-      if (p.request === request && live(p)) setStatus(p, 'No se pudieron cargar las noticias.', 'Reintentar');
+      if (p.request !== request || !live(p)) return;
+      // One quiet retry covers a reconnect right after the app comes back.
+      if (!p.retried && !request.signal.aborted) {
+        p.retried = true; p.request = null;
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        if (live(p) && !p.request) return load(p);
+        return;
+      }
+      setStatus(p, 'No se pudieron cargar las noticias.', 'Reintentar', error?.message);
     } finally { if (p.request === request) p.request = null; }
   }
   document.addEventListener('visibilitychange', () => {

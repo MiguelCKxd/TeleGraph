@@ -394,7 +394,8 @@ if platform == 'android':
                        'android.permission.FOREGROUND_SERVICE_CAMERA',
                        'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION',
                        'android.permission.MANAGE_OWN_CALLS',
-                       'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS')
+                       'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+                       'android.permission.REQUEST_INSTALL_PACKAGES')
         for permission in permissions:
             if f'"{permission}"' not in text:
                 text = text.replace('<application', f'<uses-permission android:name="{permission}" />\n    <application', 1)

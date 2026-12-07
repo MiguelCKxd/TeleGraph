@@ -918,7 +918,7 @@ class TgAsciiWatch(toga.App):
             if error:
                 children += [self.label(error, 10, MUTED), self.button(tr('Reintentar'), lambda: self.open_topics(chat, cursor))]
             elif next_cursor:
-                children.append(self.button(tr('Más temas'), lambda: self.open_topics(chat, next_cursor)))
+                children.append(self.button(tr('More topics'), lambda: self.open_topics(chat, next_cursor)))
             elif not self.topic_rows:
                 children.append(self.label(tr('Sin resultados.'), 10, MUTED))
             self.page(*children)
@@ -1020,9 +1020,9 @@ class TgAsciiWatch(toga.App):
             readers = details.get('readers') or []
             read = details.get('read') or (datetime.fromtimestamp(readers[0]['date']).strftime('%x %X') if readers else '')
             if read:
-                rows.append(self.label(tr('Hora de lectura') + ' · ' + read, 10, MUTED))
+                rows.append(self.label(tr('Read time') + ' · ' + read, 10, MUTED))
             if message.get('edited_at'):
-                rows.append(self.label(tr('Editado') + ' · ' + datetime.fromtimestamp(message['edited_at']).strftime('%x %X'), 10, MUTED))
+                rows.append(self.label(tr('Edited') + ' · ' + datetime.fromtimestamp(message['edited_at']).strftime('%x %X'), 10, MUTED))
             rows.append(self.label(self.message_text(message)))
             self.page(*rows)
         display({})
@@ -1213,7 +1213,7 @@ class TgAsciiWatch(toga.App):
     def start_secret_chat(self):
         if self.open_peer is None:
             return
-        self.toast(tr('Iniciando chat secreto cifrado de extremo a extremo...'))
+        self.toast(tr('Starting secret chat...'))
         self.run('secret_start', done=lambda chat: self.open_chat(chat) if chat and chat.get('id') else None, peer=self.open_peer)
 
     def show_secret_info(self):
@@ -1231,7 +1231,7 @@ class TgAsciiWatch(toga.App):
                 self.button('< ' + self.open_name[:20], lambda: self.show_chat(scroll_to_latest=False), color=STRONG),
                 self.label(emojis, 15, STRONG, True, text_align='center'),
                 self.label(info.get('fingerprint_hex') or '', 9, MUTED, text_align='center'),
-                self.label(f"{tr('Capa MTProto:')} {info.get('layer', 144)} · TTL: {ttl_val}s", 9, MUTED, text_align='center'),
+                self.label(f"MTProto {info.get('layer', 144)} · TTL: {ttl_val}s", 9, MUTED, text_align='center'),
             ]
             for sec, lbl in ((0, tr('Desactivado')), (5, '5s'), (30, '30s'), (60, '1m'), (3600, '1h')):
                 children.append(self.button(

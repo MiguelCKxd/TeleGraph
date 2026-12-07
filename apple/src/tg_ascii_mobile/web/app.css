@@ -132,7 +132,7 @@ html[data-bubble-out] .bubbles .msg.out:not(.service) :is(.head, .who, .meta, .r
 .readonly { padding: .8em; text-align: center; color: var(--muted); }
 
 /* sheets (menus) */
-#sheet-layer { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: flex-end; z-index: 10; }
+#sheet-layer { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: flex-end; z-index: 45; }
 .sheet { width: 100%; max-height: 80vh; overflow-y: auto; background: var(--panel); border-top: 1px solid var(--text);
   padding: .6em .4em calc(var(--bottom) + .6em); }
 .sheet h3 { margin: .2em .4em .5em; font-size: 1em; color: var(--strong); }
@@ -155,7 +155,7 @@ html[data-bubble-out] .bubbles .msg.out:not(.service) :is(.head, .who, .meta, .r
 .account .label { flex: 1; min-width: 8em; }
 .account.current .label { color: var(--strong); font-weight: 700; }
 
-#toast { position: fixed; left: 1em; right: 1em; bottom: calc(var(--bottom) + 5.5em); z-index: 20;
+#toast { position: fixed; left: 1em; right: 1em; bottom: calc(var(--bottom) + 5.5em); z-index: 55;
   background: var(--panel); border: 1px solid var(--text); padding: .6em .8em; text-align: center; }
 #toast.error { border-color: var(--danger); color: var(--danger); }
 
@@ -166,6 +166,11 @@ html[data-bubble-out] .bubbles .msg.out:not(.service) :is(.head, .who, .meta, .r
 .msg .media .play { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); font-size: 2em;
   color: var(--strong); background: rgba(0,0,0,.55); padding: .1em .45em; border: 1px solid var(--text); }
 .media-viewer[open] { margin: 0; padding: 0; border: 0; width: 100%; height: 100%; max-width: none; max-height: none; color: var(--text); position: fixed; inset: 0; z-index: 30; background: #000; display: flex; flex-direction: column; }
+.media-viewer .fs-controls { display: none; position: fixed; top: calc(var(--top) + .45em); inset-inline-end: calc(var(--safe-right) + .6em); z-index: 4; gap: .4em; }
+.media-viewer.immersive .fs-controls { display: flex; }
+.media-viewer .fs-controls .btn { background: rgba(0,0,0,.6); color: #fff; border-color: rgba(255,255,255,.35); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+.media-viewer.immersive > .bar, .media-viewer.immersive > .caption, .media-viewer.immersive > .gallery-jump, .media-viewer.immersive > .gallery-strip { display: none !important; }
+.media-viewer.immersive > .stage img, .media-viewer.immersive > .stage video { width: 100%; height: 100%; object-fit: contain; }
 .media-viewer .stage { flex: 1; min-height: 0; overflow: auto; display: flex; align-items: center; justify-content: center; }
 .media-viewer .stage img, .media-viewer .stage video { max-width: 100%; max-height: 100%; }
 .media-viewer .photo-stage { overflow: hidden; touch-action: none; }
@@ -726,6 +731,10 @@ html.large-type .bar .status-word { display: none; }
 
 /* SwiftUI owns the visible/accessible navigation control after acknowledgement. */
 .native-glass-control { opacity: 0 !important; pointer-events: none !important; }
+/* 3.5.1: the bars under the native glass keep their layout but not their own
+   background, border or shadow: only the system glass is seen. */
+html.native-glass-on :is(.bar, .winbar, .app-navigation) { background: transparent !important; border-color: transparent !important; box-shadow: none !important; }
+html.native-glass-on .native-glass-control { transition: none !important; }
 
 /* Empty reply/edit context needs no blank row; attachment quality wraps safely. */
 .composer .context:empty, .wincompose .context:empty { display: none; }
@@ -764,7 +773,7 @@ html.large-type .bar .status-word { display: none; }
 .news-post p { white-space: pre-wrap; margin-block: .6em; }
 .news-creative strong, .news-creative small { display: block; }
 .news-thumb { display: block; max-width: 100%; max-height: 15em; object-fit: contain; }
-.news-status:not(:empty) { padding-block: 1em; }
+.news-status:not(:empty) { padding-block: 1em; white-space: pre-line; }
 
 /* Stories (3.5 build 11): accounts with something new carry a bright ring; the viewer shows a
    segment per story, taps on the sides move between them, and actions sit below the picture. */
@@ -778,19 +787,55 @@ html.large-type .bar .status-word { display: none; }
 .story-ring .avatar { border-radius: 50%; }
 .story-row.unread .name { text-decoration: underline; text-underline-offset: .2em; }
 .story-reacted { font-weight: 400; }
-.story-progress { display: flex; gap: 3px; padding: .4em .6em 0; }
-.story-progress span { flex: 1; height: 3px; background: var(--line); }
+.story-progress { display: flex; gap: 3px; padding: calc(var(--top) + .45em) calc(var(--safe-right) + .6em) .25em calc(var(--safe-left) + .6em); background: var(--panel); }
+.story-progress span { flex: 1; height: 3px; border-radius: 2px; background: var(--line); }
 .story-progress span.done, .story-progress span.current { background: var(--strong); }
-.story-stage { position: relative; }
-.story-tap { position: absolute; top: 0; bottom: 3.5em; width: 30%; background: transparent; border: 0; padding: 0; }
+.story-viewer .story-head { padding: .3em calc(var(--safe-right) + .6em) .45em calc(var(--safe-left) + .6em); min-height: 0; }
+.story-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #000; }
+.story-stage img, .story-stage video { width: 100%; height: 100%; object-fit: contain; }
+.story-tap { position: absolute; top: 0; bottom: 3.5em; width: 30%; background: transparent; border: 0; padding: 0; z-index: 2; cursor: pointer; }
 .story-tap.previous { inset-inline-start: 0; }
 .story-tap.next { inset-inline-end: 0; }
-.story-footer { display: flex; flex-direction: column; gap: .45em; padding: .45em .65em; background: var(--panel); }
-.story-viewer .story-nav { padding-bottom: calc(var(--bottom) + .3em); }
+.story-footer { display: flex; flex-direction: column; gap: .4em; padding: .45em calc(var(--safe-right) + .65em) .45em calc(var(--safe-left) + .65em); background: var(--panel); max-height: 32%; overflow-y: auto; }
 .story-caption { white-space: pre-wrap; }
-.story-reactions { display: flex; flex-wrap: wrap; gap: .3em; }
-.story-reaction { font-size: 1.25em; padding: .15em .35em; }
+.story-reactions { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: .3em; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.story-reactions::-webkit-scrollbar { display: none; }
+.story-reaction { flex: none; font-size: 1.25em; padding: .15em .35em; }
 .story-reaction[aria-pressed="true"] { outline: 2px solid var(--strong); }
 .story-reply { display: flex; gap: .45em; }
 .story-reply input { flex: 1; min-width: 0; }
-.story-nav { justify-content: space-between; }
+.story-viewer .story-nav { display: flex; align-items: center; justify-content: space-between; gap: .5em; padding: .35em calc(var(--safe-right) + .65em) calc(var(--bottom) + .45em) calc(var(--safe-left) + .65em); background: var(--panel); border-top: 1px solid var(--line); }
+
+/* 3.5.1 (12): menus follow the screen. On a tablet or a Mac a plain menu is as wide as its
+   longest item (within limits) and lists get more room; on a phone in landscape a menu no
+   longer spans the whole width and its rows are a little lower, so more of them fit without
+   scrolling; on very narrow phones the side margins shrink. */
+@media (min-width: 760px) {
+  #sheet-layer .sheet:not(.tall):not(.form):not(.call-sheet):not(.voice) {
+    width: fit-content; min-width: min(320px, 92vw); max-width: min(480px, 92vw); }
+  #sheet-layer .sheet.tall { width: min(680px, 92vw); }
+}
+@media (orientation: landscape) and (max-height: 540px) {
+  #sheet-layer { justify-content: center; }
+  #sheet-layer .sheet:not(.call-sheet) { width: min(600px, 100%); }
+  .sheet:not(.tall):not(.form) .item { min-block-size: 44px; padding-block: .4em; }
+  .sheet h3 { margin-block: .1em .35em; }
+}
+@media (max-width: 359px) {
+  .sheet { padding-inline: .25em; }
+  .sheet .item { padding-inline: .5em; }
+}
+
+/* 3.5.1: download history rows carry «Go to download»; the panel marks the one it opened on. */
+.download-history-row { align-items: center; }
+.download-history-row .btn { flex: none; }
+.download-row.download-focus { outline: 2px solid var(--strong); outline-offset: 2px; }
+
+/* 3.5.1: history tools (select, delete by period) and per-entry delete. */
+.history-tools { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 8px; }
+.history-tools .btn[hidden] { display: none; }
+.history-row { gap: 8px; align-items: center; }
+.history-row .btn { flex: none; }
+.history-check { flex: none; width: 22px; height: 22px; margin: 0; }
+.history-dates { display: grid; gap: 8px; }
+.history-dates[hidden] { display: none; }

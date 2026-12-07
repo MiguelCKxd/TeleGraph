@@ -2,7 +2,7 @@
 // The controller is created by app.js after its plumbing has been initialized.
 function createDownloadController() {
   let owner = null, accountRevision = -1, revision = -1, panel = null, timer = null;
-  let list = null, notice = null, polling = false, indicator = null;
+  let list = null, notice = null, polling = false, indicator = null, focusId = null;
   const items = new Map(), rows = new Map(), pendingActions = new Map(), starting = new Map();
   const errors = {
     permission: 'Este archivo está protegido o la cuenta ya no está disponible.',
@@ -14,8 +14,9 @@ function createDownloadController() {
     unexpected: 'No se pudo completar la descarga. Puedes reintentarla.',
     open_failed: 'No se pudo abrir el archivo. Puedes guardarlo o compartirlo.',
   };
-  const labels = {queued: 'En cola', downloading: 'Descargando…', ready: 'Descarga completada',
+  const labels = {queued: 'En cola', downloading: 'Descargando…', pausing: 'Pausando…', paused: 'Pausada', ready: 'Descarga completada',
     failed: 'Descarga fallida', cancelling: 'Cancelando…', cancelled: 'Descarga cancelada', opening: 'Abriendo…'};
+  const isGalleryMedia = name => /\.(jpe?g|png|webp|gif|heic|mp4|mov|m4v|webm|mkv)$/i.test(String(name || ''));
   const live = () => panel && currentSheetPanel === panel && panel.isConnected && !state.locked &&
     state.account === owner && state.accountRevision === accountRevision;
   const context = () => !state.locked && state.stage === 'ready' && !unavailableWindow() &&
@@ -96,14 +97,27 @@ function createDownloadController() {
     const amount = h('span', {class: 'small download-bytes'});
     const progress = h('progress', {max: 100, 'aria-label': t('Progreso de descarga')});
     const error = h('p', {class: 'error small', hidden: true});
+    const pause = button(t('Pausar'), () => control(item.id, 'pause'));
+    const resume = button(t('Reanudar'), () => control(item.id, 'resume'));
     const cancel = button(t('Cancelar'), () => control(item.id, 'cancel'));
     const retry = button(t('Reintentar desde el principio'), () => control(item.id, 'retry'));
     const open = button(t('Open'), () => openResult(item.id, 'file'));
-    const save = button(t('Save'), () => openResult(item.id, 'save'));
+    const save = button(t('Save'), () => {
+      if (['iOS', 'Android'].includes(PLATFORM) && isGalleryMedia(item.name)) {
+        sheet(t('Save'), [
+          [t('Guardar en archivos'), () => openResult(item.id, 'save')],
+          [t('Guardar en galería'), () => openResult(item.id, 'save_gallery')],
+        ]);
+      } else {
+        openResult(item.id, 'save');
+      }
+    });
     const share = button(t('Share'), () => openResult(item.id, 'share'));
-    const node = h('article', {class: 'download-row', 'data-download': item.id}, name, status,
-      progress, amount, error, h('div', {class: 'actions'}, cancel, retry, open, save, share));
-    return {node, name, status, amount, progress, error, cancel, retry, open, save, share};
+    const remove = button(t('Quitar'), () => control(item.id, 'dismiss'));
+    const del = button(t('Eliminar archivo'), () => confirmDelete(item.id), 'danger');
+    const node = h('article', {class: 'download-row', 'data-download': item.id, tabindex: -1}, name, status,
+      progress, amount, error, h('div', {class: 'actions'}, pause, resume, cancel, retry, open, save, share, remove, del));
+    return {node, name, status, amount, progress, error, pause, resume, cancel, retry, open, save, share, remove, del};
   }
   function draw() {
     mountIndicator();
@@ -113,17 +127,21 @@ function createDownloadController() {
       let entry = rows.get(item.id);
       if (!entry) {entry = row(item); rows.set(item.id, entry); list.prepend(entry.node);}
       entry.name.textContent = item.name || t('File');
-      entry.status.textContent = t(item.state === 'opening' && item.action === 'save' ? 'Guardando…'
+      entry.status.textContent = t(item.state === 'opening' && (item.action === 'save' || item.action === 'save_gallery') ? 'Guardando…'
         : item.state === 'opening' && item.action === 'share' ? 'Preparando para compartir…'
         : labels[item.state] || 'En cola');
       entry.amount.textContent = formatProgress(item);
-      entry.progress.hidden = !['queued', 'downloading'].includes(item.state);
+      entry.progress.hidden = !['queued', 'downloading', 'pausing', 'paused'].includes(item.state);
       if (Number.isFinite(item.percent)) entry.progress.value = Math.min(99, Math.max(0, item.percent));
       else entry.progress.removeAttribute('value');
       entry.progress.setAttribute('aria-valuetext', entry.amount.textContent);
-      entry.cancel.hidden = !['queued', 'downloading'].includes(item.state);
+      entry.pause.hidden = !['queued', 'downloading'].includes(item.state);
+      entry.resume.hidden = item.state !== 'paused';
+      entry.cancel.hidden = !['queued', 'downloading', 'paused'].includes(item.state);
       entry.retry.hidden = !['failed', 'cancelled'].includes(item.state);
       entry.open.hidden = entry.save.hidden = entry.share.hidden = item.state !== 'ready';
+      entry.remove.hidden = ['queued', 'downloading', 'cancelling', 'pausing', 'opening'].includes(item.state);
+      entry.del.hidden = !['ready', 'paused'].includes(item.state);
       entry.error.hidden = !item.error;
       entry.error.textContent = item.error ? t(errors[item.error] || errors.unexpected) : '';
       if (item.state === 'ready' && pendingActions.has(item.id)) {
@@ -134,6 +152,21 @@ function createDownloadController() {
     list.hidden = !items.size;
     if (!items.size) announce(t('No hay descargas.'));
     else if (notice.textContent === t('No hay descargas.')) announce('');
+    reveal();
+  }
+  // 3.5.1: «Go to download» in the history opens this panel on that download.
+  function reveal() {
+    const entry = focusId && rows.get(focusId);
+    if (!entry || !live()) return;
+    focusId = null;
+    for (const other of rows.values()) other.node.classList.remove('download-focus');
+    entry.node.classList.add('download-focus');
+    entry.node.scrollIntoView({block: 'center'});
+    entry.node.focus({preventScroll: true});
+  }
+  function focus(id) {
+    focusId = id;
+    show();
   }
   async function poll() {
     clearTimeout(timer); timer = null;
@@ -196,6 +229,26 @@ function createDownloadController() {
       if (starting.get(key) === request) starting.delete(key);
     }
   }
+  // A finished download is the user's file: ask before deleting it. The
+  // fallback confirmation sheet replaces this panel, so reopen it afterwards.
+  function confirmDelete(id) {
+    const item = items.get(id);
+    if (!item || !live()) return;
+    if (item.state !== 'ready') return control(id, 'delete');  // Only a partial file.
+    const account = owner, generation = accountRevision, attempt = item.attempt;
+    confirmThen(t('¿Eliminar el archivo descargado? No se puede deshacer.'), async () => {
+      if (!context() || account !== owner || generation !== accountRevision) return;
+      try {
+        await api('download_delete', {id, account, attempt});
+        items.delete(id);
+      } catch (_) {
+        show();
+        announce(t('No se pudo completar esta acción. Vuelve a intentarlo.'));
+        return;
+      }
+      show();
+    });
+  }
   async function control(id, action) {
     if (!live() || !items.has(id)) return;
     const account = owner, generation = accountRevision;
@@ -203,9 +256,14 @@ function createDownloadController() {
     starting.delete(item.peer + ':' + item.message_id);
     pendingActions.delete(id);
     try {
-      const item = await api('download_' + action, {id, account, attempt});
+      const result = await api('download_' + action, {id, account, attempt});
       if (!context() || generation !== accountRevision) return;
-      accept(item); draw();
+      if (action === 'delete' || action === 'dismiss') {
+        items.delete(id);
+        draw();
+        return;
+      }
+      accept(result); draw();
     } catch (_) {
       if (live() && generation === accountRevision) announce(t('No se pudo completar esta acción. Vuelve a intentarlo.'));
     }
@@ -217,12 +275,14 @@ function createDownloadController() {
     try {
       const result = await api('download_open', {id, action, account});
       if (!context() || generation !== accountRevision || !live()) return;
+      if (result.cancelled) return;  // The user closed the system file picker.
       if (!result.opened) announce(t(errors.open_failed));
-      else if (action === 'save' && PLATFORM === 'Android') announce(t('Saved to Downloads/TG-ASCII.'));
+      else if (action === 'save_gallery') announce(t('Guardado en la galería.'));
+      else if (action === 'save') announce(t('Archivo guardado.'));
       poll();
     } catch (_) {
       if (live() && generation === accountRevision) announce(t('No se pudo completar esta acción. Vuelve a intentarlo.'));
     }
   }
-  return {start, show, update, reset, mountIndicator};
+  return {start, show, focus, update, reset, mountIndicator};
 }

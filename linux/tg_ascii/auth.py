@@ -39,7 +39,7 @@ def normalize_phone(value):
     if phone.startswith('00'):
         phone = '+' + phone[2:]
     if not re.fullmatch(r'\+[1-9][0-9]{6,14}', phone):
-        raise ValueError(tr('Usa + y el prefijo de tu pais: +34 (Espana), +56 (Chile), +1 (EE.UU./Canada), etc.'))
+        raise ValueError(tr('Use + and your country calling code: +34 (Spain), +56 (Chile), +1 (US/Canada), etc.'))
     return phone
 
 

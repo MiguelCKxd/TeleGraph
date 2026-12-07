@@ -5,7 +5,7 @@ from copy import deepcopy
 from tg_ascii.preferences import DEFAULTS, write_json
 from tg_ascii.visual_effects import EFFECT_DEFAULTS
 
-APPEARANCE_PREFS = ('language', 'theme', 'font_size', 'font_family', 'app_display_name',
+APPEARANCE_PREFS = ('language', 'theme', 'font_size', 'font_size_chosen', 'font_family', 'app_display_name',
                     'text_color', 'background_color', 'accent_color', 'bubble_in_color',
                     'bubble_out_color', 'bubbles')
 CUSTOMIZATION_PREFS = ('reduce_animations', 'bubble_radius', 'button_radius', 'menu_radius',

@@ -4,7 +4,7 @@ TeleGraph es un cliente independiente de Telegram para ordenadores, teléfonos, 
 
 Noticias reúne publicaciones para las cuentas con acceso al servicio de Telegram. Al abrir una publicación puedes volver al mensaje de origen. Las historias ofrecen las reacciones y acciones que Telegram permite en cada una. El escritorio incorpora comunidades con temas y un gestor de descargas por cuenta. Las conversaciones se pueden exportar a HTML o JSON. En Apple TV se puede pedir la exportación en el iPhone y responder dentro de TeleGraph a avisos de chats autorizados.
 
-Este árbol corresponde a TeleGraph 3.5.0, compilación 11 para los teléfonos y relojes y compilación 3 para Apple TV. Las revisiones de cada plataforma figuran en `SOURCE-REVISIONS.json`.
+Este árbol corresponde a TeleGraph 3.5.1, compilación 1 para los teléfonos y relojes. Apple TV sigue en la 3.5.0, compilación 3. Las revisiones de cada plataforma figuran en `SOURCE-REVISIONS.json`.
 
 ## Instalación e inicio de sesión
 
@@ -16,7 +16,7 @@ Abre la aplicación, introduce tu número con prefijo internacional y escribe el
 | --- | --- |
 | Windows x64 | Ejecuta el instalador Setup o extrae el ZIP portátil completo y abre `TG-ASCII.exe`. El paquete actual carece de firma Authenticode. |
 | Mac con Apple Silicon | Extrae el ZIP `darwin-arm64` y copia la aplicación a Aplicaciones. El paquete actual lleva firma ad hoc. |
-| Linux | Para Debian y Ubuntu, instala el DEB de tu arquitectura con `sudo apt install ./TeleGraph-3.5.0-linux-amd64.deb` o `sudo apt install ./TeleGraph-3.5.0-linux-arm64.deb`. También hay un ZIP portátil para cada arquitectura. |
+| Linux | Para Debian y Ubuntu, instala el DEB de tu arquitectura con `sudo apt install ./TeleGraph-3.5.1-linux-amd64.deb` o `sudo apt install ./TeleGraph-3.5.1-linux-arm64.deb`. También hay un ZIP portátil para cada arquitectura. |
 | Android | Instala el APK de teléfono o tableta de la versión publicada. Las actualizaciones requieren conservar la firma y el identificador de la aplicación. |
 | Wear OS | Instala el APK de reloj correspondiente. La edición Legacy permite actualizar una instalación anterior con el identificador `org.tgas.wear`, conservando su firma. |
 | iPhone, iPad y Apple Watch | El proyecto incluye la aplicación de reloj. Usa TestFlight cuando la compilación esté habilitada en ese canal. La IPA de distribución permite conservar y verificar el paquete; no sustituye la instalación gestionada por Apple. Para una compilación propia necesitas firma y perfiles válidos. La configuración de firma y de APNs afecta a notificaciones y extensiones. |

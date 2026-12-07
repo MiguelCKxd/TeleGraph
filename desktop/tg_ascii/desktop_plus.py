@@ -50,7 +50,9 @@ class DesktopPlus(DesktopModern):
         self.notification_ledger = (owner.notification_ledger if owner is not None else
             DeliveryLedger(None if self.demo else self.preferences.path.parent / 'notification-delivery.sqlite'))
         from .notification_history import NotificationHistory
-        self.notification_history=(owner.notification_history if owner is not None else NotificationHistory(None if self.demo else self.preferences.path.parent/'notification-history.sqlite'))
+        from .history_retention import retention_seconds
+        self.notification_history=(owner.notification_history if owner is not None else NotificationHistory(None if self.demo else self.preferences.path.parent/'notification-history.sqlite',
+            retention=lambda:retention_seconds(self.preferences.values)))
         self.push_status = 'Desactivadas. Se utilizan las notificaciones normales.'
         from .notifications import NotificationCenter, InlineNotice
         self.notification_error = ''

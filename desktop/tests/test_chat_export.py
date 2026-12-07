@@ -231,6 +231,21 @@ class ChatExportTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(set(z.namelist()), {'media/document-31.bin', 'media/document-42.bin', 'index.html'})
             self.assertNotIn('file-reference', html)
 
+    async def test_both_formats_share_one_zip_and_one_copy_of_each_file(self):
+        # 3.5.1: HTML and JSON chosen together in a single export.
+        small = doc(dc=5)
+        c = Client(pages={(2, 1): [message(2, message='<b>hola</b>', media=T.MessageMediaDocument(document=small)),
+                                   message(1)]})
+        c.media = {31: b'abcdef'}
+        res = await self.run_export(c, format='both', include_media=True, max_file_bytes=10)
+        self.assertEqual((res['format'], res['messages'], res['files']), ('both', 2, 1))
+        with ZipFile(self.out) as z:
+            self.assertEqual(sorted(z.namelist()), ['index.html', 'media/document-31.bin', 'messages.json'])
+            self.assertIn('&lt;b&gt;hola&lt;/b&gt;', z.read('index.html').decode())
+        self.assertEqual([1, 2], [m['id'] for m in self.json()['messages']])
+        with self.assertRaises(ChatExportError):
+            await self.run_export(Client(), format='zip')
+
     async def test_cancel_mid_file_preserves_existing_zip_and_temp_cleanup(self):
         payload = b'6' * (3 * 128 * 1024)
         c = Client(pages={(2, 1): [message(1, media=T.MessageMediaDocument(document=doc(size=len(payload), dc=3)))]})

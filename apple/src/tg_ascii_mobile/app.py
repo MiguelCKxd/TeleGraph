@@ -195,6 +195,10 @@ class TgAsciiMobile(toga.App):
                 self.on_ui_thread(reload_pages)
             asyncio.run_coroutine_threadsafe(core.api_app_visible(), core.loop)
         asyncio.run_coroutine_threadsafe(core.resume(), core.loop).add_done_callback(after)
+        pending_apk = getattr(self, 'continue_pending_apk', None)
+        if pending_apk is not None:
+            # Give an activity result from the setting the first chance to continue.
+            self.loop.call_soon_threadsafe(self.loop.call_later, .5, pending_apk)
 
     def on_ui_thread(self, work):
         if self._system == 'iOS':
@@ -578,9 +582,64 @@ class TgAsciiMobile(toga.App):
         import shutil
         import threading
         from pathlib import Path
+        import json
+        import time
         shared = Path(str(activity.getCacheDir().getAbsolutePath())) / 'shared'
-        shutil.rmtree(shared, ignore_errors=True)  # copies from the last session
+        # 3.5.1: an APK waiting for «Install unknown apps». Android may close the
+        # app while the user is in that setting; the installation then continues
+        # when TeleGraph comes back, from this note and the copy it names.
+        pending_note = shared.parent / 'pending-apk.json'
+        installing = threading.Lock()
+
+        def pending_copy(take=False):
+            with installing:
+                try:
+                    data = json.loads(pending_note.read_text())
+                    copy = Path(data['copy'])
+                    fresh = 0 <= time.time() - float(data['stamp']) <= 900
+                    valid = (fresh and copy.suffix.lower() == '.apk' and copy.is_file()
+                             and copy.resolve().parent.parent == shared.resolve())
+                except (OSError, ValueError, KeyError, TypeError):
+                    return None
+                if take or not valid:
+                    pending_note.unlink(missing_ok=True)
+                return copy if valid else None
+
+        def mark_pending(copy):
+            with installing:
+                pending_note.write_text(json.dumps({'copy': str(copy), 'stamp': time.time()}))
+
+        # Copies from the last session go, except an APK still waiting to install.
+        kept = pending_copy()
+        if shared.is_dir():
+            for entry in shared.iterdir():
+                if kept is None or entry.resolve() != kept.resolve().parent:
+                    shutil.rmtree(entry, ignore_errors=True)
         app = self
+
+        def may_install():
+            return Build.VERSION.SDK_INT < 26 or activity.getPackageManager().canRequestPackageInstalls()
+
+        def installer_intent(uri):
+            intent = Intent(Intent.ACTION_VIEW)
+            intent.setDataAndType(uri, 'application/vnd.android.package-archive')
+            intent.setClipData(ClipData.newRawUri('', uri))
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK)
+            return intent
+
+        def continue_pending_apk():
+            """Back from the setting after Android closed the app: start the installer."""
+            try:
+                if pending_copy() is None or not may_install():
+                    return  # Nothing waiting, or still not allowed: the note expires by itself.
+                copy = pending_copy(take=True)
+                if copy is not None:
+                    uri = FileProvider.getUriForFile(activity, activity.getPackageName() + '.fileprovider', File(str(copy)))
+                    activity.startActivity(installer_intent(uri))
+            except Exception as exc:
+                print('install (resumed):', exc)
+        self.continue_pending_apk = continue_pending_apk
+        self.loop.call_later(1.5, continue_pending_apk)
 
         def provided(target):
             from tempfile import mkdtemp
@@ -636,6 +695,60 @@ class TgAsciiMobile(toga.App):
                 resolver.delete(uri, None, None)
                 raise
 
+        def save_gallery(target, active):
+            """Save a photo or video directly into the Android device gallery."""
+            from android.os import Environment
+            from android.provider import MediaStore
+            from java.lang import Integer
+            name = Path(target).name
+            suffix = Path(target).suffix.lower()
+            mime = mimetypes.guess_type(name)[0] or 'application/octet-stream'
+            is_video = mime.startswith('video/') or suffix in ('.mp4', '.mov', '.m4v', '.webm', '.mkv')
+            if Build.VERSION.SDK_INT >= 29:
+                values = ContentValues()
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                values.put(MediaStore.MediaColumns.MIME_TYPE, mime if (mime.startswith('image/') or mime.startswith('video/')) else ('video/mp4' if is_video else 'image/jpeg'))
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, 'Movies/TG-ASCII' if is_video else 'Pictures/TG-ASCII')
+                values.put(MediaStore.MediaColumns.IS_PENDING, Integer(1))
+                resolver = activity.getContentResolver()
+                collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI if is_video else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                uri = resolver.insert(collection, values)
+                if uri is None:
+                    raise OSError('Could not create gallery entry')
+                try:
+                    stream = resolver.openOutputStream(uri)
+                    if stream is None:
+                        raise OSError('Could not open gallery entry')
+                    try:
+                        with open(target, 'rb') as source:
+                            while True:
+                                if not active():
+                                    raise PermissionError('The active account changed.')
+                                chunk = source.read(1 << 16)
+                                if not chunk:
+                                    break
+                                stream.write(chunk)
+                    finally:
+                        stream.close()
+                    if not active():
+                        raise PermissionError('The active account changed.')
+                    values = ContentValues()
+                    values.put(MediaStore.MediaColumns.IS_PENDING, Integer(0))
+                    resolver.update(uri, values, None, None)
+                except Exception:
+                    resolver.delete(uri, None, None)
+                    raise
+                return str(uri)  # Where it is, for the download history.
+            else:
+                folder = Path(str(Environment.getExternalStoragePublicDirectory(
+                    Environment.DIRECTORY_MOVIES if is_video else Environment.DIRECTORY_PICTURES
+                ).getAbsolutePath())) / 'TG-ASCII'
+                folder.mkdir(parents=True, exist_ok=True)
+                dest = folder / name
+                shutil.copyfile(target, dest)
+                scan = Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(File(str(dest))))
+                activity.sendBroadcast(scan)
+
         def opener(kind, target, done):
             owner, backend = app.core.account, app.core.backend
 
@@ -644,9 +757,12 @@ class TgAsciiMobile(toga.App):
                         and app.core.backend is backend)
 
             def choose_destination():
+                mime = mimetypes.guess_type(Path(target).name)[0] or 'application/octet-stream'
+                if Path(target).suffix.lower() == '.apk':
+                    mime = 'application/vnd.android.package-archive'
                 intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
                 intent.addCategory(Intent.CATEGORY_OPENABLE)
-                intent.setType('application/zip')
+                intent.setType(mime)
                 intent.putExtra(Intent.EXTRA_TITLE, Path(target).name)
 
                 def complete(code, data):
@@ -671,7 +787,12 @@ class TgAsciiMobile(toga.App):
                                         raise PermissionError('account')
                             finally:
                                 stream.close()
-                            done(True)
+                            try:
+                                # The download history can open it again later.
+                                resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            except Exception:
+                                pass
+                            done(str(uri))
                         except Exception:
                             try:
                                 from android.provider import DocumentsContract
@@ -686,8 +807,50 @@ class TgAsciiMobile(toga.App):
                 except Exception:
                     done(False)
 
+            def install_apk(uri, directory):
+                """«Abrir» on an APK starts Android's package installer (3.5.1, point 9)."""
+                copy = Path(directory) / Path(target).name
+
+                def launch():
+                    try:
+                        if not active():
+                            raise PermissionError('The active account changed.')
+                        activity.startActivity(installer_intent(uri))
+                    except Exception as exc:
+                        shutil.rmtree(directory, ignore_errors=True)
+                        print('install:', exc)
+                        done(False)
+                    else:
+                        done(True)  # The copy stays until the next start: the installer reads it later.
+
+                # Android 8+: the user allows TeleGraph once under «Install unknown apps»
+                # (REQUEST_INSTALL_PACKAGES). Ask there first and continue on return.
+                if may_install():
+                    launch()
+                    return
+                from android.provider import Settings
+
+                def returned(code, data):
+                    if not may_install():
+                        pending_copy(take=True)
+                        shutil.rmtree(directory, ignore_errors=True)
+                        done(None)  # Not allowed: the user cancelled, not an error.
+                    elif pending_copy(take=True) is not None:
+                        launch()
+                    else:
+                        done(True)  # The return to the foreground already started the installer.
+                try:
+                    mark_pending(copy)
+                    settings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                      Uri.parse('package:' + activity.getPackageName()))
+                    app._impl.start_activity(settings, on_complete=returned)
+                except Exception as exc:
+                    print('install settings:', exc)
+                    pending_copy(take=True)
+                    launch()  # The installer then offers the same setting itself.
+
             def present(prepared=None, error=None):
-                directory = prepared[2] if prepared else None
+                directory = prepared[2] if isinstance(prepared, tuple) else None
                 try:
                     if error is not None:
                         raise error
@@ -695,22 +858,35 @@ class TgAsciiMobile(toga.App):
                         raise PermissionError('The active account changed.')
                     if kind == 'url':
                         intent = Intent(Intent.ACTION_VIEW, Uri.parse(target))
-                    elif kind == 'save' and Build.VERSION.SDK_INT >= 29:
-                        done(True)
+                    elif kind == 'save_gallery':
+                        done(prepared if isinstance(prepared, str) else True)
                         return
                     else:
                         uri, mime, directory = prepared
+                        if kind == 'file' and Path(target).suffix.lower() == '.apk':
+                            install_apk(uri, directory)
+                            return
                         if kind == 'file':
                             intent = Intent(Intent.ACTION_VIEW)
                             intent.setDataAndType(uri, mime)
-                        else:  # share (also "save" on Android 9 and earlier)
+                            intent.setClipData(ClipData.newRawUri('', uri))
+                            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK)
+                            try:
+                                activity.startActivity(intent)
+                                done(True)
+                                return
+                            except Exception:
+                                pass
+                            intent = Intent.createChooser(intent, None)
+                            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK)
+                        else:
                             intent = Intent(Intent.ACTION_SEND)
                             intent.setType(mime)
                             intent.putExtra(Intent.EXTRA_STREAM, uri)
-                        intent.setClipData(ClipData.newRawUri('', uri))
-                        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        intent = Intent.createChooser(intent, None)
-                        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            intent.setClipData(ClipData.newRawUri('', uri))
+                            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            intent = Intent.createChooser(intent, None)
+                            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     activity.startActivity(intent)
                 except Exception as exc:
@@ -726,16 +902,44 @@ class TgAsciiMobile(toga.App):
                 try:
                     if not active():
                         raise PermissionError('The active account changed.')
-                    if kind == 'save' and Build.VERSION.SDK_INT >= 29:
-                        save(target, active)
+                    if kind == 'save_gallery':
+                        prepared = save_gallery(target, active)
                     else:
                         prepared = provided(target)
                 except Exception as exc:
                     error = exc
                 app.loop.call_soon_threadsafe(present, prepared, error)
 
-            if kind == 'choose':
+            def present_location():
+                """3.5.1: open a copy the user saved before (gallery or a chosen folder)."""
+                try:
+                    if not active():
+                        raise PermissionError('The active account changed.')
+                    uri = Uri.parse(target)
+                    if str(uri.getScheme()) != 'content':
+                        raise ValueError('Not a saved document')
+                    resolver = activity.getContentResolver()
+                    resolver.openFileDescriptor(uri, 'r').close()  # Still there and still readable.
+                    mime = resolver.getType(uri) or 'application/octet-stream'
+                    intent = Intent(Intent.ACTION_VIEW)
+                    intent.setDataAndType(uri, str(mime))
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK)
+                    try:
+                        activity.startActivity(intent)
+                    except Exception:
+                        chooser = Intent.createChooser(intent, None)
+                        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK)
+                        activity.startActivity(chooser)
+                except Exception as exc:
+                    print('open saved copy:', exc)
+                    done(False)
+                else:
+                    done(True)
+
+            if kind in ('choose', 'save'):
                 app.loop.call_soon_threadsafe(choose_destination)
+            elif kind == 'location':
+                app.loop.call_soon_threadsafe(present_location)
             elif kind == 'url':
                 app.loop.call_soon_threadsafe(present)
             else:
@@ -794,6 +998,53 @@ class TgAsciiMobile(toga.App):
                             url, ObjCClass('NSDictionary').dictionary(), completion)
                         return
                     url = NSURL.fileURLWithPath(target)
+                    if kind == 'save_gallery':
+                        import mimetypes
+                        from rubicon.objc.runtime import load_library
+                        load_library('Photos')  # Not linked by default: without it the class lookup fails.
+                        PHPhotoLibrary = ObjCClass('PHPhotoLibrary')
+                        PHAssetChangeRequest = ObjCClass('PHAssetChangeRequest')
+                        suffix = Path(target).suffix.lower()
+                        mime = mimetypes.guess_type(target)[0] or ''
+                        is_video = mime.startswith('video/') or suffix in ('.mp4', '.mov', '.m4v', '.webm')
+
+                        def changes():
+                            if is_video:
+                                PHAssetChangeRequest.creationRequestForAssetFromVideoAtFileURL_(url)
+                            else:
+                                PHAssetChangeRequest.creationRequestForAssetFromImageAtFileURL_(url)
+
+                        def saved_cb(success, _error):
+                            open_completions.discard(completion)
+                            open_completions.discard(change_block)
+                            if release is not None:
+                                release()
+                            done(bool(success))
+
+                        change_block = Block(changes, None)
+                        completion = Block(saved_cb, None, ctypes.c_bool, objc_id)
+                        open_completions.add(change_block)
+                        open_completions.add(completion)
+                        PHPhotoLibrary.sharedPhotoLibrary().performChanges_completionHandler_(change_block, completion)
+                        return
+                    if kind == 'save':
+                        try:
+                            UIDocumentPickerViewController = ObjCClass('UIDocumentPickerViewController')
+                            picker = UIDocumentPickerViewController.alloc().initForExportingURLs_asCopy_([url], True)
+                            if picker is not None:
+                                delegate = ShareDismissal.alloc().init()
+                                def finish_picker():
+                                    open_completions.discard(delegate)
+                                    if release is not None:
+                                        release()
+                                delegate.finished = finish_picker
+                                open_completions.add(delegate)
+                                picker.valueForKey_('presentationController').delegate = delegate
+                                root.presentViewController_animated_completion_(picker, True, None)
+                                done(True)
+                                return
+                        except Exception:
+                            pass
                     if kind == 'file':
                         controller = ObjCClass('UIDocumentInteractionController').interactionControllerWithURL_(url)
                         app._document_delegate = Preview.alloc().init()
@@ -801,6 +1052,10 @@ class TgAsciiMobile(toga.App):
                         app._document_controller = controller
                         controller.delegate = app._document_delegate
                         if controller.presentPreviewAnimated_(True):
+                            done(True)
+                            return
+                        bounds = root.view.bounds
+                        if controller.presentOpenInMenuFromRect_inView_animated_(bounds, root.view, True):
                             done(True)
                             return
                     controller = ObjCClass('UIActivityViewController').alloc().initWithActivityItems_applicationActivities_(

@@ -44,7 +44,7 @@ def launch_appearance(core, system_dark):
         'title': settings.get('app_display_name') or 'TeleGraph',
         'background': settings.get('background_color') or background,
         'foreground': settings.get('text_color') or text,
-        'size': settings.get('font_size', 12),
+        'size': settings.get('font_size', 10),
         'logo': logo or asset_path('title-short', theme),
         'font': fonts.get(selected_font, 'system') if isinstance(selected_font, str) else 'system',
         'bold': bool(effects.get('text_bold')), 'italic': bool(effects.get('text_italic')),

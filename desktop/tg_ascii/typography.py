@@ -22,16 +22,35 @@ def terminal_family(root, families=None):
     return fallback  # Tk's platform fixed-font contract on unusual installations.
 
 
+# 3.5.1: the device's own interface font instead of the app's terminal face.
+SYSTEM_FONT = '@system'
+
+
+def system_family(root, families):
+    """macOS San Francisco, Windows Segoe UI, elsewhere Tk's platform default."""
+    if sys.platform == 'darwin':
+        return '.AppleSystemUIFont'
+    if sys.platform == 'win32':
+        for family in ('Segoe UI Variable Text', 'Segoe UI'):
+            if family in families:
+                return family
+    # Recorded before configure_fonts first replaces TkDefaultFont's family.
+    return getattr(root, '_tg_platform_font', None) or tkfont.nametofont('TkDefaultFont', root=root).actual('family')
+
+
 def configure_fonts(root, requested, size):
     key = (requested.casefold(), size)
     configured = getattr(root, '_font_configuration', None)
     if isinstance(configured, tuple) and configured[:2] == key:
         return configured[2]
     families = tkfont.families(root)
+    if getattr(root, '_tg_platform_font', None) is None:
+        root._tg_platform_font = tkfont.nametofont('TkDefaultFont', root=root).actual('family')
     fixed = terminal_family(root, families)
     available = {name.casefold(): name for name in families}
     available.update({name.casefold(): name for name in apple_system_families()})
-    family = available.get(requested.casefold(), fixed)
+    family = (system_family(root, families) if requested == SYSTEM_FONT
+              else available.get(requested.casefold(), fixed))
     for name in ('TkDefaultFont', 'TkTextFont', 'TkMenuFont', 'TkHeadingFont',
                  'TkCaptionFont', 'TkSmallCaptionFont', 'TkIconFont', 'TkTooltipFont'):
         tkfont.nametofont(name, root=root).configure(family=family, size=size)

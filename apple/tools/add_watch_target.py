@@ -29,7 +29,7 @@ XCODE = ROOT / 'build' / 'tg_ascii_mobile' / 'ios' / 'xcode'
 PROJECT = XCODE / 'TG-ASCII.xcodeproj' / 'project.pbxproj'
 IOS_TARGET = '60796EE119190F4100A9926B'
 MARK = 'TGASCIIWatch'
-SWIFT = ('TGASCIIWatchApp.swift', 'Phone.swift', 'Views.swift', 'Engine.swift', 'SettingsView.swift', 'LogoView.swift', 'LogoVariants.swift', 'WatchNewsView.swift', 'WatchStoriesView.swift')
+SWIFT = ('TGASCIIWatchApp.swift', 'Phone.swift', 'Views.swift', 'Engine.swift', 'SettingsView.swift', 'LogoView.swift', 'LogoVariants.swift', 'WatchNewsView.swift', 'WatchStoriesView.swift', 'WatchStrings.swift')
 C_FILES = ('PythonBridge.c',)
 # Pure-Python packages the watch's own connection needs (from the iOS app's).
 PACKAGES = ('telethon', 'pyaes', 'rsa', 'pyasn1', 'rubicon', 'qrcode')
@@ -163,12 +163,20 @@ def copy_logos(target):
         f'    static let palettes = [\n{colors}\n    ]\n}}\n')
 
 
+def write_strings(target):
+    """3.5.1: the watch texts in every app language (tools/generate_watch_strings.py)."""
+    sys.path.insert(0, str(ROOT / 'tools'))
+    from generate_watch_strings import TABLE, swift_source
+    (target / 'WatchStrings.swift').write_text(swift_source(TABLE.read_text('utf-8')), encoding='utf-8')
+
+
 def main(version, build, team=os.environ.get('TELEGRAPH_APPLE_TEAM', ''), bundle='org.tgas.ios'):
     target = XCODE / MARK
     if target.exists():
         shutil.rmtree(target)
     shutil.copytree(SOURCE, target)
     copy_logos(target)
+    write_strings(target)
     device_architectures = copy_python() if PYTHON else ['arm64_32', 'arm64']
     device_archs = " ".join(device_architectures)
     text = remove_previous(PROJECT.read_text())

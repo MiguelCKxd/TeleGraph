@@ -14,9 +14,9 @@ from tg_ascii.media_cache import has_expiry
 from .media_lifetime import expiry_date
 
 BLOCK_SIZE = 512 * 1024
-CACHE_BLOCKS = 8  # 4 MiB across all players/accounts, not per document.
+CACHE_BLOCKS = 16  # 8 MiB across all players/accounts, not per document.
 MAX_VIEWS = 3
-MAX_PENDING = 8
+MAX_PENDING = 16
 IDLE_SECONDS = 30
 BLOCK_TIMEOUT = 45
 
@@ -49,7 +49,7 @@ class VideoRanges:
         self.blocks = OrderedDict()
         self.pending = {}
         self.waiters = {}
-        self.slots = asyncio.Semaphore(2)
+        self.slots = asyncio.Semaphore(4)
         self.source_lock = asyncio.Lock()
         self.expiry = None
 

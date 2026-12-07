@@ -1,7 +1,60 @@
 """Read the two Telegram news feeds on demand, using the caller's account."""
+import asyncio
+import weakref
 from datetime import datetime, timezone
 
 from telethon import errors, functions, helpers, types, utils
+
+from .flood_control import FLOOD_ERRORS, FloodGate, wait_seconds
+
+# Clients are created with request_retries=1 and flood_sleep_threshold=0, so a
+# single server hiccup, a reconnect after the app resumes or a short FLOOD_WAIT
+# used to fail the whole page. Feed reads are idempotent: retry them briefly.
+ATTEMPTS = 3
+ATTEMPT_TIMEOUT = 10
+SHORT_FLOOD = 8
+TRANSIENT = (errors.ServerError, errors.TimedOutError, ConnectionError, OSError, asyncio.TimeoutError)
+_GATES = weakref.WeakKeyDictionary()  # one FLOOD_WAIT gate per account client
+
+
+def _gate(client):
+    try:
+        return _GATES.setdefault(client, FloodGate())
+    except TypeError:
+        return FloodGate()
+
+
+async def _read(client, request, *, attempts=ATTEMPTS):
+    shared = _gate(client)
+    for attempt in range(attempts):
+        await shared.passage(SHORT_FLOOD)
+        try:
+            return await asyncio.wait_for(client(request, flood_sleep_threshold=0), ATTEMPT_TIMEOUT)
+        except FLOOD_ERRORS as exc:
+            seconds = wait_seconds(exc)
+            shared.hold(seconds)
+            if attempt == attempts - 1 or seconds > SHORT_FLOOD:
+                raise
+        except TRANSIENT:
+            if attempt == attempts - 1:
+                raise
+            await asyncio.sleep(.5 * (attempt + 1))
+
+
+async def _sponsored(client, feed, section):
+    """Sponsored posts for the first page. A failure here never hides the posts."""
+    try:
+        ads = await _read(client, feed.GetSponsoredMessagesRequest(for_you=section == 'for_you'), attempts=2)
+    except (errors.RPCError, *TRANSIENT):
+        return [], {}
+    sponsored = []
+    for ad in getattr(ads, 'messages', ()):
+        sponsored.append({'title':ad.title, 'text':ad.message, 'url':ad.url, 'button':ad.button_text,
+                          'recommended':bool(ad.recommended),
+                          'id':ad.random_id.hex(), 'info':ad.sponsor_info or '',
+                          'additional_info':ad.additional_info or ''})
+    policy = {key:getattr(ads, key, None) for key in ('posts_between', 'first_after_posts', 'start_delay', 'between_delay')}
+    return sponsored, policy
 
 
 def _position(date, peer, ident):
@@ -79,10 +132,12 @@ async def news_page(client, section, cursor=None, limit=20, first=True, *, embed
     if section == 'for_you' and cursor is not None:
         raise ValueError('For You has no cursor')
     position = None if cursor is None else _cursor(cursor)
+    # The feed and its sponsored posts are independent reads: ask for both at once.
+    ads_task = asyncio.ensure_future(_sponsored(client, feed, section)) if first else None
     try:
         if section == 'added':
-            result = await client(feed.GetFeedRequest(filter_id=0, add_offset=0, limit=limit,
-                                                      hash=0, offset_position=position))
+            result = await _read(client, feed.GetFeedRequest(filter_id=0, add_offset=0, limit=limit,
+                                                             hash=0, offset_position=position))
             messages = getattr(result, 'messages', ())
             next_pos = getattr(result, 'min_position', None)
             next_cursor = _position(next_pos.date, next_pos.peer, next_pos.id) if next_pos else None
@@ -92,7 +147,7 @@ async def news_page(client, section, cursor=None, limit=20, first=True, *, embed
                 next_cursor = oldest
             more = bool(messages and next_cursor and (cursor is None or next_cursor < list(cursor)))
         else:
-            result = await client(feed.GetForYouRequest(limit=limit))
+            result = await _read(client, feed.GetForYouRequest(limit=limit))
             messages = []
             for item in result.items:
                 if isinstance(item, types.FeedItemMessage):
@@ -100,22 +155,18 @@ async def news_page(client, section, cursor=None, limit=20, first=True, *, embed
                 elif isinstance(item, types.FeedItemMessageGroup):
                     messages.extend(item.messages)
             next_cursor, more = None, bool(result.items)
-        sponsored = []
-        ad_policy = {}
-        if first:
-            ads = await client(feed.GetSponsoredMessagesRequest(for_you=section == 'for_you'))
-            for ad in getattr(ads, 'messages', ()):
-                sponsored.append({'title':ad.title, 'text':ad.message, 'url':ad.url, 'button':ad.button_text,
-                                  'recommended':bool(ad.recommended),
-                                  'id':ad.random_id.hex(), 'info':ad.sponsor_info or '',
-                                  'additional_info':ad.additional_info or ''})
-            ad_policy = {key:getattr(ads,key,None) for key in ('posts_between','first_after_posts','start_delay','between_delay')}
+        sponsored, ad_policy = (await ads_task) if ads_task else ([], {})
     except errors.RPCError as exc:
         if isinstance(exc, errors.PremiumAccountRequiredError):
             return {'status':'premium_required'}
-        if exc.code in (403, 400) and (exc.code == 403 or getattr(exc,'message','') == 'METHOD_INVALID'):
+        if not isinstance(exc, FLOOD_ERRORS) and exc.code in (403, 400) and (
+                exc.code == 403 or getattr(exc, 'message', '') == 'METHOD_INVALID'):
             return {'status':'unavailable'}
         raise
+    finally:
+        if ads_task is not None and not ads_task.done():
+            ads_task.cancel()
+            await asyncio.gather(ads_task, return_exceptions=True)
     channels = {c.id:c for c in getattr(result, 'chats', ()) if isinstance(c, types.Channel)}
     return {'status':'ok','rows':_posts(messages, channels, embedded_previews), 'cursor':next_cursor if more else None,
             'more':more, 'sponsored':sponsored, 'ad_policy':ad_policy}

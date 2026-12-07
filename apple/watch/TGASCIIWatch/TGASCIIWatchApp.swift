@@ -44,6 +44,7 @@ struct Look: Codable, Hashable {
     var photo_previews: Bool?
     var scale = 1.0, bold = false, italic = false, font = "", bubbles = false
     var reduce_animations: Bool?  // absent when the phone app is older
+    var language: String?  // 3.5.1: the phone app's language (absent when the phone app is older)
 }
 
 @MainActor final class Appearance: ObservableObject {
@@ -59,6 +60,7 @@ struct Look: Codable, Hashable {
     private init() {
         if let data = UserDefaults.standard.data(forKey: "look"), let saved = try? JSONDecoder().decode(Look.self, from: data) {
             look = saved
+            UserDefaults.standard.set(saved.language ?? "", forKey: "appLanguage")
         } else {
             look = Look()
         }
@@ -67,7 +69,8 @@ struct Look: Codable, Hashable {
     /// Ask the phone again (at start and when the chat list is refreshed).
     func refresh() async {
         guard let fresh = try? await Phone.shared.request(["op": "appearance"], as: Look.self), fresh != look else { return }
-        look = fresh
+        UserDefaults.standard.set(fresh.language ?? "", forKey: "appLanguage")
+        look = fresh  // a new language redraws every screen (.id(appearance.style))
         if let data = try? JSONEncoder().encode(fresh) { UserDefaults.standard.set(data, forKey: "look") }
     }
 }

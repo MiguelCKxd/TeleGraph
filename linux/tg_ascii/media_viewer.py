@@ -156,8 +156,10 @@ def show_image(parent, path, caption='', preview_only=False, *, navigate=None, n
     label.pack(fill='both', expand=True, padx=16, pady=16)
     caption_label=ttk.Label(window,text=caption,wraplength=760)
     caption_label.pack(padx=16)
+    preview_note=None
     if preview_only:
-        ttk.Label(window, text=tr('Vista previa estatica del sticker o video.')).pack(pady=8)
+        preview_note=ttk.Label(window, text=tr('Vista previa estatica del sticker o video.'))
+        preview_note.pack(pady=8)
     from .image_tools import zoom_at
     scale,pan,drag=[1.],[0,0],[None]
     # Pan of the pixels currently on screen. While a newer viewport is being
@@ -289,9 +291,71 @@ def show_image(parent, path, caption='', preview_only=False, *, navigate=None, n
         from .native_open import open_with_system
         open_with_system(current_path[0],name or caption,on_error=on_error)
     ttk.Button(controls,text=tr('Open with system viewer'),command=open_native).pack(side='left',padx=(8,0))
-    ttk.Label(window,text=tr('Wheel / two fingers: selected mode · Shift: horizontal · Ctrl: zoom · drag: move')).pack(pady=4)
+    chrome_widgets=[w for w in (caption_label,preview_note,controls) if w is not None]
+    saved_packs=[];saved_geometry=[None];is_fullscreen=[False];fs_hide_timer=[None]
+    def _cancel_fs_timer():
+        if fs_hide_timer[0] is not None:
+            try:window.after_cancel(fs_hide_timer[0])
+            except tk.TclError:pass
+            fs_hide_timer[0]=None
+    def toggle_fullscreen(_event=None):
+        if closed or not window.winfo_exists():return 'break'
+        entering=not is_fullscreen[0]
+        is_fullscreen[0]=entering
+        _cancel_fs_timer()
+        if entering:
+            saved_geometry[0]=window.geometry()
+            saved_packs.clear()
+            for item in chrome_widgets:
+                try:
+                    info=dict(item.pack_info());info.pop('in',None)
+                    saved_packs.append((item,info))
+                    item.pack_forget()
+                except tk.TclError:pass
+            label.pack_configure(padx=0,pady=0)
+            try:window.attributes('-fullscreen',True)
+            except tk.TclError:
+                try:window.state('zoomed')
+                except tk.TclError:pass
+            _show_fs_overlay()
+        else:
+            fs_exit.place_forget()
+            try:window.attributes('-fullscreen',False)
+            except tk.TclError:
+                try:window.state('normal')
+                except tk.TclError:pass
+            if saved_geometry[0]:
+                try:window.geometry(saved_geometry[0])
+                except tk.TclError:pass
+            label.pack_configure(padx=16,pady=16)
+            for item,info in saved_packs:
+                try:item.pack(**info)
+                except tk.TclError:pass
+            saved_packs.clear()
+        repaint.request()
+        return 'break'
+    fs_button=ttk.Button(controls,text='⛶ '+tr('Full screen'),command=toggle_fullscreen)
+    fs_button.pack(side='left',padx=(8,0))
+    fs_exit=tk.Button(label,text='⛶ '+tr('Exit full screen'),command=toggle_fullscreen,
+                      bg='#111815',fg='#e8f0ec',activebackground='#1f2d27',activeforeground='#ffffff',
+                      relief='flat',bd=0,padx=10,pady=4,cursor='hand2')
+    def _show_fs_overlay(_event=None):
+        if closed or not is_fullscreen[0]:return
+        fs_exit.place(relx=1.0,x=-14,y=14,anchor='ne')
+        _cancel_fs_timer()
+        fs_hide_timer[0]=window.after(2200,fs_exit.place_forget)
+    label.bind('<Motion>',_show_fs_overlay,add='+')
+    label.bind('<Double-Button-1>',toggle_fullscreen)
+    for fs_key in ('<F11>','<Key-f>','<Key-F>'):
+        window.bind(fs_key,toggle_fullscreen)
+    if sys.platform=='darwin':
+        window.bind('<Command-Control-f>',toggle_fullscreen)
+    hint_label=ttk.Label(window,text=tr('Wheel / two fingers: selected mode · Shift: horizontal · Ctrl: zoom · drag: move'))
+    hint_label.pack(pady=4)
+    chrome_widgets.append(hint_label)
     def cancel_timers():
         nonlocal timer,render_timer,settle_timer
+        _cancel_fs_timer()
         for pending in (timer,render_timer,settle_timer):
             if pending is not None:
                 try:window.after_cancel(pending)
@@ -320,12 +384,18 @@ def show_image(parent, path, caption='', preview_only=False, *, navigate=None, n
     window._set_media=replace_media
     window._reset_media_view=lambda:(scale.__setitem__(0,1.),pan.__setitem__(slice(None),[0,0]))
     window._media_canvas=label
+    window._register_chrome=chrome_widgets.append
+    window._toggle_fullscreen=toggle_fullscreen
+    window._is_fullscreen=lambda:is_fullscreen[0]
     def close():
         cleanup()
         window.destroy()
+    def escape(_event=None):
+        if is_fullscreen[0]:return toggle_fullscreen()
+        close()
     window.bind('<Destroy>',cleanup,add='+')
     window.protocol('WM_DELETE_WINDOW', close)
-    window.bind('<Escape>',lambda _:close())
+    window.bind('<Escape>',escape)
     from .themes import apply_widget
     apply_widget(window)
     repaint.request()

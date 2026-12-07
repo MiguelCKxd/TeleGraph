@@ -1,10 +1,42 @@
 """Optional system dialogs. No action is executed by this presentation layer."""
 import asyncio
+import math
 import re
 
 
 CANCELLED = {'handled': True, 'cancelled': True}
 UNHANDLED = {'handled': False}
+
+
+def _numbers(value, keys, limit=100000):
+    if not isinstance(value, dict):
+        return None
+    numbers = {}
+    for key in keys:
+        number = value.get(key)
+        if type(number) not in (int, float) or not math.isfinite(number) or abs(number) > limit:
+            return None
+        numbers[key] = float(number)
+    return numbers
+
+
+def anchor(value):
+    """3.5.1: the control that opened a menu, in page coordinates, or None. Only
+    plain bounded numbers pass; a bad anchor just shows the menu centred."""
+    rect = _numbers(value, ('x', 'y', 'width', 'height'))
+    viewport = _numbers(value.get('viewport') if isinstance(value, dict) else None,
+                        ('width', 'height', 'offsetLeft', 'offsetTop'))
+    if not rect or not viewport or rect['width'] <= 0 or rect['height'] <= 0 or \
+            viewport['width'] <= 0 or viewport['height'] <= 0:
+        return None
+    return {**rect, 'viewport': viewport}
+
+
+def follows_glass(core):
+    """Native Liquid Glass (iOS) brings the system's menus and confirmations with it."""
+    prefs = getattr(getattr(core, 'prefs', None), 'values', None)
+    features = prefs.get('mobile_features') if isinstance(prefs, dict) else None
+    return isinstance(features, dict) and features.get('native_liquid_glass') is True
 
 
 def validated(value):
@@ -35,6 +67,9 @@ def validated(value):
     result = {'id': request_id, 'kind': kind, 'title': text('title', 4096),
               'message': text('message', 4096), 'cancel': text('cancel', 256),
               'actions': clean, 'reduce_motion': value.get('reduce_motion') is True}
+    source = anchor(value.get('anchor')) if kind == 'menu' else None
+    if source:
+        result['anchor'] = source
     if not result['cancel']:
         raise ValueError('dialog cancel')
     if kind == 'prompt':
@@ -51,9 +86,13 @@ def validated(value):
 
 class DialogService:
     """One native modal at a time, with account and backend identity checks."""
-    def __init__(self, core, present, timeout=300):
+    def __init__(self, core, present, timeout=300, glass=False):
         self.core, self.present, self.timeout = core, present, timeout
+        self.glass = glass  # iOS: also on while native Liquid Glass is on
         self.pending = None
+
+    def wanted(self):
+        return self.core.appearance().get('native_dialogs') is True or (self.glass and follows_glass(self.core))
 
     def current(self, account, backend):
         return (account == self.core.account and backend is self.core.backend and
@@ -63,7 +102,7 @@ class DialogService:
         backend = self.core.backend
         if not self.current(account, backend):
             return dict(CANCELLED)
-        if self.core.appearance().get('native_dialogs') is not True:
+        if not self.wanted():
             return dict(UNHANDLED)
         data = validated(request)
         if self.pending:
@@ -77,7 +116,7 @@ class DialogService:
         def finish(result):
             if future.done():
                 return
-            if not self.current(account, backend) or self.core.appearance().get('native_dialogs') is not True:
+            if not self.current(account, backend) or not self.wanted():
                 result = dict(CANCELLED)
             elif isinstance(result, dict) and result.get('handled') is False:
                 result = dict(UNHANDLED)
@@ -199,7 +238,7 @@ def install_ios(app):
             app.on_main_thread(run_cancel)
         app.on_main_thread(run)
         return dismiss
-    app.core.native_dialogs = DialogService(app.core, present)
+    app.core.native_dialogs = DialogService(app.core, present, glass=True)
 
 
 def _contrast_ratio(foreground, background):

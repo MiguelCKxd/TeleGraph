@@ -24,7 +24,7 @@ class MobileNews:
         if getattr(self, '_news_owner', None) != owner:
             self._news_ads = {}
             self._news_owner = owner
-        result = await asyncio.wait_for(news_page(backend.client, section, cursor, limit, first), 35)
+        result = await asyncio.wait_for(news_page(backend.client, section, cursor, limit, first), 45)
         if (self._news_backend(account) is not backend or self._push_generation != generation
                 or getattr(self, '_news_epoch', 0) != epoch):
             raise PermissionError('News view changed')

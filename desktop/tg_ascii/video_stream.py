@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from telethon import errors, types
 
 BLOCK_SIZE = 512 * 1024
-CACHE_BLOCKS = 4
+CACHE_BLOCKS = 6
 READ_TIMEOUT = 45
 
 
@@ -54,8 +54,13 @@ class TelegramVideoReader(io.RawIOBase):
         self.position = 0
         self.blocks = OrderedDict()
         self.stopped = threading.Event()
-        self.guard = threading.Lock()
+        # Re-entrant: cancelling a prefetched future under the guard runs its
+        # done-callback in this same thread, and that callback takes the guard.
+        self.guard = threading.RLock()
         self.pending = None
+        self._prefetches = {}
+        self._last_block = None
+        self._sequential = False
 
     def readable(self): return True
     def seekable(self): return True
@@ -74,6 +79,7 @@ class TelegramVideoReader(io.RawIOBase):
         elif whence != io.SEEK_SET: raise ValueError('Invalid seek origin')
         if offset < 0: raise ValueError('Negative video offset')
         self.position = offset
+        self._sequential = False
         return offset
 
     def read(self, size=-1):
@@ -85,14 +91,23 @@ class TelegramVideoReader(io.RawIOBase):
         result = bytearray()
         while size > 0:
             number, offset = divmod(self.position, BLOCK_SIZE)
-            payload = self.blocks.pop(number, None)
+            if self._last_block != number:
+                if self._last_block == number - 1:
+                    self._sequential = True
+                self._last_block = number
+            with self.guard:
+                payload = self.blocks.pop(number, None)
+                prefetched = self._prefetches.pop(number, None) if payload is None else None
             if payload is None:
-                operation = self.fetch(number)
-                try:
-                    future = asyncio.run_coroutine_threadsafe(operation, self.descriptor.loop)
-                except Exception:
-                    operation.close()
-                    raise
+                if prefetched is not None:
+                    future = prefetched
+                else:
+                    operation = self.fetch(number)
+                    try:
+                        future = asyncio.run_coroutine_threadsafe(operation, self.descriptor.loop)
+                    except Exception:
+                        operation.close()
+                        raise
                 with self.guard:
                     self.pending = future
                     if self.stopped.is_set(): future.cancel()
@@ -108,15 +123,53 @@ class TelegramVideoReader(io.RawIOBase):
                         self.pending = None
             self.check()
             if self.cacheable:
-                self.blocks[number] = payload
-                while len(self.blocks) > CACHE_BLOCKS:
-                    self.blocks.popitem(last=False)
+                with self.guard:
+                    self.blocks[number] = payload
+                    self.blocks.move_to_end(number)
+                    while len(self.blocks) > CACHE_BLOCKS:
+                        self.blocks.popitem(last=False)
             count = min(size, len(payload) - offset)
             if count <= 0: raise OSError('Incomplete Telegram video block')
             result.extend(payload[offset:offset + count])
             self.position += count
             size -= count
+            if self.cacheable and not self.stopped.is_set() and (
+                    self._sequential or (self.position % BLOCK_SIZE) >= BLOCK_SIZE // 2):
+                self._schedule_prefetch(number + 1)
+                if self._sequential:
+                    self._schedule_prefetch(number + 2)
         return bytes(result)
+
+    def _schedule_prefetch(self, number):
+        if number * BLOCK_SIZE >= self.document.size:
+            return
+        with self.guard:
+            if self.stopped.is_set() or number in self.blocks or number in self._prefetches or len(self._prefetches) >= 2:
+                return
+            coro = self.fetch(number)
+            try:
+                future = asyncio.run_coroutine_threadsafe(coro, self.descriptor.loop)
+            except Exception:
+                coro.close()
+                return
+            self._prefetches[number] = future
+
+        def _done(done):
+            with self.guard:
+                self._prefetches.pop(number, None)
+                if done.cancelled() or self.stopped.is_set() or not self.cacheable:
+                    if not done.cancelled():
+                        done.exception()
+                    return
+                exc = done.exception()
+                if exc is not None:
+                    return
+                if number not in self.blocks:
+                    self.blocks[number] = done.result()
+                    while len(self.blocks) > CACHE_BLOCKS:
+                        self.blocks.popitem(last=False)
+
+        future.add_done_callback(_done)
 
     def readinto(self, target):
         payload = self.read(len(target))
@@ -168,10 +221,15 @@ class TelegramVideoReader(io.RawIOBase):
         self.stopped.set()
         with self.guard:
             if self.pending is not None: self.pending.cancel()
+            prefetches = list(self._prefetches.values())
+            self._prefetches.clear()
+        for fut in prefetches:
+            fut.cancel()
 
     def close(self):
         self.abort()
-        self.blocks.clear()
+        with self.guard:
+            self.blocks.clear()
         super().close()
 
 

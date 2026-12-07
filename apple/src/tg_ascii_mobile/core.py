@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from functools import partial
 from inspect import isawaitable
 import json
+import math
 import os
 from pathlib import Path
 import secrets
@@ -59,6 +60,22 @@ def _install_window_shim(core):
 
     shim.publish_local_message = publish_local_message
     sys.modules['tg_ascii.interface_windows'] = shim
+
+
+
+def history_range(period=None, start=None, end=None, now=None):
+    """3.5.1 «Delete by period»: (start, end) seconds from a preset or two numbers
+    the web computed from local dates (start None = from the beginning)."""
+    from tg_ascii.history_retention import period_range
+    now = time.time() if now is None else now
+    if period is not None:
+        return period_range(str(period), now)
+    number = lambda value: type(value) in (int, float) and math.isfinite(value)
+    if not number(end) or (start is not None and not number(start)):
+        raise ValueError('range')
+    if start is not None and start > end:
+        start, end = end, start
+    return (None if start is None else float(start)), float(end)
 
 
 class _Timers:
@@ -262,6 +279,9 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
         self.native_battery_exemption = None  # () - Android: do not pause the network
         self.in_background = False
         self.notify_counts = {}
+        from tg_ascii.notification_history import NotificationHistory
+        self.notification_history = NotificationHistory(self.root / 'mobile' / 'notification-history.sqlite3',
+                                                        retention=self.history_retention)
         self.recent_incoming_messages = OrderedDict()
         self.native_voice = None  # {'start', 'stop', 'level', 'cancel'} - microphone (voice_native)
         self.voice_recording = None
@@ -879,13 +899,24 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
         return {**snapshot, 'error': self.error, 'account': self.account, 'accounts': self.account_list(),
                 'settings': self.settings_snapshot(), 'appearance': self.appearance() if self.prefs else {}}
 
+    def history_retention(self):
+        """3.5.1 «Keep histories»: seconds to keep history entries, None = unlimited."""
+        from tg_ascii.history_retention import retention_seconds
+        return retention_seconds(self.prefs.values if self.prefs else {})
+
+    def prune_histories(self):
+        self.notification_history.prune()
+        manager = self.__dict__.get('_downloads')
+        if manager is not None:
+            manager.history.prune()
+
     def settings_snapshot(self):
         if not self.prefs:
             return {}
         keys = ('language', 'theme', 'font_size', 'enter_send', 'offline_copy', 'ascii_text',
                 'show_seconds', 'notifications', 'notify_preview', 'bubbles', 'compact',
                 'ask_account_startup', 'animated_emoji', 'reduce_animations', 'notify_sound', 'notify_active', 'inline_media',
-                'local_pins', 'app_display_name', 'bubble_in_color', 'bubble_out_color', 'accent_color', 'text_color', 'background_color', 'bubble_radius', 'button_radius', 'menu_radius')
+                'local_pins', 'history_retention_days', 'app_display_name', 'bubble_in_color', 'bubble_out_color', 'accent_color', 'text_color', 'background_color', 'bubble_radius', 'button_radius', 'menu_radius')
         snapshot = {key: self.prefs.values.get(key) for key in keys}
         from tg_ascii.preferences import FONT_SIZE_RANGE, RADIUS_RANGE
         snapshot.update(font_min=FONT_SIZE_RANGE[0], font_max=FONT_SIZE_RANGE[1], radius_max=RADIUS_RANGE[1],
@@ -1019,6 +1050,7 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
             # Account, visibility and preview settings can change while the photo loads.
             banner = banner_visible()
             if not allowed() or (not banner and self.native_notify is None):
+                self.notification_history.record('suppressed', 'live', f'{key}:{peer}:{receipt[2]}')
                 return
             values = self.prefs.values
             protected = self.lock_record() is not None
@@ -1050,6 +1082,7 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
                     from .notification_reply import offer_banner_reply
                     notice['reply'] = offer_banner_reply(self, key, owner, peer, receipt[2])
                 self.emit('message_notice', notice)
+                self.notification_history.record('in_app', 'live', f'{key}:{peer}:{receipt[2]}', f'{title}: {body[:120]}')
             else:
                 details = {} if private or not sender_id else {'sender': str(sender_id), 'picture': picture,
                                                                'conversation': conversation}
@@ -1062,6 +1095,8 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
                                             **details)
                 if isawaitable(result):
                     await result
+                self.notification_history.record('submitted', 'push' if self.in_background else 'live',
+                                                 f'{key}:{peer}:{receipt[2]}', f'{title}: {body[:120]}')
             delivered = True
         finally:
             if track and not delivered:
@@ -1660,10 +1695,12 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
         effects = appearance['effects']
         result.update(name=values.get('app_display_name') or 'TeleGraph',
                       photo_previews=values.get('photo_previews', True),
-                      brand_logo=appearance['brand_logo'], icon=appearance['icon'], scale=max(0.8, min(1.6, int(values.get('font_size') or 12) / 12)),
+                      brand_logo=appearance['brand_logo'], icon=appearance['icon'], scale=max(0.8, min(1.6, int(values.get('font_size') or 10) / 12)),
                       bold=bool(effects.get('text_bold')), italic=bool(effects.get('text_italic')),
                       font=appearance['font'], bubbles=bool(values.get('bubbles')),
                       reduce_animations=bool(values.get('reduce_animations')))
+        from tg_ascii.i18n import get_language
+        result['language'] = get_language()  # 3.5.1: the watch shows its texts in the app's language
         return result
 
     def publish_wear_appearance(self):
@@ -4455,8 +4492,9 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
     # -- files and links outside the app ----------------------------------------------
     async def api_open_file(self, peer, id, action='file', account=None):
         """Full file, downloaded once, then: 'file' open it with the system viewer,
-        'save' keep a copy on the device (Downloads), 'share' the share sheet."""
-        if action not in ('file', 'save', 'share'):
+        'save' keep a copy on the device (Downloads), 'save_gallery' add a photo or video
+        to the system gallery, 'share' the share sheet."""
+        if action not in ('file', 'save', 'save_gallery', 'share'):
             raise ValueError(action)
         self.check_active_account(account)
         owner, backend = self.account, self.backend
@@ -4468,7 +4506,7 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
         if (getattr(message, 'protected', False) or has_expiry(message)
                 or getattr(getattr(chat, 'entity', None), 'noforwards', False)):
             raise PermissionError('Protected content')
-        if action in ('save', 'share'):
+        if action in ('save', 'save_gallery', 'share'):
             rights = await asyncio.wait_for(backend.selected_message_policy(int(peer), [int(id)]), 30)
             if not rights.get('copy'):
                 raise PermissionError('Protected content')
@@ -4545,9 +4583,60 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
             self.native_open(action, str(path), done,
                              release=lambda: self.loop.call_soon_threadsafe(release))
         result = await future
-        if action == 'choose':
-            return {'opened': result is True, 'cancelled': result is None, 'name': path.name}
-        return {'opened': bool(result), 'name': path.name}
+        # 3.5.1: a save may report where the copy went (Android content URI).
+        location = result if isinstance(result, str) and result.startswith('content://') else None
+        opened = result is True or location is not None
+        answer = {'opened': opened, 'name': path.name}
+        if location:
+            answer['location'] = location
+        if action in ('choose', 'save'):  # A system picker the user may cancel.
+            answer['cancelled'] = result is None
+            return answer
+        if result is None:  # e.g. the user did not allow installing an APK.
+            return {'opened': False, 'cancelled': True, 'name': path.name}
+        return answer
+
+    async def open_system_target(self, kind, target):
+        """Open a saved copy ('location', Android) or a system app URL ('url', iOS)."""
+        if self.native_open is None:
+            return {'opened': False}
+        future = self.loop.create_future()
+        self.expect_external(120)
+
+        def done(ok):
+            self.loop.call_soon_threadsafe(lambda: future.done() or future.set_result(ok))
+        self.native_open(kind, target, done)
+        return {'opened': (await future) is True}
+
+    async def api_notification_history(self, account=None):
+        if self.locked or (account and account != self.account):
+            raise PermissionError('The active account changed.')
+        rows = await asyncio.to_thread(self.notification_history.rows)
+        return [{'stamp': r[0], 'phase': r[1], 'source': r[2], 'event': r[3], 'content': r[4] if len(r) > 4 else '',
+                 'id': r[5] if len(r) > 5 else None} for r in rows]
+
+    async def api_notification_history_delete(self, ids, account=None):
+        """3.5.1: remove one or several chosen entries."""
+        if self.locked or (account and account != self.account):
+            raise PermissionError('The active account changed.')
+        if not isinstance(ids, list):
+            raise ValueError('ids')
+        await asyncio.to_thread(self.notification_history.delete, ids)
+        return True
+
+    async def api_notification_history_delete_range(self, account=None, period=None, start=None, end=None):
+        """3.5.1 «Delete by period»: a preset period or the [start, end] seconds the web chose."""
+        if self.locked or (account and account != self.account):
+            raise PermissionError('The active account changed.')
+        start, end = history_range(period, start, end)
+        await asyncio.to_thread(self.notification_history.delete_range, start, end)
+        return True
+
+    async def api_notification_history_clear(self, account=None):
+        if self.locked or (account and account != self.account):
+            raise PermissionError('The active account changed.')
+        await asyncio.to_thread(self.notification_history.clear)
+        return True
 
     async def api_open_url(self, url):
         from tg_ascii.links import browser_url
@@ -5828,6 +5917,8 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
             self.native_display_name(self.prefs.values.get('app_display_name'))
             if getattr(self, 'native_home_name', None):
                 self.native_home_name(self.prefs.values.get('app_display_name'))
+        if 'history_retention_days' in changes:
+            await asyncio.to_thread(self.prune_histories)
         if 'local_pins' in changes:
             if changes['local_pins'] and self.chats and self.account not in self.local_pins.values:
                 self.local_pins.save_order(self.account, [c.id for c in self.chats if c.pinned])

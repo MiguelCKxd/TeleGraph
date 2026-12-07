@@ -36,6 +36,9 @@ for (const [name, value] of [['--top', Q.get('top')], ['--bottom', Q.get('bottom
 const QUICK = ['👍', '❤', '😂', '😮', '😢', '🔥', '👏', '🎉'];
 
 const KEYS = [
+  // 3.5.1 histories: retention choices and «Delete by period» presets.
+  '1 day', '7 days', '30 days', '90 days', '1 year', 'Unlimited', 'Last hour', 'Last 24 hours', 'Last 7 days',
+  'Last 4 weeks', 'All time', 'Between two dates',
   'Photos and videos', 'All', 'Videos', 'SD · Standard', 'HD · High quality', 'Original as file',
   'Share screen', 'Stop sharing screen', 'Picture in Picture', 'Picture in Picture is unavailable.',
   'Conectando...', 'Sin conexion', 'En linea', 'Reintentar', 'Iniciar sesion', 'Numero de telefono',
@@ -417,7 +420,7 @@ function applySettings() {
     const body = win.node?.querySelector('.winbody');
     if (body) paintChatWallpaper(body, win.peer);
   }
-  const size = Number(settings.font_size) || 12;
+  const size = Number(settings.font_size) || 10;
   document.documentElement.classList.toggle('large-type', size > 19);
   document.documentElement.style.setProperty('--size', Math.round(size * 1.25) + 'px');
   document.documentElement.dir = state.rtl ? 'rtl' : 'ltr';
@@ -910,10 +913,15 @@ window.addEventListener('popstate', () => {
 window.tgBack = () => {
   if (window.tgNativeDialogs?.cancel()) return true;
   const sheetOpen = !document.getElementById('sheet-layer').hidden;
+  if (sheetOpen) { closeSheet(); return true; }
   const shown = document.querySelector('.media-viewer[open]');
-  if (shown) { shown.close(); return true; }
+  if (shown) {
+    if (shown.classList.contains('immersive')) { toggleMediaFullscreen(shown, shown._fsBtn); return true; }
+    shown.close();
+    return true;
+  }
   if (state.stage === 'qr') { api('login.qr_cancel'); state.stage = 'phone'; render('back'); return true; }
-  if (!sheetOpen && (state.stage !== 'ready' || state.view === 'chats')) return false;
+  if (state.stage !== 'ready' || state.view === 'chats') return false;
   back();
   return true;
 };
@@ -3602,9 +3610,75 @@ function mediaNode(message) {
 
 function mediaDialog(title) {
   document.querySelector('.media-viewer[open]')?.close();
-  const layer = h('dialog', { class: 'media-viewer', 'aria-label': title, onclose: () => layer.remove() });
+  const layer = h('dialog', { class: 'media-viewer', 'aria-label': title, onclose: () => {
+    if (layer._esc) { document.removeEventListener('keydown', layer._esc); layer._esc = null; }
+    if (layer._fsSync) { document.removeEventListener('fullscreenchange', layer._fsSync); layer._fsSync = null; }
+    if (document.fullscreenElement === layer) document.exitFullscreen?.().catch(() => {});
+    layer.remove();
+    document.getElementById('app').inert = !document.getElementById('sheet-layer').hidden;
+  } });
   document.body.append(layer);
   return layer;
+}
+
+function toggleMediaFullscreen(layer, toggleBtn = null) {
+  if (!layer?.open) return;
+  const next = !layer.classList.contains('immersive');
+  layer.classList.toggle('immersive', next);
+  if (toggleBtn) {
+    const label = t(next ? 'Exit full screen' : 'Full screen');
+    toggleBtn.setAttribute('aria-pressed', String(next));
+    toggleBtn.setAttribute('aria-label', label);
+    toggleBtn.title = label;
+  }
+  if (!layer._fsControls) {
+    const exitBtn = symbolButton('⛶', t('Exit full screen'), () => toggleMediaFullscreen(layer, layer._fsBtn));
+    const closeBtn = symbolButton('×', t('Close'), () => layer.close());
+    layer._fsControls = h('div', { class: 'fs-controls' }, exitBtn, closeBtn);
+  }
+  if (!layer._fsControls.isConnected) layer.append(layer._fsControls);
+  if (!layer._fsSync) {
+    layer._fsSync = () => {
+      if (!document.fullscreenElement && layer.classList.contains('immersive') && layer._fsNative) {
+        layer._fsNative = false;
+        layer.classList.remove('immersive');
+        if (layer._fsBtn) layer._fsBtn.setAttribute('aria-pressed', 'false');
+      }
+    };
+    document.addEventListener('fullscreenchange', layer._fsSync);
+  }
+  if (next && !document.fullscreenElement && typeof layer.requestFullscreen === 'function') {
+    layer.requestFullscreen().then(() => { layer._fsNative = true; }).catch(() => {});
+  } else if (!next && document.fullscreenElement === layer) {
+    layer._fsNative = false;
+    document.exitFullscreen?.().catch(() => {});
+  }
+}
+
+function openMediaDialog(layer) {
+  if (!layer.open) layer.show();
+  layer.setAttribute('aria-modal', 'true');
+  layer.tabIndex = -1;
+  document.getElementById('app').inert = true;
+  if (!layer._esc) {
+    layer._esc = (event) => {
+      if (!layer.open || !document.getElementById('sheet-layer').hidden) return;
+      if ((event.key === 'f' || event.key === 'F' || event.key === 'F11') &&
+          !event.ctrlKey && !event.metaKey && !event.altKey &&
+          !event.target?.matches?.('input, textarea, select') && layer._fsBtn) {
+        event.preventDefault();
+        toggleMediaFullscreen(layer, layer._fsBtn);
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (layer.classList.contains('immersive')) toggleMediaFullscreen(layer, layer._fsBtn);
+        else layer.close();
+      }
+    };
+    document.addEventListener('keydown', layer._esc);
+  }
+  layer.focus({ preventScroll: true });
 }
 
 
@@ -3671,10 +3745,12 @@ function imageViewer(url, title, onError) {
   const img = h('img', { src: url, alt: title });
   if (onError) img.onerror = () => { if (layer.open) { close(); onError(); } };
   const stage = h('div', { class: 'stage' }, img);
-  const releaseGestures = photoGestures(stage, img);
+  const fsBtn = symbolButton('⛶', t('Full screen'), () => toggleMediaFullscreen(layer, fsBtn));
+  layer._fsBtn = fsBtn;
+  const releaseGestures = photoGestures(stage, img, null, () => toggleMediaFullscreen(layer, fsBtn));
   layer.addEventListener('close', releaseGestures, {once: true});
-  layer.append(h('div', { class: 'bar' }, symbolButton('x', t('Close'), close), h('div', { class: 'title' }, title)), stage);
-  layer.showModal();
+  layer.append(h('div', { class: 'bar' }, symbolButton('x', t('Close'), close), h('div', { class: 'title' }, title), fsBtn), stage);
+  openMediaDialog(layer);
 }
 
 async function avatarViewer(data) {
@@ -3684,7 +3760,7 @@ async function avatarViewer(data) {
   const current = () => !state.locked && revision === state.accountRevision && layer.open;
   layer.append(h('div', {class: 'bar'}, symbolButton('×', t('Close'), () => layer.close()), h('div', {class: 'title'}, title)),
     h('div', {class: 'stage'}, t('Cargando...')));
-  layer.showModal();
+  openMediaDialog(layer);
   const entries = [], ids = new Set();
   let cursor = 0;
   async function load() {
@@ -5183,6 +5259,8 @@ function activateSheet(layer) {
   panel.focus({ preventScroll: true });
   if (!previous || previous.querySelector('h3')?.textContent !== title?.textContent) animateSurface(panel, replacing ? 'forward' : 'sheet');
   document.getElementById('app').inert = true;
+  const shown = document.querySelector('.media-viewer[open]');
+  if (shown) shown.inert = true;
   layer.onkeydown = (event) => {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -5229,7 +5307,9 @@ function closeSheet(immediate = false) {
   layer.hidden = true;
   layer.inert = true;
   dismissed?.onDismiss?.();
-  document.getElementById('app').inert = false;
+  const shown = document.querySelector('.media-viewer[open]');
+  if (shown) shown.inert = false;
+  document.getElementById('app').inert = !!shown;
   if (sheetReturnFocus?.isConnected) sheetReturnFocus.focus({ preventScroll: true });
   sheetReturnFocus = null;
   if (immediate === true || !dismissed) { layer.replaceChildren(); return; }
@@ -6705,6 +6785,151 @@ async function chooseSiriChats() {
   });
 }
 
+function openNotificationHistory() {
+  const account = state.account, revision = state.accountRevision;
+  const labels = {received: 'Received', duplicate: 'Duplicate suppressed', suppressed: 'Not shown',
+    in_app: 'Shown in app', submitted: 'Submitted to system', failed: 'Delivery failed'};
+  attempt(() => api('notification_history', {account}), rows => {
+    if (state.account !== account || state.accountRevision !== revision || state.locked) return;
+    historySheet({
+      title: t('Historial de notificaciones'), rows, empty: t('No hay notificaciones recientes.'),
+      current: () => state.account === account && state.accountRevision === revision && !state.locked,
+      reopen: openNotificationHistory,
+      render: r => h('div', {class: 'body'},
+        h('div', {class: 'name'}, t(labels[r.phase] || r.phase) + ' · ' + (r.source || '')),
+        h('div', {class: 'preview'}, [new Date((r.stamp || 0) * 1000).toLocaleString(), r.content].filter(Boolean).join(' · '))),
+      remove: ids => api('notification_history_delete', {ids, account}),
+      removeRange: range => api('notification_history_delete_range', {account, ...range}),
+      clear: () => api('notification_history_clear', {account}),
+    });
+  });
+}
+
+// 3.5.1: both histories share the same tools: delete one entry, select several
+// and delete them at once, delete a period (presets or two dates) or everything.
+// Saved files are never touched: only the history entries go.
+function historySheet({title, rows, empty, current, reopen, render, extra, remove, removeRange, clear}) {
+  let selecting = false;
+  const chosen = new Set();
+  const list = h('div', {class: 'history-list'});
+  const run = async (work) => {
+    if (!current()) return;
+    const done = await attempt(work);
+    if (done !== undefined && current()) reopen();
+  };
+  const selectButton = button(t('Select'), () => { selecting = !selecting; chosen.clear(); draw(); });
+  const deleteChosen = button(t('Delete selected'), () => { if (chosen.size) run(() => remove([...chosen])); }, 'danger');
+  const ready = () => { deleteChosen.disabled = !chosen.size; };
+  function draw() {
+    selectButton.textContent = selecting ? t('Cancel') : t('Select');
+    deleteChosen.hidden = !selecting;
+    ready();
+    list.replaceChildren(...(rows.length ? rows.map(r => {
+      let box = null;
+      if (selecting && r.id != null) {
+        box = h('input', {type: 'checkbox', class: 'history-check', 'aria-label': t('Select'), onchange: e => {
+          if (e.target.checked) chosen.add(r.id); else chosen.delete(r.id);
+          ready();
+        }});
+        box.checked = chosen.has(r.id);
+      }
+      return h('div', {class: 'row history-row' + (selecting ? ' selecting' : '')}, box, render(r),
+        selecting ? null : extra?.(r),
+        selecting || r.id == null ? null : h('button', {class: 'btn danger', type: 'button',
+          onclick: () => run(() => remove([r.id]))}, t('Delete')));
+    }) : [h('div', {class: 'empty'}, empty)]));
+  }
+  draw();
+  const tools = rows.length ? h('div', {class: 'history-tools'}, selectButton, deleteChosen,
+    button(t('Delete by period…'), () => historyPeriodSheet(range => run(() => removeRange(range))))) : null;
+  formSheet(title, [tools, list], t('Clear history'), () => {
+    confirmThen(t('Delete the whole history?'), () => run(clear));
+    return false;
+  });
+}
+
+function historyPeriodSheet(apply) {
+  const pad = n => String(n).padStart(2, '0');
+  const now = new Date();
+  const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const from = h('input', {type: 'date', value: today, max: today});
+  const to = h('input', {type: 'date', value: today, max: today});
+  const dates = h('div', {class: 'history-dates'}, labelled(t('From'), from), labelled(t('To'), to));
+  dates.hidden = true;
+  const presets = [['hour', 'Last hour'], ['day', 'Last 24 hours'], ['week', 'Last 7 days'],
+    ['month', 'Last 4 weeks'], ['all', 'All time'], ['range', 'Between two dates']];
+  const choice = h('select', {onchange: () => { dates.hidden = choice.value !== 'range'; }},
+    presets.map(([value, label]) => h('option', {value}, t(label))));
+  // Whole local days, both included: from the first day's midnight to the
+  // instant before the midnight that follows the last one.
+  const day = (text, after) => {
+    const [y, m, d] = (text || today).split('-').map(Number);
+    return new Date(y, m - 1, d + (after ? 1 : 0)).getTime() / 1000;
+  };
+  formSheet(t('Delete by period'), [labelled(t('Delete by period'), choice), dates], t('Delete'), () => {
+    let range = {period: choice.value};
+    if (choice.value === 'range') {
+      let [first, last] = [from.value || today, to.value || today];
+      if (first > last) [first, last] = [last, first];
+      range = {start: day(first), end: day(last, true) - 0.001};
+    }
+    confirmThen(t('Delete the entries of this period? Saved files are kept.'), () => apply(range));
+    return false;
+  });
+}
+
+// 3.5.1: from the history, reach a download wherever it is: the copy the user
+// saved (gallery or a folder), the file still in the app (managed in Downloads),
+// or, if neither remains, its message and a new download.
+function goToDownload(r, account, revision) {
+  const current = () => state.account === account && state.accountRevision === revision && !state.locked;
+  if (!current()) return;
+  const items = [];
+  if (r.located) {
+    const label = r.saved === 'save_gallery' ? (PLATFORM === 'iOS' ? 'Abrir Fotos' : 'Abrir en la galería')
+      : (PLATFORM === 'iOS' ? 'Abrir la app Archivos' : 'Abrir la copia guardada');
+    items.push([t(label), async () => {
+      if (!current()) return;
+      keepUnlocked(120);
+      let opened = false;
+      try { opened = (await api('download_history_locate', {row: r.id, account})).opened; } catch (_) {}
+      if (current() && !opened) toast(t('La copia guardada ya no está disponible.'), 'error');
+    }]);
+  }
+  if (r.available) items.push([t('Gestionar en Descargas'), () => { if (current()) downloads.focus(r.job); }]);
+  items.push([t('Ir al mensaje'), async () => {
+    if (!current()) return;
+    if (!state.open || state.open.peer !== r.peer) await openChat(r.peer, true);
+    if (current()) jumpTo(r.message_id);
+  }]);
+  if (!r.available) items.push([t('Descargar de nuevo'), () => {
+    if (current()) downloads.start({id: r.message_id, filename: r.name}, r.peer);
+  }]);
+  sheet(r.name || t('File'), items);
+}
+
+function openDownloadHistory() {
+  const account = state.account, revision = state.accountRevision;
+  const states = {ready: 'Descarga completada', failed: 'Descarga fallida', cancelled: 'Descarga cancelada'};
+  attempt(() => api('download_history', {account}), rows => {
+    if (state.account !== account || state.accountRevision !== revision || state.locked) return;
+    historySheet({
+      title: t('Historial de descargas'), rows, empty: t('No hay descargas.'),
+      current: () => state.account === account && state.accountRevision === revision && !state.locked,
+      reopen: openDownloadHistory,
+      render: r => h('div', {class: 'body'},
+        h('div', {class: 'name', dir: 'auto'}, r.name || t('File')),
+        // Date and size of each download (3.5.1).
+        h('div', {class: 'preview'}, [t(states[r.state] || r.state), r.total ? humanSize(r.total) : '',
+          new Date((r.stamp || 0) * 1000).toLocaleString()].filter(Boolean).join(' · '))),
+      extra: r => h('button', {class: 'btn', type: 'button', onclick: () => goToDownload(r, account, revision)}, t('Ir a la descarga')),
+      remove: rows => api('download_history_delete', {rows, account}),
+      removeRange: range => api('download_history_delete_range', {account, ...range}),
+      clear: () => api('download_history_clear', {account}),
+    });
+  });
+}
+
 function settingsView() {
   const settings = state.settings;
   const account = state.account, revision = state.accountRevision;
@@ -6756,7 +6981,7 @@ function settingsView() {
           button(t('Restablecer nombre'), () => save({app_display_name: ''}))),
         select('theme', t('Tema'), [['dark', t('Oscuro')], ['light', t('Claro')], ['system', t('Sistema')]]),
         h('div', {class: 'setting effect-setting'}, h('span', {}, t('Tamaño de letra')),
-          numericSlider(t('Tamaño de letra'), settings.font_size || 12, settings.font_min || 8, settings.font_max || 40, value => save({font_size: value}))),
+          numericSlider(t('Tamaño de letra'), settings.font_size || 10, settings.font_min || 8, settings.font_max || 40, value => save({font_size: value}))),
         ...look.colors, look.typeface, toggle('bubbles', t('Burbujas')), look.view, look.reset), window.tgPresentation?.settings(),
         section(null, reset('appearance', 'Restablecer ajustes de apariencia'))];
     },
@@ -6783,6 +7008,12 @@ function settingsView() {
       toggle('notify_sound', t('Play a sound')),
       toggle('notify_active', t('Notify for the open chat')),
       ['Android', 'iOS'].includes(PLATFORM) ? button(t('Comprobar notificaciones'), checkNotificationStatus) : null,
+      button(t('Historial de notificaciones'), openNotificationHistory),
+      // 3.5.1: how long the notification and download histories keep entries.
+      h('label', {class: 'setting'}, h('span', {}, t('Keep histories')),
+        h('select', {onchange: e => save({history_retention_days: Number(e.target.value)})},
+          [[1, '1 day'], [7, '7 days'], [30, '30 days'], [90, '90 days'], [365, '1 year'], [0, 'Unlimited']]
+            .map(([value, label]) => h('option', {value, selected: (settings.history_retention_days ?? 90) === value}, t(label))))),
       button(t('Telegram settings (synchronized)'), telegramNotifications),
       ['Android', 'iOS'].includes(PLATFORM) ? lookToggle('keep_connected', t('Keep connected in the background')) : null,
       PLATFORM === 'Android' ? note(t('Android keeps TG-ASCII connected with a permanent notification, so new messages arrive with the app closed. Uses more battery.')) : null)],
@@ -6800,6 +7031,7 @@ function settingsView() {
       if (!searching) api('cache_size').then((size) => { if (current()) cache.textContent = size; }).catch(() => {});
       return [section(null, h('div', { class: 'setting' }, h('span', {}, t('Caché')), cache),
         button(t('Borrar caché'), () => attempt(() => api('clear_cache'), (freed) => { toast(t('Liberado: {size}', { size: freed })); render(); })),
+        button(t('Historial de descargas'), openDownloadHistory),
         ...appLifeItems().map(([label, action, kind]) => button(label, action, kind || '')),
         reset('all', 'Restablecer todos los ajustes'),
         button(t('Borrar todos los datos'), () => confirmThen(t('¿Borrar todos los datos? Se cerraran todas las sesiones de este dispositivo.'), () => attempt(() => api('delete_all'))), 'danger')),

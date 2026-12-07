@@ -242,6 +242,20 @@ def custom_entries(entries, style):
     return result
 
 
+def menu_limits(screen_w, screen_h):
+    """3.5.1: the largest an app menu may grow, in proportion to the screen: a small
+    laptop screen keeps room for the chat, a large monitor shows long menus whole."""
+    return (max(300, min(640, int(screen_w * .34))), max(320, min(960, int(screen_h * .72))))
+
+
+def menu_position(x, y, width, height, screen_w, screen_h, anchor_top=None):
+    """Keep a menu on screen. Below a control that is too close to the bottom edge,
+    it opens upwards from the control instead of covering it."""
+    if anchor_top is not None and y + height > screen_h and anchor_top - height >= 0:
+        y = anchor_top - height
+    return max(0, min(x, screen_w - width)), max(0, min(y, screen_h - height))
+
+
 def rich_popup_menu(parent, entries, anchor=None, event=None, kind=None):
     """App-owned dropdown: never invoke Tk/Cocoa's native menu tracking loop."""
     from .themes import _palette
@@ -337,15 +351,17 @@ def rich_popup_menu(parent, entries, anchor=None, event=None, kind=None):
     if event: x,y=event.x_root,event.y_root
     elif anchor: x,y=anchor.winfo_rootx(),anchor.winfo_rooty()+anchor.winfo_height()
     else: x,y=owner.winfo_pointerxy()
-    width=min(int(custom.get('max_width') or 520),body.winfo_reqwidth()+2,menu.winfo_screenwidth()-24)
-    height=min(int(custom.get('max_height') or 520),body.winfo_reqheight()+2,menu.winfo_screenheight()-80)
+    screen_w,screen_h=menu.winfo_screenwidth(),menu.winfo_screenheight()
+    limit_w,limit_h=menu_limits(screen_w,screen_h)
+    width=min(int(custom.get('max_width') or limit_w),body.winfo_reqwidth()+2,screen_w-24)
+    height=min(int(custom.get('max_height') or limit_h),body.winfo_reqheight()+2,screen_h-80)
     canvas.configure(width=width,height=height,scrollregion=canvas.bbox(item))
     if body.winfo_reqheight()>height:
         bar=ttk.Scrollbar(menu,command=canvas.yview)
         canvas.configure(yscrollcommand=bar.set)
         bar.pack(side='right',fill='y',before=canvas)
-    x=max(0,min(x,menu.winfo_screenwidth()-width))
-    y=max(0,min(y,menu.winfo_screenheight()-height))
+    top=anchor.winfo_rooty() if anchor and not event else None
+    x,y=menu_position(x,y,width,height,screen_w,screen_h,top)
     menu.geometry(f'{width}x{height}+{x}+{y}')
     menu.deiconify()
     menu.lift()
@@ -385,10 +401,14 @@ def popover(parent,title,anchor=None,size=(370,420)):
     parent._popover=top
     from .themes import _palette,apply_widget
     top.configure(bg=_palette['line'])
-    width=min(size[0],parent.winfo_screenwidth()-24)
-    height=min(size[1],max(240,parent.winfo_height()-40))
+    # 3.5.1: on a large screen the palette grows with it (up to half again its size).
+    grow=max(1,min(1.5,parent.winfo_screenheight()/900))
+    width=min(int(size[0]*grow),parent.winfo_screenwidth()-24)
+    height=min(int(size[1]*grow),max(240,parent.winfo_height()-40))
     x=anchor.winfo_rootx() if anchor else parent.winfo_pointerx()
     y=anchor.winfo_rooty()+anchor.winfo_height() if anchor else parent.winfo_pointery()
+    if anchor and y+height>parent.winfo_screenheight()-40 and anchor.winfo_rooty()-height>=12:
+        y=anchor.winfo_rooty()-height
     x=max(12,min(x,parent.winfo_screenwidth()-width-12))
     y=max(12,min(y,parent.winfo_screenheight()-height-40))
     top.geometry(f'{width}x{height}+{x}+{y}')

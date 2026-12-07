@@ -78,7 +78,8 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(checked['name'], 'Recoverable')
             self.assertEqual((checked['columns'], checked['rows'], checked['gap']), (12, 12, 4))
             self.assertEqual(checked['items'][0]['rect'], [.05, .05, .2, .2])
-            self.assertEqual(checked['appearance'], {'font_size': 12, 'text_border_width': 0, 'menu_shadow_size': 0})
+            # The app's default text size (10 since 3.5.1) replaces an invalid one.
+            self.assertEqual(checked['appearance'], {'font_size': 10, 'text_border_width': 0, 'menu_shadow_size': 0})
             self.assertEqual(checked['motion']['events']['swipe_reply']['duration_ms'], 96)
             self.assertEqual(checked['motion']['events']['swipe_reply']['distance'], 80)
             self.assertEqual(checked['motion']['events']['swipe_reply']['threshold'], 65)

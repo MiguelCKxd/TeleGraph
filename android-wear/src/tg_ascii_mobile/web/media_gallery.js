@@ -15,11 +15,22 @@ function presentGallery({layer, title, items, selected, source, olderStep, hasMo
   external.hidden = true;
   const previous = symbolButton('‹', t('Previous page'), () => go(-1));
   const next = symbolButton('›', t('Next page'), () => go(1));
-  const save = symbolButton('↓', t('Save'), () => send('save'));
+  const save = symbolButton('↓', t('Save'), () => {
+    if (['iOS', 'Android'].includes(PLATFORM) && ['image', 'video', 'gif'].includes(current.kind)) {
+      sheet(t('Save'), [
+        [t('Guardar en archivos'), () => send('save')],
+        [t('Guardar en galería'), () => send('save_gallery')],
+      ]);
+    } else {
+      send('save');
+    }
+  });
   const share = symbolButton('↗', t('Share'), () => send('share'));
+  const fullscreen = symbolButton('⛶', t('Full screen'), () => toggleMediaFullscreen(layer, fullscreen));
+  layer._fsBtn = fullscreen;
   const jump = goToMessage ? button(t('Go to message'), reveal, 'gallery-jump') : null;
   const bar = h('div', {class: 'bar gallery-bar'}, symbolButton('×', t('Close'), () => layer.close()),
-    h('div', {class: 'title'}, titleNode, info), previous, next, save, share);
+    h('div', {class: 'title'}, titleNode, info), previous, next, fullscreen, save, share);
   const live = () => layer.open && active();
   const indexOfCurrent = () => items().findIndex(item => item.id === current.id);
   function status(message) {
@@ -144,7 +155,8 @@ function presentGallery({layer, title, items, selected, source, olderStep, hasMo
         media.removeEventListener('load', loaded);
         media.src = fallback;
       }, {once: true});
-      releaseGestures = photoGestures(replacement, media, right => go(galleryStep(right)));
+      releaseGestures = photoGestures(replacement, media, right => go(galleryStep(right)),
+        () => toggleMediaFullscreen(layer, fullscreen));
     }
     stage.replaceWith(replacement);
     stage = replacement;
@@ -202,8 +214,9 @@ function presentGallery({layer, title, items, selected, source, olderStep, hasMo
       event.preventDefault(); go(galleryStep(event.key === 'ArrowRight'));
     }
   });
-  layer.replaceChildren(bar, stage, caption, notice, retry, external, ...(jump ? [jump] : []), strip);
-  if (!layer.open) layer.showModal();
+  layer.replaceChildren(bar, stage, caption, notice, retry, external, ...(jump ? [jump] : []), strip,
+    ...(layer._fsControls ? [layer._fsControls] : []));
+  if (!layer.open) openMediaDialog(layer);
   select(selected);
 }
 

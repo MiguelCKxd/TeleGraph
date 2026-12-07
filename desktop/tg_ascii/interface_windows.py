@@ -231,7 +231,7 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         self.render_messages = lambda *_: self.request_render()
 
         family = getattr(app, 'preferences', None) and app.preferences.values.get('font_family', 'Menlo' if sys.platform == 'darwin' else 'Consolas') or ('Menlo' if sys.platform == 'darwin' else 'Consolas')
-        size = getattr(app, 'preferences', None) and app.preferences.values.get('font_size', 12) or 12
+        size = getattr(app, 'preferences', None) and app.preferences.values.get('font_size', 10) or 10
         font = (family, size)
         self.font = font
         self.font_family = getattr(app, 'font_family', family)
@@ -424,7 +424,7 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         colors = app_palette(getattr(getattr(self.app, 'preferences', None), 'values', {}))
         self.colors = colors
         family = getattr(self.app, 'preferences', None) and self.app.preferences.values.get('font_family', 'Menlo' if sys.platform == 'darwin' else 'Consolas') or ('Menlo' if sys.platform == 'darwin' else 'Consolas')
-        size = getattr(self.app, 'preferences', None) and self.app.preferences.values.get('font_size', 12) or 12
+        size = getattr(self.app, 'preferences', None) and self.app.preferences.values.get('font_size', 10) or 10
         font = (family, size)
         self.font = font
         self.font_family = family
