@@ -192,11 +192,21 @@ function storyViewer(groups, groupIndex, storyIndex = null) {
         footer.append(h('div', { class: 'story-reply' }, field, button(t('Send'), send, 'primary')));
       }
     }
-    layer.replaceChildren(progress,
-      h('div', {class: 'bar'}, avatar(group.peer, group.name), h('div', {class: 'title'},
-        group.own ? t('Your stories') : group.name, details ? h('div', { class: 'muted small' }, details) : null),
-        pause, button('⋯', () => storyActions(story, group, show, () => move(0))), button(t('Cerrar'), () => layer.close())),
-      stage, footer, h('div', {class: 'bar story-nav'}, previous, (index + 1) + ' / ' + group.stories.length, next));
+    const more = symbolButton('⋯', t('More'), () => {
+      paused = true;
+      clearTimeout(timer);
+      if (video) media.pause();
+      pause.textContent = '▶';
+      storyActions(story, group, show, () => move(0));
+    });
+    const head = h('div', { class: 'bar story-head' },
+      h('div', { class: 'title with-avatar' }, avatar(group.peer, group.name),
+        h('div', { class: 'names' },
+          h('span', { class: 'name' }, group.own ? t('Your stories') : group.name),
+          details ? h('span', { class: 'sub' }, details) : null)),
+      pause, more, symbolButton('×', t('Cerrar'), () => layer.close()));
+    layer.replaceChildren(progress, head, stage, footer,
+      h('div', { class: 'story-nav' }, previous, h('span', { class: 'muted small' }, (index + 1) + ' / ' + group.stories.length), next));
   }
   function storyActions(story, group, redraw, reload) {
     const items = [];
@@ -233,7 +243,7 @@ function storyViewer(groups, groupIndex, storyIndex = null) {
     if (event.key === 'ArrowRight') move(1);
     else if (event.key === 'ArrowLeft') move(-1);
   });
-  layer.showModal();
+  openMediaDialog(layer);
   show();
 }
 

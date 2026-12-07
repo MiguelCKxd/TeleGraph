@@ -1,9 +1,42 @@
 import Foundation
 import SwiftUI
 
-/// Texts in Spanish or English (the watch follows the device language).
+/// Texts in the phone app's language (or the watch's when the phone has not said yet). Spanish
+/// and English are written in place; every other language comes from WatchStrings.swift, which
+/// the build generates from the app's catalogues (tools/generate_watch_strings.py).
 func L(_ es: String, _ en: String) -> String {
-    (Locale.current.language.languageCode?.identifier == "es") ? es : en
+    let code = WatchLanguage.current
+    if code == "es" || code.hasPrefix("es-") { return es }
+    return WatchStrings.table[code]?[en] ?? en
+}
+
+/// A text with a number: the keys keep "{count}" so they match the app's catalogues.
+func L(_ es: String, _ en: String, count: Int) -> String {
+    L(es, en).replacingOccurrences(of: "{count}", with: String(count))
+}
+
+enum WatchLanguage {
+    /// The language chosen in the phone app (sent with its look), else the watch's own.
+    static var current: String {
+        if let chosen = UserDefaults.standard.string(forKey: "appLanguage"), !chosen.isEmpty { return chosen }
+        return device
+    }
+
+    /// The watch's language as one of the app's codes.
+    static var device: String {
+        let id = (Locale.preferredLanguages.first ?? "en").lowercased()
+        if id.hasPrefix("zh") { return "zh-Hans" }
+        if id.hasPrefix("ca") && id.contains("valencia") { return "ca-valencia" }
+        if id.hasPrefix("es-") && !id.hasPrefix("es-es") { return "es-419" }
+        let code = String(id.split(separator: "-").first ?? "en")
+        switch code {
+        case "no", "nn": return "nb"
+        case "tl": return "fil"
+        case "iw": return "he"
+        case "oc": return "oc-aran"
+        default: return code
+        }
+    }
 }
 
 /// The watch's own Telegram connection: Python + Telethon inside the watch app
@@ -76,7 +109,7 @@ final class Engine: ObservableObject {
                 throw PhoneError.failed(L("Vincula la cuenta del reloj en Ajustes.", "Link the watch account in Settings."))
             }
             var request = body
-            request["interface_language"] = Locale.current.language.languageCode?.identifier ?? "en"
+            request["interface_language"] = WatchLanguage.current
             result = try await Local.shared.request(request, as: type)
         } else {
             result = try await Phone.shared.request(body, as: type)

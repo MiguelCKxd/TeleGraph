@@ -68,8 +68,15 @@ import WebKit
         alert.addAction(UIAlertAction(title: cancel, style: .cancel) { [weak self] _ in self?.finish(["handled": true, "cancelled": true]) })
         if let popover = alert.popoverPresentationController, let webView {
             popover.sourceView = webView
-            popover.sourceRect = CGRect(x: webView.bounds.midX, y: webView.bounds.midY, width: 1, height: 1)
-            popover.permittedArrowDirections = []
+            // 3.5.1: a menu opens next to the control that asked for it when
+            // the page names one that is on screen; otherwise it is centred.
+            if let source = anchorRect(in: webView) {
+                popover.sourceRect = source
+                popover.permittedArrowDirections = .any
+            } else {
+                popover.sourceRect = CGRect(x: webView.bounds.midX, y: webView.bounds.midY, width: 1, height: 1)
+                popover.permittedArrowDirections = []
+            }
         }
         // UIAlertController owns its presentation delegate. Replacing it is
         // rejected by UIKit for alert-style dialogs (including text prompts).
@@ -79,6 +86,15 @@ import WebKit
         }
         controller.present(alert, animated: animated)
         return true
+    }
+
+    private func anchorRect(in webView: WKWebView) -> CGRect? {
+        guard let anchor = request["anchor"] as? [String: Any], let viewportData = anchor["viewport"] as? [String: Any],
+              let viewport = TGNativeViewportGeometry(viewportData, bounds: webView.bounds),
+              let x = (anchor["x"] as? NSNumber)?.doubleValue, let y = (anchor["y"] as? NSNumber)?.doubleValue,
+              let width = (anchor["width"] as? NSNumber)?.doubleValue, let height = (anchor["height"] as? NSNumber)?.doubleValue
+        else { return nil }
+        return viewport.rect(x: x, y: y, width: width, height: height)
     }
 
     private func finish(_ result: [String: Any]) {

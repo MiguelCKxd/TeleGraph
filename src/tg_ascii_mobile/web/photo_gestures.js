@@ -1,8 +1,8 @@
 // Coordinates are relative to the centre of the fitted image. Layout is read
 // when a gesture starts, never for every pointermove in a pinch.
-function photoGestures(stage, image, swipe) {
+function photoGestures(stage, image, swipe, onTap = null) {
   const pointers = new Map();
-  let scale = 1, x = 0, y = 0, start, lastTap, bounds, frame = 0;
+  let scale = 1, x = 0, y = 0, start, lastTap, bounds, frame = 0, tapTimer = 0;
   let dragged = false, pinched = false;
   const clamp = (n, limit) => Math.max(-limit, Math.min(limit, n));
   function measure() {
@@ -49,12 +49,19 @@ function photoGestures(stage, image, swipe) {
     if (event.type !== 'pointerup' || pinched) return;
     if (!dragged) {
       const now = performance.now();
-      if (lastTap && now - lastTap.time < 350 && Math.hypot(p.x-lastTap.x,p.y-lastTap.y) < 25) {
+      if (lastTap && now - lastTap.time < 320 && Math.hypot(p.x-lastTap.x,p.y-lastTap.y) < 25) {
+        if (tapTimer) { clearTimeout(tapTimer); tapTimer = 0; }
         const next = scale > 1 ? 1 : 2.5;
         x = p.x - (p.x - x) * next / scale;
         y = p.y - (p.y - y) * next / scale;
         scale = next; draw(); lastTap = null;
-      } else lastTap = {...p, time: now};
+      } else {
+        lastTap = {...p, time: now};
+        if (onTap) {
+          if (tapTimer) clearTimeout(tapTimer);
+          tapTimer = setTimeout(() => { tapTimer = 0; if (stage.isConnected) onTap(); }, 280);
+        }
+      }
     } else if (swipe && scale === 1 && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
       swipe(dx < 0);
     }
@@ -73,7 +80,7 @@ function photoGestures(stage, image, swipe) {
   stage.addEventListener('pointerdown', event => {
     if (event.button !== 0 || pointers.size >= 2) return;
     if (!pointers.size) { measure(); dragged = pinched = false; }
-    else { pinched = dragged = true; lastTap = null; }
+    else { pinched = dragged = true; lastTap = null; if (tapTimer) { clearTimeout(tapTimer); tapTimer = 0; } }
     pointers.set(event.pointerId, {x: event.clientX, y: event.clientY});
     stage.setPointerCapture(event.pointerId);
     baseline();
@@ -84,5 +91,6 @@ function photoGestures(stage, image, swipe) {
     observer?.disconnect();
     image.removeEventListener('load', resized);
     if (frame) cancelAnimationFrame(frame);
+    if (tapTimer) clearTimeout(tapTimer);
   };
 }

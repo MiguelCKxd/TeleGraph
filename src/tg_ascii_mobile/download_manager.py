@@ -8,9 +8,11 @@ import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass
 import errno
+import inspect
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import time
 import uuid
 from telethon.errors import RPCError
@@ -23,7 +25,168 @@ CONCURRENCY = 2
 MAX_PENDING = 12
 MAX_HISTORY = 24
 RETAINED_BYTES = 512 * 1024 * 1024
-ACTIVE = frozenset(('queued', 'downloading', 'cancelling', 'opening'))
+# 'pausing' stays active until the old attempt has stopped: a resume before
+# then would start a second attempt on the same directory and partial file.
+ACTIVE = frozenset(('queued', 'downloading', 'cancelling', 'pausing', 'opening'))
+# 3.5.1: entries last as long as «Keep histories» says (0 = unlimited);
+# only this many of the newest are listed at once.
+HISTORY_SHOWN = 2000
+
+
+class DownloadHistory:
+    """Per-account SQLite log of completed, failed and cancelled downloads."""
+
+    def __init__(self, path=None, clock=time.time, retention=None):
+        self.path = Path(path) if path else None
+        self.clock = clock
+        # Seconds to keep entries, or None for unlimited; read on every use so
+        # a changed setting applies at once.
+        self.retention = retention or (lambda: None)
+        self.db = None
+
+    def _cutoff(self):
+        try:
+            seconds = self.retention()
+        except Exception:
+            seconds = None
+        return None if seconds is None else self.clock() - seconds
+
+    def _conn(self):
+        if self.path is None:
+            return None
+        if self.db is None:
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                self.db = sqlite3.connect(self.path, timeout=1, check_same_thread=False)
+                self.db.execute(
+                    'CREATE TABLE IF NOT EXISTS download_history '
+                    '(id INTEGER PRIMARY KEY, stamp REAL, account TEXT, peer INTEGER, '
+                    'message_id INTEGER, name TEXT, total INTEGER, state TEXT, error TEXT)'
+                )
+                # 3.5.1: which download it was and where the user saved it.
+                for column in ('job TEXT', "saved TEXT DEFAULT ''", "location TEXT DEFAULT ''"):
+                    try:
+                        self.db.execute('ALTER TABLE download_history ADD COLUMN ' + column)
+                    except sqlite3.OperationalError:
+                        pass  # Already there.
+                self.db.commit()
+                self.path.chmod(0o600)
+            except (OSError, sqlite3.Error):
+                self._fallback()
+        return self.db
+
+    def _fallback(self):
+        if self.db is not None:
+            try:
+                self.db.close()
+            except sqlite3.Error:
+                pass
+        self.db = None
+        self.path = None
+
+    def record(self, job):
+        db = self._conn()
+        if db is None:
+            return
+        stamp = self.clock()
+        try:
+            with db:
+                db.execute(
+                    'INSERT INTO download_history(stamp, account, peer, message_id, name, total, state, error, job) '
+                    'VALUES (?,?,?,?,?,?,?,?,?)',
+                    (stamp, job.account, int(job.peer), int(job.ident), job.name,
+                     int(job.total or job.current or 0), job.state, job.error or '', job.id),
+                )
+        except sqlite3.Error:
+            self._fallback()
+        self.prune()
+
+    def prune(self):
+        cutoff = self._cutoff()
+        db = self._conn() if cutoff is not None else None
+        if db is None:
+            return
+        try:
+            with db:
+                db.execute('DELETE FROM download_history WHERE stamp<?', (cutoff,))
+        except sqlite3.Error:
+            self._fallback()
+
+    def rows(self, account):
+        db = self._conn()
+        if db is None:
+            return []
+        try:
+            cutoff = self._cutoff()
+            cur = db.execute(
+                'SELECT stamp, peer, message_id, name, total, state, error, id, job, saved, location '
+                'FROM download_history WHERE account=? AND stamp>=? ORDER BY id DESC LIMIT ?',
+                (account, float('-inf') if cutoff is None else cutoff, HISTORY_SHOWN),
+            )
+            return [
+                {'stamp': r[0], 'peer': r[1], 'message_id': r[2], 'name': r[3],
+                 'total': r[4], 'state': r[5], 'error': r[6] or None,
+                 'id': r[7], 'job': r[8] or None, 'saved': r[9] or None, 'location': r[10] or None}
+                for r in cur.fetchall()
+            ]
+        except sqlite3.Error:
+            self._fallback()
+            return []
+
+    def entry(self, account, row):
+        return next((item for item in self.rows(account) if item['id'] == row), None)
+
+    def mark_saved(self, account, job, saved, location=''):
+        """The user saved this download (files or gallery); remember where, if known."""
+        db = self._conn()
+        if db is None:
+            return
+        try:
+            with db:
+                db.execute(
+                    'UPDATE download_history SET saved=?, location=? WHERE id=('
+                    'SELECT id FROM download_history WHERE account=? AND job=? ORDER BY id DESC LIMIT 1)',
+                    (saved, location or '', account, job),
+                )
+        except sqlite3.Error:
+            self._fallback()
+
+    def clear(self, account):
+        self._delete('account=?', (account,))
+
+    def delete(self, account, ids):
+        """Remove the chosen entries of this account; the saved files stay."""
+        ids = [int(item) for item in ids if type(item) is int][:HISTORY_SHOWN]
+        if ids:
+            self._delete('account=? AND id IN (%s)' % ','.join('?' * len(ids)), (account, *ids))
+        return len(ids)
+
+    def delete_range(self, account, start=None, end=None):
+        """Remove this account's entries with start <= stamp <= end (None = open)."""
+        where, args = ['account=?'], [account]
+        if start is not None:
+            where.append('stamp>=?'); args.append(float(start))
+        if end is not None:
+            where.append('stamp<=?'); args.append(float(end))
+        self._delete(' AND '.join(where), tuple(args))
+
+    def _delete(self, where, args):
+        db = self._conn()
+        if db is None:
+            return
+        try:
+            with db:
+                db.execute('DELETE FROM download_history WHERE ' + where, args)
+        except sqlite3.Error:
+            self._fallback()
+
+    def close(self):
+        if self.db is not None:
+            try:
+                self.db.close()
+            except sqlite3.Error:
+                pass
+            self.db = None
 
 
 def filename(value):
@@ -79,6 +242,8 @@ class Download:
     identity: object = None
     action: str | None = None
     cancel_requested: bool = False
+    pause_requested: bool = False
+    partial_path: Path | None = None
 
     def snapshot(self):
         percent = None
@@ -103,6 +268,8 @@ class DownloadManager:
         self.opening = {}
         self.cancelling_open = set()
         self.revision = 0
+        self.history = DownloadHistory(core.root / 'mobile' / 'download-history.sqlite3',
+                                       retention=getattr(core, 'history_retention', None))
 
     def active_account(self, account):
         if self.closed or self.core.locked or account != self.core.account:
@@ -158,11 +325,15 @@ class DownloadManager:
         self.trim(job)
         return job.snapshot()
 
-    def launch(self, job):
-        job.state, job.current, job.total, job.expected, job.error = 'queued', 0, None, None, None
+    def launch(self, job, *, resume=False):
+        if resume and job.partial_path is not None and job.partial_path.is_file():
+            job.state, job.error = 'queued', None
+        else:
+            job.state, job.current, job.total, job.expected, job.error = 'queued', 0, None, None, None
         job.attempt += 1
         job.started_revision = self.revision + 1
         job.cancel_requested = False
+        job.pause_requested = False
         job.task = asyncio.create_task(self.run(job))
         self.publish(job)
 
@@ -217,6 +388,7 @@ class DownloadManager:
             return None
 
     async def run(self, job):
+        generation = job.attempt
         try:
             async with self.slots:
                 self.check(job)
@@ -233,8 +405,13 @@ class DownloadManager:
                     job.total = job.expected = total
                 job.path = await self.cached(job, message)
                 if job.path is None:
-                    job.directory = self.core.root / FOLDER / job.id
-                    job.directory.mkdir(parents=True, exist_ok=False, mode=0o700)
+                    if job.directory is None:
+                        job.directory = self.core.root / FOLDER / job.id
+                        job.directory.mkdir(parents=True, exist_ok=False, mode=0o700)
+                    else:
+                        job.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    if job.partial_path is None:
+                        job.partial_path = job.directory / f'.{job.id}.part'
                     def progress(current, total):
                         self.check(job)
                         if job.state != 'downloading':
@@ -249,10 +426,16 @@ class DownloadManager:
                         elif isinstance(total, int) and total > 0:
                             job.total = total
                         self.publish(job, force=False)
-                    path = await job.backend.download_media(media, job.directory / job.name,
-                                                            progress=progress, quality='original')
+                    kwargs = {'progress': progress, 'quality': 'original'}
+                    try:
+                        if 'partial_path' in inspect.signature(job.backend.download_media).parameters:
+                            kwargs['partial_path'] = job.partial_path
+                    except (TypeError, ValueError):
+                        pass
+                    path = await job.backend.download_media(media, job.directory / job.name, **kwargs)
                     if not path:
                         raise LookupError('media')
+                    job.partial_path = None
                     job.path = Path(path)
                     if not job.path.resolve().is_relative_to(job.directory.resolve()) or job.path.is_symlink():
                         raise PermissionError('Unexpected download path')
@@ -269,14 +452,25 @@ class DownloadManager:
                     raise OSError('Incomplete download')
                 job.current, job.total = size, size or None
                 job.state = 'ready'
+                self.history.record(job)
                 self.trim(job)
                 self.publish(job)
         except asyncio.CancelledError:
-            job.state, job.error = 'cancelled', None
-            self.cleanup(job)
-            self.publish(job)
+            if job.attempt != generation:
+                return  # A newer attempt owns the job, its directory and its partial file.
+            if job.pause_requested:
+                job.state, job.error = 'paused', None
+                self.publish(job)
+            else:
+                job.state, job.error = 'cancelled', None
+                self.history.record(job)
+                self.cleanup(job)
+                self.publish(job)
         except Exception as error:
+            if job.attempt != generation:
+                return
             job.state, job.error = 'failed', failure(error)
+            self.history.record(job)
             self.cleanup(job)
             self.publish(job)
 
@@ -286,6 +480,7 @@ class DownloadManager:
             shutil.rmtree(job.directory, ignore_errors=True)
             job.directory = None
         job.path = None
+        job.partial_path = None
 
     def trim(self, newest):
         completed = [job for job in self.jobs.values() if job.state not in ACTIVE and job is not newest and not job.exports]
@@ -325,6 +520,69 @@ class DownloadManager:
             job.cancel_requested = True
             job.task.cancel()
 
+    async def pause(self, ident, account, attempt=None):
+        job = self.get(ident, account)
+        if attempt is not None and attempt != job.attempt:
+            return job.snapshot()
+        if job.state in ('queued', 'downloading'):
+            task, generation = job.task, job.attempt
+            job.pause_requested = True
+            job.state = 'pausing'
+            self.request_cancel(job)
+            self.publish(job)
+            await asyncio.gather(task, return_exceptions=True)
+            if job.task is not task or job.attempt != generation:
+                return job.snapshot()
+            job.state, job.error = 'paused', None
+            self.publish(job)
+        return job.snapshot()
+
+    def resume(self, ident, account, attempt=None):
+        job = self.get(ident, account)
+        if attempt is not None and attempt != job.attempt:
+            return job.snapshot()
+        self.check(job)
+        if job.state == 'paused':
+            if sum(item.state in ACTIVE for item in self.jobs.values()) >= self.max_pending:
+                raise ValueError('Download queue is full.')
+            self.launch(job, resume=True)
+        return job.snapshot()
+
+    async def delete_file(self, ident, account, attempt=None):
+        job = self.get(ident, account)
+        if job.state in ('queued', 'downloading'):
+            await self.cancel(ident, account, attempt)
+        if job.state in ACTIVE:
+            raise ValueError('The download is still active.')
+        job.released = True
+        if job.path is not None:
+            try:
+                job.path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if job.directory is not None:
+            shutil.rmtree(job.directory, ignore_errors=True)
+            job.directory = None
+        job.path = None
+        job.partial_path = None
+        self.jobs.pop(job.id, None)
+        self.revision += 1
+        if not self.closed and not self.core.locked and job.account == self.core.account:
+            self.core.emit('downloads', self.status(job.account))
+        return {'deleted': True, 'id': job.id}
+
+    def dismiss(self, ident, account, attempt=None):
+        job = self.get(ident, account)
+        if job.state in ACTIVE:
+            raise ValueError('The download is still active.')
+        if job.state == 'paused':
+            self.cleanup(job)
+        self.jobs.pop(job.id, None)
+        self.revision += 1
+        if not self.closed and not self.core.locked and job.account == self.core.account:
+            self.core.emit('downloads', self.status(job.account))
+        return {'removed': True, 'id': job.id}
+
     def retry(self, ident, account, attempt=None):
         job = self.get(ident, account)
         if attempt is not None and attempt != job.attempt:
@@ -337,7 +595,7 @@ class DownloadManager:
         return job.snapshot()
 
     async def open(self, ident, action, account):
-        if action not in ('file', 'save', 'share'):
+        if action not in ('file', 'save', 'save_gallery', 'share'):
             raise ValueError('action')
         job = self.get(ident, account)
         self.check(job)
@@ -391,6 +649,8 @@ class DownloadManager:
             self.check(job)
             if not result.get('opened'):
                 job.error = 'open_failed'
+            elif action in ('save', 'save_gallery'):
+                self.history.mark_saved(job.account, job.id, action, result.get('location', ''))
             if self.core.system != 'iOS' or not result.get('opened'):
                 release()
             return {'opened': bool(result.get('opened')), 'name': job.name}
@@ -434,6 +694,7 @@ class DownloadManager:
     async def close(self):
         self.closed = True
         await self.release_account()
+        self.history.close()
 
 
 class MobileDownloads:
@@ -452,6 +713,72 @@ class MobileDownloads:
 
     async def api_download_cancel(self, id, account, attempt=None):
         return await self.downloads().cancel(id, account, attempt)
+
+    async def api_download_pause(self, id, account, attempt=None):
+        return await self.downloads().pause(id, account, attempt)
+
+    async def api_download_resume(self, id, account, attempt=None):
+        return self.downloads().resume(id, account, attempt)
+
+    async def api_download_delete(self, id, account, attempt=None):
+        return await self.downloads().delete_file(id, account, attempt)
+
+    async def api_download_dismiss(self, id, account, attempt=None):
+        return self.downloads().dismiss(id, account, attempt)
+
+    async def api_download_history(self, account):
+        manager = self.downloads()
+        manager.active_account(account)
+        rows = manager.history.rows(account)
+        for row in rows:
+            # 3.5.1 «Go to download»: still in the app (manage it in Downloads)
+            # and/or saved somewhere the system can open again.
+            job = manager.jobs.get(row['job'] or '')
+            row['available'] = bool(job is not None and job.account == account and job.state == 'ready'
+                                    and job.path is not None and job.path.is_file())
+            row['located'] = bool(row.pop('location') and self.system == 'Android'
+                                  or self.system == 'iOS' and row['saved'] in ('save', 'save_gallery'))
+        return rows
+
+    async def api_download_history_locate(self, row, account):
+        """Open the copy the user saved: Android opens the document itself; iOS can
+        only open Photos or Files, where the copy went."""
+        manager = self.downloads()
+        manager.active_account(account)
+        entry = manager.history.entry(account, int(row))
+        if entry is None:
+            raise LookupError('download')
+        if self.system == 'Android' and entry['location']:
+            result = await self.open_system_target('location', entry['location'])
+        elif self.system == 'iOS' and entry['saved'] in ('save', 'save_gallery'):
+            url = 'photos-redirect://' if entry['saved'] == 'save_gallery' else 'shareddocuments://'
+            result = await self.open_system_target('url', url)
+        else:
+            raise LookupError('location')
+        manager.active_account(account)
+        return {'opened': result['opened'], 'saved': entry['saved']}
+
+    async def api_download_history_delete(self, rows, account):
+        """3.5.1: remove one or several chosen entries (the saved files stay)."""
+        manager = self.downloads()
+        manager.active_account(account)
+        if not isinstance(rows, list):
+            raise ValueError('rows')
+        return manager.history.delete(account, rows) >= 0
+
+    async def api_download_history_delete_range(self, account, period=None, start=None, end=None):
+        """3.5.1 «Delete by period»."""
+        from .core import history_range
+        manager = self.downloads()
+        manager.active_account(account)
+        manager.history.delete_range(account, *history_range(period, start, end))
+        return True
+
+    async def api_download_history_clear(self, account):
+        manager = self.downloads()
+        manager.active_account(account)
+        manager.history.clear(account)
+        return True
 
     async def api_download_retry(self, id, account, attempt=None):
         return self.downloads().retry(id, account, attempt)
