@@ -37,7 +37,8 @@ def apply(root, values=None, title=None):
     except Exception:
         return None
     family = values.get('font_family') or ''
-    size = values.get('font_size') if type(values.get('font_size')) is int else 12
+    from .preferences import validated_font_size
+    size = validated_font_size(values)['font_size']  # 3.5.1: 10 unless the user chose a size.
     try:
         from .typography import configure_fonts
         family = configure_fonts(root, family, size)

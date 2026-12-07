@@ -89,41 +89,6 @@ def close_chat_windows(app):
         window.close()
 
 
-class EmbeddedSurface(tk.Frame):
-    """3.5: a chat surface inside another window.
-
-    LinkedChatWindow was written for its own Toplevel. Inside the main window
-    the window-manager calls become no-ops; a new title is handed to ``retitled``.
-    """
-    def __init__(self, master, retitled=None, **options):
-        super().__init__(master, **options)
-        self._title, self._retitled = '', retitled
-
-    def title(self, text=None):
-        if text is None:
-            return self._title
-        self._title = str(text)
-        if self._retitled is not None:
-            self._retitled(self._title)
-
-    wm_title = title
-
-    def geometry(self, *_):
-        return ''
-
-    def minsize(self, *_):
-        return None
-
-    def protocol(self, *_):
-        return None
-
-    def deiconify(self):
-        return None
-
-    def iconify(self):
-        return None
-
-
 class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
     thread = None
     thread_id = None
@@ -156,13 +121,8 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
     def preferences(self, value):
         self._preferences = value
 
-    embedded = False
-    _restore_view = None
-
-    def __init__(self, app, account, peer, *, thread=None, topic=None, host=None, retitled=None, cached=None):
+    def __init__(self, app, account, peer, *, thread=None, topic=None):
         self.app, self.account, self.peer = app, account, peer
-        # 3.5: ``host`` embeds the conversation in a frame of the main window.
-        self.embedded = host is not None
         self.thread = thread
         self.thread_id = thread['root_id'] if thread else None
         # 3.3: a forum topic (contract of forum_topics.py) is a paged, scoped view.
@@ -170,9 +130,7 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         self.topic_id = topic['id'] if topic else None
         self.backend = pinned_backend(app, account)
         self.closed = self.busy = self.loading = False
-        # A topic never starts from the main window's mixed forum history; it
-        # may start from its own remembered page while the fresh one loads.
-        self.messages = ([thread['root']] if thread else list(cached or ()) if topic else
+        self.messages = ([thread['root']] if thread else
             list(app.messages) if (app.ui_account, app.active) == (account, peer) else [])
         self.pending = set()
         self.history_changes = []
@@ -187,13 +145,9 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         self.read_pending = False
         self.dirty = True
         self.follow = True
-        if self.embedded:
-            self.window = EmbeddedSurface(host, retitled)
-            self.window.pack(fill='both', expand=True)
-        else:
-            self.window = tk.Toplevel(app.root)
-            from .transitions import fade_in
-            fade_in(app, self.window)
+        self.window = tk.Toplevel(app.root)
+        from .transitions import fade_in
+        fade_in(app, self.window)
         # A scoped Composer adapter: no operation consults the main window's
         # current account after this window has been opened.
         self.ui_account, self.active = account, peer
@@ -231,7 +185,7 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         self.render_messages = lambda *_: self.request_render()
 
         family = getattr(app, 'preferences', None) and app.preferences.values.get('font_family', 'Menlo' if sys.platform == 'darwin' else 'Consolas') or ('Menlo' if sys.platform == 'darwin' else 'Consolas')
-        size = getattr(app, 'preferences', None) and app.preferences.values.get('font_size', 12) or 12
+        size = getattr(app, 'preferences', None) and app.preferences.values.get('font_size', 10) or 10
         font = (family, size)
         self.font = font
         self.font_family = getattr(app, 'font_family', family)
@@ -247,12 +201,7 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
             self.window.title(f'# {self.topic.get("title") or self.topic_id} · {chat.name if chat else peer} · {APP_NAME}')
         self.window.geometry('640x650')
         self.window.minsize(360, 300)
-        if self.embedded:
-            # Narrow conversation areas wrap the tools instead of cutting them.
-            from .scrolling import FlowFrame
-            toolbar = FlowFrame(self.window, padding=6)
-        else:
-            toolbar = ttk.Frame(self.window, padding=6)
+        toolbar = ttk.Frame(self.window, padding=6)
         toolbar.pack(fill='x')
         ttk.Button(toolbar, text=tr('Actualizar'), command=self.refresh).pack(side='left')
         from .advanced_features import feature_enabled
@@ -268,8 +217,7 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
                 ttk.Button(toolbar, text=tr('Search'), command=lambda: topic_search(self)).pack(side='left', padx=4)
                 ttk.Button(toolbar, text=tr('Scheduled messages'), command=lambda: topic_scheduled(self)).pack(side='left')
             self._thread_offset, self._thread_more = 0, False
-        if not self.embedded:
-            ttk.Button(toolbar, text=tr('Close'), command=self.close).pack(side='right')
+        ttk.Button(toolbar, text=tr('Close'), command=self.close).pack(side='right')
         body = ttk.Frame(self.window)
         body.pack(fill='both', expand=True)
         self.body = body
@@ -285,10 +233,6 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         self.history.configure(yscrollcommand=self.scroll_position)
         self.bubble_view.configure(yscrollcommand=self.scroll_position)
         body._scroll_target = self.bubble_view
-        if self.embedded:
-            # Messages take the room left by the composer, never the reverse.
-            self.history.configure(height=1)
-            self.bubble_view.configure(height=1)
         self.status = tk.StringVar(master=self.window, value='')
         ttk.Label(self.window, textvariable=self.status, wraplength=500).pack(fill='x', padx=8)
         self.reply_label = ttk.Label(self.window)
@@ -346,10 +290,6 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         self.window.bind('<Map>', self._mapped, add='+')
         self.window.bind('<Unmap>', self._unmapped, add='+')
         self.window.bind('<FocusIn>', lambda _: self.acknowledge(), add='+')
-        if self.embedded:
-            # A frame does not see its children's focus as a Toplevel does.
-            for widget in (self.editor, self.history, self.bubble_view):
-                widget.bind('<FocusIn>', lambda _: self.acknowledge(), add='+')
         from .composer_keys import install as install_composer_keys
         install_composer_keys(self.editor, lambda: self.app.preferences.values, self.send)
         self.editor.bind('<Escape>', lambda _: self.reply(None))
@@ -366,7 +306,7 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         from .themes import apply_widget
         apply_widget(self.window)
         self.request_render()
-        if thread or topic or not self.messages:
+        if thread or not self.messages:
             self.refresh()
 
     def valid(self):
@@ -424,7 +364,7 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         colors = app_palette(getattr(getattr(self.app, 'preferences', None), 'values', {}))
         self.colors = colors
         family = getattr(self.app, 'preferences', None) and self.app.preferences.values.get('font_family', 'Menlo' if sys.platform == 'darwin' else 'Consolas') or ('Menlo' if sys.platform == 'darwin' else 'Consolas')
-        size = getattr(self.app, 'preferences', None) and self.app.preferences.values.get('font_size', 12) or 12
+        size = getattr(self.app, 'preferences', None) and self.app.preferences.values.get('font_size', 10) or 10
         font = (family, size)
         self.font = font
         self.font_family = family
@@ -932,7 +872,6 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
             self.bubble_view.pack(side='left', fill='both', expand=True)
             self.bubble_view.render(self.messages, self.follow)
             self.follow = False
-            self.restore_view()
             self.acknowledge()
             return
         if hasattr(self, 'bubble_view') and self.bubble_view.winfo_exists():
@@ -1010,23 +949,7 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         self.history.configure(state='disabled')
         self.history.yview_moveto(1 if self.follow else previous)
         self.follow = False
-        self.restore_view()
         self.acknowledge()
-
-    def restore_view(self):
-        """3.5: put a reopened topic back where its reader left it, once."""
-        position, self._restore_view = self._restore_view, None
-        if position is not None and self.messages:
-            self.scroll_messages('moveto', position)
-
-    def view_position(self):
-        """(top fraction, at bottom) of the visible message list."""
-        target = self.bubble_view if getattr(self, '_canvas_chat_view', False) else self.history
-        try:
-            first, last = target.yview()
-        except (tk.TclError, AttributeError):
-            return 0.0, True
-        return float(first), float(last) >= .98
 
     def insert_photo(self, path, marker, tag, epoch, size, tint=None):
         def current():
@@ -1069,7 +992,7 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         if not self.valid() or not self.visible() or self.app.demo or not self.messages or self.read_pending:
             return
         focused = self.window.focus_displayof()
-        if focused is None or focused.winfo_toplevel() is not self.window.winfo_toplevel():
+        if focused is None or focused.winfo_toplevel() is not self.window:
             return
         latest = max(message.id for message in self.messages)
         if latest <= self.read_max:
@@ -1294,13 +1217,7 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         target = filedialog.asksaveasfilename(parent=self.window, initialfile=name)
         if target:
             from .desktop_downloads import enqueue
-            # 3.5: an embedded topic's downloads belong to the main window, so
-            # going back to the topic list does not cancel them.
-            owner = self.app if self.embedded else self
-            def saved(_):
-                if not self.closed:
-                    self.status.set(tr('Archivo guardado.'))
-            enqueue(owner, message, self.peer, Path(target), filename=name, done=saved)
+            enqueue(self,message,self.peer,Path(target),done=lambda _:self.status.set(tr('Archivo guardado.')))
 
     def close(self, destroy=True, discard_draft=False):
         if self.closed:

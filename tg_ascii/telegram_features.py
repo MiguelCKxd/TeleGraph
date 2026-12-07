@@ -7,12 +7,15 @@ import re
 import tempfile
 
 from telethon import functions, types, utils
+from . import fast_crypto
 from .auth import normalize_phone
 from .i18n import tr
 from .transfers import DownloadProgress, transfer_timeout, tracked_transfer
 
+fast_crypto.install()
+
 DOWNLOAD_IDLE_TIMEOUT=60
-DOWNLOAD_CONCURRENCY=4
+DOWNLOAD_CONCURRENCY=4  # files at once; each large file already uses up to 6 parallel 512 KiB lanes
 
 
 @dataclass
@@ -264,11 +267,11 @@ class TelegramFeatures(ProfileDetails, FolderFeatures):
         return results
 
     @tracked_transfer
-    async def download_media(self, media, destination, progress=None, thumbnail=False, *, quality='original'):
+    async def download_media(self, media, destination, progress=None, thumbnail=False, *, quality='original', partial_path=None):
         """Download atomically; progress is absolute bytes for the current attempt.
 
-        Cancellation removes this attempt's partial file. A retry starts at
-        zero; no byte-range resumption is implied by this API.
+        Cancellation removes temporary files unless ``partial_path`` is supplied
+        for an explicit user-pausable download.
         """
         if quality not in ('original', 'display'):raise ValueError('Unknown media quality')
         from .secret_chats import SecretMedia
@@ -340,22 +343,43 @@ class TelegramFeatures(ProfileDetails, FolderFeatures):
             cache_entry=media_cache.preview_entry(self,media,thumb,target.suffix)
             if cache_entry is not None and await asyncio.to_thread(media_cache.fetch,cache_entry,target):
                 return target
+        from . import fast_download
+        resumable = partial_path is not None and fast_download.eligible(self.client, media, thumb) is not None
         async def attempt():
             # A FLOOD_WAIT is waited out *outside* the slot, so other
             # accounts/categories keep their concurrency meanwhile.
             nonlocal target
             async with slots:
                 await progress_state.restart()
-                fd,temporary=tempfile.mkstemp(prefix='.tg-download-',suffix=target.suffix,dir=target.parent)
+                if resumable:
+                    part_file = Path(partial_path)
+                    part_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    temporary = str(part_file)
+                    mode = 'r+b' if part_file.is_file() else 'w+b'
+                    opener = lambda: open(temporary, mode)
+                else:
+                    fd, temporary = tempfile.mkstemp(prefix='.tg-download-', suffix=target.suffix, dir=target.parent)
+                    opener = lambda: os.fdopen(fd, 'wb')
+                completed = False
                 try:
-                    with os.fdopen(fd,'wb') as stream:
+                    with opener() as stream:
+                        resume_offset = 0
+                        if resumable:
+                            existing = os.fstat(stream.fileno()).st_size
+                            resume_offset = (existing // fast_download.BLOCK_SIZE) * fast_download.BLOCK_SIZE
+                            if existing != resume_offset:
+                                stream.truncate(resume_offset)
                         # Timeout only when no bytes arrive. A large, active transfer
                         # may legitimately take much longer than a small RPC.
                         async with transfer_timeout(progress_state.report,DOWNLOAD_IDLE_TIMEOUT) as report:
-                            async def written_progress(_current,total):
-                                await report(stream.tell(),total)
-                            result=await self.client.download_media(media,file=stream,
-                                progress_callback=written_progress,thumb=thumb)
+                            if fast_download.eligible(self.client, media, thumb) is not None:
+                                result = await fast_download.download_document_parallel(
+                                    self.client, media, stream, progress_callback=report, resume_offset=resume_offset)
+                            else:
+                                async def written_progress(_current,total):
+                                    await report(stream.tell(),total)
+                                result=await self.client.download_media(media,file=stream,
+                                    progress_callback=written_progress,thumb=thumb)
                         if result is None:
                             raise ValueError(tr('No hay vista previa disponible. Puedes guardar el archivo.'))
                         source=getattr(media,'media',None) or media
@@ -378,9 +402,11 @@ class TelegramFeatures(ProfileDetails, FolderFeatures):
                             target=original.with_name(f'{original.stem} ({number}){original.suffix}')
                             number+=1
                     os.replace(temporary,target)
+                    completed = True
                     return target
                 finally:
-                    Path(temporary).unlink(missing_ok=True)
+                    if not resumable or completed:
+                        Path(temporary).unlink(missing_ok=True)
         from .flood_control import read_with_flood_wait
         result=await read_with_flood_wait(self,'download',attempt)
         if cache_entry is not None:

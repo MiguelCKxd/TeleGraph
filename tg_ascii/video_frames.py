@@ -13,7 +13,8 @@ class VideoFrames:
             self.stream=self.container.streams.video[0]
             if not 0<self.stream.width*self.stream.height<=30_000_000:
                 raise ValueError('Image is too large')
-            self.stream.codec_context.thread_count=1
+            from . import resources
+            self.stream.codec_context.thread_count = 1 if resources.level('cpu') == 'limited' else 2
             rate=float(self.stream.average_rate or 25)
             if not math.isfinite(rate) or rate<=0:rate=25
             # Keep playback timing without decoding 60/120 full-size frames into
