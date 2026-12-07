@@ -109,7 +109,7 @@
         controls.push({id: data.id, label, text, symbol,
           selected: node.getAttribute('aria-current') === 'page', showsText: bar.matches('.app-navigation'),
           x: rect.x, y: rect.y, width: rect.width, height: rect.height, disabled: node.disabled,
-          font: parseFloat(style.fontSize), family: style.fontFamily.split(',')[0].replace(/[\"']/g, '').trim(), radius: parseFloat(style.borderTopLeftRadius) || 0, color: style.color});
+          font: parseFloat(style.fontSize), family: style.fontFamily.split(',')[0].replace(/[\"']/g, '').trim(), color: style.color});
       }
     }
     for (const [id, node] of nodes) {
@@ -138,6 +138,9 @@
         placeholder(node);
         metadata.get(node).accepted = current;
       }
+      // 3.5.1: while the native glass owns the bars, their web surface is not
+      // drawn either, so no second design shows beneath the glass.
+      document.documentElement.classList.toggle('native-glass-on', accepted.size > 0);
       return valid;
     },
     activate(id, current, owner) {

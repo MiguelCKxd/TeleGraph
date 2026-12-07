@@ -1,8 +1,12 @@
 // Simple system dialogs are optional. Complex forms and rich reaction sheets
 // retain their web implementation. Business actions stay in the original UI.
 (() => {
-  let pending = null;
-  const enabled = () => typeof state !== 'undefined' && state.appearance?.native_dialogs === true &&
+  let pending = null, lastTap = null;
+  // 3.5.1: with native Liquid Glass (iOS 26 or later) menus and confirmations are
+  // the system's glass ones too, without turning on «more system dialogs».
+  const wanted = () => state.appearance?.native_dialogs === true ||
+    (PLATFORM === 'iOS' && state.settings?.advanced_features?.native_liquid_glass === true);
+  const enabled = () => typeof state !== 'undefined' && wanted() &&
     ['iOS', 'Android'].includes(PLATFORM) && WINDOW_CHAT === null && state.stage === 'ready' && !state.locked &&
     !document.hidden && !document.querySelector('dialog[open]');
   const context = () => JSON.stringify([state.account, state.accountRevision, state.view,
@@ -15,6 +19,22 @@
     api('native_dialog_cancel', {request_id: item.id, account: item.account}).catch(() => {});
     return true;
   }
+  // The control that opened a menu, so the system can show it next to that
+  // control (a popover on iPad, an anchored menu on iOS 26) instead of centred.
+  // Native glass buttons call click() on their web slot, so this sees them too.
+  document.addEventListener('click', event => {
+    const node = event.target.closest?.('button, [role=button]');
+    lastTap = node ? {node, time: performance.now()} : null;
+  }, true);
+  function anchor() {
+    if (!lastTap || performance.now() - lastTap.time > 2000 || !lastTap.node.isConnected) return null;
+    const rect = lastTap.node.getBoundingClientRect(), visual = window.visualViewport;
+    if (!(rect.width >= 28 && rect.height >= 28)) return null;
+    return {x: rect.x, y: rect.y, width: rect.width, height: rect.height,
+      viewport: {width: visual?.width || innerWidth, height: visual?.height || innerHeight,
+        offsetLeft: Number.isFinite(visual?.pageLeft) ? visual.pageLeft - scrollX : visual?.offsetLeft || 0,
+        offsetTop: Number.isFinite(visual?.pageTop) ? visual.pageTop - scrollY : visual?.offsetTop || 0}};
+  }
   function start(request, action, fallback) {
     const layer = document.getElementById('sheet-layer');
     if (!enabled() || !layer.hidden) return false;
@@ -23,6 +43,8 @@
     const id = [...crypto.getRandomValues(new Uint8Array(16))].map(value => value.toString(16).padStart(2, '0')).join('');
     const item = {id, account: state.account, context: context()};
     pending = item;
+    const source = request.kind === 'menu' ? anchor() : null;
+    if (source) request = {...request, anchor: source};
     request = {...request, id, cancel: t('Cancelar'), reduce_motion: !!state.settings?.reduce_animations ||
       matchMedia('(prefers-reduced-motion: reduce)').matches};
     api('native_dialog', {request, account: item.account}).then(result => {

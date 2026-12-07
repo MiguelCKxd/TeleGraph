@@ -58,7 +58,7 @@ function createChatExporter() {
       if (!valid(view) || request !== serial || info.account !== view.account || info.peer !== peer) return;
       view.name = info.name; active = view;
       if (info.job) { progress(view, info.job); return; }
-      const format = h('select', {}, h('option', {value:'html'}, 'HTML'), h('option', {value:'json'}, 'JSON'));
+      const format = h('select', {}, h('option', {value:'html'}, 'HTML'), h('option', {value:'json'}, 'JSON'), h('option', {value:'both'}, 'HTML + JSON'));
       const [mediaLabel, media] = check(t('Incluir archivos multimedia'));
       const max = h('input', {type:'number', value:'20', min:'1', max:'4096', step:'1', inputmode:'numeric', disabled:true});
       media.addEventListener('change', () => {max.disabled = !media.checked;});

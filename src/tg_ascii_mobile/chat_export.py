@@ -66,7 +66,7 @@ class MobileChatExports:
 
     async def api_export_start(self, peer, account, format='html', include_media=False, max_file_bytes=20*1024*1024):
         from tg_ascii.peer_tools import is_secret_peer
-        if (type(peer) is not int or not peer or is_secret_peer(peer) or format not in ('html', 'json')
+        if (type(peer) is not int or not peer or is_secret_peer(peer) or format not in ('html', 'json', 'both')
                 or type(include_media) is not bool or type(max_file_bytes) is not int or not 1 <= max_file_bytes <= 4*1024**3):
             raise ValueError('invalid_export_options')
         backend = self.export_backend(account)

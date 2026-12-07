@@ -130,7 +130,7 @@ class ProfileGallery:
         return Path(path) if path else None
 
     async def api_open_profile_photo(self, peer, account, action, photo=None, offset=0):
-        if action not in ('save', 'share'):
+        if action not in ('save', 'save_gallery', 'share'):
             raise ValueError('Unknown file action')
         backend = self.gallery_backend(account)
         if photo is None:

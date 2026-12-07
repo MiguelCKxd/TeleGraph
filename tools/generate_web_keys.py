@@ -7,7 +7,7 @@ import runpy
 
 MOBILE = Path(__file__).resolve().parents[1] / 'src/tg_ascii_mobile'
 SCRIPTS = ('app.js', 'stories.js', 'wallpapers.js', 'media_gallery.js', 'mobile_controls.js',
-           'forums.js', 'presentation.js', 'news.js', 'chat_export.js')
+           'forums.js', 'presentation.js', 'news.js', 'chat_export.js', 'downloads.js')
 
 
 def index_text():

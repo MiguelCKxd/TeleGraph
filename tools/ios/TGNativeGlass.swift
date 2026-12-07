@@ -23,7 +23,6 @@ private struct GlassControl: Identifiable, Equatable {
     let disabled: Bool
     let fontSize: Double
     let family: String
-    let radius: Double
     let color: String
     let selected: Bool
     let showsText: Bool
@@ -42,8 +41,6 @@ private struct GlassControl: Identifiable, Equatable {
         let font = data["font"] as? Double ?? 17
         fontSize = (font.isFinite ? min(96, max(12, font)) : 17) * viewport.scale
         family = String((data["family"] as? String ?? "").prefix(80))
-        let rounding = data["radius"] as? Double ?? 0
-        radius = (rounding.isFinite ? min(100, max(0, rounding)) : 0) * viewport.scale
         color = data["color"] as? String ?? ""
         selected = data["selected"] as? Bool ?? false
         showsText = data["showsText"] as? Bool ?? false
@@ -76,20 +73,58 @@ private final class GlassControlsModel {
     var reduceMotion = false
 }
 
+// 3.5.1: Apple's shapes rather than the web corners. Icon buttons are circles,
+// text buttons capsules, and the tab bar is one capsule whose selected tab is a
+// lighter pill, as in the system apps.
+@available(iOS 26.0, *)
+private struct GlassSurface: ViewModifier {
+    let control: GlassControl
+    let grouped: Bool
+    let interactive: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if grouped {
+            content.background {
+                if control.selected { Capsule().fill(Color.primary.opacity(0.12)).padding(2) }
+            }
+        } else if control.symbol.isEmpty {
+            content.glassEffect(.regular.interactive(interactive), in: Capsule())
+        } else {
+            content.glassEffect(.regular.interactive(interactive), in: Circle())
+        }
+    }
+}
+
 @available(iOS 26.0, *)
 private struct GlassControlsView: View {
     let model: GlassControlsModel
     let activate: (Int, Int, String) -> Void
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
 
+    private var tabBar: CGRect? {
+        let tabs = model.controls.filter(\.showsText)
+        guard let first = tabs.first, tabs.count > 1 else { return nil }
+        return tabs.dropFirst().reduce(first.rect) { $0.union($1.rect) }.insetBy(dx: -3, dy: -3)
+    }
+
     var body: some View {
         let revision = model.revision, session = model.session
+        let interactive = !systemReduceMotion && !model.reduceMotion
+        let tabBar = tabBar
         GlassEffectContainer(spacing: 4) {
             ZStack(alignment: .topLeading) {
+                if let tabBar {
+                    Color.clear
+                        .frame(width: tabBar.width, height: tabBar.height)
+                        .glassEffect(.regular, in: Capsule())
+                        .offset(x: tabBar.minX, y: tabBar.minY)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
                 ForEach(model.controls) { control in
                     Button { activate(control.id, revision, session) } label: {
                         Group {
-                            if control.symbol.isEmpty { Text(control.text.isEmpty ? control.label : control.text) }
+                            if control.symbol.isEmpty { Text(control.text.isEmpty ? control.label : control.text).lineLimit(1) }
                             else if control.showsText {
                                 VStack(spacing: 3) {
                                     Image(systemName: control.symbol).accessibilityHidden(true)
@@ -99,12 +134,12 @@ private struct GlassControlsView: View {
                         }
                         .font(control.typeface)
                         .foregroundStyle(control.foreground)
+                        .padding(.horizontal, control.symbol.isEmpty ? 6 : 0)
                         .frame(width: control.rect.width, height: control.rect.height)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(!systemReduceMotion && !model.reduceMotion),
-                                 in: RoundedRectangle(cornerRadius: control.radius))
+                    .modifier(GlassSurface(control: control, grouped: tabBar != nil && control.showsText, interactive: interactive))
                     .disabled(control.disabled)
                     .accessibilityLabel(control.label)
                     .accessibilityAddTraits(control.selected ? .isSelected : [])

@@ -289,6 +289,29 @@ MOBILE = {
     'PIN o contraseña': 'App password',
     'Repetir': 'Confirm',
     'Contraseña incorrecta': 'Incorrect app password.',
+    # 3.5.1: downloads, saving to the gallery and the history sheets.
+    'Álbum': 'Album',
+    'Pausar': 'Pause',
+    'Reanudar': 'Resume',
+    'Eliminar archivo': 'Delete file',
+    '¿Eliminar el archivo descargado? No se puede deshacer.': 'Delete the downloaded file? This cannot be undone.',
+    'Guardar en archivos': 'Save to Files',
+    'Guardar en galería': 'Save to gallery',
+    'Guardado en la galería.': 'Saved to the gallery.',
+    'Historial de notificaciones': 'Notification history',
+    'Historial de descargas': 'Download history',
+    'Ir a la descarga': 'Go to download',
+    'Gestionar en Descargas': 'Manage in Downloads',
+    'Abrir Fotos': 'Open Photos',
+    'Abrir en la galería': 'Open in the gallery',
+    'Abrir la app Archivos': 'Open the Files app',
+    'Abrir la copia guardada': 'Open the saved copy',
+    'La copia guardada ya no está disponible.': 'The saved copy is no longer available.',
+    'Ir al mensaje': 'Go to message',
+    'Descargar de nuevo': 'Download again',
+    'No hay notificaciones recientes.': 'No recent notifications.',
+    'Limpiar': 'Clear',
+    'Historial borrado.': 'History cleared.',
 }
 
 
@@ -334,6 +357,11 @@ def install():
     # 3.5 (11): stories, News refresh and the watch chat history (entries above win).
     from . import translations_v351
     translations_v351.install(CATALOGUES)
+    # 3.5.1: texts that had no translation in any language (entries above win).
+    from . import translations_mobile_351
+    translations_mobile_351.install(CATALOGUES)
+    from . import translations_watch_351
+    translations_watch_351.install(CATALOGUES)
     index = {}
     for english, spanish in CATALOGUES.get('es', {}).items():
         index.setdefault(_norm(spanish), english)

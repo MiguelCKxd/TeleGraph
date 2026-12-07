@@ -497,6 +497,15 @@ class Server:
         writer.write(self.response_head(status, end - start + 1, mime, extra, getattr(writer, 'tg_keep', False)))
         await writer.drain()
         offset, payload = start, first
+        last_block = end // BLOCK_SIZE
+        ahead = {}
+
+        def queue_ahead(after_block):
+            for candidate in (after_block + 1, after_block + 2):
+                if candidate <= last_block and candidate not in ahead:
+                    ahead[candidate] = asyncio.create_task(self.video_ranges.block(source, candidate))
+
+        queue_ahead(start // BLOCK_SIZE)
         try:
             while offset <= end:
                 self.video_ranges.check(source)
@@ -508,15 +517,27 @@ class Server:
                 await writer.drain()
                 offset += size
                 if offset <= end:
-                    payload = await self.video_block(writer, source, offset // BLOCK_SIZE)
+                    next_block = offset // BLOCK_SIZE
+                    queue_ahead(next_block)
+                    queued = ahead.pop(next_block, None)
+                    payload = await self.video_block(writer, source, next_block, task=queued)
         except Exception as error:
             # The headers are already on the wire: close this response, do not
             # append a second HTTP error body to what the player sees as video.
             raise ConnectionError('Video stream interrupted') from error
+        finally:
+            if ahead:
+                pending = list(ahead.values())
+                ahead.clear()
+                for item in pending:
+                    if not item.done():
+                        item.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
         return True
 
-    async def video_block(self, writer, source, number):
-        task = asyncio.create_task(self.video_ranges.block(source, number))
+    async def video_block(self, writer, source, number, *, task=None):
+        if task is None:
+            task = asyncio.create_task(self.video_ranges.block(source, number))
         try:
             while not task.done():
                 reader = getattr(writer, 'tg_reader', None)

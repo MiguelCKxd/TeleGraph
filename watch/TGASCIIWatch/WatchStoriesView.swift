@@ -99,10 +99,10 @@ struct WatchStoriesView: View {
 
     private func summary(_ group: StoryGroup) -> String {
         if !group.fresh.isEmpty {
-            return L("\(group.fresh.count) nuevas", "\(group.fresh.count) new")
+            return L("{count} nuevas", "{count} new", count: group.fresh.count)
         }
         return group.stories.count == 1 ? L("1 historia", "1 story")
-            : L("\(group.stories.count) historias", "\(group.stories.count) stories")
+            : L("{count} historias", "{count} stories", count: group.stories.count)
     }
 
     private func load() async {
@@ -160,7 +160,7 @@ struct WatchStoryView: View {
                     Text(L("Vídeo: míralo en el teléfono.", "Video: watch it on the phone.")).font(Theme.mono(10)).foregroundStyle(Theme.muted)
                 }
                 if group.own, let views = story.views {
-                    Text(L("\(views) visualizaciones", "\(views) views")).font(Theme.mono(11)).foregroundStyle(Theme.muted)
+                    Text(L("{count} visualizaciones", "{count} views", count: views)).font(Theme.mono(11)).foregroundStyle(Theme.muted)
                 }
                 if !group.own {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 4), spacing: 2) {

@@ -7,7 +7,7 @@ from add_watch_target import IOS_TARGET, add_to_list, add_to_section
 
 
 def configure_glass(xcode):
-    source_names = ('TGNativeGlass.swift', 'TGNativeGeometry.swift', 'TGNativeViewport.swift', 'TGNativeDialogs.swift')
+    source_names = ('TGNativeGlass.swift', 'TGNativeGeometry.swift', 'TGNativeViewport.swift', 'TGNativeDialogs.swift', 'TGAESIGE.swift')
     for name in source_names:
         source = Path(__file__).parent / 'ios' / name
         shutil.copyfile(source, xcode / 'TGASCII' / source.name)
