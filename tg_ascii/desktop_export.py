@@ -40,7 +40,7 @@ from tkinter import ttk
 from .i18n import tr
 
 ENGINE = 'tg_ascii.chat_export'
-FORMATS = ('html', 'json')
+FORMATS = ('html', 'json', 'both')
 MEDIA_LIMITS_MB = (1, 5, 10, 20, 50, 100, 500, 1000, 2000, 4000)
 DEFAULT_LIMIT_MB = 20  # The engine's own default.
 MIB = 1024 * 1024
@@ -375,7 +375,8 @@ class ExportWindow:
         ttk.Label(frame, text=self.title, style='Title.TLabel').pack(anchor='w')
         ttk.Label(frame, text=tr('Format')).pack(anchor='w', pady=(12, 2))
         for value, label in (('html', tr('HTML: easy to read in a browser')),
-                             ('json', tr('JSON: machine-readable'))):
+                             ('json', tr('JSON: machine-readable')),
+                             ('both', tr('HTML and JSON: both in the same ZIP'))):
             ttk.Radiobutton(frame, text=label, value=value, variable=self.format).pack(anchor='w')
         self.media_check = ttk.Checkbutton(frame, text=tr('Include photos, videos, voice and files'),
                                            variable=self.media, command=self.media_changed)

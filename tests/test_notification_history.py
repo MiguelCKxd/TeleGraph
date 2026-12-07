@@ -7,9 +7,10 @@ class HistoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             path=Path(root)/'history.sqlite';now=[1000000];journal=NotificationHistory(path,clock=lambda:now[0])
             for i in range(LIMIT+9):journal.record('received','live',('private-account',42,i))
-            self.assertEqual(len(journal.rows()),LIMIT);journal.close()
+            # 3.5.1: entries go only for their age, not their number.
+            self.assertEqual(len(journal.rows()),LIMIT+9);journal.close()
             self.assertNotIn(b'private-account',path.read_bytes())
-            journal=NotificationHistory(path,clock=lambda:now[0]);self.assertEqual(len(journal.rows()),LIMIT)
+            journal=NotificationHistory(path,clock=lambda:now[0]);self.assertEqual(len(journal.rows()),LIMIT+9)
             now[0]+=RETENTION+1;self.assertEqual(journal.rows(),[]);journal.record('failed');self.assertEqual(len(journal.rows()),1);journal.close()
     def test_bad_store_falls_back_without_preventing_notifications(self):
         with tempfile.TemporaryDirectory() as root:

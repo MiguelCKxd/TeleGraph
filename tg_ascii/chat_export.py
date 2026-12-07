@@ -484,6 +484,10 @@ def _html_message(row):
 
 
 async def _render(store, db, fmt, metadata, cancelled):
+    if fmt == 'both':  # 3.5.1: index.html and messages.json in the same ZIP, one media copy.
+        for single in ('html', 'json'):
+            await _render(store, db, single, metadata, cancelled)
+        return
     name = 'index.html' if fmt == 'html' else 'messages.json'
     member = ZipInfo(name)
     member.compress_type = ZIP_DEFLATED
@@ -694,6 +698,9 @@ async def _export(client, peer, destination, fmt, maximum, progress, cancelled, 
                 _ACTIVE.discard(account)
 
 
+FORMATS = ('html', 'json', 'both')
+
+
 async def export_chat(client, peer, destination, *, format='html', include_media=False,
                       max_file_bytes=20 * 1024 * 1024, progress=None, cancelled=None, overwrite=False):
     """Write one complete offline ZIP to a local path. No Telegram session is persisted.
@@ -702,7 +709,7 @@ async def export_chat(client, peer, destination, *, format='html', include_media
     them. progress(snapshot) may be async. cancelled() is a synchronous predicate;
     cancellation raises asyncio.CancelledError and preserves any existing destination.
     """
-    if (format not in ('html', 'json') or type(include_media) is not bool or type(overwrite) is not bool or
+    if (format not in FORMATS or type(include_media) is not bool or type(overwrite) is not bool or
             type(max_file_bytes) is not int or not 0 <= max_file_bytes < 2**63 or
             (progress is not None and not callable(progress)) or (cancelled is not None and not callable(cancelled))):
         raise ChatExportError('invalid_options')

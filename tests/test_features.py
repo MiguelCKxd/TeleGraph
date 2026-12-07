@@ -50,7 +50,7 @@ class PreferencesTests(unittest.TestCase):
     def test_corrupt_settings_use_defaults_and_demo_writes_nothing(self):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / 'preferences.json').write_text('{bad', encoding='utf-8')
-            self.assertEqual(Preferences(folder).values['font_size'], 12)
+            self.assertEqual(Preferences(folder).values['font_size'], 10)
             demo = Preferences(Path(folder) / 'unused', demo=True)
             demo.save({'language': 'en'})
             self.assertFalse(demo.path.exists())
@@ -301,3 +301,27 @@ class DropTests(unittest.TestCase):
         self.assertEqual(ui.text_display('Hola 👋 café'), 'Hola 👋 café')
         ui.preferences.values['ascii_text'] = True
         self.assertTrue(ui.text_display('Hola 👋 café').isascii())
+
+
+class DefaultTextSize351Tests(unittest.TestCase):
+    def load(self, folder, data=None):
+        if data is not None:
+            (Path(folder) / 'preferences.json').write_text(json.dumps(data), encoding='utf-8')
+        return Preferences(folder)
+
+    def test_new_installs_and_unchanged_sizes_get_10_and_choices_are_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self.load(folder).values['font_size'], 10)
+        with tempfile.TemporaryDirectory() as folder:  # Before 3.5.1: 12 was the default.
+            self.assertEqual(self.load(folder, {'font_size': 12, 'theme': 'dark'}).values['font_size'], 10)
+        with tempfile.TemporaryDirectory() as folder:  # Before 3.5.1, changed by the user.
+            prefs = self.load(folder, {'font_size': 16})
+            self.assertEqual((prefs.values['font_size'], prefs.values['font_size_chosen']), (16, True))
+        with tempfile.TemporaryDirectory() as folder:
+            prefs = self.load(folder)
+            prefs.save({'font_size': 12})  # Picking 12 now is a choice and survives restarts.
+            self.assertEqual(self.load(folder).values['font_size'], 12)
+            prefs.save({'theme': 'light'})
+            self.assertEqual(self.load(folder).values['font_size'], 12)
+            prefs.save({'font_size': 99})
+            self.assertEqual(self.load(folder).values['font_size'], 12)

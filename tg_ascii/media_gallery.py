@@ -109,6 +109,10 @@ class MediaGallery:
         self.window.bind('<Destroy>',self.closed,add='+')
         self.status=ttk.Label(self.window,text=tr('Loading...'));self.status.pack(fill='x',padx=16)
         controls=ttk.Frame(self.window);controls.pack(fill='x',padx=16,pady=8)
+        register_chrome=getattr(self.window,'_register_chrome',None)
+        if register_chrome is not None:
+            register_chrome(self.status)
+            register_chrome(controls)
         self.save_button=ttk.Button(controls,text=tr('Guardar archivo como...'),command=self.save,state='disabled');self.save_button.pack(side='left')
         ttk.Button(controls,text=tr('Retry'),command=self.refresh).pack(side='right')
         if not profile:ttk.Button(controls,text=tr('Go to message'),command=self.go_to).pack(side='left')

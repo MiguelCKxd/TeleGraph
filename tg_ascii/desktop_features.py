@@ -561,7 +561,7 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
         if uses_system(kind) and not export_blocked(message,self,peer) and not self.demo and hasattr(self, 'open_message_natively'):
             return self.open_message_natively(message, peer)  # 1.5.1 Settings › Menus
         if message.media_kind == 'audio': return self.play_message_audio(message,peer)
-        if message.media_kind == 'video':
+        if message.media_kind in ('video', 'gif', 'video_note'):
             from .media_gallery import open_chat_gallery
             return open_chat_gallery(self,message,peer)
         backend,account = self.service.backend,self.ui_account

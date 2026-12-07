@@ -344,11 +344,14 @@ class DesktopSettings:
         if 'push_notifications' in advanced_flags:
             flags['push_notifications'].trace_add('write', lambda *_: advanced_flags['push_notifications'].set(flags['push_notifications'].get()))
             advanced_flags['push_notifications'].trace_add('write', lambda *_: flags['push_notifications'].set(advanced_flags['push_notifications'].get()))
+        from .history_retention import CHOICES as RETENTION_CHOICES, LABELS as RETENTION_LABELS
+        # 3.5.1: how long the notification and download histories keep entries.
+        option_row(sections['Notifications'],'history_retention_days','Keep histories',list(RETENTION_CHOICES),RETENTION_LABELS)
         from .notification_history import open_history
         from .desktop_contacts import open_contact_sync
         from .desktop_devices import open_devices
         actions={
-            'Chats':[('Default reaction',lambda:self.reaction_picker()),('All chats in this app',lambda:self.choose_wallpaper(True))],
+            'Chats':[('Default reaction',lambda:self.reaction_picker()),('All chats in this app',lambda:self.choose_wallpaper(True)),('Download history',lambda:__import__('tg_ascii.download_history',fromlist=['x']).open_download_history(self))],
             'Notifications':[('Notifications',self.notification_dialog),('Notification history',lambda:open_history(self))],
             'Cuenta':[('Ver mi perfil',self.show_my_profile),('Editar perfil de Telegram',self.edit_profile),('Sync Telegram contacts',self.sync_contacts),('Device contacts',lambda:open_contact_sync(self)),('Privacy',self.privacy_dialog),('Devices',lambda:open_devices(self)),('+ Cuenta',lambda:self.switch_account()),('Log out this account',self.logout_account)],
             'Updates':[('Updates',self.update_dialog),('Quit TeleGraph',self.close)]}
@@ -382,7 +385,19 @@ class DesktopSettings:
                 values['advanced_features'] = {key: variable.get() for key, variable in advanced_flags.items()}
                 values['advanced_features']['push_notifications'] = flags['push_notifications'].get()
                 self.preferences.save(values)
+                prune_histories(self)
                 if hasattr(self, 'configure_push_notifications'): self.configure_push_notifications()
             except (ValueError,OSError,tk.TclError) as exc:self.show_error(exc);return
             self.rebuild_screen();self.notebook.select(self.settings_page);self.status.set(tr('Ajustes guardados.'))
         ttk.Button(footer,text=tr('Guardar ajustes'),command=save).pack(fill='x')
+
+
+def prune_histories(app):
+    """3.5.1: a shorter «Keep histories» applies at once, off the interface thread."""
+    import asyncio
+    journals = [getattr(app, 'notification_history', None)]
+    center = getattr(app, '_download_center', None)
+    journals.append(getattr(center, 'history', None))
+    for journal in journals:
+        if journal is not None and hasattr(journal, 'prune'):
+            app.worker.submit(asyncio.to_thread(journal.prune), lambda _: None, lambda _: None)

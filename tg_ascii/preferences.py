@@ -17,6 +17,11 @@ def shows_preview(values, kind):
 
 # 3.2: wider limits, shared with the mobile settings.
 FONT_SIZE_RANGE = (8, 40)
+# 3.5.1: text size 10 by default. Only new installs and people who never changed
+# it move to 10; before 3.5.1 every file stored a size, and the old default 12
+# there means "never changed".
+DEFAULT_FONT_SIZE = 10
+LEGACY_DEFAULT_FONT_SIZE = 12
 RADIUS_RANGE = (0, 48)
 LAYOUT_RANGES = {
     'button_padding_x': (0, 48, 7), 'button_padding_y': (0, 32, 4),
@@ -27,7 +32,7 @@ LAYOUT_RANGES = {
 PALETTE_OVERRIDES = {'panel_color': 'panel', 'secondary_text_color': 'muted',
                      'divider_color': 'line', 'title_color': 'strong'}
 
-DEFAULTS = {'interface_background':'', 'custom_icon':'', 'official_icon_label':'', 'animated_emoji':True, 'reduce_animations':False, 'telegram_backgrounds':False, 'text_color':'', 'background_color':'', 'accent_color':'', 'bubble_in_color':'', 'bubble_out_color':'', 'app_display_name':'', 'button_radius':0, 'menu_radius':0, 'bubble_radius':0, 'language': 'en', 'font_size': 12, 'ascii_text': False,
+DEFAULTS = {'interface_background':'', 'custom_icon':'', 'official_icon_label':'', 'animated_emoji':True, 'reduce_animations':False, 'telegram_backgrounds':False, 'text_color':'', 'background_color':'', 'accent_color':'', 'bubble_in_color':'', 'bubble_out_color':'', 'app_display_name':'', 'button_radius':0, 'menu_radius':0, 'bubble_radius':0, 'language': 'en', 'font_size': DEFAULT_FONT_SIZE, 'font_size_chosen': False, 'ascii_text': False,
             'enter_send': True, 'compact': False, 'inline_media': True, 'photo_previews': True, 'local_pins': False,
             'notifications': True, 'notify_preview': True, 'notify_sound': True,
             'notify_active': False, 'theme': 'dark', 'logo_theme': 'dark',
@@ -49,6 +54,8 @@ DEFAULTS['show_seconds'] = False
 DEFAULTS['native_image_viewer'] = False
 DEFAULTS['native_media_editor'] = False
 DEFAULTS['native_file_preview'] = False
+# 3.5.1: «Keep histories» (days; 0 = unlimited).
+DEFAULTS['history_retention_days'] = 90
 # 1.4.1/1.5 choice settings: value must be one of the listed options.
 CHOICES = {
     # Composer shortcuts; '' = automatic (follows "Enter sends messages").
@@ -129,6 +136,16 @@ def write_json(path, value):
         Path(temporary).unlink(missing_ok=True)
 
 
+def validated_font_size(values):
+    size = values.get('font_size')
+    valid = type(size) is int and FONT_SIZE_RANGE[0] <= size <= FONT_SIZE_RANGE[1]
+    chosen = values.get('font_size_chosen')
+    if type(chosen) is not bool:  # Settings written before 3.5.1, or from such a device.
+        chosen = 'font_size' in values and size != LEGACY_DEFAULT_FONT_SIZE
+    chosen = chosen and valid
+    return {'font_size': size if chosen else DEFAULT_FONT_SIZE, 'font_size_chosen': chosen}
+
+
 class Preferences:
     def __init__(self, root=None, demo=False):
         self.path = (Path(root) if root else data_root()) / 'preferences.json'
@@ -138,6 +155,9 @@ class Preferences:
         if not demo:
             raw = read_json(self.path, {})
             self.values.update({k: v for k, v in raw.items() if k in DEFAULTS})
+            if 'font_size_chosen' not in raw:
+                # None: a file from before 3.5.1 decides by its stored size.
+                self.values['font_size_chosen'] = None if 'font_size' in raw else False
             from .menu_style import migrate
             self.values.update(migrate(raw))  # 1.5.1: old "always with the system" switches
         self.values = self.validated(self.values)
@@ -169,6 +189,8 @@ class Preferences:
             result['mobile_quick_reactions'] = {account: reaction for account, reaction in mobile_reactions.items()
                                                  if isinstance(account, str) and 0 < len(account) <= 40
                                                  and isinstance(reaction, str) and 0 < len(reaction) <= 32}
+        from .history_retention import retention_days
+        result['history_retention_days'] = retention_days(values)  # 3.5.1: «Keep histories»
         family = values.get('font_family', '')
         if isinstance(family, str) and len(family) <= 160 and not any(ord(c) < 32 for c in family):
             result['font_family'] = family
@@ -194,8 +216,6 @@ class Preferences:
         label=values.get('official_icon_label','')
         if isinstance(label,str) and label:result['custom_icon']=''
         result['official_icon_label']=''
-        size = values.get('font_size', 12)
-        result['font_size'] = size if type(size) is int and FONT_SIZE_RANGE[0] <= size <= FONT_SIZE_RANGE[1] else 12
         from .menu_style import validated_custom
         result['menu_custom'] = validated_custom(values.get('menu_custom'))
         aliases = values.get('account_aliases')
@@ -209,6 +229,7 @@ class Preferences:
         for key in (k for k, v in DEFAULTS.items() if type(v) is bool):
             if type(values.get(key)) is bool:
                 result[key] = values[key]
+        result.update(validated_font_size(values))
         custom_icon = result['custom_icon']
         if custom_icon.startswith('mobile:'):
             color = custom_icon.removeprefix('mobile:')
@@ -219,6 +240,12 @@ class Preferences:
         return result
 
     def save(self, values):
+        if 'font_size' in values and 'font_size_chosen' not in values:
+            size = values['font_size']
+            if not (type(size) is int and FONT_SIZE_RANGE[0] <= size <= FONT_SIZE_RANGE[1]):
+                values = {k: v for k, v in values.items() if k != 'font_size'}  # Keep the current size.
+            elif size != self.values.get('font_size'):
+                values = {**values, 'font_size_chosen': True}  # The user picked a size.
         updated = self.validated({**self.values, **values})
         if updated == self.values:
             return
