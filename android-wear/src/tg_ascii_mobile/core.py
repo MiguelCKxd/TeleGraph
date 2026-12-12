@@ -63,6 +63,17 @@ def _install_window_shim(core):
 
 
 
+def window_layout(windows, account):
+    """Keep up to eight floating chats, in stacking order, for the current account."""
+    result = []
+    for item in windows[:8]:
+        if isinstance(item, dict) and isinstance(item.get('peer'), int):
+            geometry = {key: int(item[key]) for key in ('x', 'y', 'w', 'h') if isinstance(item.get(key), (int, float))}
+            result.append({'account': account, 'peer': item['peer'], 'name': str(item.get('name', ''))[:120],
+                           'docked': bool(item.get('docked')), 'minimized': bool(item.get('minimized')), **geometry})
+    return result
+
+
 def history_range(period=None, start=None, end=None, now=None):
     """3.5.1 «Delete by period»: (start, end) seconds from a preset or two numbers
     the web computed from local dates (start None = from the beginning)."""
@@ -180,9 +191,11 @@ def _safe_mimetypes():
 from .push_receipt import APNSRegistrationReceipt, ERROR_CODES, RPC_CODES
 from .forums import MobileForums
 from .news import MobileNews
+from . import store_restrictions
+from .native_ui import NativeInterface, native_options, qr_matrix
 
 
-class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWallpapers, ProfileGallery, MobileForums):
+class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWallpapers, ProfileGallery, MobileForums):
     def __init__(self, data_dir, system, locale=''):
         self.root = Path(data_dir)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -190,6 +203,11 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
         self.siri_vocabulary = SiriVocabulary(self.root)
         self.system = system
         self.locale = locale
+        # Only in the App Store review build: Telegram's iOS restrictions (store_restrictions.py).
+        if store_restrictions.active():
+            from tg_ascii.backend import TelegramBackend
+            from tg_ascii.i18n import tr
+            store_restrictions.install(TelegramBackend, lambda: tr('No disponible'))
         # A plain selector loop for the worker thread. On iOS Toga installs an
         # event loop policy whose loops run on the main NSRunLoop; using it
         # here would block start-up.
@@ -465,6 +483,9 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
         from tg_ascii.accounts import Accounts
         from tg_ascii.desktop_service import DesktopService
         self.accounts = Accounts(root=self.root, factory=partial(DesktopService, client_factory=self.client_factory))
+        if self.system == 'Wear OS':
+            # 3.6: the watch opens its account without waiting for the other saved ones.
+            self.accounts.restore_in_background = True
         self.accounts.on_message = self.on_message
         self.accounts.on_change = self.on_change
         self.accounts.on_registry = lambda: self.emit('accounts', self.account_list())
@@ -614,6 +635,8 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
             if getattr(self.accounts, 'identities', {}).get(self.account):
                 self.loop.create_task(self.cache_account_portrait(self.account, self.backend))
             self.set_stage('ready')
+            if store_restrictions.active() and self.backend is not None:
+                self.loop.create_task(self.load_restriction_config(self.backend))
             self.schedule_draft_sync(pull=True)
             if getattr(self, '_push_token', None):
                 self.loop.create_task(self.sync_push_registration())
@@ -739,6 +762,10 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
         if waiting is not None:
             preview = {**preview, 'text': self.text(waiting.preview(PREVIEW_LIMIT)), 'out': True,
                        'date': waiting.created}
+        hidden = self.restriction(chat.entity)
+        if hidden is not None:
+            # App Store build: a chat Telegram restricts on iOS shows only Telegram's text.
+            preview = {'text': hidden, 'out': False, 'date': preview.get('date'), 'emojis': []}
         from tg_ascii.secret_chats import is_secret_peer
         draft_record = (self.secret_draft(chat.id) if is_secret_peer(chat.id)
                         else self.draft_store.get(self.account, chat.id)) or {}
@@ -762,6 +789,22 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
                 'emojis': preview.get('emojis') or [],
                 'self': chat.id == getattr(getattr(self.backend, 'client', None), '_self_id', None),  # Saved Messages
                 'draft': ' '.join(draft_record.get('text', '').split())[:120]}
+
+    def restriction(self, *items):
+        """App Store build: Telegram's text for restricted content (store_restrictions.py), else None."""
+        if not store_restrictions.active():
+            return None
+        from tg_ascii.i18n import tr
+        ignored = store_restrictions.ignored_reasons(getattr(self.backend, '_capability_config', None) or {})
+        text = store_restrictions.restriction(*items, ignored=ignored)
+        return None if text is None else text or tr('No disponible')
+
+    async def load_restriction_config(self, backend):
+        """App Store build: Telegram's ignore_restriction_reasons (help.getAppConfig, cached by the core)."""
+        try:
+            await backend.app_config()
+        except Exception:
+            pass
 
     def message_json(self, message):
         from tg_ascii.backend import Message
@@ -1482,16 +1525,26 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
     async def api_system_window(self, peer, account):
         """Open a chat in its own system window (iPadOS scene, Android task) when
         the device supports it; otherwise the page uses its in-app window."""
-        if account != self.account:
-            raise ValueError('The active account changed.')
+        backend = self.backend
+        self.check_backend_context(account, backend)
         if self.native_window is None:
             return {'opened': False}
         chat = next((item for item in self.chats if item.id == int(peer)), None)
         name = self.text(chat.name) if chat else str(peer)
-        future = self.loop.create_future()
-        self.native_window(int(peer), name, self.account, lambda ok: self.loop.call_soon_threadsafe(
-            lambda: future.done() or future.set_result(bool(ok))))
-        return {'opened': await asyncio.wait_for(future, 10)}
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+
+        def complete(ok):
+            if not future.done():
+                future.set_result(bool(ok))
+
+        try:
+            self.native_window(int(peer), name, account, lambda ok: loop.call_soon_threadsafe(complete, ok))
+            opened = await asyncio.wait_for(future, 10)
+        except (TimeoutError, RuntimeError, OSError):
+            opened = False
+        self.check_backend_context(account, backend)
+        return {'opened': opened}
 
     async def floating_forum(self, peer, account):
         """Resolve a restored window before reading or sending to a group without a topic."""
@@ -1760,6 +1813,8 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
             if self.locked or self.account != owner or not path or not path.is_file() or path.stat().st_size > 40000:
                 return {}
             return {'image': base64.b64encode(path.read_bytes()).decode('ascii')}
+        if op == 'contact_facts':
+            return await self.api_contact_facts(self.account, request['peer'])
         if op == 'message_dates':
             return await self.api_message_read_details(self.account, int(request['peer']), int(request['id']),
                                                        bool(request.get('group')))
@@ -1808,7 +1863,7 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
                 raise ConnectionError(tr('Conectando...'))
             self.companion_peers.add(peer)
             try:
-                failure = await asyncio.wait_for(self.reload_and_read(peer), 25)
+                failure = await asyncio.wait_for(self.watch_reload(peer), 25)
                 if self.locked or self.account != owner or backend is not self.backend:
                     raise PermissionError(tr('Unlock your messages'))
                 history = self.histories.get(peer)
@@ -1842,6 +1897,12 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
             return await self.api_approve_login(request['url'], request.get('key'))
         if op == 'send':
             await self.api_send(peer, str(request.get('text', ''))[:4096], account=owner)
+            return {'ok': True}
+        if op == 'voice_check':
+            # 3.6: before the watch sends the recording (a file transfer, which cannot answer).
+            from tg_ascii.secret_chats import is_secret_peer
+            if is_secret_peer(int(request['peer'])):
+                raise ValueError('Secret chats cannot receive voice messages from the watch yet.')
             return {'ok': True}
         if op == 'secret_info':
             return await self.api_secret_info(int(request['peer']))
@@ -2490,6 +2551,40 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
         await self.api_discard_files([key for key in keys or () if key])
         return True
 
+    async def watch_voice(self, path, request):
+        """3.6: a voice message recorded on the Apple Watch, received as a WatchConnectivity file
+        (already copied into the staging folder). Same checks as a watch reply; the recording
+        is Opus in CAF (Ogg without re-encoding) or, from a watch without Opus, AAC."""
+        from tg_ascii.secret_chats import is_secret_peer
+        from . import opus_mux
+        path = Path(path)
+        target = path.with_suffix('.ogg')
+        try:
+            if self.locked or self.stage != 'ready':
+                raise PermissionError('locked')
+            self.check_active_account(request.get('account'))
+            peer = int(request['peer'])
+            topic = request.get('topic_id')
+            if topic is not None and (type(topic) is not int or not 0 < topic <= 0x7fffffff):
+                raise ValueError('Invalid topic.')
+            if is_secret_peer(peer):
+                raise ValueError('Secret chats cannot receive voice messages from the watch yet.')
+            if path.suffix == '.caf':
+                seconds = await asyncio.to_thread(opus_mux.caf_to_ogg, path, target)
+                os.chmod(target, 0o600)
+                path.unlink(missing_ok=True)
+                path = target
+            else:
+                seconds = float(request.get('duration') or 0)
+            if seconds < 0.5:
+                raise ValueError('The recording is too short.')
+            return await self.api_send_voice(peer, path.name, round(seconds, 1), thread_root=topic,
+                                             topic_id=topic, account=request.get('account'))
+        except BaseException:
+            for item in (path, target):
+                item.unlink(missing_ok=True)
+            raise
+
     async def api_send_voice(self, peer, key, duration, preview=None, reply_to=None, silent=False,
                              thread_root=None, account=None, topic_id=None):
         from tg_ascii.outbox import Pending
@@ -2527,7 +2622,7 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
         handler = getattr(self, 'api_' + method.replace('.', '_'), None)
         if handler is None or not callable(handler):
             raise LookupError(method)
-        if method not in ('profile', 'contacts', 'profile_tab') and any(word in method for word in CHANGES_DETAILS):
+        if method not in ('profile', 'contacts', 'profile_tab', 'contact_facts') and any(word in method for word in CHANGES_DETAILS):
             self.forget_details()
         return await handler(**params)
 
@@ -2607,7 +2702,7 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
         async def run():
             from tg_ascii.auth import error_message
             try:
-                state = await self.accounts.login_qr(lambda url: self.emit('qr', {'url': url, 'svg': qr_svg(url)}))
+                state = await self.accounts.login_qr(lambda url: self.emit('qr', {'url': url, 'svg': qr_svg(url), 'matrix': qr_matrix(url)}))
             except asyncio.CancelledError:
                 return
             except Exception as exc:
@@ -2628,9 +2723,9 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
         return self.stage
 
     # chats and messages
-    async def api_tv_share(self, peer, account, topic_id=None, allow_replies=False):
+    async def api_tv_share(self, peer, account, topic_id=None, allow_replies=False, include_contact_card=False):
         from .tv import share_chat
-        return await share_chat(self, peer, account, topic_id, allow_replies=allow_replies)
+        return await share_chat(self, peer, account, topic_id, allow_replies=allow_replies, include_contact_card=include_contact_card)
 
     async def api_tv_share_news(self, account, peer, id):
         from .tv import share_news
@@ -2662,9 +2757,20 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
         if account is not None:
             self._news_backend(account)
         if window:
+            # A restored scene can precede the chat list. Resolve its group before reading mixed history.
+            revision = self.window_revisions[peer] = object()
+            try:
+                forum = await self.floating_forum(peer, account) if account is not None else None
+            finally:
+                current = self.window_revisions.get(peer) is revision
+                if current:
+                    self.window_revisions.pop(peer)
+            if not current:
+                raise ValueError('The conversation changed.')
             self.window_peers.add(peer)
-            self.window_revisions.pop(peer, None)
             self.window_discussions.pop(peer, None)
+            if forum:
+                return {'peer': peer, **forum}
         else:
             self.open_revision += 1
             self.open_peer = peer
@@ -2692,6 +2798,35 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
                 'outbox': self.outbox_items(self.account, peer),
                 **self.translation_state(peer, cached or ()),
                 'chat': self.chat_json(chat) if chat is not None else None}
+
+    async def watch_reload(self, peer):
+        """3.6: reload_and_read for the watch. Its answer does not wait for Telegram to mark the
+        chat as read, and a chat with nothing new is not marked again on every refresh (the
+        watch asks every 15 s while a chat is open)."""
+        backend = self.backend
+        failure = await self.refresh_history(peer)
+        if backend is None or backend is not self.backend or self.locked or self.is_forum_chat(peer):
+            return failure
+        incoming = [m.id for m in self.histories.get(peer) or [] if not m.outgoing]
+        if not incoming:
+            return failure
+        newest, key = max(incoming), (self.account, peer)
+        marked = self.__dict__.setdefault('_watch_marked', {})
+        if marked.get(key) == newest:
+            return failure
+        marked[key] = newest
+
+        async def mark():
+            try:
+                await backend.mark_read(peer, newest)
+            except Exception:
+                if marked.get(key) == newest:
+                    marked.pop(key)  # try again on the next refresh
+        tasks = self.__dict__.setdefault('_watch_read_tasks', set())
+        task = asyncio.get_running_loop().create_task(mark())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+        return failure
 
     async def reload_and_read(self, peer):
         """Returns the reading error, if any (see _reload_history)."""
@@ -3171,6 +3306,17 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
         chat = await asyncio.wait_for(self.backend.resolve_chat(str(value)), 30)
         return self.chat_json(chat)
 
+    async def api_contact_facts(self, account, peer):
+        """Read optional contact-card facts for the account that opened the card."""
+        from tg_ascii.contact_facts import contact_facts
+        backend = self.backend
+        self.check_backend_context(account, backend)
+        if not backend or not getattr(backend, 'client', None):
+            return {}
+        facts = await contact_facts(backend.client, int(peer), getattr(backend, 'secret_chats', None))
+        self.check_backend_context(account, backend)
+        return facts
+
     async def api_profile(self, peer):
         cached = self.cached_detail(('profile', peer))
         if cached is not None:
@@ -3217,6 +3363,9 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
                 # Desktop contact card: Telegram ID, birthday, badges, note, admins/online.
                 'telegram_id': data.get('id') if data.get('is_user') else None,
                 'birthday': birthday_text(data.get('birthday')), 'bot': bool(data.get('bot')),
+                # 4.0: when they joined Telegram, the month Telegram sent or an estimate from the ID.
+                'joined': joined_telegram(data),
+                'mutual_contact': data.get('mutual_contact'),
                 'premium': bool(data.get('premium')), 'verified': bool(data.get('verified')),
                 'scam': bool(data.get('scam')), 'fake': bool(data.get('fake')), 'deleted': bool(data.get('deleted')),
                 'note': self.text(data.get('note') or ''), 'online': data.get('online_count') or 0,
@@ -3753,6 +3902,9 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
 
     async def api_app_hidden(self, keep=False):
         """The app went to the background (keep: a picker of ours is open)."""
+        hosts_visible = getattr(self, 'host_windows_visible', None)
+        if hosts_visible is True or (hosts_visible is False and self.in_background):
+            return self.locked
         keep = keep or time.monotonic() < self.external_until
         self.hidden_at = None if keep else time.monotonic()
         if not keep and not self.in_background:
@@ -3803,6 +3955,11 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
         return port
 
     async def api_app_visible(self):
+        if getattr(self, 'host_windows_visible', None) is False:
+            # A late WebView visibility event cannot resume the whole application once its last
+            # system window has left the foreground.
+            info = self.lock_info()
+            return {'locked': self.locked, 'biometric': info['biometric'] and info['biometric_available']}
         hidden_at, self.hidden_at = getattr(self, 'hidden_at', None), None
         self.in_background = False
         if self.native_notify_refresh is not None:
@@ -4143,15 +4300,22 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
 
     async def api_add_contact(self, first, last, phone, peer=None):
         """New contact by phone, or save the person being viewed (peer) as a contact."""
+        account = self.account
         if peer is not None:
             await asyncio.wait_for(self.backend.save_contact(peer, str(first), str(last), str(phone or '')), 30)
+            self.forget_contact(account, peer)
         else:
             user = await asyncio.wait_for(self.backend.add_contact(str(first), str(last), _plus(phone)), 30)
+            self.forget_contact(account, user.id)
             return {'id': user.id}
         return True
 
     async def api_delete_contact(self, peer):
-        return await self._action(self.backend.profile_delete_contact(peer))
+        account = self.account
+        try:
+            return await self._action(self.backend.profile_delete_contact(peer))
+        finally:
+            self.forget_contact(account, peer)
 
 
     # -- appearance only on this device (backgrounds, icon, typeface) -------------------
@@ -4160,7 +4324,7 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
                   'swipe_right': 'read', 'swipe_left': 'menu',
                   'keep_connected': False, 'background_sync': False, 'chat_sync': {}, 'effects': {},
                   'brand_logo': {}, 'brand_photo': '', 'official_logo': '', 'presentation': {},
-                  'native_dialogs': False}
+                  'native_dialogs': False, 'native': {}}
     LAYOUTS = ('auto', 'single', 'double')
     ICONS = tuple(NATIVE_LOGOS)
     FONTS = ('', 'courier', 'sans', 'serif', 'system', 'rounded', 'humanist', 'classic', 'book', 'mono', 'sf',
@@ -4208,6 +4372,7 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
                              if isinstance(item, dict) and item.get('account') == self.account][:8]
         values['chat_sync'] = {str(peer): mode for peer, mode in values['chat_sync'].items() if mode in ('devices', 'both')}
         values['effects'] = effects_json(values['effects'])
+        values['native'] = native_options(values['native'])
         from .presentation import validated as validated_presentation
         values['presentation'] = validated_presentation(values['presentation'])
         return values
@@ -4335,6 +4500,8 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
                 current['layout'] = values['layout']
             if isinstance(values.get('effects'), dict):
                 current['effects'] = effects_json({**current['effects'], **values['effects']})
+            if isinstance(values.get('native'), dict):
+                current['native'] = native_options({**current['native'], **values['native']})
             if isinstance(values.get('presentation'), dict):
                 from .presentation import validated as validated_presentation
                 current['presentation'] = validated_presentation(values['presentation'])
@@ -4346,13 +4513,7 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
                 if account != self.account:
                     raise ValueError('The active account changed.')
                 # Only the active account can save its windows.
-                keep = []
-                for item in values['windows'][:8]:
-                    if isinstance(item, dict) and isinstance(item.get('peer'), int):
-                        keep.append({'account': account, 'peer': item['peer'], 'name': str(item.get('name', ''))[:120],
-                                     'docked': bool(item.get('docked')),
-                                     **{key: int(item[key]) for key in ('x', 'y', 'w', 'h') if isinstance(item.get(key), (int, float))}})
-                current['windows'] = keep
+                current['windows'] = window_layout(values['windows'], account)
             if values.get('icon') in self.ICONS and values['icon'] != current['icon']:
                 if self.native_icon is not None:
                     original = self.appearance()
@@ -5979,6 +6140,16 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
     def forget_details(self):
         self.__dict__.pop('detail_cache', None)
 
+    def forget_contact(self, account, peer):
+        """4.0: a contact added, changed or deleted; the list and its profile are asked again."""
+        cache = self.__dict__.get('detail_cache', {})
+        cache.pop((account, 'contacts'), None)
+        try:
+            cache.pop((account, ('profile', int(peer))), None)
+        except (TypeError, ValueError):
+            pass
+        cache.pop((account, ('profile', peer)), None)
+
     def forget_fresh_histories(self):
         self.__dict__.get('history_fresh', {}).clear()
 
@@ -6765,7 +6936,7 @@ class Core(MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWa
 
 
 UNLOCKED_METHODS = {'state', 'launch_ready', 'strings', 'languages', 'unlock', 'lock_now', 'unlock_biometric', 'lock_info',
-                    'app_hidden', 'app_visible', 'draft', 'close'}
+                    'app_hidden', 'app_visible', 'draft', 'close', 'native_look'}
 
 
 def _text(value):
@@ -6915,6 +7086,15 @@ def share_link(data, usernames):
     if data.get('is_user') and data.get('entity') is not None:
         return f'tg://user?id={data["entity"].id}'
     return data.get('invite_link') or ''
+
+
+def joined_telegram(data):
+    """When a person joined Telegram (account_age.joined), for the contact card; None otherwise."""
+    if not data.get('is_user') or data.get('deleted'):
+        return None
+    from tg_ascii_mobile.account_age import joined
+    user = data.get('user_id') if data.get('is_secret') else data.get('id')
+    return joined(data.get('registration_month'), user)
 
 
 def birthday_text(birthday):

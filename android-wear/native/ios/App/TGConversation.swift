@@ -1,0 +1,1988 @@
+// 4.0 phase 2b: the open chat's conversation on iOS, as native/android/App/TGConversation.kt: the
+// core's `open` / `older` / `send` / `edit` / `delete` / `react` / `draft` / `close` and the events
+// `history`, `message`, `edit`, `delete`, `read`, `outbox`, `draft` and `header`. Both designs draw it.
+// Phase 3c: selecting several messages, the pinned ones and going to a message (`context`).
+// Phase 3d: the files attached to the next message (`/upload`, `send_files`, kept in the draft).
+// Phase 3e: the conversation of a forum's topic (`forum_open`, `forum_older`, `thread_root`, `topic_id`).
+import Foundation
+import SwiftUI
+
+public struct TGReaction: Hashable, Sendable {
+    public var value: String
+    public var count: Int
+    public var chosen: Bool
+}
+
+/// A message of the open chat: the fields of `Core.message_json` the native screens show.
+/// Phase 3f: one answer of a poll (core.poll_json): `option` is the bytes Telegram votes with, in base64.
+public struct TGPollAnswer: Identifiable, Hashable, Sendable {
+    public var option: String
+    public var text: String
+    public var voters = 0
+    public var chosen = false
+    public var correct = false
+    public var id: String { option }
+}
+
+/// A poll in a message, as app.js pollNode reads it.
+public struct TGPoll: Hashable, Sendable {
+    public var question = ""
+    public var answers: [TGPollAnswer] = []
+    public var total = 0
+    public var closed = false
+    public var multiple = false
+    public var quiz = false
+    public var revoting = false
+    public var openAnswers = false
+    public var hiddenResults = false
+    public var shuffle = false
+    public var creator = false
+    public var solution = ""
+    /// What goes with the question and with the explanation: "photo", "video" or nil.
+    public var attachedMedia: String?
+    public var solutionMedia: String?
+    public var voted = false
+
+    init?(_ value: JSONValue?) {
+        guard let value, value.object != nil else { return nil }
+        question = value["question"]?.string ?? ""
+        answers = value["answers"]?.array?.compactMap { item in
+            guard let option = item["option"]?.string else { return nil }
+            return TGPollAnswer(option: option, text: item["text"]?.string ?? "", voters: Int(item["voters"]?.int ?? 0),
+                                chosen: item["chosen"]?.bool ?? false, correct: item["correct"]?.bool ?? false)
+        } ?? []
+        total = Int(value["total"]?.int ?? 0)
+        closed = value["closed"]?.bool ?? false
+        multiple = value["multiple"]?.bool ?? false
+        quiz = value["quiz"]?.bool ?? false
+        revoting = value["revoting"]?.bool ?? false
+        openAnswers = value["open_answers"]?.bool ?? false
+        hiddenResults = value["hidden_results"]?.bool ?? false
+        shuffle = value["shuffle"]?.bool ?? false
+        creator = value["creator"]?.bool ?? false
+        solution = value["solution"]?.string ?? ""
+        attachedMedia = value["attached_media"]?.string
+        solutionMedia = value["solution_media"]?.string
+        voted = value["voted"]?.bool ?? false
+    }
+
+    /// Once voted (and the results are not hidden until it closes) or closed, the shares show.
+    public var showsResults: Bool { closed || (voted && !hiddenResults) }
+    /// A vote can no longer be cast: voted already or closed.
+    public var settled: Bool { voted || closed }
+
+    /// An answer's share of the voters, in whole percents (app.js: Math.round).
+    public func share(_ answer: TGPollAnswer) -> Int {
+        total > 0 ? Int((Double(answer.voters) * 100 / Double(total)).rounded()) : 0
+    }
+}
+
+public struct TGMessage: Identifiable, Hashable, Sendable {
+    public var id: Int64
+    public var sender = ""
+    public var senderID: Int64?
+    public var color: Int?
+    public var text = ""
+    public var caption: String?
+    public var kind: String?
+    public var visual = false
+    /// The media's proportions (the preview takes its size before it arrives), its file name and sticker.
+    public var width = 0
+    public var height = 0
+    public var filename: String?
+    public var stickerID: String?
+    /// A file's size in bytes; an audio's length in seconds, whether it is a voice message, its title and performer.
+    public var size: Int64?
+    public var duration: Int?
+    public var voice = false
+    public var title: String?
+    public var performer: String?
+    public var time = ""
+    public var date: Double?
+    public var out = false
+    public var read = true
+    public var replyTo: Int64?
+    /// The forum topic it belongs to, when its chat is a forum.
+    public var topicID: Int64?
+    public var service = false
+    public var forwarded: String?
+    public var edited = false
+    /// Phase 3g: when it was edited (seconds since 1970), and whether it is a round video message.
+    public var editedAt: Double?
+    public var round = false
+    public var protected = false
+    public var reactions: [TGReaction] = []
+    /// Phase 3f: its poll, and when a message for later goes (seconds since 1970).
+    public var poll: TGPoll?
+    public var scheduled: Double?
+    /// Phase 3i: its formatting (UTF-16, as the core sends it).
+    public var formats: [TGFormat] = []
+    /// Phase 3j: the discussion it answers in (a post's comments), a channel post's comments (0: none yet;
+    /// nil: it has no discussion) and a bot's buttons under it, row by row.
+    public var threadRoot: Int64?
+    public var comments: Int?
+    public var keyboard: [[TGBotKey]] = []
+
+    /// What a bubble says: the text, or the caption of a photo or video.
+    public var body: String { visual ? caption ?? "" : text }
+
+    /// The web's media placeholder with «Show media in the chat» off («Foto», «Vídeo»), or nil.
+    public var mediaLabel: String? {
+        guard let kind, kind != "webpage", visual else { return nil }
+        return kind == "video" || kind == "round" ? "Vídeo" : "Foto"
+    }
+
+    /// Whether my message can be edited: text messages (and captions) of mine, not services.
+    public var editable: Bool { out && !service && (kind == nil || visual) && !body.isEmpty }
+
+    /// What a reply quote says about it: its text on one line, or its media.
+    public var quote: String {
+        if let poll { return (poll.quiz ? "? " : "≡ ") + poll.question }
+        let line = body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return line.isEmpty ? kind.map { "[\($0)]" } ?? "" : line
+    }
+
+    public init(id: Int64) { self.id = id }
+
+    init?(_ value: JSONValue?) {
+        guard let value, let id = value["id"]?.int else { return nil }
+        self.id = id
+        sender = value["sender"]?.string ?? ""
+        senderID = value["sender_id"]?.int
+        color = value["color"]?.int.map { Int($0) }
+        text = value["text"]?.string ?? ""
+        caption = value["caption"]?.string
+        kind = value["kind"]?.string
+        visual = value["visual"]?.bool ?? false
+        width = Int(value["w"]?.int ?? 0)
+        height = Int(value["h"]?.int ?? 0)
+        filename = value["filename"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+        stickerID = value["sticker_id"]?.string
+        size = value["size"]?.int
+        duration = value["duration"]?.int.map { Int($0) }
+        voice = value["voice"]?.bool ?? false
+        title = value["title"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+        performer = value["performer"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+        time = value["time"]?.string ?? ""
+        date = value["date"]?.double
+        out = value["out"]?.bool ?? false
+        read = value["read"]?.bool ?? true
+        replyTo = value["reply_to"]?.int
+        topicID = value["topic_id"]?.int
+        service = value["service"]?.bool ?? false
+        forwarded = value["forwarded"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+        edited = value["edited"]?.bool ?? false
+        editedAt = value["edited_at"]?.double
+        round = value["round"]?.bool ?? false
+        protected = value["protected"]?.bool ?? false
+        reactions = value["reactions"]?.array?.compactMap { entry in
+            guard let value = entry[0]?.string else { return nil }
+            return TGReaction(value: value, count: Int(entry[1]?.int ?? 0), chosen: entry[2]?.bool ?? false)
+        } ?? []
+        poll = TGPoll(value["poll"])
+        scheduled = value["scheduled"]?.double
+        formats = TGFormat.list(value["formats"])
+        threadRoot = value["thread_root"]?.int
+        comments = value["comments"]?.int.map { Int($0) }
+        keyboard = TGBotKey.rows(value["keyboard"])
+    }
+
+    static func list(_ value: JSONValue?) -> [TGMessage] { value?.array?.compactMap { TGMessage($0) } ?? [] }
+
+    /// Who wrote it: «Tú» for mine, the sender, or the chat's name in a private chat.
+    @available(iOS 17.0, *)
+    @MainActor
+    public func who(_ store: TGStore, _ chat: TGChat) -> String {
+        out ? store.t("Tú") : sender.isEmpty ? chat.name : sender
+    }
+}
+
+/// Phase 3j: one of a bot's buttons under a message (core keyboard_json); `supported` is false for the ones
+/// this app cannot do (the web leaves them disabled).
+public struct TGBotKey: Hashable, Sendable, Identifiable {
+    public var text: String
+    public var kind: String
+    public var row: Int
+    public var column: Int
+    public var signature: String
+    public var supported: Bool
+    public var id: String { "\(row)-\(column)" }
+
+    static func rows(_ value: JSONValue?) -> [[TGBotKey]] {
+        (value?.array ?? []).enumerated().compactMap { r, row in
+            let keys = (row.array ?? []).enumerated().compactMap { c, key -> TGBotKey? in
+                guard key.object != nil else { return nil }
+                return TGBotKey(text: key["text"]?.string ?? "", kind: key["kind"]?.string ?? "",
+                                row: Int(key["row"]?.int ?? Int64(r)), column: Int(key["column"]?.int ?? Int64(c)),
+                                signature: key["signature"]?.string ?? "", supported: key["supported"]?.bool ?? false)
+            }
+            return keys.isEmpty ? nil : keys
+        }
+    }
+}
+
+/// Phase 3j: what a bot's button answered (core api_bot_button): a notice (in a window when `alert`),
+/// words to copy, an address to open, a profile to open.
+public struct TGBotAnswer: Sendable {
+    public var notice: String?
+    public var alert: Bool
+    public var copy: String?
+    public var url: String?
+    public var profile: Int64?
+}
+
+/// Phase 3j: a channel post's comments, read in its discussion group (app.js loadComments): the channel
+/// (`source`, named `channel`) and its `post`; `root` is the post's copy in the group, nil until the core answers.
+public struct TGDiscussion: Hashable, Sendable {
+    public var source: Int64
+    public var post: Int64
+    public var channel: String
+    public var root: Int64?
+}
+
+/// A message on its way (the core's outbox): shown under the conversation until it arrives.
+public struct TGPending: Identifiable, Hashable, Sendable {
+    public var key: String
+    public var text: String
+    public var state: String
+    public var error: String
+    public var replyTo: Int64?
+    /// It carries files (photos, a voice message…).
+    public var files = false
+    /// The forum topic (or the discussion) it goes to; nil in the chat itself.
+    public var threadRoot: Int64?
+    /// Phase 3g: its whole text (`text` is cut), and when it was written (seconds since 1970).
+    public var full = ""
+    public var created: Double?
+    public var id: String { key }
+    public var failed: Bool { state == "failed" }
+    /// Waiting or failed: it can be sent again, changed or taken back (app.js drawOutbox).
+    public var settled: Bool { state != "sending" }
+
+    /// The outbox as the core sends it (`{items: […]}`, or the items alone), for one thread of the chat.
+    static func list(_ value: JSONValue?, thread: Int64? = nil) -> [TGPending] {
+        (value?["items"]?.array ?? value?.array ?? []).map { item in
+            TGPending(key: item["key"]?.string ?? "", text: item["text"]?.string ?? "", state: item["state"]?.string ?? "",
+                      error: item["error"]?.string ?? "", replyTo: item["reply_to"]?.int, files: item["files"]?.bool ?? false,
+                      threadRoot: item["thread_root"]?.int, full: item["full"]?.string ?? item["text"]?.string ?? "",
+                      created: item["created"]?.double)
+        }
+        .filter { $0.threadRoot == thread }
+    }
+}
+
+/// A file waiting to go with the next message: staged in the core by its key (app.js state.attachments).
+public struct TGAttachment: Identifiable, Hashable, Sendable {
+    public var key: String
+    public var name: String
+    public var size: Int64
+    public var id: String { key }
+
+    /// A picture Telegram can send as a photo, so «Photo quality» applies (app.js isPhotoAttachment).
+    public var isPhoto: Bool {
+        ["jpg", "jpeg", "png", "webp"].contains((name as NSString).pathExtension.lowercased())
+    }
+
+    init?(_ value: JSONValue?) {
+        guard let key = value?["key"]?.string, !key.isEmpty else { return nil }
+        self.key = key
+        name = value?["name"]?.string ?? key
+        size = value?["size"]?.int ?? 0
+    }
+
+    static func list(_ value: JSONValue?) -> [TGAttachment] { value?.array?.compactMap { TGAttachment($0) } ?? [] }
+
+    /// The choices of «Photo quality» and their names (app.js PHOTO_QUALITY_CHOICES).
+    public static let qualities = [("sd", "SD · Standard"), ("hd", "HD · High quality"), ("original", "Original as file")]
+}
+
+/// One line of the conversation, newest first (the list is drawn from the composer up).
+/// Phase 3l: a message as the chat's automatic translation says it (Core.display_translation). An empty
+/// `text` means there is none: the message shows as it is.
+public struct TGTranslation: Hashable, Sendable {
+    public var text: String
+    public var formats: [TGFormat] = []
+
+    /// Asked for and none came back: the message shows as it is (and is not asked for again).
+    static let empty = TGTranslation(text: "")
+
+    init(text: String, formats: [TGFormat] = []) {
+        self.text = text
+        self.formats = formats
+    }
+
+    init?(_ value: JSONValue?) {
+        guard let value, value.object != nil else { return nil }
+        text = value["text"]?.string ?? ""
+        formats = TGFormat.list(value["formats"])
+    }
+
+    /// `translated`: each message's translation by its id.
+    static func map(_ value: JSONValue?) -> [Int64: TGTranslation] {
+        var result: [Int64: TGTranslation] = [:]
+        for (key, item) in value?.object ?? [:] {
+            if let id = Int64(key), let found = TGTranslation(item) { result[id] = found }
+        }
+        return result
+    }
+}
+
+public enum TGChatLine: Identifiable, Hashable, Sendable {
+    case message(TGMessage)
+    case pending(TGPending)
+    public var id: String {
+        switch self {
+        case .message(let message): "m\(message.id)"
+        case .pending(let pending): "p\(pending.key)"
+        }
+    }
+}
+
+extension TGChat {
+    /// «Eliminar para todos» where Telegram allows it (app.js deleteChoices).
+    func deletesForEveryone(_ message: TGMessage) -> Bool {
+        ["user", "bot", "secret"].contains(kind) || (["group", "channel"].contains(kind) && (message.out || deleteReceived))
+    }
+
+    /// «Eliminar» (for me) where there is a copy of one's own (not in channels).
+    var deletesForMe: Bool { deleteLocal && kind != "channel" }
+
+    /// «Reenviar» and «Save to Saved Messages»: not from a secret chat, nor what its author protected.
+    func forwards(_ messages: [TGMessage]) -> Bool {
+        kind != "secret" && !messages.isEmpty && !messages.contains { $0.protected || $0.service }
+    }
+}
+
+extension TGMessage {
+    /// The first link in what it says, for «Open link» and «Copy link».
+    public var link: URL? {
+        guard !body.isEmpty, let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
+        let found = detector.firstMatch(in: body, range: NSRange(body.startIndex..., in: body))?.url
+        return found.flatMap { ["http", "https", "tg"].contains($0.scheme?.lowercased() ?? "") ? $0 : nil }
+    }
+}
+
+@available(iOS 17.0, *)
+@MainActor
+public final class TGConversation: ObservableObject {
+    unowned let store: TGStore
+
+    /// The open chat; nil when none is.
+    @Published public private(set) var peer: Int64?
+    @Published public private(set) var account: String?
+    /// The forum topic whose messages these are; nil in an ordinary chat.
+    @Published public private(set) var topic: TGForumTopic?
+    /// The topic is gone (deleted while it was open): nothing can be written to it.
+    @Published public private(set) var topicGone = false
+    /// Phase 3j: the channel post whose comments these are (`peer` is then its discussion group).
+    @Published public private(set) var discussion: TGDiscussion?
+    /// Oldest first, as the core keeps them.
+    @Published public private(set) var messages: [TGMessage] = []
+    /// True until the first page arrives.
+    @Published public private(set) var loading = false
+    @Published public private(set) var loadingOlder = false
+    /// No earlier messages to ask for.
+    @Published public private(set) var reachedStart = false
+    @Published public private(set) var pending: [TGPending] = []
+    /// The header's line under the name («online», «last seen…», «3 members»).
+    @Published public private(set) var status = ""
+    /// The draft as the core keeps it: the composer starts from it.
+    @Published public private(set) var draft = ""
+    @Published public private(set) var draftReply: Int64?
+    /// The message the next one answers, and the one being edited.
+    @Published public private(set) var replyTo: Int64?
+    @Published public private(set) var editing: Int64?
+    /// The composer's text; `composerRevision` changes when it is replaced from here.
+    @Published public private(set) var composerText = ""
+    @Published public private(set) var composerRevision = 0
+    /// Phase 3h: the custom emoji in the composer's text, and those of the draft the core keeps.
+    @Published public private(set) var composerEmoji: [TGDraftEmoji] = []
+    private var draftEmoji: [TGDraftEmoji] = []
+    /// Phase 3i: the composer's formatting, and that of the draft the core keeps.
+    @Published public private(set) var composerFormats: [TGDraftFormat] = []
+    private var draftFormats: [TGDraftFormat] = []
+    /// Changes when something put in the composer from a sheet wants the keyboard back.
+    @Published public private(set) var composerFocus = 0
+    /// The reactions offered in the message menu.
+    @Published public private(set) var reactionChoices = ["👍", "❤️", "😂", "😮", "😢", "🙏"]
+    /// The messages chosen with «Select»; nil while not selecting (app.js state.selection).
+    @Published public private(set) var selection: Set<Int64>?
+    /// The chat's pinned messages, the latest first (app.js loadPinned).
+    @Published public private(set) var pinned: [TGMessage] = []
+    /// The message to bring into view; `focusRevision` changes each time one is asked for.
+    @Published public private(set) var focus: Int64?
+    @Published public private(set) var focusRevision = 0
+    /// Showing the messages around one that was gone to, not the newest ones (app.js jumpTo).
+    @Published public private(set) var detached = false
+    /// The files that go with the next message (ten at most), how many are still on their way to the
+    /// core, and how its photos are sent: sd, hd or original.
+    @Published public private(set) var attachments: [TGAttachment] = []
+    @Published public private(set) var uploading = 0
+    @Published public private(set) var photoQuality = "sd"
+    /// Phase 3f: the article being read whole, over the chat.
+    @Published public var reading: TGMessage?
+    /// Phase 3g: the sheet a message's menu or the outbox raised over the chat.
+    @Published public var tool: TGMessageTool?
+    /// Phase 3l: the language the chat is translated into automatically (nil: it is not), each message's
+    /// translation so far by id, and the ones shown in their own words again («Mostrar original»).
+    @Published public private(set) var translatingTo: String?
+    @Published public private(set) var translated: [Int64: TGTranslation] = [:]
+    @Published public private(set) var originals: Set<Int64> = []
+    /// The batch of messages being translated (one at a time), started a moment after what asked for it.
+    private var translating: Task<Void, Never>?
+
+    private var loadTask: Task<Void, Never>?
+    private var draftTask: Task<Void, Never>?
+    /// Drafts and sends reach the core one at a time, in order: a draft still on its way is never
+    /// saved after the message went (it would come back into the composer and stay as the draft).
+    private var writing: Task<Void, Never>?
+    /// Drafts this chat saved whose own `draft` event has not come back yet: those events change nothing.
+    private var echoes: [(text: String, reply: Int64?)] = []
+    private var typingSent = Date.distantPast
+    /// The newest messages were asked for again after going to an old one: the next `history` replaces all.
+    private var wantsLatest = false
+    /// The attachments and their quality as the core keeps them in the draft.
+    private var draftFiles: [String] = []
+    private var draftQuality = "sd"
+    /// Where the page before starts in a topic (`forum_older`'s `before`).
+    private var cursor: JSONValue?
+
+    init(store: TGStore) {
+        self.store = store
+    }
+
+    private var api: TGClient { store.client }
+
+    private func current(_ peer: Int64, _ account: String?) -> Bool {
+        self.peer == peer && self.account == account && store.account == account
+    }
+
+    /// Where in the chat the messages are: a forum's topic, or a channel post's comments.
+    private enum Place: Hashable { case topic(Int64), comments(Int64, Int64) }
+
+    private var place: Place? { topic.map { .topic($0.id) } ?? discussion.map { .comments($0.source, $0.post) } }
+
+    /// The same, and still in the same place (a topic, a post's comments, or the chat itself).
+    private func current(_ peer: Int64, _ account: String?, place: Place?) -> Bool {
+        current(peer, account) && self.place == place
+    }
+
+    /// The thread the messages belong to (`thread_root`): the topic's, or the post's copy in its group.
+    public var threadRoot: Int64? { topic?.id ?? discussion?.root }
+
+    /// The topic or the discussion as the API's `thread_root`; nil (left out) in an ordinary chat.
+    private var thread: JSONValue? { threadRoot.map(Self.number) }
+
+    /// The topic as the API's `topic_id`: nil outside a forum's topic (a post's comments have none).
+    private var topicValue: JSONValue? { topic.map { Self.number($0.id) } }
+
+    /// Comments asked for and not answered yet: `peer` is still the channel's, none of its events count.
+    private var awaitingThread: Bool { discussion != nil && discussion?.root == nil }
+
+    /// Whether this is what a screen shows: the chat `peer` itself, its `topic`, or the comments of its post `comments`.
+    public func shows(_ peer: Int64, topic: TGForumTopic?, comments: Int64?) -> Bool {
+        if let comments { return discussion?.source == peer && discussion?.post == comments }
+        return self.peer == peer && self.topic?.id == topic?.id && discussion == nil
+    }
+
+    /// The group a post's comments are in, named as the channel (`channel`) until the core says which.
+    public func discussionChat(_ channel: TGChat) -> TGChat {
+        var group = TGChat(id: discussion?.root != nil ? peer ?? channel.id : channel.id, name: channel.name)
+        group.kind = "group"
+        return group
+    }
+
+    /// Whether the composer shows: always in a chat; in a topic, when it can be written to.
+    public var canWrite: Bool { topic == nil || (topic?.canSend == true && !topicGone) }
+
+    private static func number(_ value: Int64) -> JSONValue { .number(Double(value)) }
+
+    public func message(_ id: Int64?) -> TGMessage? {
+        guard let id else { return nil }
+        return messages.first { $0.id == id }
+    }
+
+    /// Newest first: what is on its way, then the messages.
+    public var lines: [TGChatLine] {
+        pending.reversed().map(TGChatLine.pending) + messages.reversed().map(TGChatLine.message)
+    }
+
+    /// Follows the store: another account, the lock or signing out closes the chat.
+    func follow() {
+        guard peer != nil else { return }
+        if store.locked || store.stage != .ready || store.account != account { close() }
+    }
+
+    private var composeSession = UUID()
+
+    private func reset() {
+        composeSession = UUID()
+        peer = nil
+        account = nil
+        topic = nil
+        topicGone = false
+        discussion = nil
+        cursor = nil
+        messages = []
+        loading = false
+        loadingOlder = false
+        reachedStart = false
+        pending = []
+        status = ""
+        draft = ""
+        draftReply = nil
+        replyTo = nil
+        editing = nil
+        composerText = ""
+        composerRevision += 1
+        composerEmoji = []
+        draftEmoji = []
+        composerFormats = []
+        draftFormats = []
+        echoes = []
+        selection = nil
+        pinned = []
+        focus = nil
+        detached = false
+        wantsLatest = false
+        attachments = []
+        uploading = 0
+        photoQuality = "sd"
+        draftFiles = []
+        draftQuality = "sd"
+        translating?.cancel()
+        translating = nil
+        translatingTo = nil
+        translated = [:]
+        originals = []
+    }
+
+    /// Runs `work` once the writes before it (a draft, a message) are done. Cancelling the caller does
+    /// not stop it: once asked, the core saves it anyway, so what comes next must wait for it.
+    private func write<T: Sendable>(_ work: @escaping @MainActor () async -> T) async -> T {
+        let previous = writing
+        let task = Task { @MainActor in
+            await previous?.value
+            return await work()
+        }
+        writing = Task { _ = await task.value }
+        return await task.value
+    }
+
+    /// Opens `peer`: the cached messages at once, the fresh ones by the `history` event.
+    public func open(_ peer: Int64, topic: TGForumTopic? = nil) {
+        guard self.peer != peer || self.topic?.id != topic?.id || discussion != nil else { return }
+        close()
+        let account = store.account
+        self.peer = peer
+        self.account = account
+        self.topic = topic
+        loading = true
+        loadTask = Task { [weak self] in
+            guard let self else { return }
+            let answer: JSONValue?
+            if let topic {
+                // A topic's messages come with its answer; no `history` follows.
+                do {
+                    answer = try await api.forumOpen(peer: Self.number(peer), topicId: Self.number(topic.id), account: account.map(JSONValue.string))
+                } catch {
+                    guard current(peer, account, place: .topic(topic.id)), !Task.isCancelled else { return }
+                    store.toast = store.failureText(error) ?? store.toast
+                    loading = false
+                    return
+                }
+            } else {
+                answer = try? await api.open(peer: Self.number(peer))
+            }
+            guard current(peer, account, place: topic.map { .topic($0.id) }), !Task.isCancelled else { return }
+            guard let answer, answer.object != nil else {
+                loading = false
+                return
+            }
+            if topic == nil, answer["forum"]?.bool == true {
+                // A group with topics that its row did not announce: the screen shows its topics instead.
+                store.forums.remember(peer)
+                reset()
+                return
+            }
+            if topic != nil {
+                if let fresh = TGForumTopic(answer["topic"]) { self.topic = fresh }
+                cursor = answer["next"]
+                reachedStart = answer["more"]?.bool != true
+            } else {
+                // Phase 3l: the chat's own translation (a topic's is not asked for here).
+                adoptTranslation(answer, fresh: true)
+            }
+            messages = Self.merge(messages, TGMessage.list(answer["messages"]))
+            loading = false
+            translatePending()
+            pending = TGPending.list(answer["outbox"], thread: topic?.id)
+            draft = answer["draft"]?["text"]?.string ?? ""
+            draftReply = answer["draft"]?["reply"]?.int
+            replyTo = draftReply
+            composerText = draft
+            draftEmoji = TGDraftEmoji.list(answer["draft"]?["custom"], text: draft)
+            composerEmoji = draftEmoji
+            draftFormats = TGDraftFormat.list(answer["draft"]?["formats"], text: draft)
+            composerFormats = draftFormats
+            composerRevision += 1
+            adoptFiles(answer["draft"])
+            if let choices = try? await api.defaultReactionChoices()["standard"]?.array?.compactMap(\.string),
+               !choices.isEmpty, current(peer, account) {
+                reactionChoices = Array(choices.filter { !$0.isEmpty }.prefix(6))
+            }
+            await loadPinned()
+        }
+    }
+
+    /// Phase 3j: the comments of the channel `source`'s `post` (app.js loadComments): the core opens its
+    /// discussion group, and the post's copy there comes first, then its comments, the draft and the outbox
+    /// of that thread. Their events come as the group's; `history` never does.
+    public func openComments(_ source: Int64, post: Int64, channel: String) {
+        if let discussion, discussion.source == source, discussion.post == post { return }
+        close()
+        let account = store.account
+        let spot = Place.comments(source, post)
+        peer = source
+        self.account = account
+        discussion = TGDiscussion(source: source, post: post, channel: channel)
+        loading = true
+        loadTask = Task { [weak self] in
+            guard let self else { return }
+            let answer: JSONValue
+            do {
+                answer = try await api.comments(peer: Self.number(source), id: Self.number(post))
+            } catch {
+                guard current(source, account, place: spot), !Task.isCancelled else { return }
+                store.toast = store.failureText(error) ?? store.toast
+                loading = false
+                return
+            }
+            guard current(source, account, place: spot), !Task.isCancelled else { return }
+            guard let group = answer["peer"]?.int, let root = answer["root_id"]?.int else {
+                loading = false
+                return
+            }
+            peer = group
+            discussion?.root = root
+            cursor = answer["next"]
+            reachedStart = answer["more"]?.bool != true
+            adoptTranslation(answer, fresh: true)
+            messages = Self.merge(TGMessage(answer["root"]).map { [$0] } ?? [], TGMessage.list(answer["messages"]))
+            loading = false
+            translatePending()
+            pending = TGPending.list(answer["outbox"], thread: root)
+            draft = answer["draft"]?["text"]?.string ?? ""
+            draftReply = answer["draft"]?["reply"]?.int
+            replyTo = draftReply
+            composerText = draft
+            draftEmoji = TGDraftEmoji.list(answer["draft"]?["custom"], text: draft)
+            composerEmoji = draftEmoji
+            draftFormats = TGDraftFormat.list(answer["draft"]?["formats"], text: draft)
+            composerFormats = draftFormats
+            composerRevision += 1
+            adoptFiles(answer["draft"])
+            await loadPinned()
+        }
+    }
+
+    /// Phase 3j: one of a bot's buttons under `message` (app.js pressButton). What it answers comes back for
+    /// the screen to show; a message it brings joins the chat. Nil when it failed (said as a notice).
+    public func pressButton(_ message: TGMessage, _ key: TGBotKey) async -> TGBotAnswer? {
+        guard let peer else { return nil }
+        let account = self.account, place = place
+        guard let data = await answer(peer, account, {
+            try await self.api.botButton(peer: Self.number(peer), id: Self.number(message.id), row: .number(Double(key.row)),
+                                         column: .number(Double(key.column)), signature: .string(key.signature))
+        }), current(peer, account, place: place) else { return nil }
+        if let fresh = TGMessage(data["message"]) {
+            if self.message(fresh.id) != nil { replace(fresh) } else { messages = Self.merge(messages, [fresh]) }
+        }
+        func text(_ name: String) -> String? {
+            guard let value = data[name], !value.isNull else { return nil }
+            let words = value.string ?? value.int.map(String.init) ?? ""
+            return words.isEmpty ? nil : words
+        }
+        return TGBotAnswer(notice: text("notice"), alert: data["alert"]?.bool ?? false, copy: text("copy"), url: text("url"),
+                           profile: text("profile").flatMap { Int64($0) })
+    }
+
+    /// Phase 3j: «Clear history» went through: nothing of this chat stays on the screen (app.js leaveItems).
+    func cleared(_ chat: Int64) {
+        guard peer == chat, threadRoot == nil else { return }
+        messages = []
+        pinned = []
+        selection = nil
+        replyTo = nil
+        editing = nil
+        detached = false
+        reachedStart = true
+    }
+
+    /// Leaves the chat: the composer's text stays as its draft.
+    public func close() {
+        guard let peer else { return }
+        loadTask?.cancel()
+        draftTask?.cancel()
+        // What the composer holds and the core has not saved yet (typed or attached a moment ago)
+        // still becomes the draft, after the writes that were on their way.
+        let text = composerText, reply = replyTo, files = attachments.map(\.key), quality = photoQuality
+        let custom = TGDraftEmoji.spans(composerEmoji, in: text)
+        let formats = TGDraftFormat.spans(composerFormats, in: text)
+        let unsaved = editing == nil && uploading == 0 && (text != draft || reply != draftReply || files != draftFiles
+                                                           || composerEmoji != draftEmoji || composerFormats != draftFormats
+                                                           || (!files.isEmpty && quality != draftQuality))
+        let account = self.account, previous = writing, api = api, thread = thread
+        reset()
+        Task {
+            await previous?.value
+            if unsaved, let account {
+                _ = try? await api.draft(peer: Self.number(peer), account: .string(account), text: .string(text), formats: formats,
+                                         custom: custom, reply: reply.map(Self.number) ?? .null, files: .array(files.map(JSONValue.string)),
+                                         threadRoot: thread, photoQuality: files.isEmpty ? nil : .string(quality))
+            }
+            _ = try? await api.close(peer: Self.number(peer))
+        }
+    }
+
+    /// The page before the oldest message shown; nothing when one is on its way or none is left.
+    public func older() async {
+        guard let peer, !loadingOlder, !reachedStart, !loading, let first = messages.first?.id else { return }
+        let account = self.account
+        loadingOlder = true
+        if let discussion, let root = discussion.root {
+            // The comments before (app.js: comments_older from where the last page ended).
+            let place = place, asked = cursor
+            let answer = try? await api.commentsOlder(peer: Self.number(peer), rootId: Self.number(root), offset: asked ?? 0)
+            guard current(peer, account, place: place) else { return }
+            loadingOlder = false
+            guard let answer else { return }
+            cursor = answer["next"]
+            reachedStart = answer["more"]?.bool != true || cursor == asked
+            adoptTranslation(answer)
+            messages = Self.merge(TGMessage.list(answer["messages"]), messages)
+            translatePending()
+            return
+        }
+        if let topic {
+            let answer = try? await api.forumOlder(peer: Self.number(peer), topicId: Self.number(topic.id), before: cursor ?? 0,
+                                                   account: account.map(JSONValue.string))
+            guard current(peer, account, place: .topic(topic.id)) else { return }
+            loadingOlder = false
+            guard let answer else { return }
+            cursor = answer["next"]
+            reachedStart = answer["more"]?.bool != true
+            messages = Self.merge(TGMessage.list(answer["messages"]), messages)
+            return
+        }
+        let answer = try? await api.older(peer: Self.number(peer), before: Self.number(first), account: account.map(JSONValue.string))
+        guard current(peer, account, place: nil) else { return }
+        let page = TGMessage.list(answer?["messages"])
+        loadingOlder = false
+        reachedStart = answer != nil && !page.contains { $0.id < first }
+        adoptTranslation(answer)
+        messages = Self.merge(page, messages)
+        translatePending()
+    }
+
+    // MARK: the composer
+
+    struct ComposeInput {
+        let owner: String
+        let revision: Int
+        let session: UUID
+        let editing: Int64?
+        let text: String
+        let emoji: [TGDraftEmoji]
+        let formats: [TGDraftFormat]
+    }
+
+    struct ComposeResult {
+        let text: String
+        let emoji: [TGDraftEmoji]
+        let formats: [TGFormat]
+    }
+
+    func composeInput(_ chat: TGChat) -> ComposeInput? {
+        guard chat.kind != "secret", chat.id == peer, let owner = account, owner == store.account,
+              !store.locked, store.stage == .ready else { return nil }
+        return ComposeInput(owner: owner, revision: store.revision, session: composeSession, editing: editing,
+                            text: composerText, emoji: composerEmoji, formats: composerFormats)
+    }
+
+    func composeCurrent(_ input: ComposeInput) -> Bool {
+        store.revision == input.revision && !store.locked && store.account == input.owner &&
+            input.session == composeSession && input.editing == editing
+    }
+
+    func composeAI(_ input: ComposeInput, mode: String, language: String?) async throws -> ComposeResult? {
+        guard composeCurrent(input), !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let spans = TGDraftEmoji.spans(input.emoji, in: input.text).array ?? []
+        let pairs = spans.compactMap { span -> JSONValue? in
+            guard let id = span[2], let alt = span[3] else { return nil }
+            return .array([id, alt])
+        }
+        let value = try await api.bound(to: input.owner).composeAi(text: .string(input.text), mode: .string(mode),
+                                                                  language: .string(language ?? interfaceLanguage), emojis: .array(pairs))
+        guard composeCurrent(input), let text = value["text"]?.string else { return nil }
+        let body = text as NSString
+        var start = 0
+        var emoji: [TGDraftEmoji] = []
+        for pair in value["emojis"]?.array ?? [] {
+            guard let parts = pair.array, parts.count == 2, let id = parts[0].string, Int64(id) != nil,
+                  let alt = parts[1].string, !alt.isEmpty else { continue }
+            let range = body.range(of: alt, options: .literal, range: NSRange(location: start, length: body.length - start))
+            guard range.location != NSNotFound else { continue }
+            emoji.append(TGDraftEmoji(id: id, alt: alt, at: range.location))
+            start = NSMaxRange(range)
+        }
+        return ComposeResult(text: text, emoji: emoji, formats: TGFormat.list(value["formats"]))
+    }
+
+    func applyComposeAI(_ input: ComposeInput, result: ComposeResult) {
+        guard composeCurrent(input) else { return }
+        guard composerText == input.text, composerEmoji == input.emoji, composerFormats == input.formats else {
+            store.toast = store.t("Draft changed. The result was not applied.")
+            return
+        }
+        changed(result.text, emoji: result.emoji)
+        composerRevision += 1
+        composerFocus += 1
+    }
+
+    /// The text changed: «typing…» for the other side (at most every 5 s) and the draft after a pause.
+    public func edited(_ text: String) {
+        guard peer != nil, text != composerText else { return }
+        changed(text, emoji: editing == nil ? TGDraftEmoji.follow(composerEmoji, from: composerText, to: text) : composerEmoji)
+    }
+
+    /// The composer now holds `text`, with `emoji` in it.
+    private func changed(_ text: String, emoji: [TGDraftEmoji]) {
+        guard let peer else { return }
+        composerEmoji = emoji
+        // Phase 3i: the formatting follows its words (app.js refreshFormats).
+        if editing == nil { composerFormats = TGDraftFormat.follow(composerFormats, text: text) }
+        composerText = text
+        guard editing == nil else { return }
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, Date().timeIntervalSince(typingSent) > 5 {
+            typingSent = Date()
+            Task { _ = try? await api.typing(peer: Self.number(peer)) }
+        }
+        draftTask?.cancel()
+        draftTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.saveDraft()
+        }
+    }
+
+    private func saveDraft() async {
+        let scheduled = peer
+        await write { [weak self] in
+            guard let self, let peer = self.peer, peer == scheduled, let account = self.account, self.editing == nil else { return }
+            let text = self.composerText, reply = self.replyTo, emoji = self.composerEmoji, formats = self.composerFormats
+            let files = self.attachments.map(\.key), quality = self.photoQuality
+            guard text != self.draft || reply != self.draftReply || files != self.draftFiles || emoji != self.draftEmoji || formats != self.draftFormats
+                    || (!files.isEmpty && quality != self.draftQuality) else { return }
+            self.echoes.append((text, reply))
+            if self.echoes.count > 8 { self.echoes.removeFirst() }  // the core says nothing when the draft did not change
+            let saved = (try? await self.api.draft(peer: Self.number(peer), account: .string(account), text: .string(text),
+                                                   formats: TGDraftFormat.spans(formats, in: text),
+                                                   custom: TGDraftEmoji.spans(emoji, in: text),
+                                                   reply: reply.map(Self.number) ?? .null, files: .array(files.map(JSONValue.string)),
+                                                   threadRoot: self.thread, photoQuality: files.isEmpty ? nil : .string(quality))) != nil
+            if !saved, let index = self.echoes.firstIndex(where: { $0.text == text && $0.reply == reply }) {
+                self.echoes.remove(at: index)
+            }
+            if saved, self.current(peer, account) {
+                self.draft = text
+                self.draftReply = reply
+                self.draftEmoji = emoji
+                self.draftFormats = formats
+                self.draftFiles = files
+                self.draftQuality = quality
+            }
+        }
+    }
+
+    // MARK: attachments
+
+    /// The draft's files and their quality, as the core answers them.
+    private func adoptFiles(_ record: JSONValue?) {
+        attachments = TGAttachment.list(record?["files"])
+        let quality = record?["photo_quality"]?.string ?? "sd"
+        photoQuality = TGAttachment.qualities.contains { $0.0 == quality } ? quality : "sd"
+        draftFiles = attachments.map(\.key)
+        draftQuality = photoQuality
+    }
+
+    private func saveDraftSoon() {
+        draftTask?.cancel()
+        draftTask = Task { [weak self] in await self?.saveDraft() }
+    }
+
+    /// How many more files fit (ten go with a message).
+    public var attachmentRoom: Int { max(0, 10 - attachments.count - uploading) }
+
+    /// A file chosen in the system: it goes to the core and then waits over the composer. `asFile`
+    /// (the files' picker) sends photos untouched, as app.js does for «Archivo».
+    @discardableResult
+    public func attach(_ file: URL, name: String, asFile: Bool = false) async -> Bool {
+        guard let peer, attachmentRoom > 0 else { return false }
+        let account = self.account
+        uploading += 1
+        let answer = try? await api.upload(file, name: name)
+        guard current(peer, account) else {
+            if let key = answer?["result"]?["key"]?.string { _ = try? await api.discardFiles(keys: [.string(key)]) }
+            return false
+        }
+        uploading = max(0, uploading - 1)
+        guard let added = TGAttachment(answer?["result"]), attachments.count < 10 else {
+            if let key = answer?["result"]?["key"]?.string { _ = try? await api.discardFiles(keys: [.string(key)]) }
+            store.toast = store.t("Error")
+            TGHaptics.error()
+            return false
+        }
+        if asFile { photoQuality = "original" } else if attachments.isEmpty { photoQuality = "sd" }
+        attachments.append(added)
+        saveDraftSoon()
+        return true
+    }
+
+    /// «x» on an attachment: it leaves the message and the core forgets the file.
+    public func removeAttachment(_ key: String) {
+        guard attachments.contains(where: { $0.key == key }) else { return }
+        attachments.removeAll { $0.key == key }
+        saveDraftSoon()
+        Task { _ = try? await api.discardFiles(keys: [.string(key)]) }
+    }
+
+    public func setPhotoQuality(_ value: String) {
+        guard TGAttachment.qualities.contains(where: { $0.0 == value }), value != photoQuality else { return }
+        photoQuality = value
+        saveDraftSoon()
+    }
+
+    /// The composer has something to send: text or files, and none of them still on its way.
+    public var canSubmit: Bool {
+        uploading == 0 && (!composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                           || (editing == nil && !attachments.isEmpty))
+    }
+
+    public func reply(_ id: Int64?) {
+        replyTo = id
+        editing = nil
+        draftTask?.cancel()
+        draftTask = Task { [weak self] in await self?.saveDraft() }
+    }
+
+    /// Edit a message of mine: the composer takes its text.
+    public func startEditing(_ id: Int64) {
+        guard let message = message(id) else { return }
+        editing = id
+        replyTo = nil
+        composerText = message.body
+        composerRevision += 1
+    }
+
+    public func cancelEditing() {
+        editing = nil
+        replyTo = draftReply
+        composerText = draft
+        composerEmoji = draftEmoji
+        composerFormats = draftFormats
+        composerRevision += 1
+    }
+
+    /// Sends the composer's text (or saves the edit). False when nothing was done. Phase 3f: `silent`
+    /// sends it without sound; `schedule` («YYYY-MM-DDTHH:MM», local time) sends it then.
+    @discardableResult
+    public func submit(silent: Bool = false, schedule: String? = nil) async -> Bool {
+        guard let peer, uploading == 0 else { return false }
+        let account = self.account
+        var text = composerText
+        while text.last?.isWhitespace == true { text.removeLast() }
+        let editing = self.editing, reply = replyTo, emoji = composerEmoji, formatting = composerFormats
+        let custom = TGDraftEmoji.spans(emoji, in: text)
+        let spans = TGDraftFormat.spans(formatting, in: text)
+        // Files go with a new message only; its text is their caption (and may be empty).
+        let files = editing == nil ? attachments : []
+        let quality = photoQuality
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return false }
+        draftTask?.cancel()
+        // An edit that changes nothing only leaves the editing (app.js: nothing is sent).
+        if let editing, message(editing)?.body == text {
+            cancelEditing()
+            return true
+        }
+        composerText = ""
+        composerRevision += 1
+        replyTo = nil
+        self.editing = nil
+        if editing == nil {
+            composerEmoji = []
+            composerFormats = []
+            draft = ""
+            draftReply = nil
+            draftEmoji = []
+            draftFormats = []
+            attachments = []
+            draftFiles = []
+        }
+        let thread = thread, topicValue = topicValue
+        let done = await write { [self] in
+            let sent = await run(peer, account) {
+                if let editing {
+                    try await self.api.edit(peer: Self.number(peer), id: Self.number(editing), text: .string(text))
+                } else if !files.isEmpty {
+                    try await self.api.sendFiles(peer: Self.number(peer), keys: .array(files.map { .string($0.key) }), caption: .string(text),
+                                                 replyTo: reply.map(Self.number) ?? .null, silent: silent ? .bool(true) : nil,
+                                                 schedule: schedule.map(JSONValue.string), account: account.map(JSONValue.string),
+                                                 threadRoot: thread, spans: spans, custom: custom, topicId: topicValue,
+                                                 photoQuality: .string(quality))
+                } else {
+                    try await self.api.send(peer: Self.number(peer), text: .string(text), replyTo: reply.map(Self.number) ?? .null,
+                                            silent: silent ? .bool(true) : nil, schedule: schedule.map(JSONValue.string),
+                                            spans: spans, custom: custom, account: account.map(JSONValue.string), threadRoot: thread,
+                                            topicId: topicValue)
+                }
+            }
+            // The core clears the draft with the message (a save that was on its way went first).
+            if sent, editing == nil, current(peer, account) {
+                draft = ""
+                draftReply = nil
+                draftFiles = []
+            }
+            return sent
+        }
+        if !done, current(peer, account) {
+            // Back into the composer, so nothing typed or attached is lost.
+            composerText = text
+            composerRevision += 1
+            replyTo = reply
+            self.editing = editing
+            if editing == nil {
+                attachments = files
+                composerEmoji = emoji
+                composerFormats = formatting
+            }
+        }
+        if done {
+            TGHaptics.success()
+            if schedule != nil, current(peer, account) { store.toast = store.t("Schedule message") + " ✓" }
+        }
+        return done
+    }
+
+    @discardableResult
+    public func delete(_ id: Int64, everyone: Bool) async -> Bool {
+        guard let peer else { return false }
+        let account = self.account
+        return await run(peer, account) {
+            try await self.api.delete(peer: Self.number(peer), id: Self.number(id), everyone: .bool(everyone),
+                                      account: account.map(JSONValue.string))
+        }
+    }
+
+    /// Toggles `value` on a message: shown at once, the core's `edit` confirms it.
+    @discardableResult
+    public func react(_ id: Int64, _ value: String) async -> Bool {
+        guard let peer, var message = message(id) else { return false }
+        let mine = message.reactions.first(where: \.chosen)
+        var list = message.reactions.map { reaction -> TGReaction in
+            var copy = reaction
+            if copy.chosen { copy.count -= 1; copy.chosen = false }
+            return copy
+        }
+        if mine?.value != value {
+            if let index = list.firstIndex(where: { $0.value == value }) {
+                list[index].count += 1
+                list[index].chosen = true
+            } else {
+                list.append(TGReaction(value: value, count: 1, chosen: true))
+            }
+        }
+        message.reactions = list.filter { $0.count > 0 }
+        replace(message)
+        TGHaptics.tap()
+        let account = self.account
+        return await run(peer, account) {
+            try await self.api.react(peer: Self.number(peer), id: Self.number(id), value: .string(mine?.value == value ? "" : value))
+        }
+    }
+
+    private func run(_ peer: Int64, _ account: String?, _ work: @escaping () async throws -> JSONValue) async -> Bool {
+        await answer(peer, account, work) != nil
+    }
+
+    /// The core's answer, or nil (and the error as a notice) when it failed.
+    private func answer(_ peer: Int64, _ account: String?, _ work: @escaping () async throws -> JSONValue) async -> JSONValue? {
+        do {
+            return try await work()
+        } catch {
+            if current(peer, account) {
+                store.toast = store.failureText(error) ?? store.toast
+                TGHaptics.error()
+            }
+            return nil
+        }
+    }
+
+    // MARK: phase 3f: polls, checklists, articles, contact cards and messages for later
+
+    /// Sends what a sheet made (app.js sendDestination): to this chat or topic, answering what the
+    /// composer answers, which is then used up (consumeReply). The poll or card that comes back shows at once.
+    private func compose(_ work: @escaping (_ peer: JSONValue, _ reply: JSONValue, _ account: JSONValue?,
+                                            _ thread: JSONValue?, _ topic: JSONValue?) async throws -> JSONValue) async -> Bool {
+        guard let peer else { return false }
+        let account = self.account, reply = replyTo, thread = thread, topicValue = topicValue, place = place
+        guard let result = await answer(peer, account, {
+            try await work(Self.number(peer), reply.map(Self.number) ?? .null, account.map(JSONValue.string), thread, topicValue)
+        }) else { return false }
+        if current(peer, account, place: place) {
+            adopt(result, adding: true)
+            if let reply, replyTo == reply { self.reply(nil) }
+        }
+        TGHaptics.success()
+        return true
+    }
+
+    /// A message the core answered with (app.js queuedNote): it replaces its old copy, or joins.
+    private func adopt(_ result: JSONValue, adding: Bool = false) {
+        if result["queued"]?.bool == true { store.toast = store.t("Accion guardada; se enviara al volver la conexion.") }
+        guard let message = TGMessage(result["message"]) else { return }
+        if adding, topic == nil || message.topicID == topic?.id {
+            messages = Self.merge(messages, [message])
+        } else {
+            replace(message)
+        }
+    }
+
+    public struct PollDraft: Sendable {
+        public var question = ""
+        public var answers: [String] = ["", ""]
+        public var correct: Set<Int> = []
+        public var quiz = false
+        public var solution = ""
+        public var anonymous = true
+        public var multiple = false
+        public var openAnswers = false
+        public var revoting = true
+        public var shuffle = false
+        public var hiddenResults = false
+        public var subscribersOnly = false
+        public var countries = ""
+        public var closePeriod = ""
+        public init() {}
+    }
+
+    /// «Poll» (app.js pollSheet → send_poll).
+    @discardableResult
+    public func sendPoll(_ draft: PollDraft) async -> Bool {
+        let countries = draft.countries.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let period = Int(draft.closePeriod.trimmingCharacters(in: .whitespaces))
+        return await compose { peer, reply, account, thread, topic in
+            try await self.api.sendPoll(peer: peer, question: .string(draft.question),
+                                        answers: .array(draft.answers.map { .string($0.trimmingCharacters(in: .whitespaces)) }),
+                                        multiple: .bool(draft.multiple), quiz: .bool(draft.quiz),
+                                        correct: .array(draft.correct.sorted().map { .number(Double($0)) }),
+                                        anonymous: .bool(draft.anonymous), replyTo: reply, threadRoot: thread, account: account,
+                                        solution: .string(draft.solution), openAnswers: .bool(!draft.quiz && draft.openAnswers),
+                                        revoting: .bool(!draft.quiz && draft.revoting), shuffle: .bool(draft.shuffle),
+                                        hiddenResults: .bool(draft.hiddenResults), subscribersOnly: .bool(draft.subscribersOnly),
+                                        countries: .array(countries.map(JSONValue.string)),
+                                        closePeriod: period.map { .number(Double($0)) } ?? .null, topicId: topic)
+        }
+    }
+
+    /// «Checklist»: a title and one task per line (app.js checklistSheet).
+    @discardableResult
+    public func sendChecklist(title: String, tasks: String) async -> Bool {
+        let items = tasks.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard !title.trimmingCharacters(in: .whitespaces).isEmpty, !items.isEmpty else { return false }
+        return await compose { peer, reply, account, thread, topic in
+            try await self.api.sendChecklist(peer: peer, title: .string(title), items: .array(items.map(JSONValue.string)),
+                                             replyTo: reply, account: account, threadRoot: thread, topicId: topic)
+        }
+    }
+
+    /// «Article»: Markdown or HTML (app.js articleSheet).
+    @discardableResult
+    public func sendArticle(source: String, html: Bool, rtl: Bool, noLinks: Bool) async -> Bool {
+        guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return await compose { peer, reply, account, thread, topic in
+            try await self.api.sendArticle(peer: peer, source: .string(source), format: .string(html ? "html" : "markdown"),
+                                           rtl: .bool(rtl), noautolink: .bool(noLinks), replyTo: reply, account: account,
+                                           threadRoot: thread, topicId: topic)
+        }
+    }
+
+    /// «Share contact»: a card with a name and a phone number (app.js shareContactSheet).
+    @discardableResult
+    public func sendContact(first: String, last: String, phone: String) async -> Bool {
+        await compose { peer, reply, account, thread, topic in
+            try await self.api.sendContact(peer: peer, first: .string(first), last: .string(last), phone: .string(phone),
+                                           replyTo: reply, threadRoot: thread, account: account, topicId: topic)
+        }
+    }
+
+    /// A vote (one answer, several, or none to take it back), an answer added or the poll closed: the
+    /// poll the core answers with shows at once (app.js pollNode's apply).
+    @discardableResult
+    public func vote(_ id: Int64, _ options: [String]) async -> Bool {
+        await pollCall(id) { peer, message, account in
+            try await self.api.vote(peer: peer, id: message, options: .array(options.map(JSONValue.string)), account: account)
+        }
+    }
+
+    @discardableResult
+    public func addPollAnswer(_ id: Int64, _ text: String) async -> Bool {
+        guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
+        return await pollCall(id) { peer, message, account in
+            try await self.api.pollAnswer(peer: peer, id: message, answer: .string(text), account: account)
+        }
+    }
+
+    @discardableResult
+    public func closePoll(_ id: Int64) async -> Bool {
+        await pollCall(id) { peer, message, account in try await self.api.pollClose(peer: peer, id: message, account: account) }
+    }
+
+    private func pollCall(_ id: Int64, _ work: @escaping (JSONValue, JSONValue, JSONValue?) async throws -> JSONValue) async -> Bool {
+        guard let peer else { return false }
+        let account = self.account
+        TGHaptics.tap()
+        guard let result = await answer(peer, account, {
+            try await work(Self.number(peer), Self.number(id), account.map(JSONValue.string))
+        }) else { return false }
+        if current(peer, account) { adopt(result) }
+        return true
+    }
+
+    /// The chat's (or topic's) messages for later, soonest first (app.js scheduledList); nil when it failed.
+    public func scheduledMessages() async -> [TGMessage]? {
+        guard let peer else { return nil }
+        let account = self.account, thread = thread
+        guard let list = await answer(peer, account, { try await self.api.scheduled(peer: Self.number(peer), threadRoot: thread) }),
+              current(peer, account) else { return nil }
+        return TGMessage.list(list)
+    }
+
+    /// «Send now» or «Delete» for a message for later: the list that is left, or nil when it failed.
+    public func scheduledAction(_ id: Int64, sendNow: Bool) async -> [TGMessage]? {
+        guard let peer else { return nil }
+        let account = self.account
+        guard let list = await answer(peer, account, {
+            try await self.api.scheduledAction(peer: Self.number(peer), id: Self.number(id), sendNow: .bool(sendNow))
+        }), current(peer, account) else { return nil }
+        TGHaptics.success()
+        store.toast = store.t(sendNow ? "Enviado." : "Saved.")
+        return TGMessage.list(list).filter { topic == nil || $0.topicID == topic?.id }
+    }
+
+    /// An article whole (app.js articleView): its text and how many photos its carousel has.
+    public func article(_ id: Int64) async -> (text: String, photos: Int)? {
+        guard let peer else { return nil }
+        let account = self.account
+        guard let data = await answer(peer, account, { try await self.api.article(peer: Self.number(peer), id: Self.number(id)) }),
+              current(peer, account) else { return nil }
+        return (data["text"]?.string ?? "", Int(data["photos"]?.int ?? 0))
+    }
+
+    // MARK: phase 3g: the message's tools and the outbox
+
+    /// «Reintentar» a message the outbox could not send; the `outbox` event shows it going.
+    @discardableResult
+    public func retryPending(_ key: String) async -> Bool {
+        guard let peer else { return false }
+        return await run(peer, account) { try await self.api.outboxRetry(peer: Self.number(peer), key: .string(key)) }
+    }
+
+    /// «Eliminar» a message still in the outbox: it is not sent.
+    @discardableResult
+    public func removePending(_ key: String) async -> Bool {
+        guard let peer else { return false }
+        return await run(peer, account) { try await self.api.outboxRemove(peer: Self.number(peer), key: .string(key)) }
+    }
+
+    /// «Editar» a message waiting to be sent (app.js editPending); false, and why as a notice, when it could not change.
+    public func editPending(_ key: String, text: String) async -> Bool {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let peer, !text.isEmpty else { return false }
+        return await run(peer, account) {
+            try await self.api.outboxEdit(peer: Self.number(peer), key: .string(key), text: .string(text))
+        }
+    }
+
+    /// The languages «Translation» offers (app.js TRANSLATE_LANGS), the app's own first.
+    public var translationLanguages: [(code: String, name: String)] {
+        let mine = interfaceLanguage
+        return TGMessageTool.languages.filter { $0.code == mine } + TGMessageTool.languages.filter { $0.code != mine }
+    }
+
+    /// The app's language as Telegram takes it (app.js interfaceLanguage): its base, Occitan as Catalan,
+    /// Aragonese as Spanish.
+    var interfaceLanguage: String {
+        let base = String((store.language.isEmpty ? "en" : store.language).split(separator: "-").first ?? "en")
+        return base == "oc" ? "ca" : base == "an" ? "es" : base
+    }
+
+    /// «Translation» of one message (app.js translateMessage): shown in a sheet, or «Sin resultados.».
+    public func translate(_ message: TGMessage, to language: String) async {
+        guard let peer else { return }
+        let account = self.account
+        guard let result = await answer(peer, account, {
+            try await self.api.translate(peer: Self.number(peer), ids: .array([Self.number(message.id)]), language: .string(language))
+        }), current(peer, account) else { return }
+        if let value = result[String(message.id)] {
+            tool = .result(title: store.t("Translation"), text: value["text"]?.string ?? "")
+        } else {
+            store.toast = store.t("Sin resultados.")
+        }
+    }
+
+    // MARK: phase 3l: the chat translated automatically (app.js translateChat, translatePending, toggleOriginal)
+
+    /// «Traducción automática (Premium)» is offered here: in a chat or a post's comments, never a secret chat's
+    /// (a topic's is not: its menu is the topic's).
+    public var offersTranslation: Bool {
+        peer != nil && topic == nil && !awaitingThread && store.settings["advanced_features"]?["chat_translation"]?.bool != false
+    }
+
+    /// The translation `message` shows while the chat is translated; nil when it has none (yet).
+    public func translation(_ message: TGMessage) -> TGTranslation? {
+        guard translatingTo != nil, !message.service, let found = translated[message.id],
+              !found.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return found
+    }
+
+    /// What an answer or an event says of the translation (`translate`, `translated`): another language (or the
+    /// first answer, `fresh`) starts over; the same one adds what it brings (app.js applyChatTranslation).
+    private func adoptTranslation(_ data: JSONValue?, fresh: Bool = false) {
+        guard let data, data.object?.keys.contains("translate") == true else { return }
+        let language = data["translate"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+        let found = TGTranslation.map(data["translated"])
+        if fresh || language != translatingTo {
+            translatingTo = language
+            translated = found
+            originals = []
+        } else {
+            translated.merge(found) { $1 }
+        }
+    }
+
+    /// The translations of `fresh` messages that no longer say the same go (they are asked for again).
+    private func retranslate(_ fresh: [TGMessage]) {
+        guard translatingTo != nil else { return }
+        for new in fresh where message(new.id).map({ $0.body != new.body }) == true { translated[new.id] = nil }
+    }
+
+    /// Asks for the translations still missing: the newest 60 messages with words and none yet, a moment after
+    /// (app.js translatePending), then the next ones. A failure is said once; nothing more is asked until the
+    /// chat changes.
+    public func translatePending() {
+        guard let language = translatingTo, let peer, topic == nil, !awaitingThread, translating == nil else { return }
+        let account = self.account, place = place, root = discussion?.root
+        translating = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard let self, !Task.isCancelled else { return }
+            guard current(peer, account, place: place), translatingTo == language else {
+                translating = nil
+                return
+            }
+            let wanted = Array(messages.filter {
+                !$0.service && !$0.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && self.translated[$0.id] == nil
+            }.suffix(60))
+            guard !wanted.isEmpty else {
+                translating = nil
+                return
+            }
+            let result: JSONValue
+            do {
+                result = try await api.translate(peer: Self.number(peer), ids: .array(wanted.map { Self.number($0.id) }),
+                                                 language: .string(language), chat: .bool(true), threadRoot: root.map(Self.number))
+            } catch {
+                guard !Task.isCancelled else { return }
+                if current(peer, account, place: place), translatingTo == language {
+                    store.toast = store.failureText(error) ?? store.toast
+                }
+                return
+            }
+            guard !Task.isCancelled, current(peer, account, place: place), translatingTo == language else { return }
+            // Only what still says the same as when it was asked for (the rest is asked for again).
+            for asked in wanted where message(asked.id)?.body == asked.body {
+                translated[asked.id] = TGTranslation(result[String(asked.id)]) ?? TGTranslation.empty
+            }
+            translating = nil
+            translatePending()
+        }
+    }
+
+    /// «Traducción automática (Premium)»: the chat (or the post's comments) into `language`, or back to the
+    /// messages' own words when nil (app.js translateChat). Without Telegram Premium the core says so.
+    public func translateChat(_ language: String?) async {
+        guard let peer, offersTranslation else { return }
+        let account = self.account, place = place, root = discussion?.root
+        guard let result = await answer(peer, account, {
+            try await self.api.setChatTranslation(peer: Self.number(peer), language: language.map(JSONValue.string),
+                                                  threadRoot: root.map(Self.number))
+        }), current(peer, account, place: place) else { return }
+        translating?.cancel()
+        translating = nil
+        adoptTranslation(result, fresh: true)
+        translatePending()
+    }
+
+    /// «Mostrar original» under a translated message, and «Traducción» to see the translation again.
+    public func toggleOriginal(_ id: Int64) {
+        guard translatingTo != nil else { return }
+        if originals.contains(id) { originals.remove(id) } else { originals.insert(id) }
+    }
+
+    /// «Summarize with Telegram AI» (app.js summarizeMessage), in the app's language.
+    public func summarize(_ message: TGMessage) async {
+        guard let peer else { return }
+        let account = self.account, loading = store.t("Cargando...")
+        store.toast = loading
+        guard let result = await answer(peer, account, {
+            try await self.api.summarize(peer: Self.number(peer), id: Self.number(message.id), language: .string(self.interfaceLanguage))
+        }), current(peer, account) else { return }
+        if store.toast == loading { store.toast = nil }
+        tool = .result(title: store.t("Summarize with Telegram AI"), text: result["text"]?.string ?? "")
+    }
+
+    /// «Transcribe audio» of a voice or round video message (app.js transcribeMessage).
+    public func transcribe(_ message: TGMessage) async {
+        guard let peer else { return }
+        let account = self.account, loading = store.t("Cargando...")
+        store.toast = loading
+        guard let result = await answer(peer, account, {
+            try await self.api.transcribe(peer: Self.number(peer), id: Self.number(message.id))
+        }), current(peer, account) else { return }
+        tool = .result(title: store.t("Transcribe audio"), text: result["text"]?.string ?? "")
+        if result["pending"]?.bool == true {
+            store.toast = store.t("Transcription pending. Open this action again later.")
+        } else if store.toast == loading {
+            store.toast = nil
+        }
+    }
+
+    /// «Denunciar mensaje» (app.js reportMessage): Telegram answers with reasons to choose, a comment to
+    /// write or that it was reported. True once reported.
+    @discardableResult
+    public func report(_ id: Int64, option: String = "", comment: String = "") async -> Bool {
+        guard let peer, let account else { return false }
+        guard let result = await answer(peer, account, {
+            try await self.api.reportMessage(account: .string(account), peer: Self.number(peer), id: Self.number(id),
+                                             option: .string(option), comment: .string(comment))
+        }), current(peer, account) else { return false }
+        if result["reported"]?.bool == true {
+            tool = nil
+            store.toast = store.t("Denuncia enviada a Telegram.")
+            TGHaptics.success()
+            return true
+        }
+        if let options = result["options"]?.array {
+            tool = .reportReasons(id: id, title: result["title"]?.string ?? "", reasons: options.map {
+                TGReportReason(text: $0["text"]?.string ?? "", option: $0["option"]?.string ?? "")
+            })
+        } else if result["comment"]?.bool == true {
+            tool = .reportComment(id: id, option: result["option"]?.string ?? option, optional: result["optional"]?.bool ?? false)
+        }
+        return false
+    }
+
+    /// «Reactions»: every reaction this chat allows, and the custom emoji ones used lately (app.js reactionPicker).
+    public func showReactions(_ message: TGMessage) async {
+        guard let peer else { return }
+        let account = self.account
+        guard let data = await answer(peer, account, {
+            try await self.api.reactions(peer: Self.number(peer), id: Self.number(message.id))
+        }), current(peer, account) else { return }
+        tool = .reactions(id: message.id, values: data["standard"]?.array?.compactMap(\.string) ?? [],
+                          custom: data["custom"]?.array?.compactMap(\.string) ?? [])
+    }
+
+    /// A date as a message's menu writes it: «10 dic 2026, 12:30».
+    func longDate(_ seconds: Double) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = TGJoined.locale(store.language)
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter.string(from: Date(timeIntervalSince1970: seconds))
+    }
+
+    /// «Editado el 10 dic 2026, 12:30», for an edited message.
+    public func editedLine(_ message: TGMessage) -> String? {
+        message.editedAt.map { store.t("Editado el") + " " + longDate($0) }
+    }
+
+    /// Whether Telegram can tell when a message was read (mobile_controls.js showMessageDates): a recent
+    /// message of mine in a private chat (once read) or in a group.
+    public func knowsReadTime(_ message: TGMessage, chat: TGChat) -> Bool {
+        guard message.out, !message.service, !chat.isSelf, let date = message.date, ["user", "group"].contains(chat.kind)
+        else { return false }
+        return Date().timeIntervalSince1970 - date <= 7 * 86400 && (chat.kind != "user" || message.read)
+    }
+
+    /// «✓✓ Read time · 12:32», or for a group when its first reader read it and how many did; nil (and why as
+    /// a notice unless `quiet`) when Telegram does not say.
+    public func readLine(_ message: TGMessage, chat: TGChat, quiet: Bool = true) async -> String? {
+        guard let peer, let account, knowsReadTime(message, chat: chat) else { return nil }
+        let work = {
+            try await self.api.messageReadDetails(account: .string(account), peer: Self.number(peer),
+                                                  id: Self.number(message.id), group: .bool(chat.kind == "group"))
+        }
+        let details: JSONValue?
+        if quiet { details = try? await work() } else { details = await answer(peer, account, work) }
+        guard let details, current(peer, account) else { return nil }
+        let prefix = "✓✓ " + store.t("Read time") + " · "
+        if let read = details["read"]?.string, !read.isEmpty { return prefix + read }
+        if let readers = details["readers"]?.array, let first = readers.first?["date"]?.double {
+            return prefix + longDate(first) + " (\(readers.count))"
+        }
+        return nil
+    }
+
+    // MARK: phase 3h: stickers and custom emoji
+
+    /// Puts `alt` in the composer, after its text (iOS 17's text field does not tell where the cursor
+    /// is); with `id` it is a custom emoji, which goes with the message and the draft (app.js
+    /// insertDraftEmoji: not while editing a message, which keeps plain text). `at` (UTF-16) puts it elsewhere.
+    public func insertEmoji(_ alt: String, id: String? = nil, at: Int? = nil) {
+        guard peer != nil, !alt.isEmpty, id == nil || editing == nil else { return }
+        let units = Array(composerText.utf16)
+        let place = min(max(at ?? units.count, 0), units.count)
+        let text = String(decoding: units[..<place], as: UTF16.self) + alt + String(decoding: units[place...], as: UTF16.self)
+        var emoji = composerEmoji
+        if editing == nil {
+            // Those after it move; one it fell inside is gone.
+            let length = alt.utf16.count
+            emoji = emoji.compactMap { item in
+                if item.at + item.alt.utf16.count <= place { return item }
+                guard item.at >= place else { return nil }
+                var moved = item
+                moved.at += length
+                return moved
+            }
+            if let id { emoji.append(TGDraftEmoji(id: id, alt: alt, at: place)) }
+        }
+        changed(text, emoji: emoji)
+        composerRevision += 1
+        composerFocus += 1
+    }
+
+    /// Sends a sticker (app.js send_sticker): to this chat or topic, answering what the composer answers.
+    @discardableResult
+    public func sendSticker(_ id: String) async -> Bool {
+        await compose { peer, reply, account, thread, topic in
+            try await self.api.sendSticker(peer: peer, id: .string(id), replyTo: reply, threadRoot: thread, account: account,
+                                           topicId: topic)
+        }
+    }
+
+    /// «View pack»: the pack of a sticker or custom emoji (it fails with the core's reason).
+    public func packOf(_ id: String) async throws -> TGPackInfo {
+        let answer = try await api.stickerPackOf(id: .string(id))
+        guard let pack = TGStickerPack(answer["pack"]) else { throw TGClientError.core(store.t("Pack unavailable.")) }
+        return TGPackInfo(pack: pack, installed: answer["installed"]?.bool == true,
+                          documents: TGStickerDoc.list(answer["documents"]))
+    }
+
+    /// «Save pack»: true when Telegram archived older packs to make room for it (the sheet says so,
+    /// as it says why it failed: a notice would stay under it).
+    public func installPack(_ id: String) async throws -> Bool {
+        let result = try await api.installPack(id: .string(id))
+        TGHaptics.success()
+        return result["archived"]?.bool == true
+    }
+
+    // MARK: selecting several messages
+
+    /// The chosen messages, oldest first.
+    public var selected: [TGMessage] {
+        guard let selection else { return [] }
+        return messages.filter { selection.contains($0.id) }
+    }
+
+    /// «Select»: chooses a message or lets it go; leaving none ends the selection.
+    public func toggleSelected(_ id: Int64) {
+        guard message(id)?.service == false else { return }
+        var chosen = selection ?? []
+        if chosen.contains(id) { chosen.remove(id) } else { chosen.insert(id) }
+        selection = chosen.isEmpty ? nil : chosen
+        TGHaptics.tap()
+    }
+
+    public func selectAll() {
+        let all = Set(messages.filter { !$0.service }.map(\.id))
+        selection = all.isEmpty ? nil : all
+    }
+
+    public func clearSelection() { selection = nil }
+
+    /// What «Copy text» copies of several messages: «who: text», a blank line between them (app.js).
+    public func transcript(_ chosen: [TGMessage], chat: TGChat) -> String {
+        chosen.map { ($0.sender.isEmpty ? chat.name : $0.sender) + ": " + $0.body }.joined(separator: "\n\n")
+    }
+
+    /// Deletes the chosen messages and ends the selection.
+    @discardableResult
+    public func deleteSelected(everyone: Bool) async -> Bool {
+        guard let peer, let selection, !selection.isEmpty else { return false }
+        let account = self.account
+        let ids = JSONValue.array(selection.sorted().map(Self.number))
+        let done = await run(peer, account) {
+            try await self.api.deleteMany(peer: Self.number(peer), ids: ids, everyone: .bool(everyone), account: account.map(JSONValue.string))
+        }
+        if done, current(peer, account) { self.selection = nil }
+        return done
+    }
+
+    /// «Save to Saved Messages», one message or several.
+    @discardableResult
+    public func saveToSaved(_ ids: [Int64]) async -> Bool {
+        guard let peer, let first = ids.first else { return false }
+        let account = self.account
+        let result = await answer(peer, account) {
+            ids.count == 1
+                ? try await self.api.saveToSaved(peer: Self.number(peer), id: Self.number(first))
+                : try await self.api.forwardMany(peer: Self.number(peer), ids: .array(ids.sorted().map(Self.number)), destination: "me",
+                                                 account: account.map(JSONValue.string))
+        }
+        guard let result else { return false }
+        store.toast = store.t(result["queued"]?.bool == true ? "Accion guardada; se enviara al volver la conexion." : "Saved.")
+        TGHaptics.success()
+        return true
+    }
+
+    // MARK: pinned messages and going to a message
+
+    public func isPinned(_ id: Int64) -> Bool { pinned.contains { $0.id == id } }
+
+    /// The chat's pinned messages again; what was known stays while offline (app.js loadPinned).
+    public func loadPinned() async {
+        guard let peer else { return }
+        let account = self.account, place = place
+        guard let list = try? await api.pinned(peer: Self.number(peer), threadRoot: thread), list.array != nil,
+              current(peer, account, place: place) else { return }
+        pinned = TGMessage.list(list)
+    }
+
+    /// «Fijar» / «Desfijar» a message.
+    @discardableResult
+    public func pin(_ id: Int64, unpin: Bool = false) async -> Bool {
+        guard let peer else { return false }
+        let account = self.account
+        let result = await answer(peer, account) {
+            try await self.api.pinMessage(peer: Self.number(peer), id: Self.number(id), unpin: .bool(unpin))
+        }
+        guard let result else { return false }
+        if result["queued"]?.bool == true {
+            store.toast = store.t("Accion guardada; se enviara al volver la conexion.")
+        } else if current(peer, account) {
+            // Shown at once; Telegram's list confirms it.
+            if unpin { pinned.removeAll { $0.id == id } } else if !isPinned(id), let message = message(id) { pinned.insert(message, at: 0) }
+            await loadPinned()
+        }
+        TGHaptics.success()
+        return true
+    }
+
+    // MARK: phase 3i: formatting while writing, the text's links and «Buscar en el chat»
+
+    /// `style` over the composer's [start, end) (UTF-16, app.js applyFormat): it goes on, or comes off that
+    /// very span; «clear» takes off what touches it (all of it with nothing chosen). False when there is
+    /// nothing to format. With `caret` the composer takes its text again and the keyboard comes back (after
+    /// the link's sheet, or on iOS 17); the format bar moves the cursor itself.
+    @discardableResult
+    public func format(_ style: String, start: Int, end: Int, argument: String = "", caret: Bool = true) -> Bool {
+        guard peer != nil, editing == nil else { return false }
+        let length = composerText.utf16.count
+        let from = min(max(min(start, end), 0), length), to = min(max(max(start, end), 0), length)
+        if style == "clear" {
+            composerFormats = TGDraftFormat.cleared(composerFormats, start: from, end: to)
+        } else {
+            guard from < to else { return false }
+            composerFormats = TGDraftFormat.applied(composerFormats, text: composerText, start: from, end: to, style: style,
+                                                    argument: argument)
+        }
+        if caret {
+            composerRevision += 1
+            composerFocus += 1
+        }
+        saveDraftSoon()
+        return true
+    }
+
+    /// A link to `address` over [start, end); false, with a notice, when it is not an https://, http:// or tg:// one.
+    @discardableResult
+    public func formatLink(start: Int, end: Int, address: String) -> Bool {
+        let value = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard TGDraftFormat.validAddress(value) else {
+            store.toast = store.t("Use an https://, http:// or tg:// link.")
+            TGHaptics.error()
+            return false
+        }
+        return format("link", start: start, end: end, argument: value)
+    }
+
+    /// A @username's chat (app.js openTelegramName); nil, with a notice, when there is none.
+    public func chatNamed(_ name: String) async -> TGChat? {
+        do {
+            return TGChat(try await api.resolve(value: .string("@" + name)))
+        } catch {
+            store.toast = store.failureText(error) ?? store.toast
+            TGHaptics.error()
+            return nil
+        }
+    }
+
+    /// «Buscar en el chat» (app.js searchInChat): this chat's (or topic's) messages with `query`, on `day`
+    /// (that day here) when there is one; with only a day, its first message. Fails with the core's reason.
+    public func search(_ query: String, day: Date? = nil) async throws -> [TGMessage] {
+        guard let peer else { return [] }
+        var date: JSONValue = .null, bounds: JSONValue = .null
+        if let day {
+            let calendar = Calendar.current
+            let start = calendar.startOfDay(for: day)
+            let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
+            let parts = calendar.dateComponents([.year, .month, .day], from: start)
+            date = .string(String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0))
+            bounds = .array([.number(start.timeIntervalSince1970.rounded()), .number(end.timeIntervalSince1970.rounded())])
+        }
+        let answer = try await api.searchMessages(peer: Self.number(peer), query: .string(query.trimmingCharacters(in: .whitespacesAndNewlines)),
+                                                  threadRoot: thread, date: date, dayBounds: bounds)
+        return TGMessage.list(answer)
+    }
+
+    /// Phase 3n: «Ir al mensaje» from another screen (the download history): once `peer`'s screen has opened
+    /// it and its messages came, `id` is brought into view.
+    public func jumpWhenOpen(_ peer: Int64, _ id: Int64) async {
+        for _ in 0..<200 {
+            if self.peer == peer, !loading, discussion == nil, topic == nil {
+                await jump(id)
+                return
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            if Task.isCancelled { return }
+        }
+    }
+
+    /// Brings a message into view: the one loaded, or the messages around it (app.js jumpTo).
+    public func jump(_ id: Int64) async {
+        guard let peer else { return }
+        let account = self.account, place = place, topicValue = topicValue, root = discussion?.root, threaded = threadRoot != nil
+        if message(id) == nil {
+            let page = await answer(peer, account) {
+                if let root {
+                    try await self.api.context(peer: Self.number(peer), id: Self.number(id), account: account.map(JSONValue.string),
+                                               threadRoot: Self.number(root))
+                } else {
+                    try await self.api.context(peer: Self.number(peer), id: Self.number(id), account: account.map(JSONValue.string),
+                                               topicId: topicValue)
+                }
+            }
+            guard let page, current(peer, account, place: place) else { return }
+            // A chat answers with the messages; a topic or a post's comments, with them and where the page before starts.
+            var around = TGMessage.list(page.array != nil ? page : page["messages"])
+            if threaded { cursor = page["next"] }
+            // The post stays above its comments (app.js jumpTo).
+            if let post = message(root) { around = Self.merge([post], around) }
+            guard around.contains(where: { $0.id == id }) else {
+                store.toast = store.t("This message is no longer available in this chat.")
+                TGHaptics.error()
+                return
+            }
+            messages = around
+            reachedStart = false
+            detached = true
+            wantsLatest = false
+        }
+        focus = id
+        focusRevision += 1
+    }
+
+    /// Back to the newest messages after going to an old one.
+    public func latest() async {
+        guard let peer, detached else { return }
+        let account = self.account
+        if let discussion {
+            // A post's newest comments come with `comments`' answer again.
+            let place = place
+            guard let answer = try? await api.comments(peer: Self.number(discussion.source), id: Self.number(discussion.post)),
+                  current(peer, account, place: place) else { return }
+            messages = Self.merge(TGMessage(answer["root"]).map { [$0] } ?? [], TGMessage.list(answer["messages"]))
+            cursor = answer["next"]
+            reachedStart = answer["more"]?.bool != true
+            detached = false
+            focus = nil
+            focusRevision += 1
+            return
+        }
+        if let topic {
+            // A topic's newest messages come with `forum_open`'s answer.
+            guard let answer = try? await api.forumOpen(peer: Self.number(peer), topicId: Self.number(topic.id), account: account.map(JSONValue.string)),
+                  current(peer, account, place: .topic(topic.id)) else { return }
+            messages = TGMessage.list(answer["messages"])
+            cursor = answer["next"]
+            reachedStart = answer["more"]?.bool != true
+            detached = false
+            focus = nil
+            focusRevision += 1
+            return
+        }
+        // The core answers with what it keeps (the messages around) and reads the newest again: its
+        // `history` then replaces everything. It sends none when those messages already end at the newest.
+        wantsLatest = true
+        guard (try? await api.open(peer: Self.number(peer))) != nil else {
+            if current(peer, account) { wantsLatest = false }
+            return
+        }
+        guard current(peer, account) else { return }
+        detached = false
+        focus = nil
+        focusRevision += 1
+        // No `history` came: those messages already ended at the newest. A later one is the usual kind again.
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            if self?.current(peer, account) == true { self?.wantsLatest = false }
+        }
+    }
+
+    /// The forum said something changed: this topic's name and what it allows, again (app.js refreshOpenForum).
+    func refreshTopic(in forum: Int64, _ changed: Int64?) async {
+        guard let peer, peer == forum, let topic, changed == nil || changed == topic.id else { return }
+        let account = self.account
+        guard let info = try? await api.forumTopicInfo(peer: Self.number(peer), topicId: Self.number(topic.id), account: account.map(JSONValue.string)),
+              current(peer, account, place: .topic(topic.id)) else { return }
+        if let fresh = TGForumTopic(info) {
+            self.topic = fresh
+            topicGone = false
+        } else if info.isNull {
+            // Telegram says it no longer exists.
+            topicGone = true
+        }
+    }
+
+    private func replace(_ message: TGMessage) {
+        if let index = messages.firstIndex(where: { $0.id == message.id }) { messages[index] = message }
+    }
+
+    // MARK: the core's events
+
+    /// The conversation's events. True when the event was one of them (even for another chat).
+    @discardableResult
+    func receive(_ event: TGEvent) -> Bool {
+        guard ["history", "message", "edit", "delete", "read", "outbox", "draft", "header", "chat_translation"].contains(event.type)
+        else { return false }
+        // Comments asked for: the channel's own events are not theirs (app.js: open.thread).
+        guard let peer, !awaitingThread, event.account == nil || event.account == account, event.data["peer"]?.int == peer else { return true }
+        let data = event.data
+        switch event.type {
+        case "history":
+            // A topic's messages, or a post's comments, never come this way: `history` is the chat's own.
+            guard threadRoot == nil else { return true }
+            let fresh = TGMessage.list(data["messages"])
+            retranslate(fresh)
+            adoptTranslation(data)
+            defer { translatePending() }
+            if wantsLatest {
+                // The newest messages, asked for after going to an old one: nothing of before stays.
+                messages = fresh
+                detached = false
+                wantsLatest = false
+                reachedStart = false
+                loading = false
+                focus = nil
+                focusRevision += 1
+                return true
+            }
+            // Reading the messages around an old one: they stay until the newest are asked for.
+            if detached { return true }
+            // The latest messages again: the earlier pages already loaded stay before them (app.js).
+            let oldest = fresh.first?.id ?? .max
+            messages = messages.filter { $0.id < oldest } + fresh
+            loading = false
+        case "message":
+            // In a topic, only what is written to it (app.js: message.topic_id === open.topic.id); in a post's
+            // comments, only what answers in them (message.thread_root === open.thread.root).
+            if let message = TGMessage(data["message"]) {
+                let belongs = topic.map { message.topicID == $0.id } ?? discussion.map { message.threadRoot == $0.root } ?? true
+                if belongs {
+                    messages = Self.merge(messages, [message])
+                    translatePending()
+                }
+            }
+        case "edit":
+            if let message = TGMessage(data["message"]) {
+                retranslate([message])
+                replace(message)
+                translatePending()
+            }
+        case "chat_translation":
+            // Phase 3l: the chat's (or the post's comments') translation, from here or another of its windows.
+            let root = data["thread_root"].flatMap { $0.isNull ? nil : $0.int }
+            guard topic == nil, root == discussion?.root else { return true }
+            adoptTranslation(data, fresh: true)
+            translatePending()
+        case "delete":
+            let gone = Set(data["ids"]?.array?.compactMap(\.int) ?? [])
+            messages.removeAll { gone.contains($0.id) }
+            if let replyTo, gone.contains(replyTo) { self.replyTo = nil }
+            if let editing, gone.contains(editing) { self.editing = nil }
+            if let selection {
+                let left = selection.subtracting(gone)
+                self.selection = left.isEmpty ? nil : left
+            }
+            pinned.removeAll { gone.contains($0.id) }
+        case "read":
+            let top = data["max_id"]?.int ?? 0
+            for index in messages.indices where messages[index].out && !messages[index].read && messages[index].id <= top {
+                messages[index].read = true
+            }
+        case "outbox":
+            pending = TGPending.list(data, thread: threadRoot)
+        case "draft":
+            // Each topic keeps its own draft (app.js: peer + '/' + thread_root).
+            guard data["thread_root"]?.int == threadRoot else { return true }
+            guard let record = data["record"], record.object != nil else { return true }
+            let text = record["text"]?.string ?? ""
+            let reply = record["reply"]?.int
+            // This chat's own save coming back: the composer has moved on since (it may have been sent).
+            if let index = echoes.firstIndex(where: { $0.text == text && $0.reply == reply }) {
+                echoes.remove(at: index)
+                return true
+            }
+            // Another window (or the web) changed it: follow it when the composer still shows the old draft.
+            let emoji = TGDraftEmoji.list(record["custom"], text: text)
+            let formats = TGDraftFormat.list(record["formats"], text: text)
+            let clean = editing == nil && composerText == draft && replyTo == draftReply
+                && composerEmoji == draftEmoji && composerFormats == draftFormats
+            if clean && (text != draft || reply != draftReply || emoji != draftEmoji || formats != draftFormats) {
+                composerText = text
+                composerEmoji = emoji
+                composerFormats = formats
+                replyTo = reply
+                composerRevision += 1
+            }
+            if uploading == 0, attachments.map(\.key) == draftFiles { adoptFiles(record) }
+            draft = text
+            draftReply = reply
+            draftEmoji = emoji
+            draftFormats = formats
+        default:
+            // A post's comments say «Comments» and the channel's name instead.
+            if discussion == nil { status = data["status"]?.string ?? "" }
+        }
+        return true
+    }
+
+    /// Two runs of messages in one, oldest first, one copy of each id (the newer copy wins).
+    static func merge(_ first: [TGMessage], _ second: [TGMessage]) -> [TGMessage] {
+        var byID: [Int64: TGMessage] = [:]
+        for message in first { byID[message.id] = message }
+        for message in second { byID[message.id] = message }
+        return byID.values.sorted { $0.id < $1.id }
+    }
+}

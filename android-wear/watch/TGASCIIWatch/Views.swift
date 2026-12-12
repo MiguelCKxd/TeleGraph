@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 struct ChatListView: View {
@@ -63,17 +64,30 @@ struct ChatListView: View {
                 NavigationLink { SettingsView() } label: { Image(systemName: "gearshape") }
             }
         }
-        .task { await engine.refresh(); await load() }
+        .task {
+            // 3.6: the last list at once; the fresh one replaces it when it arrives.
+            if chats.isEmpty { chats = WatchCache.chats(own: engine.own) ?? [] }
+            if engine.own {
+                await engine.refresh()  // the watch's own account must be checked first
+                await load()
+            } else {
+                // Through the iPhone: ask for its setting and for the chats at the same time
+                // (a changed setting reloads the list through onChange(of: engine.own)).
+                async let setting: Void = engine.refresh()
+                await load()
+                await setting
+            }
+        }
         .refreshable { await load() }
         .onChange(of: phone.reachable) { _, reachable in if reachable && !engine.own { Task { await load() } } }
-        .onChange(of: engine.own) { _, _ in
-            chats = []
+        .onChange(of: engine.own) { _, own in
+            chats = WatchCache.chats(own: own) ?? []
             problem = nil
             Task { await load() }
         }
         .onChange(of: engine.linked) { _, _ in
             guard engine.own else { return }
-            chats = []
+            chats = WatchCache.chats(own: true) ?? []
             problem = nil
             Task { await load() }
         }
@@ -91,49 +105,17 @@ struct ChatListView: View {
     func load() async {
         loading = true
         defer { loading = false }
+        let own = engine.own
         do {
-            chats = try await engine.request(["op": "chats"], as: [ChatItem].self)
+            let fresh = try await engine.request(["op": "chats"], as: [ChatItem].self)
+            chats = fresh
             problem = nil
-            await Appearance.shared.refresh()
+            WatchCache.save(chats: fresh, own: own)
+            Task { await Appearance.shared.refresh() }  // the list does not wait for the look
         } catch {
+            if PhoneError.isLocked(error) { chats = [] }
             problem = error.localizedDescription
         }
-    }
-}
-
-private struct ChatExportButton: View {
-    let chat: ChatItem
-    @EnvironmentObject private var engine: Engine
-    @State private var waiting = false
-    @State private var result: String?
-
-    var body: some View {
-        Button {
-            guard !waiting else { return }
-            waiting = true
-            Task {
-                defer { waiting = false }
-                do {
-                    guard let owner = chat.account, !owner.isEmpty else {
-                        throw PhoneError.failed(L("Vuelve a abrir la lista de chats.", "Reopen the chat list."))
-                    }
-                    let own = engine.own
-                    if own {
-                        let _: [String: String] = try await engine.request(chat.request("export_owner"), as: [String: String].self)
-                    }
-                    guard engine.own == own else { throw PhoneError.unreachable }
-                    let response = try await Phone.shared.request(chat.request("offer_chat_export", parameters: [
-                        "mode": own ? "own" : "phone", "request_id": UUID().uuidString
-                    ]), as: [String: Bool].self)
-                    guard response["accepted"] == true else { throw PhoneError.unreachable }
-                    result = L("Confirma la exportación en el iPhone.", "Confirm the export on your iPhone.")
-                } catch { result = error.localizedDescription }
-            }
-        } label: {
-            Label(L("Exportar chat completo en iPhone", "Export full chat on iPhone"), systemImage: "square.and.arrow.up")
-        }
-        .disabled(waiting)
-        if let result { Text(result).font(Theme.mono(12)) }
     }
 }
 
@@ -174,7 +156,6 @@ struct WatchTopicsView: View {
 
     var body: some View {
         List {
-            ChatExportButton(chat: chat)
             if chat.has_link == true { WatchDiscussionLink(chat: chat, openChat: openChat) }
             ForEach(topics) { topic in
                 NavigationLink { ChatView(chat: chat, topic: topic, openChat: openChat) } label: {
@@ -215,6 +196,51 @@ struct WatchTopicsView: View {
     }
 }
 
+private struct WatchContactFacts: Decodable {
+    let mutual_contact: Bool?
+    let saved_contact_at: Double?
+    let first_message_at: Double?
+}
+
+private struct WatchContactCard: View {
+    @EnvironmentObject var engine: Engine
+    @Environment(\.locale) private var locale
+    let chat: ChatItem
+    @State private var facts: WatchContactFacts?
+    @State private var error: String?
+
+    private func day(_ stamp: Double) -> String {
+        Date(timeIntervalSince1970: stamp).formatted(Date.FormatStyle(date: .long, time: .omitted).locale(locale))
+    }
+
+    var body: some View {
+        List {
+            if let facts {
+                if let mutual = facts.mutual_contact {
+                    Text(mutual ? L("Te tiene en sus contactos", "Has you in their contacts")
+                                : L("No te tiene en sus contactos", "Does not have you in their contacts"))
+                }
+                if let saved = facts.saved_contact_at {
+                    Text(L("Guardado en tus contactos", "Saved in your contacts") + " · " + day(saved))
+                }
+                if let first = facts.first_message_at {
+                    Text(L("Primer mensaje conservado", "First retained message") + " · " + day(first))
+                }
+            } else if let error { Text(error) }
+            else { ProgressView() }
+        }
+        .navigationTitle(chat.name)
+        .task(id: chat) {
+            facts = nil
+            error = nil
+            do {
+                let fresh = try await engine.request(chat.request("contact_facts"), as: WatchContactFacts.self)
+                if !Task.isCancelled { facts = fresh }
+            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        }
+    }
+}
+
 struct ChatView: View {
     @Environment(\.locale) private var locale
     @EnvironmentObject var phone: Phone
@@ -237,14 +263,21 @@ struct ChatView: View {
     @State private var loaded = false
     @State private var loadingOlder = false
     @State private var noOlder = false
+    @State private var recordingVoice = false
     private let quick = ["👍", "❤️", "😂", "OK", "¿?"]
     private var isSecret: Bool { chat.kind == "secret" || chat.id < -2_000_000_000_000 }
 
     var body: some View {
         ScrollViewReader { proxy in
             List {
-                if !isSecret { ChatExportButton(chat: chat) }
+                if chat.kind == "user" || isSecret {
+                    NavigationLink(L("Tarjeta de contacto", "Contact card")) { WatchContactCard(chat: chat) }
+                }
                 if chat.has_link == true && topic == nil { WatchDiscussionLink(chat: chat, openChat: openChat) }
+                if !isSecret && (topic == nil || topic?.can_send == true) {
+                    Button("🎤 " + L("Mensaje de voz", "Voice message")) { recordingVoice = true }
+                        .font(Theme.mono(11))
+                }
                 if isSecret {
                     Button("🔒 " + L("Clave y autodestrucción", "Encryption key & TTL")) {
                         Task { await loadSecretInfo() }
@@ -356,6 +389,7 @@ struct ChatView: View {
                 } else { Text(L("Este tema es de solo lectura.", "This topic is read-only.")) }
             }
             .navigationTitle(topic?.title ?? chat.name)
+            .sheet(isPresented: $recordingVoice) { WatchVoiceView(chat: chat, topic: topic) }
             .sheet(item: $selectedMessage) { message in
                 List {
                     if let edited = message.edited_at {
@@ -375,6 +409,13 @@ struct ChatView: View {
                 }
             }
             .task {
+                // 3.6: the last messages kept on the watch at once, then the fresh ones.
+                if messages.isEmpty, let cached = WatchCache.messages(chat, topic: topic, own: engine.own), !cached.isEmpty {
+                    messages = cached
+                    loaded = true
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    withAnimation(nil) { proxy.scrollTo("composer", anchor: .bottom) }
+                }
                 await load()
                 // After the list has laid out the messages: open at the latest one.
                 try? await Task.sleep(nanoseconds: 200_000_000)
@@ -425,12 +466,15 @@ struct ChatView: View {
     /// current messages when the phone cannot answer for a moment.
     func load(quiet: Bool = false) async {
         if !quiet { problem = nil }
+        let own = engine.own
         do {
             let latest = try await engine.request(chat.request("messages", topic: topic), as: [MessageItem].self)
             let oldest = latest.first?.id ?? Int64.max
             messages = messages.filter { $0.id < oldest } + latest
             problem = nil
+            WatchCache.save(messages: messages, of: chat, topic: topic, own: own)
         } catch {
+            if PhoneError.isLocked(error) { messages = [] }
             if !quiet || messages.isEmpty { problem = error.localizedDescription }
         }
         loaded = true
@@ -508,6 +552,164 @@ struct ChatView: View {
             } catch {
                 problem = error.localizedDescription
             }
+        }
+    }
+}
+
+/// 3.6: the microphone for a voice message. Opus in CAF, as the iPhone app records (the iPhone
+/// or the watch's own connection turns it into a Telegram voice message); AAC when this watch
+/// cannot encode Opus (it then arrives as an audio file).
+@MainActor final class VoiceRecorder: ObservableObject {
+    @Published private(set) var recording = false
+    @Published private(set) var seconds = 0.0
+    private var recorder: AVAudioRecorder?
+    private var ticker: Task<Void, Never>?
+    private var cancelled = false
+
+    func start() async throws {
+        guard recorder == nil else { return }
+        cancelled = false
+        guard await AVAudioApplication.requestRecordPermission() else {
+            throw PhoneError.failed(L("TeleGraph necesita el micrófono para grabar mensajes de voz.",
+                                      "TG-ASCII needs access to the microphone to record voice messages.")
+                .replacingOccurrences(of: "TG-ASCII", with: "TeleGraph"))
+        }
+        guard !cancelled else { return }
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playAndRecord, mode: .default)
+        try session.setActive(true)
+        let folder = FileManager.default.temporaryDirectory
+        var made: AVAudioRecorder?
+        for (format, ext) in [(kAudioFormatOpus, "caf"), (kAudioFormatMPEG4AAC, "m4a")] {
+            let url = folder.appendingPathComponent("voice-\(UUID().uuidString).\(ext)")
+            let settings: [String: Any] = [AVFormatIDKey: format, AVSampleRateKey: 48000.0,
+                                           AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32000]
+            if let candidate = try? AVAudioRecorder(url: url, settings: settings), candidate.record() {
+                made = candidate
+                break
+            }
+            try? FileManager.default.removeItem(at: url)
+        }
+        guard let made else {
+            try? session.setActive(false)
+            throw PhoneError.failed(L("No se pudo empezar a grabar.", "Could not start recording."))
+        }
+        recorder = made
+        recording = true
+        ticker = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let self, let current = self.recorder else { return }
+                self.seconds = current.currentTime
+            }
+        }
+    }
+
+    /// The recording, kept for sending (the caller removes it).
+    func stop() -> (url: URL, seconds: Double)? {
+        guard let recorder else { return nil }
+        let seconds = recorder.currentTime
+        recorder.stop()
+        finish()
+        return (recorder.url, seconds)
+    }
+
+    func cancel() {
+        cancelled = true
+        guard let recorder else { return }
+        recorder.stop()
+        recorder.deleteRecording()
+        finish()
+    }
+
+    private func finish() {
+        ticker?.cancel()
+        ticker = nil
+        recorder = nil
+        recording = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+}
+
+struct WatchVoiceView: View {
+    let chat: ChatItem
+    var topic: WatchTopic? = nil
+    @EnvironmentObject private var engine: Engine
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var recorder = VoiceRecorder()
+    @State private var problem: String?
+    @State private var sending = false
+    @State private var sent = false
+
+    private var clock: String {
+        let total = Int(recorder.seconds)
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 8) {
+                Text("🎤 " + L("Mensaje de voz", "Voice message")).font(Theme.mono(13, bold: true))
+                if sent {
+                    Text(L("Enviado.", "Sent.")).font(Theme.mono(12))
+                } else if let problem {
+                    Text(problem).font(Theme.mono(11)).foregroundStyle(Theme.muted)
+                } else if recorder.recording {
+                    Text(L("Grabando…", "Recording…")).font(Theme.mono(11)).foregroundStyle(Theme.muted)
+                    Text(clock).font(Theme.mono(18, bold: true))
+                } else {
+                    ProgressView()
+                }
+                if recorder.recording && !sending {
+                    Button(L("Enviar", "Send")) { Task { await send() } }.font(Theme.mono(13, bold: true))
+                }
+                if !sent {
+                    Button(L("Cancelar", "Cancel")) {
+                        recorder.cancel()
+                        dismiss()
+                    }
+                    .font(Theme.mono(12))
+                    .disabled(sending)
+                }
+            }
+        }
+        .task {
+            do { try await recorder.start() } catch { problem = error.localizedDescription }
+        }
+        .onDisappear { recorder.cancel() }
+    }
+
+    private func send() async {
+        sending = true
+        defer { sending = false }
+        guard let file = recorder.stop() else {
+            problem = L("No se ha grabado nada.", "Nothing was recorded.")
+            return
+        }
+        guard file.seconds >= 0.5 else {
+            try? FileManager.default.removeItem(at: file.url)
+            problem = L("La grabación es demasiado corta.", "The recording is too short.")
+            return
+        }
+        let request = chat.request("voice", topic: topic, parameters: ["duration": file.seconds])
+        do {
+            if engine.own {
+                var local = request
+                local["path"] = file.url.path
+                _ = try await engine.request(local, as: [String: Bool].self)
+                try? FileManager.default.removeItem(at: file.url)
+            } else {
+                // The iPhone checks the account and the chat first; the audio goes as a file
+                // transfer (too large for a WatchConnectivity message) and its outbox sends it.
+                _ = try await Phone.shared.request(chat.request("voice_check", topic: topic), as: [String: Bool].self)
+                try await Phone.shared.transfer(file.url, request: request)
+            }
+            sent = true
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            dismiss()
+        } catch {
+            try? FileManager.default.removeItem(at: file.url)
+            problem = error.localizedDescription
         }
     }
 }

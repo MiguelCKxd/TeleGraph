@@ -1,4 +1,4 @@
-"""Share only the text of a conversation explicitly selected on the unlocked phone."""
+"""Share the conversation and optional contact details selected on the unlocked phone."""
 import base64
 import hashlib
 import json
@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 
-async def share_chat(core, peer, account, topic_id=None, *, allow_replies=False):
+async def share_chat(core, peer, account, topic_id=None, *, allow_replies=False, include_contact_card=False):
     from tg_ascii.secret_chats import is_secret_peer
     peer = int(peer)
     link = getattr(core, 'tv_link', None)
@@ -57,9 +57,18 @@ async def share_chat(core, peer, account, topic_id=None, *, allow_replies=False)
                   and utils.get_peer_id(row.peer) == peer}
     lines = [text if topic is None or topic_id is not None else f"{labels.get(topic) or '#' + str(topic)} · {text}"
              for topic, text in reversed(messages)]
+    packet = {'id': peer, 'title': title, 'messages': lines}
+    if include_contact_card is True and available() and topic_id is None:
+        from tg_ascii.contact_facts import contact_facts, display_rows
+        from tg_ascii.i18n import tr
+        from telethon import types
+        if isinstance(entity, types.User) and not (entity.is_self or entity.bot or entity.deleted):
+            facts = await contact_facts(backend.client, peer, user=entity)
+            rows = [f'{label} · {value}' for label, value in display_rows(facts)]
+            if rows:
+                packet['contact_card'] = {'title': tr('Contact card'), 'rows': rows}
     if not available():
         raise ValueError('La cuenta o el bloqueo ha cambiado.')
-    packet = {'id': peer, 'title': title, 'messages': lines}
     if topic_id is not None:
         packet['topic_id'] = topic_id
     # The TV gets an opaque reference only for this shared chat and connection.

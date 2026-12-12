@@ -1,0 +1,5593 @@
+{
+ "events": [
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "accounts"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py",
+    "tg_ascii_mobile/native_ui.py",
+    "tg_ascii_mobile/wallpapers.py"
+   ],
+   "handled_by_web": true,
+   "type": "appearance"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "chat"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/chat_export.py"
+   ],
+   "handled_by_web": true,
+   "type": "chat_export"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "chat_patch"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "chat_translation"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "chats"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "connection"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "delete"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/native_ui.py"
+   ],
+   "handled_by_web": true,
+   "type": "designs"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/download_manager.py"
+   ],
+   "handled_by_web": true,
+   "type": "downloads"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "draft"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "edit"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "emoji_status"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py",
+    "tg_ascii_mobile/forums.py"
+   ],
+   "handled_by_web": true,
+   "type": "forum_topics"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "group_call"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "header"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "history"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": false,
+   "type": "history_error"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "lock"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "message"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "message_notice"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "native_call"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/notification_reply.py"
+   ],
+   "handled_by_web": true,
+   "type": "notice_revoked"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": false,
+   "type": "other_account"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "outbox"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "qr"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "read"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "settings"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "stage"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "status"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "toast"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "typing"
+  }
+ ],
+ "methods": [
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "account_add",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "account_reorder",
+   "parameters": [
+    {
+     "name": "keys",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "account_select",
+   "parameters": [
+    {
+     "name": "key",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "add_contact",
+   "parameters": [
+    {
+     "name": "first",
+     "required": true
+    },
+    {
+     "name": "last",
+     "required": true
+    },
+    {
+     "name": "phone",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "peer",
+     "required": false
+    }
+   ],
+   "summary": "New contact by phone, or save the person being viewed (peer) as a contact.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "alias",
+   "parameters": [
+    {
+     "name": "key",
+     "required": true
+    },
+    {
+     "name": "alias",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "app_hidden",
+   "parameters": [
+    {
+     "default": false,
+     "name": "keep",
+     "required": false
+    }
+   ],
+   "summary": "The app went to the background (keep: a picker of ours is open).",
+   "while_locked": true
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "app_visible",
+   "parameters": [],
+   "summary": "",
+   "while_locked": true
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "appearance",
+   "parameters": [
+    {
+     "default": null,
+     "name": "values",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.wallpapers.ChatWallpapers",
+   "name": "apply_chat_wallpaper",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": "all",
+     "name": "target",
+     "required": false
+    },
+    {
+     "default": "fill",
+     "name": "source",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "options",
+     "required": false
+    },
+    {
+     "default": "",
+     "name": "sync",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "key",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "catalog_id",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "preview",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "approve_login",
+   "parameters": [
+    {
+     "name": "url",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "key",
+     "required": false
+    }
+   ],
+   "summary": "Sign another device (a watch, a computer) in with one of this phone's accounts: accept the login token its QR shows (tg://login?token=...), as Telegram does when a QR code is scanned. That device gets its own session; this phone's session is never copied.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "archive_chat",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "archived",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "archived",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "article",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    }
+   ],
+   "summary": "A whole article: its text and how many photos it has (carousel).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "block",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "blocked",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "bot_button",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "row",
+     "required": true
+    },
+    {
+     "name": "column",
+     "required": true
+    },
+    {
+     "name": "signature",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "cache_size",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "call_action",
+   "parameters": [
+    {
+     "name": "action",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "peer",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "token",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "video",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "value",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "call_frames",
+   "parameters": [
+    {
+     "name": "token",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "call_pip",
+   "parameters": [
+    {
+     "name": "token",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "group",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "call_state",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "calls",
+   "parameters": [
+    {
+     "default": null,
+     "name": "offset",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "missed",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "chats",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "chats_batch",
+   "parameters": [
+    {
+     "name": "peers",
+     "required": true
+    },
+    {
+     "name": "action",
+     "required": true
+    },
+    {
+     "default": true,
+     "name": "value",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Selected chats in the list: archive, mute, read, pin, folder, delete.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "choose_account",
+   "parameters": [
+    {
+     "name": "key",
+     "required": true
+    },
+    {
+     "default": true,
+     "name": "ask",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "clear_background",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "clear_cache",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "clear_chat",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "everyone",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "close",
+   "parameters": [
+    {
+     "default": null,
+     "name": "peer",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "window",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": true
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "comments",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "window_peer",
+     "required": false
+    }
+   ],
+   "summary": "Open the post's discussion in the requesting window.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "comments_older",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "root_id",
+     "required": true
+    },
+    {
+     "name": "offset",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "window_peer",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "common_chats",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "community_permissions",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "compose_ai",
+   "parameters": [
+    {
+     "name": "text",
+     "required": true
+    },
+    {
+     "default": "proofread",
+     "name": "mode",
+     "required": false
+    },
+    {
+     "default": "en",
+     "name": "language",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "emojis",
+     "required": false
+    }
+   ],
+   "summary": "Proofread, add emoji or translate the text being written (Telegram AI).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "conference_invitation",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "message",
+     "required": true
+    }
+   ],
+   "summary": "A conference invitation message: whether it can still be joined.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "contact_card_appearance",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "changes",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "contact_facts",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    }
+   ],
+   "summary": "Read optional contact-card facts for the account that opened the card.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "contact_note",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "text",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "contact_photo",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "key",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "suggest",
+     "required": false
+    }
+   ],
+   "summary": "Suggest a profile photo to a person, or set one only this account sees (key=None and suggest=False removes that personal photo). Desktop: contact_tools.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "contacts",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "context",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "thread_root",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "window_peer",
+     "required": false
+    }
+   ],
+   "summary": "Messages around an exact ID in its chat, forum topic, or discussion.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "create_community",
+   "parameters": [
+    {
+     "name": "title",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "about",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "channel",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "forum",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "create_group",
+   "parameters": [
+    {
+     "name": "title",
+     "required": true
+    },
+    {
+     "name": "people",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "default_reaction_choices",
+   "parameters": [],
+   "summary": "Standard reactions and recently used custom emoji (desktop: Reactions picker).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "delete",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "everyone",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "delete_all",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "delete_chat",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "everyone",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "delete_contact",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "delete_many",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "ids",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "everyone",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.native_ui.NativeInterface",
+   "name": "design",
+   "parameters": [
+    {
+     "name": "design",
+     "required": true
+    }
+   ],
+   "summary": "Use another design on this device. Between the web and a native design the app shell swaps the interface at once; between two native designs the native interface follows the `appearance` event (native_look carries the design).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.native_ui.NativeInterface",
+   "name": "design_return",
+   "parameters": [],
+   "summary": "Back from Settings to the native design in use.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.native_ui.NativeInterface",
+   "name": "design_settings",
+   "parameters": [
+    {
+     "default": null,
+     "name": "tab",
+     "required": false
+    }
+   ],
+   "summary": "A section of Settings the native designs do not draw yet (``tab``, as web/app.js SETTINGS_SECTIONS names it; Personalization when none): the web interface shows it and its bar leads back (design_return).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.native_ui.NativeInterface",
+   "name": "designs",
+   "parameters": [],
+   "summary": "«Diseños»: the designs there are, the one in use on this device, whether the web interface is only being visited for Settings from a native design (and at which section) and whether the welcome screen is still to be answered.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "device_end",
+   "parameters": [
+    {
+     "name": "hash",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "device_flags",
+   "parameters": [
+    {
+     "name": "hash",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "calls",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "secret_chats",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "devices",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "devices_end_others",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "devices_ttl",
+   "parameters": [
+    {
+     "name": "days",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "discard_files",
+   "parameters": [
+    {
+     "name": "keys",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "discussion_groups",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.download_manager.MobileDownloads",
+   "name": "download_cancel",
+   "parameters": [
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "attempt",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.download_manager.MobileDownloads",
+   "name": "download_delete",
+   "parameters": [
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "attempt",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.download_manager.MobileDownloads",
+   "name": "download_dismiss",
+   "parameters": [
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "attempt",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.download_manager.MobileDownloads",
+   "name": "download_history",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.download_manager.MobileDownloads",
+   "name": "download_history_clear",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.download_manager.MobileDownloads",
+   "name": "download_history_delete",
+   "parameters": [
+    {
+     "name": "rows",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "3.5.1: remove one or several chosen entries (the saved files stay).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.download_manager.MobileDownloads",
+   "name": "download_history_delete_range",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "period",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "start",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "end",
+     "required": false
+    }
+   ],
+   "summary": "3.5.1 «Delete by period».",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.download_manager.MobileDownloads",
+   "name": "download_history_locate",
+   "parameters": [
+    {
+     "name": "row",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "Open the copy the user saved: Android opens the document itself; iOS can only open Photos or Files, where the copy went.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.download_manager.MobileDownloads",
+   "name": "download_open",
+   "parameters": [
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "action",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.download_manager.MobileDownloads",
+   "name": "download_pause",
+   "parameters": [
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "attempt",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.download_manager.MobileDownloads",
+   "name": "download_resume",
+   "parameters": [
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "attempt",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.download_manager.MobileDownloads",
+   "name": "download_retry",
+   "parameters": [
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "attempt",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.download_manager.MobileDownloads",
+   "name": "download_start",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "request_id",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "name",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.download_manager.MobileDownloads",
+   "name": "download_status",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "draft",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "text",
+     "required": true
+    },
+    {
+     "default": [],
+     "name": "formats",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "custom",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "reply",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "files",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "thread_root",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "window_peer",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "photo_quality",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": true
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "edit",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "text",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "expect_external",
+   "parameters": [
+    {
+     "default": 120,
+     "name": "seconds",
+     "required": false
+    }
+   ],
+   "summary": "The page opens a picker/viewer of the system: do not lock for that.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.chat_export.MobileChatExports",
+   "name": "export_cancel",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.chat_export.MobileChatExports",
+   "name": "export_discard",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.chat_export.MobileChatExports",
+   "name": "export_info",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.chat_export.MobileChatExports",
+   "name": "export_open",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "default": "share",
+     "name": "action",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.chat_export.MobileChatExports",
+   "name": "export_start",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": "html",
+     "name": "format",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "include_media",
+     "required": false
+    },
+    {
+     "default": 20971520,
+     "name": "max_file_bytes",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.chat_export.MobileChatExports",
+   "name": "export_status",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "folder_membership",
+   "parameters": [
+    {
+     "name": "folder",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": true,
+     "name": "include",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "folder_pin",
+   "parameters": [
+    {
+     "name": "folder",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "pinned",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "direction",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "folders",
+   "parameters": [
+    {
+     "default": true,
+     "name": "refresh",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Telegram chat folders and which chats each one shows (refresh asks Telegram again; otherwise the last folders are matched to the list).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.wallpapers.ChatWallpapers",
+   "name": "follow_chat_wallpapers",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "enabled",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.forums.MobileForums",
+   "name": "forum_manage",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "action",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "title",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "closed",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "hidden",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "pinned",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "icon_emoji_id",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.forums.MobileForums",
+   "name": "forum_older",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "topic_id",
+     "required": true
+    },
+    {
+     "default": 0,
+     "name": "before",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "window_peer",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.forums.MobileForums",
+   "name": "forum_open",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "topic_id",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "window_peer",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.forums.MobileForums",
+   "name": "forum_toggle",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "enabled",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "migrate",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.forums.MobileForums",
+   "name": "forum_topic_info",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "topic_id",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.forums.MobileForums",
+   "name": "forum_topics",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "query",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "cursor",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "open_view",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "window_peer",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "forward",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "destination",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "forward_many",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "ids",
+     "required": true
+    },
+    {
+     "name": "destination",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "frequent_peers",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.gallery.ProfileGallery",
+   "name": "gallery_origin",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "Resolve a shared-media item's topic or verified channel discussion.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "global_privacy",
+   "parameters": [
+    {
+     "name": "changes",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "group_call_action",
+   "parameters": [
+    {
+     "name": "action",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "peer",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "token",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "video",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "value",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "user",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "title",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "message",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "group_call_details",
+   "parameters": [
+    {
+     "name": "token",
+     "required": true
+    },
+    {
+     "default": 0,
+     "name": "offset",
+     "required": false
+    }
+   ],
+   "summary": "Participants (and pending invitations) plus the call's settings.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "group_call_frames",
+   "parameters": [
+    {
+     "name": "token",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "group_call_info",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    }
+   ],
+   "summary": "Whether the group or channel has a voice/video chat now, and what you may do.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "group_call_manage",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "call_id",
+     "required": true
+    },
+    {
+     "name": "action",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "value",
+     "required": false
+    }
+   ],
+   "summary": "Administrators: end, start or cancel a scheduled call, or (anyone) be notified when it starts, without joining it (desktop: Channel calls).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "group_call_state",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "group_change",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "field",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "value",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "key",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Title, description, photo (staged key; None removes), username, auto-delete, slow mode, default permissions, reactions or a new invite link.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "install_pack",
+   "parameters": [
+    {
+     "name": "id",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "join",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "languages",
+   "parameters": [],
+   "summary": "",
+   "while_locked": true
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "launch_ready",
+   "parameters": [],
+   "summary": "",
+   "while_locked": true
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "leave_chat",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.forums.MobileForums",
+   "name": "linked_discussion",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "lock_info",
+   "parameters": [],
+   "summary": "",
+   "while_locked": true
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "lock_now",
+   "parameters": [],
+   "summary": "",
+   "while_locked": true
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "lock_options",
+   "parameters": [
+    {
+     "default": null,
+     "name": "biometric",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "delay",
+     "required": false
+    }
+   ],
+   "summary": "Device authentication and when to lock; the app is unlocked to get here.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "lock_remove",
+   "parameters": [
+    {
+     "name": "pin",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "lock_set",
+   "parameters": [
+    {
+     "name": "pin",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "current",
+     "required": false
+    }
+   ],
+   "summary": "Turn the lock on or change the PIN. Only a salted PBKDF2 hash is kept (0600).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "login_back",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "login_code",
+   "parameters": [
+    {
+     "name": "code",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "login_password",
+   "parameters": [
+    {
+     "name": "password",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "login_phone",
+   "parameters": [
+    {
+     "name": "phone",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "login_qr",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "login_qr_cancel",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "login_signup_help",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "logo_catalogue",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "logout",
+   "parameters": [
+    {
+     "name": "key",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "mark_read_chat",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    }
+   ],
+   "summary": "Read everything in a chat without opening it (Desktop: Mark as read).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "mark_unread",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "unread",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "member",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "user",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "member_admin",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "user",
+     "required": true
+    },
+    {
+     "name": "changes",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "rank",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "member_restrict",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "user",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "changes",
+     "required": false
+    },
+    {
+     "default": "restrict",
+     "name": "action",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "duration",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "members",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": 0,
+     "name": "offset",
+     "required": false
+    },
+    {
+     "default": "",
+     "name": "query",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "admins",
+     "required": false
+    },
+    {
+     "default": "members",
+     "name": "mode",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "members_add",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "users",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "message_read_details",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "group",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "move_pin",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "direction",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "mute_chat",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "muted",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "duration",
+     "required": false
+    }
+   ],
+   "summary": "duration: seconds muted (None: until turned back on), as Desktop's Mute menu.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "my_profile",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": true,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "native_dialog",
+   "parameters": [
+    {
+     "name": "request",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "native_dialog_cancel",
+   "parameters": [
+    {
+     "name": "request_id",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.native_ui.NativeInterface",
+   "name": "native_look",
+   "parameters": [],
+   "summary": "The interface's palette and text style (the same the watches use) and the rest of Personalization (interface_look). Also while locked: it holds no messages, only colours, the app's name, sizes and layout choices.",
+   "while_locked": true
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.news.MobileNews",
+   "name": "news_ad_event",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "section",
+     "required": true
+    },
+    {
+     "name": "ad_id",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "clicked",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": true,
+   "defined_in": "tg_ascii_mobile.news.MobileNews",
+   "name": "news_page",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "section",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "cursor",
+     "required": false
+    },
+    {
+     "default": 20,
+     "name": "limit",
+     "required": false
+    },
+    {
+     "default": true,
+     "name": "first",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "notification_history",
+   "parameters": [
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "notification_history_clear",
+   "parameters": [
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "notification_history_delete",
+   "parameters": [
+    {
+     "name": "ids",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "3.5.1: remove one or several chosen entries.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "notification_history_delete_range",
+   "parameters": [
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "period",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "start",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "end",
+     "required": false
+    }
+   ],
+   "summary": "3.5.1 «Delete by period»: a preset period or the [start, end] seconds the web chose.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "notification_status",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "notify_exceptions",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "notify_preferences",
+   "parameters": [
+    {
+     "default": null,
+     "name": "peer",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "notify_reactions_and_contacts",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "notify_reset",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "Telegram's 'Reset all notifications' (exceptions included).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "older",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "before",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "open",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": true,
+     "name": "read",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "window",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Open a chat. read=False is the preview: nothing is marked as read. window=True: in its own system window, leaving the main window's chat.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "open_file",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "default": "file",
+     "name": "action",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Full file, downloaded once, then: 'file' open it with the system viewer, 'save' keep a copy on the device (Downloads), 'save_gallery' add a photo or video to the system gallery, 'share' the share sheet.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.gallery.ProfileGallery",
+   "name": "open_profile_photo",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "action",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "photo",
+     "required": false
+    },
+    {
+     "default": 0,
+     "name": "offset",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "open_url",
+   "parameters": [
+    {
+     "name": "url",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "outbox_edit",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "key",
+     "required": true
+    },
+    {
+     "name": "text",
+     "required": true
+    }
+   ],
+   "summary": "Change the text of a message that is still waiting to be sent. It keeps its Telegram random id: if an earlier attempt did arrive, Telegram drops the edited copy instead of sending it twice (edit the delivered one then).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "outbox_remove",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "key",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "outbox_retry",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "key",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "personal_channel_preview",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "pick_files",
+   "parameters": [
+    {
+     "default": "any",
+     "name": "kind",
+     "required": false
+    }
+   ],
+   "summary": "Android: the system picker (the WebView cannot open one).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "pin_chat",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "pinned",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "pin_message",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "unpin",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "pinned",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "thread_root",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "poll_answer",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "answer",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "poll_close",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "premium",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "premium_settings",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "profile",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.gallery.ProfileGallery",
+   "name": "profile_photos",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": 0,
+     "name": "offset",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "profile_tab",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "kind",
+     "required": true
+    },
+    {
+     "default": 0,
+     "name": "offset",
+     "required": false
+    }
+   ],
+   "summary": "Profile tabs (desktop: profile_tabs): pinned stories, gifts, profile music and similar channels, a page at a time.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.stories.MobileStories",
+   "name": "publish_story",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "key",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "caption",
+     "required": false
+    },
+    {
+     "default": "contacts",
+     "name": "audience",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "quit",
+   "parameters": [],
+   "summary": "Android: close the app completely (iOS does not allow apps to quit).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "react",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "value",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "reactions",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "read",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    }
+   ],
+   "summary": "End a preview: mark the chat as read now.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "read_time",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "recent_searches",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "scope",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "query",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "clear",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "reconnect",
+   "parameters": [],
+   "summary": "Reconnect to Telegram now instead of waiting for the next retry.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.wallpapers.ChatWallpapers",
+   "name": "remote_chat_wallpaper",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "reply_to_notice",
+   "parameters": [
+    {
+     "name": "token",
+     "required": true
+    },
+    {
+     "name": "text",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "report_message",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "option",
+     "required": false
+    },
+    {
+     "default": "",
+     "name": "comment",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "reset_settings",
+   "parameters": [
+    {
+     "name": "scope",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "resolve",
+   "parameters": [
+    {
+     "name": "value",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "restart",
+   "parameters": [],
+   "summary": "Start the app again: sessions, chats and interface (the page reloads).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "retry",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "ringtones",
+   "parameters": [],
+   "summary": "The account's saved notification sounds (Telegram ringtones).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "save_my_profile",
+   "parameters": [
+    {
+     "name": "first",
+     "required": true
+    },
+    {
+     "name": "last",
+     "required": true
+    },
+    {
+     "name": "about",
+     "required": true
+    },
+    {
+     "name": "username",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "save_notify_contacts",
+   "parameters": [
+    {
+     "name": "enabled",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "save_notify_preferences",
+   "parameters": [
+    {
+     "name": "target",
+     "required": true
+    },
+    {
+     "name": "changes",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "save_notify_reactions",
+   "parameters": [
+    {
+     "name": "changes",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "save_to_saved",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "saved_messages",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "scan_qr",
+   "parameters": [
+    {
+     "default": null,
+     "name": "window_peer",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "window_account",
+     "required": false
+    }
+   ],
+   "summary": "Read a QR code with the device camera (native scanner). Returns its text, and whether it is a Telegram login code.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "scan_qr_photo",
+   "parameters": [
+    {
+     "name": "key",
+     "required": true
+    }
+   ],
+   "summary": "Read a QR code from a picture chosen in the gallery (staged file).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "scheduled",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "thread_root",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "scheduled_action",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "send_now",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "search_global",
+   "parameters": [
+    {
+     "name": "query",
+     "required": true
+    }
+   ],
+   "summary": "Public chats and people (contacts.search) and messages from every chat.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "search_messages",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "query",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "thread_root",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "date",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "day_bounds",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "secret_discard",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": true,
+     "name": "delete_history",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "secret_info",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "secret_rekey",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "secret_screenshot",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "secret_start",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "secret_ttl",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "seconds",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "send",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "text",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "reply_to",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "silent",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "schedule",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "spans",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "emojis",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "custom",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "thread_root",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    }
+   ],
+   "summary": "spans: text formatting [[start, end, style, argument]] (bold, italic, underline, strike, spoiler, code, link, quote, collapsed_quote); emojis: custom emoji [[id, alt]].",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "send_article",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "source",
+     "required": true
+    },
+    {
+     "default": "markdown",
+     "name": "format",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "rtl",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "noautolink",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "reply_to",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "thread_root",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "send_checklist",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "title",
+     "required": true
+    },
+    {
+     "name": "items",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "reply_to",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "thread_root",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "send_contact",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "first",
+     "required": true
+    },
+    {
+     "name": "last",
+     "required": true
+    },
+    {
+     "name": "phone",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "reply_to",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "thread_root",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "send_files",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "keys",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "caption",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "reply_to",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "silent",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "schedule",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "thread_root",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "spans",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "custom",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "photo_quality",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "send_poll",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "question",
+     "required": true
+    },
+    {
+     "name": "answers",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "multiple",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "quiz",
+     "required": false
+    },
+    {
+     "default": 0,
+     "name": "correct",
+     "required": false
+    },
+    {
+     "default": true,
+     "name": "anonymous",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "reply_to",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "thread_root",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": "",
+     "name": "solution",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "open_answers",
+     "required": false
+    },
+    {
+     "default": true,
+     "name": "revoting",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "shuffle",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "hidden_results",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "subscribers_only",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "countries",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "close_period",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "files",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "send_sticker",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "reply_to",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "thread_root",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "send_voice",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "key",
+     "required": true
+    },
+    {
+     "name": "duration",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "preview",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "reply_to",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "silent",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "thread_root",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "set_background",
+   "parameters": [
+    {
+     "name": "key",
+     "required": true
+    },
+    {
+     "default": "interface",
+     "name": "target",
+     "required": false
+    },
+    {
+     "default": "",
+     "name": "sync",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Apply the picked background only to the account that began the edit.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "set_chat_translation",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "language",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "thread_root",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "window_peer",
+     "required": false
+    }
+   ],
+   "summary": "Translate this conversation automatically (Premium) into language, or stop.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "set_color",
+   "parameters": [
+    {
+     "name": "field",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "color",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "set_default_reaction",
+   "parameters": [
+    {
+     "name": "value",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "Save this account's double-tap reaction and try to sync it to Telegram.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "set_discussion",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "group",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "expected",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "expose",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "migrate",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "set_emoji_status",
+   "parameters": [
+    {
+     "default": null,
+     "name": "id",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "duration",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "set_logo_photo",
+   "parameters": [
+    {
+     "name": "key",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "settings",
+   "parameters": [
+    {
+     "default": null,
+     "name": "values",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "share_contacts",
+   "parameters": [
+    {
+     "name": "target",
+     "required": true
+    },
+    {
+     "name": "people",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    }
+   ],
+   "summary": "Contact cards for people with a phone, a profile link for the rest.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "shared_media",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": "photos",
+     "name": "kind",
+     "required": false
+    },
+    {
+     "default": 0,
+     "name": "offset",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "siri_chats",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "peers",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "state",
+   "parameters": [
+    {
+     "default": "",
+     "name": "locale",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "window_account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": true
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "sticker_documents",
+   "parameters": [
+    {
+     "default": null,
+     "name": "pack",
+     "required": false
+    }
+   ],
+   "summary": "A pack's stickers / emoji, or the recent stickers (pack None).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "sticker_pack_of",
+   "parameters": [
+    {
+     "name": "id",
+     "required": true
+    }
+   ],
+   "summary": "The pack a sticker / custom emoji belongs to (View pack).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "sticker_packs",
+   "parameters": [
+    {
+     "default": false,
+     "name": "custom",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "sticker_search",
+   "parameters": [
+    {
+     "name": "query",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "custom",
+     "required": false
+    },
+    {
+     "default": 0,
+     "name": "offset",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.stories.MobileStories",
+   "name": "stories",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "hidden",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.stories.MobileStories",
+   "name": "story_delete",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.stories.MobileStories",
+   "name": "story_hide",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": true,
+     "name": "hidden",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.stories.MobileStories",
+   "name": "story_link",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.stories.MobileStories",
+   "name": "story_pin",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "default": true,
+     "name": "pinned",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.stories.MobileStories",
+   "name": "story_react",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "emoji",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.stories.MobileStories",
+   "name": "story_read",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.stories.MobileStories",
+   "name": "story_reply",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "text",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.stories.MobileStories",
+   "name": "story_report",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "option",
+     "required": false
+    },
+    {
+     "default": "",
+     "name": "message",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.stories.MobileStories",
+   "name": "story_share",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "target",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "caption",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.stories.MobileStories",
+   "name": "story_viewers",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "offset",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "strings",
+   "parameters": [
+    {
+     "default": [],
+     "name": "keys",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "include_web",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": true
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "suggest_birthday",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "day",
+     "required": true
+    },
+    {
+     "name": "month",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "year",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "summarize",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "language",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "sync_background",
+   "parameters": [],
+   "summary": "Synchronised general background: the newest picture uploaded to the account.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "system_window",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "Open a chat in its own system window (iPadOS scene, Android task) when the device supports it; otherwise the page uses its in-app window.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "take_notification_chat",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "transcribe",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "translate",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "ids",
+     "required": true
+    },
+    {
+     "name": "language",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "chat",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "thread_root",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "window_peer",
+     "required": false
+    }
+   ],
+   "summary": "Telegram translation, with local caching for automatic translation.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "tv_disconnect",
+   "parameters": [],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "tv_share",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "allow_replies",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "include_contact_card",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "tv_share_news",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "typing",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "unlock",
+   "parameters": [
+    {
+     "name": "pin",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": true
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "unlock_biometric",
+   "parameters": [],
+   "summary": "Face ID / Touch ID / fingerprint or the device code, through the system.",
+   "while_locked": true
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "voice_cancel",
+   "parameters": [
+    {
+     "default": [],
+     "name": "keys",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "capture",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "voice_level",
+   "parameters": [
+    {
+     "default": null,
+     "name": "capture",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "voice_start",
+   "parameters": [
+    {
+     "default": null,
+     "name": "capture",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "voice_stop",
+   "parameters": [
+    {
+     "default": null,
+     "name": "capture",
+     "required": false
+    }
+   ],
+   "summary": "Stop recording: the voice message waits (staged) to be listened to and sent.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "vote",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "options",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.wallpapers.ChatWallpapers",
+   "name": "wallpaper_gallery",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "watch",
+   "parameters": [
+    {
+     "name": "request",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.native_ui.NativeInterface",
+   "name": "welcome",
+   "parameters": [
+    {
+     "name": "design",
+     "required": true
+    }
+   ],
+   "summary": "The welcome screen's answer: it is not shown again, and the chosen design is used.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "window_close",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "window_open",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": true,
+     "name": "read",
+     "required": false
+    }
+   ],
+   "summary": "Open a floating chat without changing the main window's reading position.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "window_send",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "text",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "keys",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "reply_to",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "spans",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "custom",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "photo_quality",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  }
+ ],
+ "resources": [
+  {
+   "method": "GET",
+   "path": "/account-avatar",
+   "query": [
+    "account"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/avatar",
+   "query": [
+    "account_key",
+    "big",
+    "peer"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/background",
+   "query": [
+    "name"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/chat-wallpaper",
+   "query": [
+    "account",
+    "name",
+    "preview"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/logo",
+   "query": [
+    "color",
+    "official",
+    "photo",
+    "theme",
+    "variant"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/media",
+   "query": [
+    "id",
+    "peer",
+    "photo",
+    "play",
+    "poll",
+    "quality",
+    "stream",
+    "thumb"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/profile-photo",
+   "query": [
+    "account",
+    "offset",
+    "peer",
+    "photo",
+    "thumb"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/staged",
+   "query": [
+    "key"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/sticker",
+   "query": [
+    "anim",
+    "id"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/story",
+   "query": [
+    "account",
+    "id",
+    "peer",
+    "view"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/upload",
+   "query": [
+    "name"
+   ]
+  }
+ ],
+ "version": 1
+}

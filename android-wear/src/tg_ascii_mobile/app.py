@@ -140,23 +140,80 @@ class TgAsciiMobile(toga.App):
         self.on_ui_thread(lambda: self.start_web_interface(system, port, show_page))
 
     def start_web_interface(self, system, port, show_page):
-        self.adapt_chrome(system)
-        # Background / foreground (Android onStop/onStart, iOS scene): app lock.
-        import asyncio as _asyncio
+        from .native_ui import WindowVisibility
         core = self.core
-        self.main_window.on_hide = lambda widget, **kw: _asyncio.run_coroutine_threadsafe(core.api_app_hidden(), core.loop)
-        self.main_window.on_show = lambda widget, **kw: self.resumed()
+        visibility = WindowVisibility(core, self.resumed)
+        self.chat_window_visibility = visibility.changed
+        self.adapt_chrome(system)
+        self.main_window.on_hide = lambda widget, **kw: visibility.changed('main', False)
+        self.main_window.on_show = lambda widget, **kw: visibility.changed('main', True)
         top, bottom = self.safe_area(system)
         mac = '&mac=1' if self.on_mac(system) else ''
         self._port, self._system = port, system
         self._page_query = f'?t={self.core.token}&platform={system}&top={top}&bottom={bottom}{mac}'
-        self.webview.url = f'http://127.0.0.1:{port}/{self._page_query}'
+        # 4.0: «Diseños» (a native design: «Clásico» or «Moderno») shows the native interface instead of the page.
+        core.native_interface_changed = lambda enabled: self.on_ui_thread(lambda: self.switch_interface(enabled))
+        if not (core.native_interface_enabled() and self.attach_native_interface()):
+            self.webview.url = f'http://127.0.0.1:{port}/{self._page_query}'
         # Let WebKit/Chromium display its normal error screen if navigation fails.
         self.core.loop.call_soon_threadsafe(self.core.loop.call_later, 5, self.on_ui_thread, show_page)
         if system == 'iOS' and not mac:
             self.install_safe_area_timer(system)
         if system == 'iOS':
             self.install_ios_foreground_observer()
+
+    def native_root(self):
+        """4.0: the host of the native interface: TGNativeRoot.swift (rubicon) on iOS, TGNativeRoot.kt
+        (Chaquopy) on Android. None elsewhere or when the build does not carry it."""
+        from .native_ui import AndroidRoot, AppleRoot
+        try:
+            if self._system == 'iOS':
+                from rubicon.objc import ObjCClass
+                return AppleRoot(ObjCClass('TGNativeRoot'), self.main_window._impl.native)
+            if self._system == 'Android':
+                from java import jclass
+                return AndroidRoot(jclass('org.tgas.nativeui.TGNativeRoot'), self._impl.native)
+        except Exception as exc:
+            print('native interface:', type(exc).__name__)
+        return None
+
+    def attach_native_interface(self):
+        """4.0: the native interface (SwiftUI on iOS 17+, Compose on Android) in the window. False
+        where it cannot be shown: the page stays."""
+        root = self.native_root()
+        try:
+            return bool(root and root.supported and root.attach(self._port, self.core.token))
+        except Exception as exc:
+            print('native interface:', type(exc).__name__)
+            return False
+
+    def switch_interface(self, enabled):
+        """The switch changed (from either interface): show the other one at once."""
+        self.refresh_chat_windows()
+        if enabled and self.attach_native_interface():
+            return
+        root = self.native_root()
+        if root is None:
+            return
+        try:
+            root.detach()
+        except Exception as exc:
+            print('native interface:', type(exc).__name__)
+        page = f'http://127.0.0.1:{self._port}/{self._page_query}'
+        if self.webview.url != page:
+            self.webview.url = page
+
+    def refresh_chat_windows(self, port_changed=False):
+        refresh = getattr(self, 'reload_ios_chat_windows', None) or getattr(self, 'reload_android_chat_windows', None)
+        if refresh is not None:
+            refresh(port_changed)
+
+    def native_interface_attached(self):
+        root = self.native_root()
+        try:
+            return bool(root and root.attached)
+        except Exception:
+            return False
 
     def system_dark(self, system):
         if system == 'iOS':
@@ -188,10 +245,11 @@ class TgAsciiMobile(toga.App):
                 self._port = port
                 url = f'http://127.0.0.1:{port}/{self._page_query}'
                 def reload_pages():
-                    self.webview.url = url
-                    reload_chats = getattr(self, 'reload_ios_chat_windows', None)
-                    if reload_chats is not None:
-                        reload_chats()
+                    if self.native_interface_attached():
+                        self.native_root().set_port(port, core.token)
+                    else:
+                        self.webview.url = url
+                    self.refresh_chat_windows(port_changed=True)
                 self.on_ui_thread(reload_pages)
             asyncio.run_coroutine_threadsafe(core.api_app_visible(), core.loop)
         asyncio.run_coroutine_threadsafe(core.resume(), core.loop).add_done_callback(after)
@@ -388,19 +446,44 @@ class TgAsciiMobile(toga.App):
     def install_android_windows(self, activity):
         """A chat in its own system window: a separate task showing the page in
         its window mode (ChatWindowActivity), as split screen or free-form."""
-        from java import jclass
+        from java import dynamic_proxy, jclass
+        from urllib.parse import quote
         window_class = jclass('org.tgas.windows.ChatWindowActivity')
         core = self.core
 
-        def open_window(peer, name, account, done):
-            from urllib.parse import quote
-            url = (f'http://127.0.0.1:{core.port}/?t={core.token}&platform=Android&chat={int(peer)}'
-                   f'&window=1&account={quote(account, safe="")}&top=0&bottom=0')
+        class Result(dynamic_proxy(jclass('java.lang.Runnable'))):
+            def __init__(self, callback, value):
+                super().__init__()
+                self.callback = callback
+                self.value = value
 
+            def run(self):
+                self.callback(self.value)
+
+        class Visibility(dynamic_proxy(jclass('org.tgas.windows.ChatWindowActivity$Visibility'))):
+            def changed(listener, identifier, visible):
+                self.chat_window_visibility(str(identifier), bool(visible))
+
+        window_class.setVisibilityListener(Visibility())
+
+        def configure(port_changed=False):
+            window_class.configure(int(core.port), core.token, core.native_interface_enabled())
+
+        configure()
+        self.reload_android_chat_windows = configure
+
+        def open_window(peer, name, account, done):
             def run():
                 try:
-                    window_class.open(activity, int(peer), str(name), account, url)
-                    done(True)
+                    if core.account != account or core.locked:
+                        done(False)
+                    elif core.native_interface_enabled():
+                        window_class.openNative(activity, int(peer), str(name), account, Result(done, True), Result(done, False))
+                    else:
+                        url = (f'http://127.0.0.1:{core.port}/?t={core.token}&platform=Android&chat={int(peer)}'
+                               f'&window=1&account={quote(account, safe="")}&top=0&bottom=0')
+                        window_class.open(activity, int(peer), str(name), account, url)
+                        done(True)
                 except Exception as exc:
                     print('window:', type(exc).__name__)
                     done(False)
@@ -954,10 +1037,25 @@ class TgAsciiMobile(toga.App):
         app = self
         open_completions = set()
 
+        def top_controller():
+            # 4.0: a native sheet or the photo viewer may already be on screen;
+            # present over it (the window's root cannot present twice).
+            root = app.main_window._impl.native.rootViewController
+            while True:
+                presented = root.presentedViewController
+                if presented is None:
+                    return root
+                leaving = presented.isBeingDismissed
+                if callable(leaving):
+                    leaving = leaving()
+                if leaving:
+                    return root
+                root = presented
+
         class Preview(NSObject):
             @objc_method
             def documentInteractionControllerViewControllerForPreview_(self, controller):
-                return app.main_window._impl.native.rootViewController
+                return top_controller()
 
             @objc_method
             def documentInteractionControllerDidEndPreview_(self, controller) -> None:
@@ -982,7 +1080,7 @@ class TgAsciiMobile(toga.App):
                         done(False)
                         return
                     NSURL = ObjCClass('NSURL')
-                    root = app.main_window._impl.native.rootViewController
+                    root = top_controller()
                     if kind == 'url':
                         url = NSURL.URLWithString(target)
                         if url is None:
@@ -1242,6 +1340,8 @@ class TgAsciiMobile(toga.App):
         core ({"json": request} -> {"json": answer}); Telegram stays on the phone."""
         import asyncio
         import json
+        import os
+        from pathlib import Path
         from rubicon.objc import NSObject, ObjCBlock, ObjCClass, objc_id, objc_method
         from rubicon.objc.runtime import load_library
         try:
@@ -1258,17 +1358,38 @@ class TgAsciiMobile(toga.App):
         def answer(session, message):
             try:
                 request = json.loads(str(message.objectForKey_('json')))
-                if request.get('op') == 'offer_chat_export':
-                    from .companion_export import watch_offer
-                    operation = watch_offer(core, request, lambda: bool(session.isReachable()))
-                else:
-                    operation = core.watch_request(request)
-                future = asyncio.run_coroutine_threadsafe(operation, core.loop)
+                future = asyncio.run_coroutine_threadsafe(core.watch_request(request), core.loop)
                 result = future.result(timeout=28)
             except Exception as exc:
                 from tg_ascii.auth import error_message
                 result = {'error': error_message(exc)}
+            if isinstance(result, dict) and 'error' in result and getattr(core, 'locked', False):
+                result['code'] = 'locked'  # 3.6: the watch clears what it keeps of the messages
             return json.dumps(result, ensure_ascii=False, default=str)
+
+        def receive_file(file):
+            # 3.6: a voice message from the watch. The file is deleted when this returns: copy it.
+            import shutil
+            try:
+                request = json.loads(str(file.metadata.objectForKey_('json')))
+                if request.get('op') != 'voice':
+                    return
+                source = Path(str(file.fileURL.path))
+                suffix = source.suffix.lower()
+                if suffix not in ('.caf', '.m4a'):
+                    return
+                target = Path(str(core.staging_path('watch-voice')) + suffix)
+                shutil.copyfile(source, target)
+                os.chmod(target, 0o600)
+            except Exception as exc:
+                print('watch voice:', type(exc).__name__)
+                return
+            future = asyncio.run_coroutine_threadsafe(core.watch_voice(target, request), core.loop)
+
+            def finished(done):
+                if not done.cancelled() and done.exception() is not None:
+                    print('watch voice:', type(done.exception()).__name__)
+            future.add_done_callback(finished)
 
         class WatchBridge(NSObject):
             @objc_method
@@ -1282,6 +1403,10 @@ class TgAsciiMobile(toga.App):
             @objc_method
             def sessionDidDeactivate_(self, session) -> None:
                 session.activateSession()  # Another watch was paired.
+
+            @objc_method
+            def session_didReceiveFile_(self, session, file) -> None:
+                receive_file(file)
 
             @objc_method
             def session_didReceiveMessage_replyHandler_(self, session, message, reply) -> None:

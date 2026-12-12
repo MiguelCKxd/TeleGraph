@@ -839,3 +839,53 @@ html.native-glass-on .native-glass-control { transition: none !important; }
 .history-check { flex: none; width: 22px; height: 22px; margin: 0; }
 .history-dates { display: grid; gap: 8px; }
 .history-dates[hidden] { display: none; }
+
+/* 4.0: the welcome screen, the first time the app opens: the designs, each with a small phone that
+   draws its chat list in the current palette, and the language. */
+.welcome { justify-content: safe center; padding-top: calc(var(--top) + 1em); padding-bottom: calc(var(--bottom) + 1em); gap: .8em; }
+.welcome .logo { width: min(60vw, 260px); max-height: 8em; }
+.welcome h2 { margin: 0; color: var(--strong); }
+.welcome-language { width: min(100%, 26em); justify-content: space-between; border-bottom: 1px dashed var(--line); }
+.welcome-language select { width: 60%; background: var(--panel); border: 1px solid var(--line); padding: .35em .5em; }
+.design-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .7em; width: min(100%, 30em); }
+.design-choice { display: flex; flex-direction: column; align-items: center; gap: .45em; padding: .45em; cursor: pointer;
+  background: none; border: 1px solid transparent; border-radius: 14px; color: var(--muted); }
+.design-choice[aria-checked="true"] { border-color: var(--strong); background: var(--selected); color: var(--strong); font-weight: 700; }
+.design-choice:active { background: var(--selected); }
+.design-note { min-height: 2.7em; max-width: 26em; margin: 0; }
+.design-preview { position: relative; width: 100%; aspect-ratio: 9 / 17; overflow: hidden; border-radius: 10px; text-align: start;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 6.5px; line-height: 1.2; font-weight: 400;
+  display: flex; flex-direction: column; pointer-events: none; }
+.design-preview i { display: block; font-style: normal; }
+.design-preview .line { height: .7em; background: var(--muted); opacity: .55; }
+.design-preview .line.strong { background: var(--strong); opacity: .9; }
+.p-bar { display: flex; align-items: center; gap: .5em; padding: 1.2em .8em .6em; background: var(--panel); border-bottom: 1px solid var(--line); }
+.p-bar b { flex: 1; color: var(--strong); white-space: nowrap; overflow: hidden; }
+.p-dot { width: .7em; height: .7em; border-radius: 50%; background: var(--text); }
+.p-btn { color: var(--text); white-space: nowrap; }
+.p-btn.boxed { border: 1px solid var(--text); padding: 0 .35em; }
+.p-search { margin: .6em .8em .2em; height: 1.9em; border: 1px solid var(--line); background: var(--panel); }
+.p-tabs { display: flex; gap: .8em; align-items: center; padding: .5em .8em; }
+.p-tab { width: 30%; height: 1.5em; border: 1px solid var(--text); }
+.design-preview > * { flex: none; }
+.design-preview > .p-list { flex: 1 1 auto; min-height: 0; overflow: hidden; }
+.p-row { display: flex; align-items: center; gap: .7em; padding: .7em .8em; border-bottom: 1px dashed var(--line); }
+.p-avatar { flex: none; width: 2.9em; height: 2.9em; border-radius: 50%; }
+.p-body { flex: 1; display: grid; gap: .45em; min-width: 0; }
+.p-badge { flex: none; width: 1.5em; height: 1.4em; background: var(--strong); }
+.p-fab { position: absolute; right: .5em; bottom: .5em; width: 2.4em; height: 2.4em; display: grid; place-items: center; font-size: 2em;
+  background: var(--panel); border: 1px solid var(--text); color: var(--strong); }
+/* Moderno: the system's bars, a large title, a rounded search, round badges and button. */
+.p-modern .p-bar { background: none; border: 0; justify-content: space-between; padding-bottom: .2em; }
+.p-pill { width: 4.5em; height: 2.2em; border-radius: 99px; background: var(--panel); }
+.p-pill.round { width: 2.2em; }
+.p-title { display: block; padding: .2em .8em 0; font-size: 1.9em; color: var(--strong); white-space: nowrap; overflow: hidden; }
+.p-modern .p-search { border: 0; border-radius: 99px; height: 2.1em; }
+.p-modern .line { border-radius: 99px; }
+.p-modern .p-tabs .line.strong { box-shadow: 0 .5em 0 -.2em var(--strong); }
+.p-modern .p-row { border-bottom: 0; background-image: linear-gradient(var(--line), var(--line));
+  background-size: calc(100% - 4.4em) 1px; background-position: right bottom; background-repeat: no-repeat; }
+.p-modern .p-avatar { width: 3.4em; height: 3.4em; }
+.p-modern .p-badge { border-radius: 99px; width: 1.7em; }
+.p-modern .p-fab { border: 0; border-radius: 50%; background: var(--strong); color: var(--bg); box-shadow: 0 .3em .9em rgba(0, 0, 0, .35); }
+.p-classic .p-bar { gap: .4em; }

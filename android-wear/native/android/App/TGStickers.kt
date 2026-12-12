@@ -1,0 +1,297 @@
+// 4.0 phase 3h: stickers and custom emoji over the native chat on Android, as app.js stickerPicker
+// (the composer's picker: packs, recent, favourites and search; send a sticker, put a custom emoji in
+// the text), packView («View pack», «Save pack») and the custom emoji reactions of reactionPicker.
+// What they show and hold, without Compose (TGStickerViews.kt draws them); as native/ios/App/TGStickers.swift.
+package org.tgas.nativeui
+
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** A document's id as the core writes it (a string, or a number in older answers); null when there is none. */
+private fun documentId(value: Any?): String? = when (value) {
+    null, JSONObject.NULL -> null
+    is String -> value.takeIf { it.isNotEmpty() }
+    is Number -> value.toLong().toString()
+    else -> null
+}
+
+/** A sticker or custom emoji the core can send or show by its id (Core.remember_documents), or a standard
+ *  emoji among the recently used ones ([standard]: no id, it goes in as text). */
+data class TGStickerDoc(val docId: String?, val emoji: String, val standard: Boolean = false) {
+    companion object {
+        fun from(value: Any?): TGStickerDoc? {
+            val item = value as? JSONObject ?: return null
+            val emoji = if (item.isNull("emoji")) "" else item.optString("emoji")
+            val standard = item.optBoolean("standard")
+            val id = documentId(item.opt("id"))
+            if (id == null && (!standard || emoji.isEmpty())) return null
+            return TGStickerDoc(id, emoji, standard)
+        }
+
+        fun list(value: Any?): List<TGStickerDoc> {
+            val rows = value as? JSONArray ?: return emptyList()
+            return (0 until rows.length()).mapNotNull { from(rows.opt(it)) }
+        }
+    }
+}
+
+/** A pack of stickers or of custom emoji (Core.pack_json). */
+data class TGStickerPack(val id: String, val title: String, val count: Int, val emoji: Boolean) {
+    companion object {
+        fun from(value: Any?): TGStickerPack? {
+            val item = value as? JSONObject ?: return null
+            val id = documentId(item.opt("id")) ?: return null
+            return TGStickerPack(id, if (item.isNull("title")) "" else item.optString("title"), item.optInt("count"),
+                item.optBoolean("emoji"))
+        }
+
+        fun list(value: Any?): List<TGStickerPack> {
+            val rows = value as? JSONArray ?: return emptyList()
+            return (0 until rows.length()).mapNotNull { from(rows.opt(it)) }
+        }
+    }
+}
+
+/** A pack as «View pack» shows it: whether it is saved and everything in it. */
+data class TGPackInfo(val pack: TGStickerPack, val installed: Boolean, val documents: List<TGStickerDoc>)
+
+/** A custom emoji reaction: its document's id, all digits (app.js reactionEmoji). */
+fun tgCustomReaction(value: String): Boolean = value.isNotEmpty() && value.all { it in '0'..'9' }
+
+/** A custom emoji in the composer (app.js state.customEmoji): its document, its emoji and where it starts
+ *  in the text, in UTF-16 units (as Kotlin's strings and the text field count). */
+data class TGDraftEmoji(val id: String, val alt: String, val at: Int) {
+    companion object {
+        /** Where they are once [old] became [new] (app.js updateDraftEmoji): those before the change stay,
+         *  those after it move with it, those it touched are gone. */
+        fun follow(list: List<TGDraftEmoji>, old: String, new: String): List<TGDraftEmoji> {
+            if (list.isEmpty() || old == new) return list
+            var prefix = 0
+            while (prefix < old.length && prefix < new.length && old[prefix] == new[prefix]) prefix++
+            var oldEnd = old.length
+            var newEnd = new.length
+            while (oldEnd > prefix && newEnd > prefix && old[oldEnd - 1] == new[newEnd - 1]) {
+                oldEnd--
+                newEnd--
+            }
+            return list.mapNotNull { item ->
+                when {
+                    item.at + item.alt.length <= prefix -> item
+                    item.at >= oldEnd -> item.copy(at = item.at + newEnd - oldEnd)
+                    else -> null
+                }
+            }
+        }
+
+        /** Where they are once [alt] went in at [place]: those after it move, one it fell inside is gone. */
+        fun inserted(list: List<TGDraftEmoji>, place: Int, alt: String): List<TGDraftEmoji> = list.mapNotNull { item ->
+            when {
+                item.at + item.alt.length <= place -> item
+                item.at >= place -> item.copy(at = item.at + alt.length)
+                else -> null
+            }
+        }
+
+        /** Those [text] still holds, as the core takes them (app.js draftContents): [start, end, id, alt] in
+         *  code points, in order. */
+        fun spans(list: List<TGDraftEmoji>, text: String): JSONArray {
+            val found = list.filter { item ->
+                item.alt.isNotEmpty() && item.at >= 0 && item.at + item.alt.length <= text.length &&
+                    text.regionMatches(item.at, item.alt, 0, item.alt.length)
+            }.map { item ->
+                val start = text.codePointCount(0, item.at)
+                start to JSONArray().put(start).put(start + item.alt.codePointCount(0, item.alt.length)).put(item.id).put(item.alt)
+            }
+            return JSONArray(found.sortedBy { it.first }.map { it.second })
+        }
+
+        /** A draft's custom emoji as the core keeps them ([start, end, id, alt] in code points), placed in [text]. */
+        fun list(value: Any?, text: String): List<TGDraftEmoji> {
+            val rows = value as? JSONArray ?: return emptyList()
+            val points = text.codePointCount(0, text.length)
+            return (0 until rows.length()).mapNotNull { index ->
+                val span = rows.optJSONArray(index) ?: return@mapNotNull null
+                val start = span.optInt(0, -1)
+                val id = documentId(span.opt(2)) ?: return@mapNotNull null
+                val alt = if (span.isNull(3)) "" else span.optString(3)
+                if (start < 0 || start > points || alt.isEmpty()) null
+                else TGDraftEmoji(id, alt, text.offsetByCodePoints(0, start))
+            }
+        }
+    }
+}
+
+/** What the picker's chooser offers (app.js stickerPicker options): the search's results, the recent
+ *  stickers, the favourite ones, the recent emoji (standard and custom) and each pack. */
+sealed class TGStickerChoice {
+    data object Results : TGStickerChoice()
+    data object Recent : TGStickerChoice()
+    data object Favourites : TGStickerChoice()
+    data object RecentEmoji : TGStickerChoice()
+    data class Pack(val pack: TGStickerPack) : TGStickerChoice()
+
+    /** What `sticker_documents` asks for (nothing: the recent stickers). */
+    val request: Any
+        get() = when (this) {
+            Results, Recent -> Unset
+            Favourites -> "favourites"
+            RecentEmoji -> "recent_emoji"
+            is Pack -> pack.id
+        }
+
+    fun label(store: TGStore): String = when (this) {
+        Results -> store.t("Search results")
+        Recent, RecentEmoji -> store.t("Recent")
+        Favourites -> store.t("Favorites")
+        is Pack -> pack.title
+    }
+}
+
+data class TGStickerPickerState(
+    /** «Custom emoji» (true) or «Stickers». */
+    val custom: Boolean,
+    val choices: List<TGStickerChoice> = emptyList(),
+    val chosen: Int = 0,
+    val documents: List<TGStickerDoc> = emptyList(),
+    val status: String = "",
+    /** «More»: the search has another page. */
+    val more: Boolean = false,
+    val query: String = "",
+) {
+    val choice: TGStickerChoice? get() = choices.getOrNull(chosen)
+}
+
+/** The picker's state (app.js stickerPicker): the tab, the chooser, what shows and the search. [scope]
+ *  waits for typing to pause; the sheet's own, so it ends with it. */
+class TGStickerPicker(private val store: TGStore, custom: Boolean, private val scope: CoroutineScope) {
+    private val mutable = MutableStateFlow(TGStickerPickerState(custom, status = store.t("Cargando...")))
+    val state: StateFlow<TGStickerPickerState> = mutable.asStateFlow()
+    private var packs: List<TGStickerPack> = emptyList()
+    private var results: List<TGStickerDoc> = emptyList()
+    private var next: Int? = null
+    /** Each request's number: an answer that is not the latest one changes nothing. */
+    private val version = AtomicInteger()
+    private var timer: Job? = null
+
+    private val api get() = store.client.api
+
+    /** The tab's packs, then the first choice (the recent ones). */
+    suspend fun start() {
+        val mine = version.incrementAndGet()
+        val custom = mutable.value.custom
+        mutable.update { it.copy(status = store.t("Cargando...")) }
+        val list = runCatching { api.stickerPacks(custom = custom) }.getOrElse {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            if (mine == version.get()) mutable.update { s -> s.copy(status = store.t("Search failed.")) }
+            return
+        }
+        if (mine != version.get()) return
+        packs = TGStickerPack.list(list)
+        options(packs, searching = false)
+        change()
+    }
+
+    /** «Custom emoji» or «Stickers»: the other tab, from its start. */
+    suspend fun show(custom: Boolean) {
+        if (custom == mutable.value.custom) return
+        timer?.cancel()
+        results = emptyList()
+        next = null
+        mutable.update { TGStickerPickerState(custom, status = store.t("Cargando...")) }
+        start()
+    }
+
+    private fun options(list: List<TGStickerPack>, searching: Boolean) {
+        val custom = mutable.value.custom
+        val first = when {
+            searching -> listOf(TGStickerChoice.Results)
+            custom -> listOf(TGStickerChoice.RecentEmoji)
+            else -> listOf(TGStickerChoice.Recent, TGStickerChoice.Favourites)
+        }
+        mutable.update { it.copy(choices = first + list.map { pack -> TGStickerChoice.Pack(pack) }, chosen = 0) }
+    }
+
+    private fun display(docs: List<TGStickerDoc>, more: Boolean = false) = mutable.update {
+        it.copy(documents = docs, more = more,
+            status = "${docs.size} · " + store.t(if (it.custom) "Custom emoji" else "Stickers"))
+    }
+
+    suspend fun choose(index: Int) {
+        if (index !in mutable.value.choices.indices) return
+        mutable.update { it.copy(chosen = index) }
+        change()
+    }
+
+    private suspend fun change() {
+        val now = mutable.value
+        val choice = now.choice ?: return display(emptyList())
+        if (choice == TGStickerChoice.Results && now.query.isNotBlank()) return display(results, more = next != null)
+        val mine = version.incrementAndGet()
+        mutable.update { it.copy(status = store.t("Cargando..."), more = false) }
+        val answer = runCatching { api.stickerDocuments(pack = choice.request) }.getOrElse {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            if (mine == version.get()) mutable.update { s -> s.copy(status = store.t("Search failed.")) }
+            return
+        }
+        if (mine != version.get()) return
+        val docs = TGStickerDoc.list(answer)
+        // Nothing used yet: the first pack instead of an empty page.
+        if (docs.isEmpty() && choice == TGStickerChoice.RecentEmoji && now.choices.size > 1) {
+            mutable.update { it.copy(chosen = 1) }
+            return change()
+        }
+        display(docs)
+    }
+
+    /** The search field changed: it searches once typing pauses (app.js: 350 ms). */
+    fun search(text: String) {
+        if (text == mutable.value.query) return
+        mutable.update { it.copy(query = text) }
+        timer?.cancel()
+        timer = scope.launch {
+            delay(350)
+            runSearch(page = false)
+        }
+    }
+
+    /** The search's first page, or ([page]) the next one after what shows. */
+    suspend fun runSearch(page: Boolean) {
+        val value = mutable.value.query.trim()
+        if (value.isEmpty()) {
+            results = emptyList()
+            next = null
+            options(packs, searching = false)
+            return change()
+        }
+        val mine = version.incrementAndGet()
+        mutable.update { it.copy(status = store.t("Cargando...")) }
+        val found = runCatching {
+            api.stickerSearch(query = value, custom = mutable.value.custom, offset = if (page) next ?: 0 else 0) as? JSONObject
+        }.getOrElse {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            null
+        }
+        if (mine != version.get()) return
+        if (found == null) return mutable.update { it.copy(status = store.t("Search failed.")) }
+        val docs = TGStickerDoc.list(found.opt("documents"))
+        results = if (page) results + docs else docs
+        next = if (found.isNull("next") || !found.has("next")) null else found.optInt("next")
+        if (!page) options(TGStickerPack.list(found.opt("packs")), searching = true)
+        display(results, more = next != null)
+    }
+
+    /** The sheet is going: no answer on its way changes anything any more. */
+    fun stop() {
+        timer?.cancel()
+        version.incrementAndGet()
+    }
+}

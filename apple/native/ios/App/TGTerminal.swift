@@ -1,0 +1,640 @@
+// 4.0 alfa: TeleGraph's own controls in SwiftUI, as web/app.css and presentation.css draw them:
+// buttons between brackets «[ Text ]», square fields with a line, bars on the panel colour over a
+// line, sheets «+-- Title --+» with «> items», dashed separators and the ASCII spinner. Each one
+// follows Personalization (control style, corners, colours, decoration, sizes) through TGTheme.
+// The same pieces as native/android/App/TGTerminal.kt.
+import SwiftUI
+import UIKit
+
+// MARK: shapes and lines
+
+@available(iOS 17.0, *)
+extension TGTheme {
+    /// Buttons, fields, tabs and photos: square unless «Button corners» says otherwise.
+    var buttonShape: RoundedRectangle { RoundedRectangle(cornerRadius: buttonRadius, style: .continuous) }
+    /// Menus and the toast: square unless «Menu corners» says otherwise.
+    var menuShape: RoundedRectangle { RoundedRectangle(cornerRadius: menuRadius, style: .continuous) }
+    /// The web's em-based lengths: a multiple of the interface's text size.
+    func emLength(_ value: CGFloat) -> CGFloat { em * value }
+    /// The system symbol standing for the web's line icon of a control («Iconos»).
+    static let icons = ["<": "chevron.left", "≡": "line.3.horizontal", "⋯": "ellipsis", "+": "plus",
+                        "✎": "square.and.pencil", "×": "xmark"]
+}
+
+/// A horizontal line: dashed (TeleGraph's), solid or none, as «Separadores de chats».
+@available(iOS 17.0, *)
+struct TGLine: View {
+    var style = "dashed"
+    var color: Color
+
+    var body: some View {
+        if style != "none" {
+            Canvas { context, size in
+                var path = Path()
+                path.move(to: CGPoint(x: 0, y: 0.5))
+                path.addLine(to: CGPoint(x: size.width, y: 0.5))
+                context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1, dash: style == "dashed" ? [3, 3] : []))
+            }
+            .frame(height: 1)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+extension View {
+    /// A separator along the bottom edge (`border-bottom`), starting `inset` points in.
+    func tgSeparator(_ theme: TGTheme, style: String? = nil, inset: CGFloat = 0, color: Color? = nil) -> some View {
+        overlay(alignment: .bottom) {
+            TGLine(style: style ?? theme.presentation.separators, color: color ?? theme.separator).padding(.leading, inset)
+        }
+    }
+
+    /// A solid line along the top edge (sheets, section titles).
+    func tgTopLine(_ color: Color) -> some View {
+        overlay(alignment: .top) { TGLine(style: "solid", color: color) }
+    }
+}
+
+// MARK: controls
+
+/// A control's face in the chosen style: «[ Text ]», «Text», or the line icon when it has one.
+@available(iOS 17.0, *)
+struct TGControlFace: View {
+    let text: String
+    let color: Color
+    var symbol: String?
+    var bold = false
+    @Environment(\.tgTheme) private var theme
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let icon = symbol.flatMap { TGTheme.icons[$0] }
+        switch theme.presentation.controls {
+        case "icons" where icon != nil:
+            Image(systemName: icon!).font(.system(size: 20, weight: .regular)).foregroundStyle(color)
+        case "brackets":
+            // Symbol buttons ([≡], [<]) sit tight; words get the space of «[ Text ]».
+            let gap = symbol != nil && text == symbol ? "" : " "
+            (Text("[" + gap).foregroundStyle(theme.muted).fontWeight(.regular)
+             + Text(text).foregroundStyle(color)
+             + Text(gap + "]").foregroundStyle(theme.muted).fontWeight(.regular))
+                .font(theme.ems(1, bold: bold)).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+        default:
+            Text(text).font(theme.ems(1, bold: bold)).foregroundStyle(color).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+        }
+    }
+}
+
+/// The press of TeleGraph's controls: no fill, the selection colour under the finger.
+@available(iOS 17.0, *)
+struct TGPressStyle: ButtonStyle {
+    var minHeight: CGFloat?
+    var fill = false
+    @Environment(\.tgTheme) private var theme
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(minWidth: minHeight ?? theme.presentation.buttonHeight, minHeight: minHeight ?? theme.presentation.buttonHeight)
+            .frame(maxWidth: fill ? .infinity : nil, alignment: .leading)
+            .contentShape(theme.buttonShape)
+            .background(configuration.isPressed ? theme.selected : .clear, in: theme.buttonShape)
+            .tgButtonEffects(theme, theme.buttonShape)
+            .opacity(enabled ? 1 : 0.45)
+            .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// A TeleGraph button (`.btn`): «[ Text ]», bold in the strong colour when it is the main one.
+@available(iOS 17.0, *)
+struct TGButton: View {
+    let text: String
+    var primary = false
+    var danger = false
+    var symbol: String?
+    var label: String?
+    let action: () -> Void
+    @Environment(\.tgTheme) private var theme
+
+    init(_ text: String, primary: Bool = false, danger: Bool = false, symbol: String? = nil, label: String? = nil,
+         action: @escaping () -> Void) {
+        self.text = text
+        self.primary = primary
+        self.danger = danger
+        self.symbol = symbol
+        self.label = label
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            TGControlFace(text: text, color: danger ? theme.danger : primary ? theme.controlStrong : theme.control,
+                          symbol: symbol, bold: primary)
+                .padding(.horizontal, theme.emLength(0.35))
+        }
+        .buttonStyle(TGPressStyle())
+        .accessibilityLabel(label ?? text)
+        .modifier(TGLargeSymbol(symbol: symbol, label: label ?? text))
+    }
+}
+
+/// Phase 4b: held with the accessibility text sizes, a symbol button shows large with its name, as the system's bar
+/// buttons do (bars stop growing). Only symbols: a word already grows, and «>» has a hold of its own.
+@available(iOS 17.0, *)
+private struct TGLargeSymbol: ViewModifier {
+    let symbol: String?
+    let label: String
+
+    func body(content: Content) -> some View {
+        if let symbol {
+            content.accessibilityShowsLargeContentViewer {
+                if let icon = TGTheme.icons[symbol] { Image(systemName: icon) }
+                Text(label)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// A symbol button of a bar: «[≡]», «[<]», «[✎]» (or its icon).
+@available(iOS 17.0, *)
+@MainActor func TGSymbolButton(_ symbol: String, label: String, action: @escaping () -> Void) -> TGButton {
+    TGButton(symbol, symbol: symbol, label: label, action: action)
+}
+
+/// TeleGraph's switch: «[x]» and «[ ]», or the system switch with the «Iconos» style.
+@available(iOS 17.0, *)
+struct TGToggle: View {
+    @Binding var isOn: Bool
+    let label: String
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        if theme.presentation.controls == "icons" {
+            Toggle(label, isOn: $isOn).labelsHidden().tint(theme.controlStrong)
+        } else {
+            TGButton(isOn ? "x" : " ", label: label) { isOn.toggle() }
+                .accessibilityValue(isOn ? "1" : "0")
+                .accessibilityAddTraits(.isToggle)
+        }
+    }
+}
+
+// MARK: bars
+
+/// Phase 4b: `content` with the text no larger than the largest standard size, the theme's em sizes included (the theme
+/// is read inside, where the size is already limited).
+@available(iOS 17.0, *)
+struct TGStandardSize<Content: View>: View {
+    @ViewBuilder let content: (TGTheme) -> Content
+    var body: some View { TGStandardSizeContent(content: content).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+}
+
+@available(iOS 17.0, *)
+private struct TGStandardSizeContent<Content: View>: View {
+    let content: (TGTheme) -> Content
+    @Environment(\.tgTheme) private var theme
+    var body: some View { content(theme) }
+}
+
+/// A bar (`.bar`): the panel colour (or «Panel colour») up to the screen's edge, a line underneath,
+/// «[<] Title … [≡]».
+@available(iOS 17.0, *)
+struct TGBar<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        // Phase 4b: like the system's bars, it stops growing at the largest standard text size (with the accessibility
+        // sizes a name broke in the middle of its words); its symbol buttons show the large content viewer instead.
+        TGBarRow(content: content).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGBarRow<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: theme.emLength(0.5)) { content() }
+            .padding(.horizontal, theme.emLength(0.6))
+            .padding(.vertical, theme.emLength(0.2))
+            .frame(maxWidth: .infinity, minHeight: max(theme.emLength(3), 48))
+            .background(theme.fill(theme.bar), ignoresSafeAreaEdges: .top)
+            .tgSeparator(theme, style: "solid", color: theme.line)
+    }
+}
+
+/// A bar's title: «Title colour», «Title weight», «Header size» and «Header alignment».
+@available(iOS 17.0, *)
+struct TGBarTitle<Leading: View>: View {
+    let text: String
+    var sub: String?
+    var subColor: Color?
+    @ViewBuilder var leading: () -> Leading
+    @Environment(\.tgTheme) private var theme
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let center = theme.presentation.headerAlignment == "center"
+        HStack(spacing: theme.emLength(0.55)) {
+            leading()
+            VStack(alignment: center ? .center : .leading, spacing: 0) {
+                Text(text).font(theme.titleFont).foregroundStyle(theme.title).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                if let sub, !sub.isEmpty {
+                    Text(sub).font(theme.ems(0.75, px: theme.presentation.metadataFontSize))
+                        .foregroundStyle(subColor ?? theme.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: center ? .center : .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+@available(iOS 17.0, *)
+extension TGBarTitle where Leading == EmptyView {
+    init(_ text: String, sub: String? = nil, subColor: Color? = nil) {
+        self.init(text: text, sub: sub, subColor: subColor) { EmptyView() }
+    }
+}
+
+/// The connection (statusNode): «● En linea», or «◌ Conectando...» that reconnects when tapped.
+@available(iOS 17.0, *)
+struct TGConnectionStatus: View {
+    @ObservedObject var store: TGStore
+    let reconnect: () -> Void
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        let connection = store.connection
+        let online = connection == "online" || connection.isEmpty
+        let offline = connection == "offline" || connection == "reconnecting"
+        if !online || theme.presentation.showOnline {
+            Button(action: { if !online { reconnect() } }) {
+                Text((online ? "● " : "◌ ") + store.t(online ? "En linea" : "Conectando..."))
+                    .font(theme.ems(0.78)).foregroundStyle(offline ? theme.danger : theme.secondary).tgReadableLines()
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .allowsHitTesting(!online)
+            // Phase 4b: a screen reader says the state, not the dot before it.
+            .accessibilityLabel(store.t(online ? "En linea" : "Conectando..."))
+            .accessibilityHint(online ? "" : store.t("Reconnect"))
+            .animation(theme.spring, value: online)
+        }
+    }
+}
+
+// MARK: fields
+
+/// A text field's frame (`input`): the panel colour inside a line that takes the text colour while
+/// the field has the focus.
+@available(iOS 17.0, *)
+struct TGFieldFrame: ViewModifier {
+    let focused: Bool
+    @Environment(\.tgTheme) private var theme
+
+    func body(content: Content) -> some View {
+        content
+            .font(theme.ems(1))
+            .foregroundStyle(theme.text)
+            .tint(theme.text)
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
+            .padding(.horizontal, theme.emLength(0.6))
+            .padding(.vertical, theme.emLength(0.55))
+            .background(theme.fill(theme.panel), in: theme.buttonShape)
+            .overlay(theme.buttonShape.stroke(focused ? theme.text : theme.line, lineWidth: 1))
+            .tgPanelEffects(theme, theme.buttonShape)
+            .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.15), value: focused)
+    }
+}
+
+@available(iOS 17.0, *)
+extension View {
+    func tgField(focused: Bool) -> some View { modifier(TGFieldFrame(focused: focused)) }
+}
+
+/// A placeholder in the muted colour (the system's grey does not belong to every palette).
+@available(iOS 17.0, *)
+@MainActor func TGPrompt(_ text: String, _ theme: TGTheme) -> Text { Text(text).foregroundStyle(theme.muted) }
+
+/// A field with its label above (`.field label`) and the help below, as the web's sign-in forms.
+@available(iOS 17.0, *)
+struct TGLabeledField<Content: View>: View {
+    let label: String
+    var help: String?
+    @ViewBuilder let content: () -> Content
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: theme.emLength(0.35)) {
+            Text(label).font(theme.ems(0.85)).foregroundStyle(theme.muted)
+            content()
+            if let help { Text(help).font(theme.ems(0.82)).foregroundStyle(theme.muted) }
+        }
+        .frame(maxWidth: 520)
+    }
+}
+
+// MARK: sheets
+
+/// A sheet (`.sheet`): panel colour, a line in the text colour on top, «+-- Title --+», then its
+/// items; exactly as tall as what it holds, with the corners of «Menu corners».
+@available(iOS 17.0, *)
+struct TGSheet<Content: View>: View {
+    var title: String?
+    @ViewBuilder let content: () -> Content
+    @Environment(\.tgTheme) private var theme
+    @State private var height: CGFloat = 320
+
+    var body: some View {
+        // Phase 4a: a phone in landscape (or a short window) does not fit every item; they scroll then.
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 0) {
+                if let title { TGSheetTitle(title) }
+                content()
+            }
+            .padding(.horizontal, theme.emLength(0.4))
+            .padding(.top, theme.emLength(0.6))
+            .padding(.bottom, theme.emLength(0.6))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .tgTopLine(theme.text)
+        .tgPanelEffects(theme, theme.menuShape)
+        .presentationDetents([.height(height)])
+        .presentationDragIndicator(.hidden)
+        .presentationBackground(theme.fill(theme.panel))
+        .presentationCornerRadius(theme.menuRadius)
+        .environment(\.tgTheme, theme)
+        .preferredColorScheme(theme.dark ? .dark : .light)
+    }
+}
+
+/// «+-- Title --+» (or the plain title without «Decoración de títulos y menús»).
+@available(iOS 17.0, *)
+struct TGSheetTitle: View {
+    let text: String
+    @Environment(\.tgTheme) private var theme
+
+    init(_ text: String) { self.text = text }
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        (Text(theme.decorated ? "+-- " : "").foregroundStyle(theme.muted)
+         + Text(text).foregroundStyle(theme.strong)
+         + Text(theme.decorated ? " --+" : "").foregroundStyle(theme.muted))
+            .font(theme.ems(1, bold: true)).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+            .padding(.horizontal, theme.emLength(0.4))
+            .padding(.top, theme.emLength(0.2))
+            .padding(.bottom, theme.emLength(0.5))
+            .accessibilityLabel(text)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// A sheet's item (`.sheet .item`): «> Text» over a dashed line; danger items in red.
+@available(iOS 17.0, *)
+struct TGSheetItem: View {
+    let text: String
+    var danger = false
+    let action: () -> Void
+    @Environment(\.tgTheme) private var theme
+
+    init(_ text: String, danger: Bool = false, action: @escaping () -> Void) {
+        self.text = text
+        self.danger = danger
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            (Text(theme.decorated ? "> " : "").foregroundStyle(theme.muted)
+             + Text(text).foregroundStyle(danger ? theme.danger : theme.control))
+                .font(theme.ems(1))
+                .frame(maxWidth: .infinity, minHeight: max(theme.presentation.buttonHeight, 48), alignment: .leading)
+                .padding(.horizontal, theme.emLength(0.6))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(TGItemPressStyle())
+        .tgSeparator(theme, style: "dashed", color: theme.line)
+        .accessibilityLabel(text)
+    }
+}
+
+/// The selection colour under the finger, edge to edge (rows and sheet items).
+@available(iOS 17.0, *)
+struct TGItemPressStyle: ButtonStyle {
+    @Environment(\.tgTheme) private var theme
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.background(configuration.isPressed ? theme.selected : .clear)
+    }
+}
+
+/// «## Section» (`.section-title`): a quiet heading under a line.
+@available(iOS 17.0, *)
+struct TGSectionTitle: View {
+    let text: String
+    @Environment(\.tgTheme) private var theme
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text((theme.decorated ? "## " : "") + text)
+            .font(theme.ems(0.85)).foregroundStyle(theme.muted)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, theme.emLength(0.7))
+            .padding(.top, theme.emLength(0.7))
+            .padding(.bottom, theme.emLength(0.3))
+            .tgTopLine(theme.line)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+// MARK: spinner, logo, empty, background
+
+/// The web's spinner: | / - \ turning in place (still when animations are off).
+@available(iOS 17.0, *)
+struct TGSpinner: View {
+    var color: Color?
+    var size: CGFloat = 1
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: theme.reduceMotion ? 3600 : 0.15)) { context in
+            let frame = theme.reduceMotion ? 0 : Int(context.date.timeIntervalSinceReferenceDate / 0.15) % 4
+            Text(String(Array("|/-\\")[frame])).font(theme.ems(size)).foregroundStyle(color ?? theme.text)
+        }
+        .accessibilityLabel("…")
+    }
+}
+
+/// The app's logo (/logo, the one chosen in Personalization) with the name in text while it loads,
+/// or when there is none.
+@available(iOS 17.0, *)
+struct TGLogo: View {
+    @ObservedObject var store: TGStore
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        let query = theme.brandLogo.isEmpty
+            ? ["variant": "title-short", "color": "default", "theme": theme.dark ? "dark" : "light"] : theme.brandLogo
+        AsyncImage(url: store.client.resource("/logo", query.merging(["face": "3"]) { $1 })) { phase in
+            if let image = phase.image {
+                image.resizable().scaledToFit().frame(maxWidth: 340).padding(.horizontal, 40)
+                    .accessibilityLabel(theme.name)
+            } else {
+                TGWordmark()
+            }
+        }
+    }
+}
+
+/// Text in the middle of an empty area (`.empty`).
+@available(iOS 17.0, *)
+struct TGEmpty: View {
+    let text: String
+    var busy = false
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: theme.emLength(0.5)) {
+            if busy { TGSpinner(color: theme.muted) }
+            if !text.isEmpty { Text(text).font(theme.ems(1)).foregroundStyle(theme.muted).multilineTextAlignment(.center) }
+        }
+        .padding(theme.emLength(2))
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// The background picture chosen in Personalization (or phase 3l: `name`, one of its pictures a chat kept),
+/// veiled by the palette (the web's backdrop()).
+@available(iOS 17.0, *)
+struct TGBackdrop: View {
+    @ObservedObject var store: TGStore
+    var name: String?
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        let picture = name ?? theme.picture
+        if !picture.isEmpty {
+            // The picture covers the place it is given and no more: filling it must not widen the screen
+            // it sits behind (in «Clásico» it is a layer of the screen's ZStack).
+            Color.clear.overlay {
+                AsyncImage(url: store.client.resource("/background", ["name": picture])) { phase in
+                    if let image = phase.image {
+                        ZStack {
+                            image.resizable().scaledToFill()
+                            theme.background.opacity(Double(theme.dim) / 100)
+                        }
+                    }
+                }
+            }
+            .clipped()
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+// MARK: the swipe back without the system's bar
+
+/// The screens draw TeleGraph's own bar, so the system's navigation bar is hidden; this keeps the
+/// swipe from the edge that goes back and, from iOS 26, the one from anywhere on the screen.
+extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
+    override open func viewDidLoad() {
+        super.viewDidLoad()
+        interactivePopGestureRecognizer?.delegate = self
+        if #available(iOS 26.0, *), let swipe = interactiveContentPopGestureRecognizer {
+            TGContentSwipe.stand(in: swipe, for: self)
+        }
+    }
+
+    public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        viewControllers.count > 1
+    }
+}
+
+/// From iOS 26 the system goes back with a swipe from anywhere on the screen, but not while its bar is hidden
+/// (it does not even take the touches), so in Clásico only the edge went back. This stands in for the
+/// system's delegate of that swipe with the delegate's public questions: with the bar shown the system answers them
+/// all; with it hidden, a sideways swipe towards the back begins unless what is under the finger still scrolls that
+/// way, as the edge swipe always did.
+private final class TGContentSwipe: NSObject, UIGestureRecognizerDelegate {
+    private static let key = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
+    private weak var navigation: UINavigationController?
+    private weak var system: (any UIGestureRecognizerDelegate)?
+
+    /// With the system's bar shown the system decides everything, as without this.
+    private var systems: (any UIGestureRecognizerDelegate)? { navigation?.isNavigationBarHidden == false ? system : nil }
+
+    static func stand(in swipe: UIGestureRecognizer, for navigation: UINavigationController) {
+        guard !(swipe.delegate is TGContentSwipe) else { return }
+        let stand = TGContentSwipe()
+        stand.navigation = navigation
+        stand.system = swipe.delegate
+        // The swipe holds its delegate weakly: the navigation keeps this one.
+        objc_setAssociatedObject(navigation, key, stand, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        swipe.delegate = stand
+    }
+
+    func gestureRecognizerShouldBegin(_ swipe: UIGestureRecognizer) -> Bool {
+        guard let navigation, navigation.viewControllers.count > 1, navigation.transitionCoordinator == nil else { return false }
+        if let systems { return systems.gestureRecognizerShouldBegin?(swipe) ?? true }
+        guard let pan = swipe as? UIPanGestureRecognizer, let view = pan.view else { return false }
+        let back: CGFloat = view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1
+        let speed = pan.velocity(in: view)
+        guard speed.x * back > 0, abs(speed.x) > abs(speed.y) else { return false }
+        return !Self.scrolls(view.hitTest(pan.location(in: view), with: nil), back: back)
+    }
+
+    /// Whether a scroll view under the finger can still scroll the way the finger goes (a row that scrolls sideways).
+    private static func scrolls(_ view: UIView?, back: CGFloat) -> Bool {
+        var view = view
+        while let current = view {
+            if let scroll = current as? UIScrollView, scroll.isScrollEnabled, scroll.contentSize.width > scroll.bounds.width + 1 {
+                let least = -scroll.adjustedContentInset.left
+                let most = scroll.contentSize.width - scroll.bounds.width + scroll.adjustedContentInset.right
+                if back > 0 ? scroll.contentOffset.x > least + 0.5 : scroll.contentOffset.x < most - 0.5 { return true }
+            }
+            view = current.superview
+        }
+        return false
+    }
+
+    func gestureRecognizer(_ swipe: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        systems?.gestureRecognizer?(swipe, shouldReceive: touch) ?? true
+    }
+
+    func gestureRecognizer(_ swipe: UIGestureRecognizer, shouldReceive press: UIPress) -> Bool {
+        systems?.gestureRecognizer?(swipe, shouldReceive: press) ?? true
+    }
+
+    func gestureRecognizer(_ swipe: UIGestureRecognizer, shouldReceive event: UIEvent) -> Bool {
+        systems?.gestureRecognizer?(swipe, shouldReceive: event) ?? true
+    }
+
+    func gestureRecognizer(_ swipe: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        systems?.gestureRecognizer?(swipe, shouldRecognizeSimultaneouslyWith: other) ?? false
+    }
+
+    func gestureRecognizer(_ swipe: UIGestureRecognizer, shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
+        systems?.gestureRecognizer?(swipe, shouldRequireFailureOf: other) ?? false
+    }
+
+    func gestureRecognizer(_ swipe: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        systems?.gestureRecognizer?(swipe, shouldBeRequiredToFailBy: other) ?? false
+    }
+}

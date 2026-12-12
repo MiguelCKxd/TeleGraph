@@ -6,10 +6,43 @@ each Spanish key points at an English text; when that English text already
 exists in the desktop catalogues it is translated into all languages, and
 otherwise English is shown (Spanish keeps the key itself).
 """
+from collections import ChainMap
 from functools import lru_cache
 import unicodedata
 
+# The native stores request these profile and chat-list labels together, in this order.
+NATIVE_PROFILE_LIST_KEYS = (
+    "Subir", "Unirse / salir", "Diseño del perfil",
+    "Permitir avisos y respuestas para este chat mientras ambos dispositivos estén abiertos",
+    "Compartir con Apple TV", "Búsquedas recientes", "Borrar búsquedas recientes", "Chats frecuentes",
+    "Secciones", "Botones", "Densidad", "Compacta", "Normal", "Amplia", "Alineación", "Al inicio",
+    "Ancho de la tarjeta (px)", "Tamaño del avatar (px)", "Grosor del borde (px)", "Avatar circular",
+    "Fondo de cabecera", "Texto de cabecera", "Acento del avatar", "Borde de cabecera",
+    "Restaurar ficha predeterminada", "Call", "Video call", "No folders yet. Create one in Folders.",
+    "Downloading…", "Could not open the file.", "Saved to Downloads/TG-ASCII.", "Profile photo",
+    "No photo.", "Editar mi perfil", "Informacion", "Personal channel", "Suggest a birthday",
+    "Suggest a photo", "Set a photo for this contact", "Remove the photo you set", "Photo removed.",
+    "Joined", "Gift", "Story", "No results.",
+    "Suggest this photo to {name}? They decide whether to use it.",
+    "Set this photo for {name}? Only you will see it.", "Suggest", "Photo suggested.", "Photo saved.",
+    "Birthday suggested.", "Desconectar Apple TV",
+)
+
+NATIVE_WINDOW_KEYS = (
+    "Open chat in new window", "Windows", "Dock to the side", "Float", "Minimize", "Close chat",
+    "Resize", "Close a window before opening another.", "Todos los temas", "Copiar", "The active account changed.",
+)
+
+NATIVE_COMPOSE_AI_KEYS = (
+    "Telegram AI", "Proofread", "Add emojis", "Use in draft", "Draft changed. The result was not applied.",
+)
+
+NATIVE_ACCESSIBILITY_KEYS = ("Move to next corner",)
+
 MOBILE = {
+    'Desconectar Apple TV': 'Disconnect Apple TV',
+    'Te tiene en sus contactos': 'Has you in their contacts',
+    'No te tiene en sus contactos': 'Does not have you in their contacts',
     'Exportar chat': 'Export chat',
     'Incluir archivos multimedia': 'Include media files',
     'Tamaño máximo por archivo (MiB)': 'Maximum size per file (MiB)',
@@ -65,6 +98,8 @@ MOBILE = {
     'Telegram ha limitado temporalmente las descargas. Espera antes de volver a intentarlo.': 'Telegram has temporarily limited downloads. Wait before trying again.',
     'Usar más diálogos del sistema': 'Use more system dialogs',
     'Cancelando…': 'Cancelling…',
+    'Pausando…': 'Pausing…',
+    'Pausada': 'Paused',
     'Pendiente de confirmar la privacidad de los avisos. La app volverá a intentarlo; esto no anula los registros que Telegram ya ha aceptado.': 'Notification privacy is awaiting confirmation. The app will retry; this does not invalidate registrations already accepted by Telegram.',
     'Descargas': 'Downloads',
     'En cola': 'Queued',
@@ -312,6 +347,32 @@ MOBILE = {
     'No hay notificaciones recientes.': 'No recent notifications.',
     'Limpiar': 'Clear',
     'Historial borrado.': 'History cleared.',
+    # 4.0: «Diseños», the interface as a design the user chooses.
+    'Diseños': 'Designs',
+    # 4.0: the welcome screen, the first time the app opens.
+    'Elige tu diseño': 'Choose your design',
+    'Puedes cambiarlo cuando quieras en Ajustes.': 'You can change it at any time in Settings.',
+    'Web': 'Web',
+    'Clásico': 'Classic',
+    'Moderno': 'Modern',
+    'La interfaz de todas las versiones de TeleGraph, dibujada como una página web.':
+        'The interface of every TeleGraph version, drawn as a web page.',
+    'El aspecto de terminal de TeleGraph, con los controles del propio sistema.':
+        'The terminal look of TeleGraph, with the controls of the system itself.',
+    'Una interfaz redondeada con los movimientos del sistema.': 'A rounded interface with the movements of the system.',
+    'Pronto podrás crear, guardar, nombrar y compartir tus propios diseños.':
+        'Soon you will be able to create, save, name and share your own designs.',
+    'Opciones de los diseños Clásico y Moderno': 'Options of the Classic and Modern designs',
+    'Material de barras y menús': 'Bar and menu material',
+    'Opaco': 'Opaque',
+    'Translúcido': 'Translucent',
+    'Velocidad de los movimientos': 'Speed of movements',
+    'Rápida': 'Fast',
+    'Suave': 'Gentle',
+    'Vibración': 'Vibration',
+    'Botón flotante': 'Floating button',
+    'Solo en los diseños Clásico y Moderno. Todos los demás ajustes de apariencia y personalización se aplican a todos los diseños.':
+        'Only in the Classic and Modern designs. All other appearance and personalization settings apply to every design.',
 }
 
 
@@ -362,6 +423,16 @@ def install():
     translations_mobile_351.install(CATALOGUES)
     from . import translations_watch_351
     translations_watch_351.install(CATALOGUES)
+    # 4.0: «Diseños».
+    from . import translations_mobile_40
+    translations_mobile_40.install(CATALOGUES)
+    # 4.0 phase 3w: the core keeps «Encuestas» (the shared media's polls tab) as its own English text;
+    # «Polls» says it in English and has its translations, with German's taken from «Encuestas».
+    if i18n.TRANSLATIONS.get('Encuestas', 'Encuestas') == 'Encuestas':
+        i18n.TRANSLATIONS['Encuestas'] = 'Polls'
+        for catalogue in CATALOGUES.values():
+            if 'Encuestas' in catalogue and 'Polls' not in catalogue:
+                (catalogue.maps[-1] if isinstance(catalogue, ChainMap) else catalogue)['Polls'] = catalogue['Encuestas']
     index = {}
     for english, spanish in CATALOGUES.get('es', {}).items():
         index.setdefault(_norm(spanish), english)
@@ -374,4 +445,9 @@ def install():
         if english:
             i18n.TRANSLATIONS[key] = english
             i18n._SPANISH_FALLBACK.setdefault(english, key)
+    from . import translations_mobile_4b
+    translations_mobile_4b.install(i18n, CATALOGUES)
+    # 4.0 phase 5: what the parity review found missing.
+    from . import translations_mobile_5
+    translations_mobile_5.install(CATALOGUES)
     _installed = True

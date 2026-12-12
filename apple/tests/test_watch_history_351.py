@@ -51,11 +51,51 @@ class WatchHistoryTests(IsolatedAsyncioTestCase):
         self.backend.history.return_value = []
         self.assertEqual(await self.ask(), [])
 
+    async def settle(self):
+        for _ in range(3):
+            await asyncio.sleep(0)
+
     async def test_latest_page_marks_read_and_is_returned(self):
         self.backend.history.return_value = [message(6, out=True), message(7)]
         rows = await self.ask()
         self.assertEqual([(row['id'], row['out']) for row in rows], [(6, True), (7, False)])
+        await self.settle()
         self.backend.mark_read.assert_awaited_once_with(42, 7)
+
+    async def test_answer_does_not_wait_for_telegram_to_mark_read(self):
+        # 3.6: marking as read is one more round trip to Telegram; the watch gets its page first.
+        release = asyncio.Event()
+
+        async def slow(peer, ident):
+            await release.wait()
+        self.backend.mark_read.side_effect = slow
+        self.backend.history.return_value = [message(7)]
+        rows = await asyncio.wait_for(self.ask(), 1)
+        self.assertEqual([row['id'] for row in rows], [7])
+        release.set()
+        await self.settle()
+        self.backend.mark_read.assert_awaited_once_with(42, 7)
+
+    async def test_refresh_with_nothing_new_does_not_mark_again(self):
+        self.backend.history.return_value = [message(7)]
+        await self.ask()
+        await self.ask()  # the watch asks again every 15 s
+        await self.settle()
+        self.backend.mark_read.assert_awaited_once_with(42, 7)
+        self.backend.history.return_value = [message(7), message(8)]
+        await self.ask()
+        await self.settle()
+        self.assertEqual(self.backend.mark_read.await_args.args, (42, 8))
+        self.assertEqual(self.backend.mark_read.await_count, 2)
+
+    async def test_failed_mark_is_tried_again_on_the_next_refresh(self):
+        self.backend.mark_read.side_effect = [ConnectionError('Sin conexión'), None]
+        self.backend.history.return_value = [message(7)]
+        await self.ask()
+        await self.settle()
+        await self.ask()
+        await self.settle()
+        self.assertEqual(self.backend.mark_read.await_count, 2)
 
     async def test_chat_read_by_the_watch_is_not_trimmed_meanwhile(self):
         self.backend.history.return_value = [message(7)]

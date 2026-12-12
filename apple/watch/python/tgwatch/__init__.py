@@ -19,6 +19,8 @@ import time
 
 _loop = _client = _qr = _secret_mgr = None
 _root = ''
+# App Store build only: Telegram's ignore_restriction_reasons, once per session (store_restrictions.py).
+_ignored_restrictions = None
 
 
 def start(root):
@@ -273,12 +275,49 @@ def _clock(date):
     return time.strftime('%H:%M', time.localtime(date.timestamp()))
 
 
+def _restricted(*items):
+    """App Store build: Telegram's text for content it restricts on iOS, else None."""
+    try:
+        from .store_restrictions import restriction
+    except ImportError:  # Only the packaged watch app has it (tools/add_watch_target.py).
+        return None
+    text = restriction(*items, ignored=_ignored_restrictions or frozenset())
+    if text is None:
+        return None
+    return text or ('No disponible' if os.environ.get('TGWATCH_LANGUAGE') == 'es' else 'Unavailable')
+
+
+async def _load_restrictions(client):
+    global _ignored_restrictions
+    try:
+        from .store_restrictions import active, ignored_reasons
+    except ImportError:
+        return
+    if not active() or _ignored_restrictions is not None:
+        return
+    try:
+        from telethon import functions
+        _ignored_restrictions = ignored_reasons(await client(functions.help.GetAppConfigRequest(hash=0)))
+    except Exception:
+        pass
+
+
 def _text(message):
+    hidden = _restricted(message, getattr(message, 'chat', None))
+    if hidden is not None:
+        return hidden
     text = message.message or ''
     if message.media is not None:
         kind = type(message.media).__name__.replace('MessageMedia', '')
         text = f'[{kind}] {text}'.strip()
     return text
+
+
+def _chat_preview(dialog):
+    hidden = _restricted(dialog.entity)
+    if hidden is not None:
+        return hidden
+    return _text(dialog.message) if dialog.message else ''
 
 
 async def _handle(body):
@@ -352,6 +391,15 @@ async def _handle(body):
         import base64
         data = await client.download_profile_photo(int(body['peer']), bytes, download_big=False)
         return {'image': base64.b64encode(data).decode('ascii')} if data and len(data) <= 40000 else {}
+    if op == 'contact_facts':
+        from tg_ascii.contact_facts import contact_facts
+        me = await client.get_me(input_peer=True)
+        if not me or body.get('account') != f'watch:{me.user_id}':
+            raise PermissionError('The active account changed.')
+        result = await contact_facts(client, int(body['peer']), _secret_mgr)
+        if client is not _client:
+            raise PermissionError('The active account changed.')
+        return result
     if op == 'message_dates':
         from telethon import functions
         target = await client.get_input_entity(int(body['peer']))
@@ -366,29 +414,26 @@ async def _handle(body):
         from .pin_order import move_pinned
         await move_pinned(client, int(body['peer']), int(body['direction']))
         return {'ok': True}
-    if op in ('chats', 'linked_discussion', 'export_owner'):
+    if op in ('chats', 'linked_discussion'):
         uid = getattr(client, '_self_id', None)
         if not uid:
             uid = getattr(await client.get_me(), 'id', None)
         if not uid or client is not _client:
             raise PermissionError('The active account changed.')
         owner = f'watch:{uid}'
-        if op == 'export_owner':
-            if body.get('account') != owner:
-                raise PermissionError('The active account changed.')
-            return {'account': owner}
     if op == 'chats':
+        await _load_restrictions(client)
         dialogs = await client.get_dialogs(limit=40, folder=0)
         items = []
         if _secret_mgr:
             for sc in _secret_mgr.list_chats():
                 hist = _secret_mgr.history(sc.id)
                 items.append({'id': sc.id, 'name': sc.name, 'unread': sc.unread,
-                              'preview': hist[-1].text if hist else '', 'kind': 'secret'})
+                              'preview': hist[-1].text if hist else '', 'kind': 'secret', 'account': owner})
         for dialog in dialogs:
             kind = 'channel' if dialog.is_channel and not dialog.is_group else ('group' if dialog.is_group else 'user')
             items.append({'pinned': bool(dialog.pinned), 'id': dialog.id, 'name': dialog.name or '', 'unread': dialog.unread_count or 0,
-                          'preview': _text(dialog.message) if dialog.message else '', 'kind': kind,
+                          'preview': _chat_preview(dialog), 'kind': kind,
                           'account': owner, 'forum': bool(getattr(dialog.entity, 'forum', False)), 'has_link': bool(getattr(dialog.entity, 'has_link', False))})
         return sorted(items, key=lambda chat: not chat.get('pinned', False))
     if op == 'linked_discussion':
@@ -396,6 +441,8 @@ async def _handle(body):
         link = await WatchForums.for_client(client).linked_discussion(int(body['peer']))
         return {'chat': None if not link else {'id': link['peer'], 'name': link['title'], 'kind': link['kind'],
                                                'account': owner, 'forum': link['forum'], 'unread': 0, 'preview': ''}}
+    if op == 'voice':
+        return await _send_voice(client, body)
     if op in ('topics', 'messages', 'send'):
         peer = int(body['peer'])
         topic = body.get('topic_id')
@@ -489,3 +536,36 @@ async def _handle(body):
         sc = await _secret_mgr.start_secret_chat(int(body['peer']))
         return {'id': sc.id, 'name': sc.name, 'unread': 0, 'preview': '', 'kind': 'secret'}
     return {'error': 'op'}
+
+
+async def _send_voice(client, body):
+    """3.6: a voice message recorded on the watch, sent by its own connection. The recording is
+    Opus in CAF (as the iPhone records), turned into Ogg without re-encoding; an AAC recording
+    (a watch without the Opus encoder) goes as an audio file."""
+    from pathlib import Path
+    from .opus_mux import caf_to_ogg
+    source = Path(str(body['path']))
+    target = source.with_suffix('.ogg')
+    try:
+        if not source.name.startswith('voice-') or source.suffix not in ('.caf', '.m4a') or not source.is_file():
+            raise ValueError('Invalid recording.')
+        peer = int(body['peer'])
+        if peer < -2_000_000_000_000:
+            raise ValueError('Secret chats cannot receive voice messages from the watch yet.')
+        topic = body.get('topic_id')
+        if topic is not None and (type(topic) is not int or not 0 < topic <= 0x7fffffff):
+            raise ValueError('Invalid topic.')
+        if source.suffix == '.caf':
+            seconds = caf_to_ogg(source, target)
+            if seconds < 0.5:
+                raise ValueError('The recording is too short.')
+            await client.send_file(peer, str(target), voice_note=True, reply_to=topic)
+        else:
+            await client.send_file(peer, str(source), reply_to=topic)
+        return {'ok': True}
+    finally:
+        for path in (source, target):
+            try:
+                path.unlink()
+            except OSError:
+                pass

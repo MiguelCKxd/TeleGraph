@@ -1,0 +1,16 @@
+// 4.0: the preview app of the Compose interface (see TGPreviewActivity.kt). Same Gradle (9.5) and
+// Android Gradle plugin (9.3.1) as the app that briefcase generates. Build with tools/android_preview.sh.
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = 'TGNativePreview'

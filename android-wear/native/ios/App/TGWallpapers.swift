@@ -1,0 +1,944 @@
+// 4.0 phase 3l: chat backgrounds (web/wallpapers.js): what each chat's screen shows behind its messages (its
+// own background, the one for «Todos los chats», the interface's picture, or the one Telegram keeps for the
+// chat when its backgrounds are followed) and «Fondo del chat» with its editor. As
+// native/android/App/TGWallpapers.kt; TGWallpaperViews.swift draws it.
+import CoreGraphics
+import Foundation
+
+/// What a chat's screen shows behind its messages (wallpapers.js resolveChatBackdrop).
+public enum TGChatBackdrop: Hashable, Sendable {
+    /// The interface's picture of Personalization (or nothing, when there is none): TGBackdrop.
+    case interface
+    /// An older choice of this chat: one of the interface's pictures (/background), veiled as it is.
+    case picture(String)
+    /// A chat background (/chat-wallpaper): a picture, or Telegram's drawing of a pattern (an SVG). `motion`
+    /// lets it move a little with the phone.
+    case wallpaper(file: String, motion: Bool)
+}
+
+private func tgColor(_ text: String) -> Bool {
+    text.count == 7 && text.hasPrefix("#") && text.dropFirst().allSatisfy(\.isHexDigit)
+}
+
+private func tgWallpaperFile(_ text: String) -> Bool {
+    let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+    return parts.count == 2 && parts[0].count == 32 && parts[0].allSatisfy { $0.isHexDigit && !$0.isUppercase }
+        && (parts[1] == "jpg" || parts[1] == "svg")
+}
+
+/// The colour a new fill starts with (wallpapers.js).
+let tgDefaultWallpaper = "#d6e2d1"
+
+/// What the editor sets (wallpapers.js options()): the colours and their angle, the pattern's intensity,
+/// motion and blur.
+public struct TGWallpaperOptions: Hashable, Sendable {
+    public var colors: [String] = []
+    public var rotation: Int?
+    public var intensity: Int?
+    public var motion: Bool?
+    public var blur: Bool?
+
+    init() {}
+
+    init(_ value: JSONValue?) {
+        guard let value, value.object != nil else { return }
+        colors = value["colors"]?.array?.compactMap(\.string).filter(tgColor) ?? []
+        rotation = value["rotation"]?.int.map { Int($0) }
+        intensity = value["intensity"]?.int.map { Int($0) }
+        motion = value["motion"]?.bool
+        blur = value["blur"]?.bool
+    }
+}
+
+/// One chat's background as the account keeps it (wallpapers.py: records[target]).
+public struct TGWallpaperChoice: Hashable, Sendable {
+    public var file: String?
+    public var motion = false
+    /// «Aplicar a»: "" this device, «devices» the account's devices, «both» also the other person.
+    public var sync = ""
+    /// image, fill or gallery; nil for an interface choice.
+    public var source: String?
+    public var options = TGWallpaperOptions()
+    public var catalogID: String?
+    /// «Usar el fondo de la interfaz».
+    public var usesInterface = false
+
+    init?(_ value: JSONValue?) {
+        guard let value, value.object != nil else { return nil }
+        func text(_ key: String) -> String? { value[key]?.string.flatMap { $0.isEmpty ? nil : $0 } }
+        file = text("file").flatMap { tgWallpaperFile($0) ? $0 : nil }
+        motion = value["motion"]?.bool ?? false
+        sync = text("sync") ?? ""
+        source = text("source")
+        options = TGWallpaperOptions(value["options"])
+        catalogID = text("catalog_id") ?? value["catalog_id"]?.int.map { String($0) }
+        usesInterface = value["interface"]?.bool ?? false
+    }
+}
+
+/// A «Fondos de Telegram» entry (wallpaper_gallery).
+public struct TGGalleryWallpaper: Identifiable, Hashable, Sendable {
+    public let id: String
+    public var name: String
+    public var colors: [String] = []
+    /// A picture or a pattern; a plain fill has none.
+    public var hasFile = false
+    public var pattern = false
+    public var motion = false
+    public var blur = false
+    public var intensity: Int?
+    public var rotation: Int?
+
+    static func list(_ value: JSONValue?) -> [TGGalleryWallpaper] {
+        (value?.array ?? []).compactMap { item in
+            guard item.object != nil else { return nil }
+            let id = item["id"]?.string ?? item["id"]?.int.map { String($0) } ?? ""
+            guard !id.isEmpty else { return nil }
+            var record = TGGalleryWallpaper(id: id, name: item["name"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? id)
+            record.colors = item["colors"]?.array?.compactMap(\.string).filter(tgColor) ?? []
+            record.hasFile = item["has_file"]?.bool ?? false
+            record.pattern = item["pattern"]?.bool ?? false
+            record.motion = item["motion"]?.bool ?? false
+            record.blur = item["blur"]?.bool ?? false
+            record.intensity = item["intensity"]?.int.map { Int($0) }
+            record.rotation = item["rotation"]?.int.map { Int($0) }
+            return record
+        }
+    }
+}
+
+/// What the account's appearance says of chat backgrounds (Core.appearance).
+public struct TGWallpaperLook: Hashable, Sendable {
+    /// By chat id, and «all» for every chat.
+    public var choices: [String: TGWallpaperChoice] = [:]
+    /// «Usar los fondos de chat de Telegram cuando estén disponibles».
+    public var follow = false
+    /// Older choices of one chat: one of the interface's pictures, or «interface».
+    public var legacy: [String: String] = [:]
+    /// The interface's picture of Personalization.
+    public var background = ""
+
+    init() {}
+
+    init(_ appearance: JSONValue?) {
+        for (key, value) in appearance?["chat_wallpapers"]?.object ?? [:] where !key.hasPrefix("_") {
+            if let choice = TGWallpaperChoice(value) { choices[key] = choice }
+        }
+        follow = appearance?["chat_wallpapers"]?["_follow"]?.bool ?? false
+        for (key, value) in appearance?["chats"]?.object ?? [:] {
+            if let name = value.string, !name.isEmpty { legacy[key] = name }
+        }
+        background = appearance?["background"]?.string ?? ""
+    }
+}
+
+extension TGChat {
+    /// «Todos los chats» of Personalization › Backgrounds (phase 3p): no chat has id 0.
+    static func allChats(_ name: String) -> TGChat {
+        var chat = TGChat(id: 0, name: name)
+        chat.kind = "all"
+        return chat
+    }
+    var isAll: Bool { id == 0 && kind == "all" }
+    /// What apply_chat_wallpaper calls it: its id, or «all».
+    var target: String { isAll ? "all" : String(id) }
+}
+
+/// «Fondo del chat»'s choices (wallpapers.js openWallpaperMenu), in order.
+public enum TGWallpaperAction: String, CaseIterable, Sendable {
+    case edit = "Preview and edit"
+    case image = "Image"
+    case fill = "Color / gradient"
+    case gallery = "Telegram backgrounds"
+    case interface = "Use the interface background"
+    case restore = "Restore default"
+}
+
+/// «Vista previa y edición» (wallpapers.js editWallpaper): where the background comes from and what is set on
+/// it, the preview the core drew of it, and «Aplicar a».
+public struct TGWallpaperEditor: Hashable, Sendable {
+    public var chat: TGChat
+    /// image, fill or gallery.
+    public var source: String
+    /// The picture chosen for «Imagen», staged in the core (nil: the one it already has).
+    public var key: String?
+    public var record: TGGalleryWallpaper?
+    public var colors = [tgDefaultWallpaper]
+    /// 0 to 315, in steps of 45.
+    public var rotation = 0
+    /// -100 to 100: how much the pattern shows (white under 0).
+    public var intensity = 50
+    public var motion = false
+    public var blur = false
+    public var sync = ""
+    /// The preview's file (/chat-wallpaper with preview), once the core drew it.
+    public var preview: String?
+    public var busy = false
+    /// What failed, said inside the sheet (a notice would sit under it).
+    public var problem: String?
+
+    /// The colours are chosen for a fill, a pattern, and a Telegram background that has them.
+    public var editableColors: Bool { source == "fill" || record?.pattern == true || !(record?.colors.isEmpty ?? true) }
+    public var pattern: Bool { record?.pattern == true }
+    /// Blur is for pictures: not for a fill nor a pattern.
+    public var blurs: Bool { !(source == "fill" || pattern) }
+    /// Phase 3p: what «Restablecer» gives back: the Telegram background's colours, or the app's green.
+    public var ownColors: [String] {
+        let own = Array((record?.colors ?? []).prefix(4))
+        return own.isEmpty ? [tgDefaultWallpaper] : own
+    }
+    public var ownColorsShown: Bool { colors.map { $0.lowercased() } == ownColors.map { $0.lowercased() } }
+
+    /// «Aplicar a»: this device; the account's devices (not for a secret chat nor Saved Messages); and in a
+    /// private chat, also the other person (Telegram Premium). For every chat (phase 3p), Telegram's own
+    /// backgrounds keep a picture or a Telegram background with its file, not a fill.
+    public var syncChoices: [String] {
+        var result = [""]
+        if chat.isAll {
+            if !(source == "fill" || (source == "gallery" && record?.hasFile != true)) { result.append("devices") }
+            return result
+        }
+        if chat.kind != "secret" && !chat.isSelf { result.append("devices") }
+        if chat.kind == "user" && !chat.isSelf { result.append("both") }
+        return result
+    }
+
+    /// What the core gets as `options`.
+    var options: JSONValue {
+        var object: [String: JSONValue] = ["motion": .bool(motion), "blur": .bool(blur)]
+        if editableColors {
+            object["colors"] = .array(colors.map(JSONValue.string))
+            object["rotation"] = .number(Double(rotation))
+        }
+        if pattern { object["intensity"] = .number(Double(intensity)) }
+        return .object(object)
+    }
+
+    /// What the preview is drawn from: the editor apart from «Aplicar a», what the core drew and what is going on.
+    var settings: TGWallpaperEditor {
+        var copy = self
+        copy.sync = ""
+        copy.preview = nil
+        copy.busy = false
+        copy.problem = nil
+        return copy
+    }
+
+    /// A new editor from `record` (a Telegram background) and what the chat has now (`current`).
+    static func start(_ chat: TGChat, source: String, key: String? = nil, record: TGGalleryWallpaper? = nil,
+                      current: TGWallpaperChoice? = nil) -> TGWallpaperEditor {
+        let options = current?.options ?? TGWallpaperOptions()
+        var editor = TGWallpaperEditor(chat: chat, source: source, key: key, record: record)
+        let colors = Array((options.colors.isEmpty ? record?.colors ?? [] : options.colors).prefix(4))
+        editor.colors = colors.isEmpty ? [tgDefaultWallpaper] : colors
+        editor.rotation = (((options.rotation ?? record?.rotation ?? 0) / 45 * 45) % 360 + 360) % 360
+        editor.intensity = min(100, max(-100, options.intensity ?? record?.intensity ?? 50))
+        editor.motion = options.motion ?? record?.motion ?? false
+        editor.blur = options.blur ?? record?.blur ?? false
+        if let sync = current?.sync, editor.syncChoices.contains(sync) { editor.sync = sync }
+        return editor
+    }
+}
+
+// MARK: Telegram's patterns
+
+/// One drawing of a pattern: its path, where it goes, and how it is painted.
+public struct TGPatternShape: @unchecked Sendable {
+    public let path: CGPath
+    public let transform: CGAffineTransform
+    public let fill: Bool
+    public let stroke: Bool
+    public var strokeWidth: CGFloat = 1
+    public var cap: CGLineCap = .butt
+    public var join: CGLineJoin = .miter
+    public var miter: CGFloat = 4
+    public var evenOdd = false
+}
+
+/// A Telegram pattern as the core draws it for the web (wallpapers.py web_pattern): an SVG of the colours'
+/// gradient (top to bottom, turned `rotation` degrees) and, over it at `opacity`, paths in black or white.
+/// Read here so the phone draws it itself (a web view would be another browser on the screen).
+public struct TGPattern: @unchecked Sendable {
+    /// x, y, width and height.
+    public let viewBox: CGRect
+    /// 0xRRGGBB, top to bottom.
+    public let colors: [UInt32]
+    public let rotation: CGFloat
+    public let white: Bool
+    public let opacity: CGFloat
+    public let shapes: [TGPatternShape]
+
+    /// The most of a pattern's SVG read (as wallpapers.py: 4 MiB).
+    static let limit = 4 * 1024 * 1024
+
+    /// The core's SVG of a pattern; nil when it is not one.
+    public static func parse(_ data: Data) -> TGPattern? {
+        guard data.count <= limit, let text = String(data: data, encoding: .utf8),
+              text.range(of: "<!\\s*(DOCTYPE|ENTITY)", options: [.regularExpression, .caseInsensitive]) == nil else { return nil }
+        let reader = TGPatternReader()
+        let parser = XMLParser(data: data)
+        parser.shouldResolveExternalEntities = false
+        parser.delegate = reader
+        guard parser.parse(), let box = reader.viewBox, !reader.shapes.isEmpty else { return nil }
+        return TGPattern(viewBox: box, colors: reader.colors.isEmpty ? [0xd6e2d1] : reader.colors, rotation: reader.rotation,
+                         white: reader.white, opacity: reader.opacity, shapes: reader.shapes)
+    }
+
+    /// The numbers of an SVG list («1,2 3», «-.5-.5»); nil when something else is in it.
+    static func numbers(_ text: String) -> [CGFloat]? {
+        var scanner = TGPathScanner(text)
+        var result: [CGFloat] = []
+        while true {
+            scanner.skip()
+            if scanner.atEnd { return result }
+            guard let value = scanner.number() else { return nil }
+            result.append(value)
+        }
+    }
+
+    /// An SVG `transform` as one matrix (nil: one it does not know).
+    static func transform(_ text: String?) -> CGAffineTransform? {
+        guard let text, !text.trimmingCharacters(in: .whitespaces).isEmpty else { return .identity }
+        guard let pattern = try? NSRegularExpression(pattern: "(matrix|translate|scale|rotate|skewX|skewY)\\(([^)]*)\\)") else { return nil }
+        let whole = NSRange(text.startIndex..., in: text)
+        var result = CGAffineTransform.identity
+        var covered = 0
+        for match in pattern.matches(in: text, range: whole) {
+            guard let nameRange = Range(match.range(at: 1), in: text), let valuesRange = Range(match.range(at: 2), in: text),
+                  let values = numbers(String(text[valuesRange])) else { return nil }
+            covered += match.range.length
+            func at(_ index: Int) -> CGFloat? { index < values.count ? values[index] : nil }
+            let step: CGAffineTransform
+            switch text[nameRange] {
+            case "matrix":
+                guard values.count == 6 else { return nil }
+                step = CGAffineTransform(a: values[0], b: values[1], c: values[2], d: values[3], tx: values[4], ty: values[5])
+            case "translate":
+                guard let x = at(0) else { return nil }
+                step = CGAffineTransform(translationX: x, y: at(1) ?? 0)
+            case "scale":
+                guard let x = at(0) else { return nil }
+                step = CGAffineTransform(scaleX: x, y: at(1) ?? x)
+            case "rotate":
+                guard let angle = at(0) else { return nil }
+                let x = at(1) ?? 0, y = at(2) ?? 0
+                // translate(x y) rotate(angle) translate(-x -y)
+                step = CGAffineTransform(translationX: -x, y: -y)
+                    .concatenating(CGAffineTransform(rotationAngle: angle * .pi / 180))
+                    .concatenating(CGAffineTransform(translationX: x, y: y))
+            case "skewX":
+                guard let angle = at(0) else { return nil }
+                step = CGAffineTransform(a: 1, b: 0, c: tan(angle * .pi / 180), d: 1, tx: 0, ty: 0)
+            default:
+                guard let angle = at(0) else { return nil }
+                step = CGAffineTransform(a: 1, b: tan(angle * .pi / 180), c: 0, d: 1, tx: 0, ty: 0)
+            }
+            // «A B»: B is done first, then A.
+            result = step.concatenating(result)
+        }
+        // Only the functions and the spaces between them.
+        let rest = pattern.stringByReplacingMatches(in: text, range: whole, withTemplate: "")
+        return rest.allSatisfy { $0.isWhitespace || $0 == "," } && covered > 0 ? result : nil
+    }
+
+    /// SVG path data (`d`): lines, curves and arcs, absolute and relative; nil when it cannot be read.
+    static func path(_ data: String) -> CGPath? {
+        var scanner = TGPathScanner(data)
+        let path = CGMutablePath()
+        var current = CGPoint.zero, start = CGPoint.zero
+        var cubic: CGPoint?, quad: CGPoint?
+        var command: Character?
+        var open = false
+        while true {
+            scanner.skip()
+            if scanner.atEnd { break }
+            if let letter = scanner.command() {
+                command = letter
+            } else if let previous = command, previous != "Z", previous != "z", scanner.startsNumber {
+                // More numbers repeat the command (after a move, as lines).
+                if previous == "M" { command = "L" } else if previous == "m" { command = "l" }
+            } else {
+                return nil
+            }
+            guard let letter = command else { return nil }
+            let relative = letter.isLowercase
+            func point() -> CGPoint? {
+                guard let x = scanner.number(), let y = scanner.number() else { return nil }
+                return relative ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
+            }
+            var nextCubic: CGPoint?, nextQuad: CGPoint?
+            switch letter.uppercased() {
+            case "M":
+                guard let to = point() else { return nil }
+                path.move(to: to)
+                current = to
+                start = to
+                open = true
+            case "L":
+                guard let to = point() else { return nil }
+                if !open { path.move(to: current); open = true }
+                path.addLine(to: to)
+                current = to
+            case "H":
+                guard let x = scanner.number() else { return nil }
+                if !open { path.move(to: current); open = true }
+                current = CGPoint(x: relative ? current.x + x : x, y: current.y)
+                path.addLine(to: current)
+            case "V":
+                guard let y = scanner.number() else { return nil }
+                if !open { path.move(to: current); open = true }
+                current = CGPoint(x: current.x, y: relative ? current.y + y : y)
+                path.addLine(to: current)
+            case "C":
+                guard let one = point(), let two = point(), let to = point() else { return nil }
+                if !open { path.move(to: current); open = true }
+                path.addCurve(to: to, control1: one, control2: two)
+                nextCubic = two
+                current = to
+            case "S":
+                let one = cubic.map { CGPoint(x: 2 * current.x - $0.x, y: 2 * current.y - $0.y) } ?? current
+                guard let two = point(), let to = point() else { return nil }
+                if !open { path.move(to: current); open = true }
+                path.addCurve(to: to, control1: one, control2: two)
+                nextCubic = two
+                current = to
+            case "Q":
+                guard let control = point(), let to = point() else { return nil }
+                if !open { path.move(to: current); open = true }
+                path.addQuadCurve(to: to, control: control)
+                nextQuad = control
+                current = to
+            case "T":
+                let control = quad.map { CGPoint(x: 2 * current.x - $0.x, y: 2 * current.y - $0.y) } ?? current
+                guard let to = point() else { return nil }
+                if !open { path.move(to: current); open = true }
+                path.addQuadCurve(to: to, control: control)
+                nextQuad = control
+                current = to
+            case "A":
+                guard let rx = scanner.number(), let ry = scanner.number(), let angle = scanner.number(),
+                      let large = scanner.flag(), let sweep = scanner.flag(), let to = point() else { return nil }
+                if !open { path.move(to: current); open = true }
+                addArc(path, from: current, to: to, rx: rx, ry: ry, angle: angle, large: large, sweep: sweep)
+                current = to
+            default:
+                path.closeSubpath()
+                current = start
+                open = false
+            }
+            cubic = nextCubic
+            quad = nextQuad
+        }
+        return path.isEmpty ? nil : path
+    }
+
+    /// An elliptical arc as cubic curves (SVG 1.1, F.6.5).
+    private static func addArc(_ path: CGMutablePath, from: CGPoint, to: CGPoint, rx: CGFloat, ry: CGFloat, angle: CGFloat,
+                               large: Bool, sweep: Bool) {
+        guard from != to else { return }
+        var rx = abs(rx), ry = abs(ry)
+        guard rx > 0, ry > 0 else {
+            path.addLine(to: to)
+            return
+        }
+        let phi = angle * .pi / 180, cosine = cos(phi), sine = sin(phi)
+        let dx = (from.x - to.x) / 2, dy = (from.y - to.y) / 2
+        let x1 = cosine * dx + sine * dy, y1 = -sine * dx + cosine * dy
+        let lambda = x1 * x1 / (rx * rx) + y1 * y1 / (ry * ry)
+        if lambda > 1 {
+            rx *= lambda.squareRoot()
+            ry *= lambda.squareRoot()
+        }
+        let numerator = rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1
+        let denominator = rx * rx * y1 * y1 + ry * ry * x1 * x1
+        let coefficient = (large != sweep ? 1 : -1) * (denominator == 0 ? 0 : max(0, numerator / denominator).squareRoot())
+        let cx1 = coefficient * rx * y1 / ry, cy1 = -coefficient * ry * x1 / rx
+        let cx = cosine * cx1 - sine * cy1 + (from.x + to.x) / 2
+        let cy = sine * cx1 + cosine * cy1 + (from.y + to.y) / 2
+        func between(_ ux: CGFloat, _ uy: CGFloat, _ vx: CGFloat, _ vy: CGFloat) -> CGFloat { atan2(ux * vy - uy * vx, ux * vx + uy * vy) }
+        let ux = (x1 - cx1) / rx, uy = (y1 - cy1) / ry, vx = (-x1 - cx1) / rx, vy = (-y1 - cy1) / ry
+        let first = between(1, 0, ux, uy)
+        var sweepAngle = between(ux, uy, vx, vy)
+        if !sweep && sweepAngle > 0 { sweepAngle -= 2 * .pi }
+        if sweep && sweepAngle < 0 { sweepAngle += 2 * .pi }
+        let segments = max(1, Int((abs(sweepAngle) / (.pi / 2)).rounded(.up)))
+        let delta = sweepAngle / CGFloat(segments)
+        let handle = 4 / 3 * tan(delta / 4)
+        func place(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: cx + rx * cosine * x - ry * sine * y, y: cy + rx * sine * x + ry * cosine * y)
+        }
+        for index in 0..<segments {
+            let a1 = first + CGFloat(index) * delta, a2 = a1 + delta
+            let (c1, s1, c2, s2) = (cos(a1), sin(a1), cos(a2), sin(a2))
+            path.addCurve(to: index == segments - 1 ? to : place(c2, s2), control1: place(c1 - handle * s1, s1 + handle * c1),
+                          control2: place(c2 + handle * s2, s2 - handle * c2))
+        }
+    }
+}
+
+/// Reads SVG numbers, path commands and arc flags.
+struct TGPathScanner {
+    private let bytes: [UInt8]
+    private var index = 0
+
+    init(_ text: String) { bytes = Array(text.utf8) }
+
+    var atEnd: Bool { index >= bytes.count }
+
+    private func digit(_ at: Int) -> Bool { at < bytes.count && bytes[at] >= 48 && bytes[at] <= 57 }
+
+    mutating func skip() {
+        while index < bytes.count, [32, 44, 9, 10, 13].contains(bytes[index]) { index += 1 }
+    }
+
+    var startsNumber: Bool {
+        guard index < bytes.count else { return false }
+        let byte = bytes[index]
+        return digit(index) || byte == 45 || byte == 43 || byte == 46
+    }
+
+    mutating func command() -> Character? {
+        skip()
+        guard index < bytes.count else { return nil }
+        let letter = Character(UnicodeScalar(bytes[index]))
+        guard "MmLlHhVvCcSsQqTtAaZz".contains(letter) else { return nil }
+        index += 1
+        return letter
+    }
+
+    mutating func number() -> CGFloat? {
+        skip()
+        let start = index
+        if index < bytes.count, bytes[index] == 45 || bytes[index] == 43 { index += 1 }
+        var digits = false
+        while digit(index) { index += 1; digits = true }
+        if index < bytes.count, bytes[index] == 46 {
+            index += 1
+            while digit(index) { index += 1; digits = true }
+        }
+        guard digits else {
+            index = start
+            return nil
+        }
+        if index < bytes.count, bytes[index] == 101 || bytes[index] == 69 {
+            let mark = index
+            index += 1
+            if index < bytes.count, bytes[index] == 45 || bytes[index] == 43 { index += 1 }
+            if digit(index) { while digit(index) { index += 1 } } else { index = mark }
+        }
+        guard let value = Double(String(decoding: bytes[start..<index], as: UTF8.self)), value.isFinite else { return nil }
+        return CGFloat(value)
+    }
+
+    /// An arc's flag: one «0» or «1», which may touch what follows.
+    mutating func flag() -> Bool? {
+        skip()
+        guard index < bytes.count, bytes[index] == 48 || bytes[index] == 49 else { return nil }
+        defer { index += 1 }
+        return bytes[index] == 49
+    }
+}
+
+/// What a pattern's SVG holds, as the parser goes through it.
+private final class TGPatternReader: NSObject, XMLParserDelegate {
+    var viewBox: CGRect?
+    var colors: [UInt32] = []
+    var rotation: CGFloat = 0
+    var white = false
+    var opacity: CGFloat = 0.5
+    var shapes: [TGPatternShape] = []
+    /// The open elements: their names, their transforms so far, and whether they are part of the drawing.
+    private var stack: [(name: String, matrix: CGAffineTransform, drawing: Bool)] = []
+    private var groupFound = false
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName: String?,
+                attributes: [String: String] = [:]) {
+        let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
+        let parent = stack.last
+        var drawing = false
+        var matrix = parent?.matrix ?? .identity
+        switch (parent?.name, name) {
+        case (nil, "svg"):
+            if let box = attributes["viewBox"].flatMap(TGPattern.numbers), box.count == 4, box[2] > 0, box[3] > 0 {
+                viewBox = CGRect(x: box[0], y: box[1], width: box[2], height: box[3])
+            }
+        case ("defs", "linearGradient"):
+            let turn = attributes["gradientTransform"] ?? ""
+            if let found = turn.range(of: "rotate\\(\\s*[-+0-9.eE]+", options: .regularExpression),
+               let value = Double(turn[found].dropFirst("rotate(".count).trimmingCharacters(in: .whitespaces)) {
+                rotation = CGFloat(value)
+            }
+        case ("linearGradient", "stop"):
+            if let color = attributes["stop-color"], tgColor(color), let value = UInt32(color.dropFirst(), radix: 16) {
+                colors.append(value)
+            }
+        case ("svg", "g") where !groupFound:
+            // The drawing: black or white, at the pattern's intensity.
+            groupFound = true
+            white = attributes["fill"] == "white"
+            opacity = attributes["opacity"].flatMap(Double.init).map { CGFloat(min(1, max(0, $0))) } ?? 0.5
+            if let local = TGPattern.transform(attributes["transform"]) {
+                matrix = local.concatenating(matrix)
+                drawing = true
+            }
+        case (_, "g") where parent?.drawing == true:
+            if let local = TGPattern.transform(attributes["transform"]) {
+                matrix = local.concatenating(matrix)
+                drawing = true
+            }
+        case (_, "path") where parent?.drawing == true && shapes.count < 20_000:
+            guard let local = TGPattern.transform(attributes["transform"]), let data = attributes["d"],
+                  let path = TGPattern.path(data) else { break }
+            func number(_ key: String, _ fallback: CGFloat) -> CGFloat {
+                attributes[key].flatMap(Double.init).flatMap { $0.isFinite && $0 >= 0 ? CGFloat($0) : nil } ?? fallback
+            }
+            let stroke = attributes["stroke"].map { !$0.isEmpty && $0 != "none" } ?? false
+            var shape = TGPatternShape(path: path, transform: local.concatenating(matrix), fill: attributes["fill"] != "none",
+                                       stroke: stroke)
+            shape.strokeWidth = number("stroke-width", 1)
+            shape.miter = number("stroke-miterlimit", 4)
+            shape.cap = attributes["stroke-linecap"] == "round" ? .round : attributes["stroke-linecap"] == "square" ? .square : .butt
+            shape.join = attributes["stroke-linejoin"] == "round" ? .round : attributes["stroke-linejoin"] == "bevel" ? .bevel : .miter
+            shape.evenOdd = attributes["fill-rule"] == "evenodd"
+            shapes.append(shape)
+        default:
+            break
+        }
+        stack.append((name, matrix, drawing))
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName: String?) {
+        _ = stack.popLast()
+    }
+}
+
+// MARK: the model
+
+/// The sheets of «Fondo del chat»; one shows at a time.
+public enum TGWallpaperSheet: Identifiable, Hashable {
+    case menu(TGChat)
+    case gallery(TGChat, [TGGalleryWallpaper])
+    case restore(TGChat)
+    case editor(TGChat)
+
+    public var id: String {
+        switch self {
+        case .menu(let chat): "menu-\(chat.id)"
+        case .gallery(let chat, _): "gallery-\(chat.id)"
+        case .restore(let chat): "restore-\(chat.id)"
+        case .editor(let chat): "editor-\(chat.id)"
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+@MainActor
+public final class TGWallpapers: ObservableObject {
+    unowned let store: TGStore
+
+    @Published public private(set) var look = TGWallpaperLook()
+    /// What Telegram has for each chat (nil: nothing), for the chats whose backgrounds follow Telegram's.
+    @Published public private(set) var remote: [String: TGWallpaperChoice?] = [:]
+    /// The sheet up: «Fondo del chat», «Fondos de Telegram», where to restore, or the editor.
+    @Published public var sheet: TGWallpaperSheet?
+    @Published public private(set) var editor: TGWallpaperEditor?
+    /// «Imagen»: the system's photo picker, for this chat.
+    @Published public var picking: TGChat?
+    @Published public private(set) var busy = false
+
+    /// The account the sheets are about.
+    private var account: String?
+    /// When each chat's Telegram background may be asked for again (wallpapers.js: a minute, ten seconds after
+    /// a failure), by account and chat.
+    private var asked: [String: Date] = [:]
+    private var previewing: Task<Void, Never>?
+    /// What comes once the sheet up has gone (another sheet, or work).
+    private var next: (() -> Void)?
+
+    init(store: TGStore) {
+        self.store = store
+    }
+
+    private var api: TGClient { store.client }
+
+    private func current(_ owner: String?) -> Bool { owner != nil && store.account == owner && !store.locked && store.stage == .ready }
+
+    private func failed(_ error: Error, _ owner: String?, inEditor: Bool = false) {
+        guard current(owner) else { return }
+        guard let text = store.failureText(error) else { return }
+        TGHaptics.error()
+        busy = false
+        if inEditor, editor != nil {
+            editor?.problem = text
+            editor?.busy = false
+        } else {
+            store.toast = text
+        }
+    }
+
+    /// The account's appearance (the `state` snapshot and the `appearance` event): what each chat shows.
+    func update(_ appearance: JSONValue?) {
+        asked = [:]
+        look = TGWallpaperLook(appearance)
+        remote = [:]
+    }
+
+    /// Follows the shell: another account, the lock or signing out closes the sheets.
+    func follow() {
+        guard account != nil, !current(account) else { return }
+        let key = editor?.key
+        account = nil
+        previewing?.cancel()
+        sheet = nil
+        editor = nil
+        picking = nil
+        busy = false
+        next = nil
+        if let key { Task { _ = try? await api.discardFiles(keys: .array([.string(key)])) } }
+    }
+
+    /// Whether `peer` follows Telegram's backgrounds: its own background is also there, or (with none of its
+    /// own) all of them follow (wallpapers.js).
+    private func follows(_ key: String) -> Bool {
+        if let local = look.choices[key] { return !local.sync.isEmpty }
+        return look.legacy[key] == nil && look.follow
+    }
+
+    /// What `peer`'s screen shows behind its messages (wallpapers.js resolveChatBackdrop).
+    public func backdrop(_ peer: Int64) -> TGChatBackdrop {
+        let key = String(peer)
+        let local = look.choices[key], legacy = look.legacy[key]
+        var chosen = local ?? look.choices["all"]
+        if follows(key), store.connection == "online", let found = remote[key] { chosen = found ?? look.choices["all"] }
+        if local == nil, let legacy { return legacy == "interface" ? .interface : .picture(legacy) }
+        if chosen?.usesInterface == true { return .interface }
+        guard let chosen, let file = chosen.file else { return .interface }
+        return .wallpaper(file: file, motion: chosen.motion)
+    }
+
+    /// Asks for the background Telegram keeps for `peer` when it follows Telegram's (remote_chat_wallpaper):
+    /// once a minute at most. The question is not the screen's: leaving it (or the screen being drawn again)
+    /// does not stop it.
+    public func refresh(_ peer: Int64) {
+        guard let owner = store.account, current(owner), store.connection == "online" else { return }
+        let key = String(peer), seen = look
+        guard follows(key) else { return }
+        let slot = owner + "/" + key
+        if let until = asked[slot], until > Date() { return }
+        asked[slot] = Date().addingTimeInterval(60)
+        Task {
+            do {
+                let answer = try await api.remoteChatWallpaper(account: .string(owner), peer: .number(Double(peer)))
+                guard current(owner), look == seen else { return }
+                remote.updateValue(TGWallpaperChoice(answer), forKey: key)
+            } catch {
+                if look == seen { asked[slot] = Date().addingTimeInterval(10) }
+            }
+        }
+    }
+
+    /// «Fondo del chat»'s choices for `chat` (wallpapers.js openWallpaperMenu); every chat's has no «interface».
+    public func actions(_ chat: TGChat) -> [TGWallpaperAction] {
+        let key = chat.target
+        let choice = look.choices[key]
+        var result: [TGWallpaperAction] = []
+        if choice?.source != nil { result.append(.edit) }
+        result += [.image, .fill, .gallery]
+        if !look.background.isEmpty && !chat.isAll { result.append(.interface) }
+        if choice != nil || look.legacy[key] != nil { result.append(.restore) }
+        return result
+    }
+
+    /// «Fondo del chat»: its sheet.
+    public func open(_ chat: TGChat) {
+        guard let owner = store.account, current(owner) else { return }
+        account = owner
+        show(.menu(chat))
+    }
+
+    /// `wanted` once the sheet up (if any) has gone: SwiftUI shows one at a time.
+    private func show(_ wanted: TGWallpaperSheet) {
+        if sheet == nil {
+            sheet = wanted
+        } else {
+            next = { [weak self] in self?.sheet = wanted }
+            sheet = nil
+        }
+    }
+
+    /// The sheet went: what was waiting for it comes now.
+    public func sheetGone() {
+        let work = next
+        next = nil
+        if case .editor = sheet { return }
+        if work == nil, editor != nil, sheet == nil { closeEditor() }
+        work?()
+    }
+
+    /// A choice of a sheet: it goes, then `work` starts.
+    public func then(_ work: @escaping @MainActor () async -> Void) {
+        next = { Task { await work() } }
+        sheet = nil
+    }
+
+    /// A choice of «Fondo del chat».
+    public func choose(_ chat: TGChat, _ action: TGWallpaperAction) async {
+        guard let owner = account, current(owner) else { return }
+        let choice = look.choices[chat.target]
+        switch action {
+        case .edit:
+            guard let choice, let source = choice.source else { return }
+            var record: TGGalleryWallpaper?
+            if source == "gallery" {
+                guard let records = await gallery(owner) else { return }
+                record = records.first { $0.id == choice.catalogID }
+                if record == nil {
+                    store.toast = store.t("No backgrounds available")
+                    return
+                }
+            }
+            edit(.start(chat, source: source, record: record, current: choice))
+        case .image:
+            picking = chat
+        case .fill:
+            edit(.start(chat, source: "fill"))
+        case .gallery:
+            guard let records = await gallery(owner) else { return }
+            if records.isEmpty { store.toast = store.t("No backgrounds available") } else { show(.gallery(chat, records)) }
+        case .interface:
+            await apply(chat, source: "interface", sync: "")
+        case .restore:
+            if let sync = choice?.sync, !sync.isEmpty { show(.restore(chat)) } else { await apply(chat, source: "reset", sync: "") }
+        }
+    }
+
+    /// «Fondos de Telegram» (wallpaper_gallery); nil when it failed (said).
+    private func gallery(_ owner: String) async -> [TGGalleryWallpaper]? {
+        do {
+            let records = TGGalleryWallpaper.list(try await api.wallpaperGallery(account: .string(owner)))
+            return current(owner) ? records : nil
+        } catch {
+            failed(error, owner)
+            return nil
+        }
+    }
+
+    /// A Telegram background chosen from «Fondos de Telegram»: its editor.
+    public func pick(_ chat: TGChat, _ record: TGGalleryWallpaper) {
+        edit(.start(chat, source: "gallery", record: record))
+    }
+
+    /// «Imagen»: the picture the system's picker gave, staged in the core, then its editor.
+    public func picked(_ chat: TGChat, file: URL) async {
+        guard let owner = account, current(owner) else { return }
+        let answer: JSONValue
+        do {
+            answer = try await api.upload(file, name: file.lastPathComponent.isEmpty ? "photo.jpg" : file.lastPathComponent)
+        } catch {
+            failed(error, owner)
+            return
+        }
+        guard let key = answer["result"]?["key"]?.string else {
+            store.toast = store.t("Error")
+            return
+        }
+        guard current(owner) else {
+            _ = try? await api.discardFiles(keys: .array([.string(key)]))
+            return
+        }
+        edit(.start(chat, source: "image", key: key))
+    }
+
+    private func edit(_ wanted: TGWallpaperEditor) {
+        editor = wanted
+        show(.editor(wanted.chat))
+        previewSoon(0)
+    }
+
+    /// A change in the editor; its preview is drawn again a moment later («Aplicar a» does not change it).
+    public func change(_ change: (inout TGWallpaperEditor) -> Void) {
+        guard let old = editor else { return }
+        var new = old
+        change(&new)
+        new.problem = nil
+        guard new != old else { return }
+        editor = new
+        if new.settings != old.settings { previewSoon(0.4) }
+    }
+
+    private func previewSoon(_ wait: Double) {
+        previewing?.cancel()
+        previewing = Task { [weak self] in
+            if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+            guard !Task.isCancelled else { return }
+            await self?.preview()
+        }
+    }
+
+    /// The core draws the background as the editor has it (apply_chat_wallpaper with `preview`).
+    func preview() async {
+        guard let owner = account, let asked = editor else { return }
+        do {
+            let answer = try await api.applyChatWallpaper(account: .string(owner), target: .string(asked.chat.target),
+                                                          source: .string(asked.source), options: asked.options,
+                                                          key: asked.key.map(JSONValue.string), catalogId: asked.record.map { .string($0.id) },
+                                                          preview: .bool(true))
+            guard current(owner), let file = answer["file"]?.string, tgWallpaperFile(file) else { return }
+            // Only for the editor that asked (another may have opened, or a later change asked again).
+            if editor?.settings == asked.settings { editor?.preview = file }
+        } catch {
+            // A later change asked again: this one is not a failure (URLSession says so as a URLError).
+            if Task.isCancelled || error is CancellationError { return }
+            failed(error, owner, inEditor: true)
+        }
+    }
+
+    /// «Aplicar»: the background for the chat, where «Aplicar a» says. True when it went (the sheet goes).
+    @discardableResult
+    public func applyEditor() async -> Bool {
+        guard let owner = account, let asked = editor, !asked.busy, current(owner) else { return false }
+        previewing?.cancel()
+        editor?.busy = true
+        editor?.problem = nil
+        do {
+            let answer = try await api.applyChatWallpaper(account: .string(owner), target: .string(asked.chat.target),
+                                                          source: .string(asked.source), options: asked.options, sync: .string(asked.sync),
+                                                          key: asked.key.map(JSONValue.string), catalogId: asked.record.map { .string($0.id) })
+            guard current(owner) else { return false }
+            update(answer)
+            // The picture now belongs to the background: it is not thrown away with the sheet.
+            editor = nil
+            sheet = nil
+            TGHaptics.success()
+            return true
+        } catch {
+            failed(error, owner, inEditor: true)
+            return false
+        }
+    }
+
+    /// The editor went without «Aplicar»: a picture chosen for it is thrown away (wallpapers.js onDismiss).
+    public func closeEditor() {
+        guard let gone = editor else { return }
+        previewing?.cancel()
+        editor = nil
+        if case .editor = sheet { sheet = nil }
+        if !gone.busy, let key = gone.key { Task { _ = try? await api.discardFiles(keys: .array([.string(key)])) } }
+    }
+
+    /// «Restaurar predeterminado» (`sync`: "" only here, or where the background also is), and «Usar el fondo
+    /// de la interfaz» (`source` «interface»).
+    public func apply(_ chat: TGChat, source: String, sync: String) async {
+        guard let owner = account, current(owner) else { return }
+        busy = true
+        do {
+            let answer = try await api.applyChatWallpaper(account: .string(owner), target: .string(chat.target),
+                                                          source: .string(source), sync: .string(sync))
+            guard current(owner) else { return }
+            busy = false
+            update(answer)
+        } catch {
+            failed(error, owner)
+        }
+    }
+}

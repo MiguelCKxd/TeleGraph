@@ -118,6 +118,41 @@ class LiveForumTests(IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         self.core.reload_and_read.assert_not_awaited()
 
+    async def test_restored_system_scene_opens_the_forum_before_reading_any_history(self):
+        self.core.stage = 'ready'
+        self.core.chats = []
+        self.core.open_peer = 123
+        self.backend.client = SimpleNamespace(get_entity=AsyncMock(return_value=self.remote_group(True)))
+        self.core.reload_and_read = self.core.refresh_history = AsyncMock()
+        result = await self.core.api_open(self.peer, account='one', window=True)
+        self.assertTrue(result['forum'])
+        self.assertEqual(result['chat']['name'], 'Valle')
+        self.assertNotIn('messages', result)
+        self.assertIn(self.peer, self.core.window_peers)
+        self.assertEqual(self.core.open_peer, 123)
+        await asyncio.sleep(0)
+        self.core.reload_and_read.assert_not_awaited()
+
+    async def test_closing_a_scene_during_forum_lookup_releases_its_registration(self):
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        async def resolve(peer):
+            started.set()
+            await resume.wait()
+            return self.remote_group(True)
+
+        self.core.stage = 'ready'
+        self.core.chats = []
+        self.backend.client = SimpleNamespace(get_entity=resolve)
+        request = asyncio.create_task(self.core.api_open(self.peer, account='one', window=True))
+        await started.wait()
+        await self.core.api_close(self.peer, window=True)
+        resume.set()
+        with self.assertRaisesRegex(ValueError, 'conversation changed'):
+            await request
+        self.assertNotIn(self.peer, self.core.window_peers)
+        self.assertNotIn(self.peer, self.core.window_revisions)
+
     async def test_window_rechecks_before_queueing_text_or_files_and_keeps_the_draft(self):
         self.chat.forum = False
         self.backend.client = SimpleNamespace(get_entity=AsyncMock(return_value=self.remote_group(False)))

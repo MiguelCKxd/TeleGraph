@@ -1,0 +1,1249 @@
+// 4.0 phase 2a: the chat list on Android, with TeleGraph's look: the web interface's bar «Title
+// ● En linea [≡]», its search field and framed folder tab, rows over dashed lines with «*» pinned,
+// «~» muted, text ticks and square counters, sheets «+-- Title --+» with «> items», all following
+// Personalization (TGTheme, TGTerminal.kt). What makes it an app: screens are layers (the list stays
+// composed underneath) that follow the system's predictive back gesture, folders are pages to swipe
+// between, the two swipe actions chosen in Personalization act on a row, a long press opens the chat's
+// sheet or, on a pinned chat, carries it to a new place, and the floating button can be carried to any
+// corner. The open chat is in TGChatView.kt (phase 2b).
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package org.tgas.nativeui
+
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/** Where the stack can go from the list. */
+sealed interface TGRoute {
+    /** A chat; a group with topics shows its topics (phase 3e). */
+    data class Chat(val chat: TGChat) : TGRoute
+    /** A topic of the forum [chat], as a chat screen. */
+    data class Topic(val chat: TGChat, val topic: TGForumTopic) : TGRoute
+    /** Phase 3j: the comments of the channel [chat]'s [post], as a chat screen. */
+    data class Comments(val chat: TGChat, val post: Long) : TGRoute
+    data object Archive : TGRoute
+    /** A profile; [fromChat] when that chat's own screen opened it (no «Abrir chat» then). */
+    data class Profile(val chat: TGChat, val fromChat: Boolean = false) : TGRoute
+    data class Shared(val chat: TGChat, val kind: String) : TGRoute
+    /** Phase 3m: the members of a group or channel, with what the account may do there. */
+    data class Members(val chat: TGChat, val info: TGCommunityInfo) : TGRoute
+    data object Contacts : TGRoute
+    /** Phase 3n: «Ajustes», maybe at one of its sections. */
+    data class Settings(val tab: TGSettingsTab? = null) : TGRoute
+    /** Phase 3o: «Dispositivos» of «Ajustes › Cuenta». */
+    data object Devices : TGRoute
+    /** Phase 3q: «Historias». */
+    data object Stories : TGRoute
+    /** Phase 3r: «Noticias». */
+    data object News : TGRoute
+    /** Phase 3s: «Calls», the history of calls. */
+    data object Calls : TGRoute
+}
+
+/** The chat a screen is about (phase 3k: a secret chat closed from its sheet takes its screens). */
+private val TGRoute.peer: Long?
+    get() = when (this) {
+        is TGRoute.Chat -> chat.id
+        is TGRoute.Topic -> chat.id
+        is TGRoute.Comments -> chat.id
+        is TGRoute.Profile -> chat.id
+        is TGRoute.Shared -> chat.id
+        is TGRoute.Members -> chat.id
+        else -> null
+    }
+
+/** One screen over the list: it slides in, and out again when it is closed or swiped back. */
+@Stable
+private class TGLayer(val id: Int, val route: TGRoute) {
+    val shift = Animatable(1f)
+    var closing by mutableStateOf(false)
+}
+
+/** What a long press or a swipe opens: the chat's sheet, maybe straight at the mute durations. */
+internal data class TGMenuRequest(val chat: TGChat, val muting: Boolean = false)
+
+/** The web's ticks (TICKS in app.js). */
+private val TICKS = mapOf("pending" to "◷", "failed" to "⚠", "sent" to "✓", "read" to "✓✓")
+
+/** The labels of the swipe actions, as Personalization names them (mobile_controls.js swipeOptions). */
+private val SWIPE_LABELS = mapOf("menu" to "Menú del chat", "read" to "Marcar como leído o no leído",
+    "archive" to "Archivar o desarchivar", "mute" to "Silenciar", "pin" to "Fijar o desfijar",
+    "folders" to "Add to folder", "profile" to "Profile")
+
+/** The signed-in app: the list, the screens layered over it and the floating button. */
+@Composable
+fun TGHome(store: TGStore, state: TGState) {
+    val theme = LocalTGTheme.current
+    val chats by store.chats.state.collectAsState()
+    val contacts by store.contacts.state.collectAsState()
+    val forums by store.forums.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
+    val layers = remember { mutableStateListOf<TGLayer>() }
+    var next by remember { mutableIntStateOf(0) }
+    var back by remember { mutableFloatStateOf(0f) }
+    var searching by remember { mutableStateOf(false) }
+    var composing by remember { mutableStateOf(false) }
+    // Phase 4a: the list and the conversation side by side (TGWide.kt), as the workspace measured it.
+    var wide by remember { mutableStateOf(false) }
+    // A screen from the list's side; [fromMain] from the conversation's side, where a chat goes over the
+    // chat instead of in its place.
+    fun push(route: TGRoute, fromMain: Boolean) {
+        focus.clearFocus()
+        if (wide && route.beside && !fromMain) layers.removeAll { it.route.beside }
+        layers.add(TGLayer(next++, route))
+    }
+    val open: (TGRoute) -> Unit = { push(it, fromMain = false) }
+    val openMain: (TGRoute) -> Unit = { push(it, fromMain = true) }
+    val close: () -> Unit = { layers.lastOrNull { !it.closing }?.closing = true }
+    // On two sides, a screen's «<» closes the top screen of its own side.
+    val closeSide: () -> Unit = { layers.lastOrNull { !it.closing && !(wide && it.route.beside) }?.closing = true }
+    val closeMain: () -> Unit = { layers.lastOrNull { !it.closing && (!wide || it.route.beside) }?.closing = true }
+
+    LaunchedEffect(chats.account) {
+        layers.clear()
+        // Phase 3p: «Diseños» of Settings leads back to Settings in the new design.
+        store.reopened("classic")?.let { open(TGRoute.Settings(it)) }
+    }
+    // Phase 3w: a tapped notice (or notification) opens its chat in place of what was on screen (app.js
+    // openChat), once the list is the notice's account.
+    val notices by store.notices.state.collectAsState()
+    LaunchedEffect(notices.opening, chats.account) {
+        val opening = notices.opening ?: return@LaunchedEffect
+        if (opening.account != chats.account) return@LaunchedEffect
+        store.notices.opened()
+        if (!wide) layers.clear()
+        open(TGRoute.Chat(opening.chat))
+    }
+    BackHandler(enabled = searching && layers.isEmpty()) {
+        store.chats.search("")
+        focus.clearFocus()
+    }
+    // The system's back gesture drags the top screen with the finger (Android 14+ shows it live).
+    PredictiveBackHandler(enabled = layers.any { !it.closing }) { progress ->
+        try {
+            progress.collect { back = it.progress }
+            close()
+        } catch (error: CancellationException) {
+            scope.launch { animate(back, 0f, animationSpec = theme.spring()) { value, _ -> back = value } }
+            throw error
+        }
+    }
+
+    TGWindowWorkspace(store, modern = false, openMain = { open(TGRoute.Chat(it)) }) {
+        val windows by store.windows.state.collectAsState()
+        val viewport = LocalTGWindowWidth.current
+        val nowWide = LocalTGWindowWide.current &&
+            !(tgListCoversAll(windows.sideWidth, viewport, tgTextScale()) && layers.any { it.route.beside })
+        SideEffect { wide = nowWide }
+        val top = layers.lastOrNull()
+        // The newest chat screen holds the conversation; one under it waits until it has gone.
+        val talking = layers.lastOrNull { it.route is TGRoute.Chat || it.route is TGRoute.Topic || it.route is TGRoute.Comments }?.id
+        val screen: @Composable (TGRoute, (TGRoute) -> Unit, () -> Unit) -> Unit = { route, open, close ->
+            when (route) {
+                is TGRoute.Chat -> if (forums.isForum(chats.chat(route.chat.id) ?: route.chat)) {
+                    TGForumScreen(store, chats, route.chat, open, close)
+                } else TGTextLinksProvider(store, { open(TGRoute.Chat(it)) }) { TGChatScreen(store, chats, route.chat, open, close) }
+                is TGRoute.Topic -> TGTextLinksProvider(store, { open(TGRoute.Chat(it)) }) {
+                    TGChatScreen(store, chats, route.chat, open, close, route.topic)
+                }
+                is TGRoute.Comments -> TGTextLinksProvider(store, { open(TGRoute.Chat(it)) }) {
+                    TGChatScreen(store, chats, route.chat, open, close, comments = route.post)
+                }
+                is TGRoute.Profile -> TGProfileScreen(store, chats, route.chat, open, close, route.fromChat)
+                is TGRoute.Shared -> CompositionLocalProvider(
+                    LocalTGGalleryNavigation provides { target -> open(target.classicRoute) },
+                ) { TGSharedScreen(store, route.chat, route.kind, close) }
+                is TGRoute.Members -> TGMembersScreen(store, chats, route.chat, route.info, open, close)
+                TGRoute.Archive -> TGChatListScreen(store, state, chats, archive = true, open = open, close = close,
+                    compose = { composing = true }, onSearching = {})
+                TGRoute.Contacts -> TGContactsScreen(store, chats, open, close)
+                is TGRoute.Settings -> TGSettingsScreen(store, route.tab, { chat, message ->
+                    open(TGRoute.Chat(chat))
+                    store.launch { store.conversation.jumpWhenOpen(chat.id, message) }
+                }, { open(TGRoute.Devices) }, close)
+                TGRoute.Devices -> TGDevicesScreen(store, modern = false, close)
+                TGRoute.Stories -> TGStoriesScreen(store, modern = false, { open(TGRoute.Chat(it)) }, close)
+                TGRoute.News -> TGNewsScreen(store, modern = false, { chat, message ->
+                    open(TGRoute.Chat(chat))
+                    store.launch { store.conversation.jumpWhenOpen(chat.id, message) }
+                }, close)
+                TGRoute.Calls -> TGCallsScreen(store, modern = false, { open(TGRoute.Chat(it)) }, close)
+            }
+        }
+        // The screens of one side over [base] (the list, or the empty side): it slides away under the top one.
+        val stack: @Composable (List<TGLayer>, (TGRoute) -> Unit, () -> Unit, @Composable () -> Unit) -> Unit =
+            { pane, go, shut, base ->
+                val paneTop = pane.lastOrNull()
+                val drag = if (paneTop != null && paneTop === top) back else 0f
+                val cover = paneTop?.let { 1f - max(it.shift.value, drag) }?.coerceIn(0f, 1f) ?: 0f
+                // Phase 4b: what a screen covers whole is out of TalkBack's reach (it read the list's rows under the chat).
+                Box(Modifier.fillMaxSize().graphicsLayer { translationX = -size.width * 0.22f * cover }.tgCovered(cover >= 1f)) { base() }
+                if (cover > 0f) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f * cover)))
+                pane.forEach { layer ->
+                    key(layer.id) {
+                        TGLayerView(layer, if (layer === top) back else 0f, onGone = { layers.remove(layer); back = 0f },
+                            covered = cover >= 1f && layer !== paneTop) {
+                            CompositionLocalProvider(LocalTGChatActive provides (layer.id == talking)) { screen(layer.route, go, shut) }
+                        }
+                    }
+                }
+            }
+        val list: @Composable () -> Unit = {
+            TGChatListScreen(store, state, chats, archive = false, open = open, close = null,
+                compose = { composing = true }, onSearching = { searching = it })
+        }
+        if (nowWide) {
+            TGWideSplit(store, modern = false, side = {
+                val sideLayers = layers.filterNot { it.route.beside }
+                stack(sideLayers, open, closeSide, list)
+                if (LocalTGTheme.current.floatingButton) {
+                    TGFloatingButton(store.t("Nuevo chat"), store.t("Move to next corner"), visible = sideLayers.isEmpty() && !searching) { composing = true }
+                }
+            }, main = {
+                stack(layers.filter { it.route.beside }, openMain, closeMain) { TGWidePlaceholder(store, modern = false) }
+            })
+        } else {
+            stack(layers, open, close, list)
+            if (LocalTGTheme.current.floatingButton) {
+                TGFloatingButton(store.t("Nuevo chat"), store.t("Move to next corner"), visible = layers.isEmpty() && !searching) { composing = true }
+            }
+        }
+        TGDownloadsHost(store, modern = false)
+        // Phase 3s: the call on now, over every screen.
+        TGCallLayer(store, modern = false)
+    }
+    if (composing) {
+        TGNewChatSheet(store, onDismiss = { composing = false }) { chat ->
+            composing = false
+            open(TGRoute.Chat(chat))
+        }
+    }
+    // The forms of the contacts (phase 3b); once one has gone, the chat or the profile it leads to.
+    contacts.form?.let { form ->
+        key(form) {
+            TGContactFormSheet(store, form, modern = false) {
+                store.contacts.show(null)
+                store.contacts.takeOpening()?.let { open(if (it.profile) TGRoute.Profile(it.chat) else TGRoute.Chat(it.chat)) }
+            }
+        }
+    }
+    // The chat that receives forwarded messages or contact cards (phase 3c).
+    val sharing by store.sharing.state.collectAsState()
+    sharing.request?.let { request ->
+        key(request) { TGShareSheet(store, chats, request, modern = false) { store.sharing.cancel() } }
+    }
+    // Phase 3k: a secret chat's key and a chat's export, over any screen. A secret chat closed from its sheet
+    // takes its screens with it.
+    TGSecretHost(store, modern = false)
+    TGExportHost(store, modern = false)
+    TGWallpaperHost(store, modern = false)
+    TGNotificationsHost(store, modern = false)
+    TGCallSheets(store, modern = false) { open(TGRoute.Profile(it)) }
+    val secrets by store.secrets.state.collectAsState()
+    LaunchedEffect(secrets.endings) {
+        val ended = secrets.ended ?: return@LaunchedEffect
+        layers.forEach { if (it.route.peer == ended) it.closing = true }
+    }
+}
+
+@Composable
+private fun TGLayerView(layer: TGLayer, back: Float, onGone: () -> Unit, covered: Boolean = false,
+                        content: @Composable () -> Unit) {
+    val theme = LocalTGTheme.current
+    LaunchedEffect(layer.closing) {
+        if (!layer.closing) layer.shift.animateTo(0f, theme.spring())
+        else {
+            layer.shift.snapTo(max(layer.shift.value, back))
+            layer.shift.animateTo(1f, theme.spring())
+            onGone()
+        }
+    }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                translationX = size.width * max(layer.shift.value, back)
+                shadowElevation = 18.dp.toPx()
+            }
+            .background(theme.background)
+            // Touches stop at this layer: the list underneath is not tapped through it.
+            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
+            .tgCovered(covered)
+    ) { content() }
+}
+
+/** Phase 4b: a screen under another that covers it whole: TalkBack does not reach it (it read the list's rows
+ *  under the open chat); while the one over it slides, it is there again. */
+internal fun Modifier.tgCovered(covered: Boolean): Modifier = if (covered) clearAndSetSemantics {} else this
+
+/** The background picture chosen in Personalization (or phase 3l: [name], one of its pictures a chat kept),
+ *  veiled by the palette (the web's backdrop()). */
+@Composable
+internal fun TGBackdrop(store: TGStore, name: String? = null) {
+    val theme = LocalTGTheme.current
+    val picture = name ?: theme.picture
+    if (picture.isEmpty()) return
+    val url = remember(picture) { store.client.resource("/background", mapOf("name" to picture)) }
+    val image by produceState(pictureCache.get(url), url) {
+        if (value == null) value = fetchImage(url)?.also { pictureCache.put(url, it) }
+    }
+    image?.let {
+        Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        Box(Modifier.fillMaxSize().background(theme.background.copy(alpha = theme.dim / 100f)))
+    }
+}
+
+// ---- the list
+
+@Composable
+private fun TGChatListScreen(
+    store: TGStore,
+    state: TGState,
+    chats: TGChatsState,
+    archive: Boolean,
+    open: (TGRoute) -> Unit,
+    close: (() -> Unit)?,
+    compose: () -> Unit,
+    onSearching: (Boolean) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var menu by remember { mutableStateOf<TGMenuRequest?>(null) }
+    var listMenu by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+    val selection = remember(chats.account, archive) { TGListSelection() }
+    val section = if (archive) "archived" else "chats"
+    val query = if (archive) chats.archiveQuery else chats.query
+    val changeQuery: (String) -> Unit = if (archive) store.chats::searchArchive else store.chats::search
+    fun openResult(route: TGRoute) {
+        if (route is TGRoute.Chat) store.chats.rememberSearch(query, section)
+        open(route)
+    }
+    // Phase 3j: «Clear history», «Leave» or «Delete chat» asked for in a chat's sheet.
+    var ending by remember { mutableStateOf<TGEnding?>(null) }
+    if (archive) {
+        LaunchedEffect(Unit) { store.chats.loadArchived() }
+        DisposableEffect(Unit) { onDispose { store.chats.closeArchive() } }
+    }
+    val searching = !archive && (focused || chats.query.isNotBlank())
+    LaunchedEffect(searching) { onSearching(searching) }
+
+    Box(Modifier.fillMaxSize()) {
+        TGBackdrop(store)
+        Column(Modifier.fillMaxSize()) {
+            TGBar {
+                if (close != null) TGSymbolButton("<", store.t("Volver"), close)
+                val theme = LocalTGTheme.current
+                TGBarTitle(if (archive) store.t("Archivados") else theme.presentation.listTitle.ifEmpty { theme.name })
+                if (!archive) {
+                    TGConnectionStatus(store, state.connection) { scope.launch { store.chats.reconnect() } }
+                    if (theme.presentation.primaryAction == "compose") {
+                        TGSymbolButton("✎", store.t("Nuevo chat"), compose)
+                        TGSymbolButton("⋯", store.t("More options"), { listMenu = true })
+                    } else TGSymbolButton("≡", store.t("More options"), { listMenu = true })
+                }
+            }
+            TGSearchBox(store, query, changeQuery, { store.chats.rememberSearch(query, section) }) { active ->
+                if (focused && !active) store.chats.rememberSearch(query, section)
+                focused = active
+            }
+            chats.account?.let { account ->
+                TGSelectionBar(store, selection, chats.rows(archive), account, modern = false)
+                if (focused && query.isEmpty()) TGRecentChatSearch(store, account, section, modern = false, search = changeQuery) { openResult(TGRoute.Chat(it)) }
+            }
+            val ids = listOf<Long?>(null) + chats.folders.map { it.id }
+            if (!archive && chats.folders.isNotEmpty() && chats.query.isBlank()) {
+                val pager = rememberPagerState(initialPage = ids.indexOf(chats.folder).coerceAtLeast(0)) { ids.size }
+                LaunchedEffect(pager, ids) {
+                    snapshotFlow { pager.currentPage }.collect { store.chats.selectFolder(ids.getOrNull(it)) }
+                }
+                TGFolderTabs(ids.map { id -> if (id == null) store.t("Todos los chats") else chats.folders.first { it.id == id }.title },
+                    pager) { scope.launch { pager.animateScrollToPage(it) } }
+                HorizontalPager(pager, Modifier.fillMaxSize(), key = { ids.getOrNull(it) ?: -1L }, beyondViewportPageCount = 1) { page ->
+                    TGChatRows(store, state, chats, chats.rows(folderId = ids.getOrNull(page)), archive, ::openResult, selection) { menu = it }
+                }
+            } else {
+                TGChatRows(store, state, chats, chats.rows(archive = archive), archive, ::openResult, selection) { menu = it }
+            }
+        }
+    }
+    menu?.let { request -> TGChatMenu(store, request, onDismiss = { menu = null }, open = open, select = { selection.toggle(request.chat.id) },
+        folders = { selection.foldersFor = listOf(request.chat.id) }, ask = { ending = it }) }
+    ending?.let { asked -> TGEndingQuestion(store, asked, modern = false, scope = scope, onDismiss = { ending = null }) }
+    if (listMenu) TGListMenu(store, open, compose, onDismiss = { listMenu = false })
+}
+
+/** The search field under the bar (`.search`), always there as on the web. */
+@Composable
+private fun TGSearchBox(store: TGStore, query: String, changeQuery: (String) -> Unit, submit: () -> Unit, onFocus: (Boolean) -> Unit) {
+    val theme = LocalTGTheme.current
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(theme.bar)
+            .tgSeparator(theme, "solid", color = theme.line)
+            .padding(horizontal = theme.emDp(0.6f), vertical = theme.emDp(0.5f)),
+    ) {
+        TGInput(query, changeQuery, Modifier.onFocusChanged { onFocus(it.isFocused) },
+            placeholder = store.t("Buscar"), action = ImeAction.Search, onAction = submit,
+            trailing = if (query.isEmpty()) null else {
+                {
+                    Text("×", style = theme.small(1.2f, theme.muted), modifier = Modifier
+                        .clickable(role = Role.Button, onClickLabel = store.t("Cerrar")) { changeQuery("") }
+                        .padding(horizontal = 6.dp))
+                }
+            })
+    }
+}
+
+/** The folders (`.tabs`): the chosen one is framed in the text colour, and the frame follows the
+ *  finger while the pages are swiped. */
+@Composable
+private fun TGFolderTabs(titles: List<String>, pager: PagerState, select: (Int) -> Unit) {
+    val theme = LocalTGTheme.current
+    val scroll = rememberScrollState()
+    val bounds = remember { mutableStateMapOf<Int, Triple<Int, Int, Int>>() }  // x, width, height in px
+    val density = LocalDensity.current
+    LaunchedEffect(pager.currentPage) {
+        bounds[pager.currentPage]?.let { (x, _, _) -> scroll.animateScrollTo((x - with(density) { 24.dp.roundToPx() }).coerceAtLeast(0)) }
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(theme.bar)
+            .tgSeparator(theme, "solid", color = theme.line)
+            .horizontalScroll(scroll)
+            .padding(horizontal = theme.emDp(0.5f), vertical = theme.emDp(0.3f)),
+    ) {
+        val position = (pager.currentPage + pager.currentPageOffsetFraction).coerceIn(0f, titles.lastIndex.toFloat())
+        val from = floor(position).toInt()
+        val fraction = position - from
+        val a = bounds[from]
+        val b = bounds[from + 1] ?: a
+        if (a != null && b != null) {
+            val x = a.first + (b.first - a.first) * fraction
+            val width = a.second + (b.second - a.second) * fraction
+            Box(Modifier
+                .offset { IntOffset(x.roundToInt(), 0) }
+                .size(with(density) { width.toDp() }, with(density) { a.third.toDp() })
+                .border(1.dp, theme.text, theme.buttonShape))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.2f))) {
+            titles.forEachIndexed { index, title ->
+                val on = pager.currentPage == index
+                Box(
+                    Modifier
+                        .onGloballyPositioned { bounds[index] = Triple(it.positionInParent().x.roundToInt(), it.size.width, it.size.height) }
+                        .heightIn(min = max(theme.presentation.buttonHeight.toFloat(), theme.em * 2.25f).dp)
+                        .clip(theme.buttonShape)
+                        .clickable(role = Role.Tab) { select(index) }
+                        .padding(horizontal = theme.emDp(0.6f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(title, style = theme.style(TGTextStyle.BODY, bold = on, color = if (on) theme.strong else theme.muted), maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The list's menu (≡): the archive, Saved Messages, reconnecting and «Diseños», which turns the sheet
+ * into the designs to choose («[x]» marks the one in use).
+ */
+@Composable
+private fun TGListMenu(store: TGStore, open: (TGRoute) -> Unit, compose: () -> Unit, onDismiss: () -> Unit) {
+    val theme = LocalTGTheme.current
+    val scope = rememberCoroutineScope()
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val finish: (suspend () -> Unit) -> Unit = { work ->
+        scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss() }
+        scope.launch { work() }
+    }
+    var choosingDesign by remember { mutableStateOf(false) }
+    TGSheet(onDismiss, sheet, theme.presentation.listTitle.ifEmpty { theme.name }) {
+        if (choosingDesign) {
+            TGDesign.BUILTIN.forEach { design ->
+                TGSheetItem((if (design.id == theme.design) "[x] " else "[ ] ") + store.t(design.name)) {
+                    finish { if (design.id != theme.design) store.setDesign(design.id) }
+                }
+            }
+        } else {
+            // Without the floating button («Botón flotante» off) and without «✎», a new chat starts here.
+            if (!theme.floatingButton && theme.presentation.primaryAction != "compose") {
+                TGSheetItem(store.t("Nuevo chat")) { finish { compose() } }
+            }
+            TGSheetItem(store.t("Contactos")) { finish { open(TGRoute.Contacts) } }
+            // Once this sheet has gone: two sheets cannot rise at once.
+            TGSheetItem(store.t("Nuevo grupo")) { finish { delay(250); store.contacts.show(TGContactForm.Community(channel = false)) } }
+            TGSheetItem(store.t("New channel")) { finish { delay(250); store.contacts.show(TGContactForm.Community(channel = true)) } }
+            TGSheetItem(store.t("Archivados")) { finish { open(TGRoute.Archive) } }
+            TGSheetItem(store.t("Windows")) { finish { store.windows.listing(true) } }
+            TGSheetItem(store.t("Noticias")) { finish { open(TGRoute.News) } }
+            if (store.calls.historyOn) TGSheetItem(store.t("Calls")) { finish { open(TGRoute.Calls) } }
+            if ("stories" !in store.state.value.featuresOff) TGSheetItem(store.t("Stories")) { finish { open(TGRoute.Stories) } }
+            TGSheetItem(store.t("Descargas")) { finish { delay(250); store.downloads.show() } }
+            TGSheetItem(store.t("Saved Messages")) { finish { store.chats.savedMessages()?.let { open(TGRoute.Chat(it)) } } }
+            TGSheetItem(store.t("Reconnect")) { finish { store.chats.reconnect() } }
+            TGSheetItem(store.t("Ajustes")) { finish { open(TGRoute.Settings()) } }
+            TGSheetItem(store.t("Diseños")) { choosingDesign = true }
+        }
+        TGSheetItem(store.t("Cancelar")) { finish {} }
+    }
+}
+
+@Composable
+private fun TGChatRows(
+    store: TGStore,
+    state: TGState,
+    chats: TGChatsState,
+    rows: List<TGChat>,
+    archive: Boolean,
+    open: (TGRoute) -> Unit,
+    selection: TGListSelection,
+    menu: (TGMenuRequest) -> Unit,
+) {
+    val theme = LocalTGTheme.current
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    var refreshing by remember { mutableStateOf(false) }
+    var dragging by remember { mutableStateOf<Long?>(null) }
+    var pressed by remember { mutableStateOf<Long?>(null) }
+    var offset by remember { mutableFloatStateOf(0f) }
+    var rowPx by remember { mutableFloatStateOf(1f) }
+    val searching = chats.query.isNotBlank()
+    val pinned = rows.takeWhile { it.pinned }.size
+    val from = rows.indexOfFirst { it.id == dragging }
+    val steps = if (from < 0) 0 else (offset / rowPx).roundToInt().coerceIn(-from, max(0, pinned - 1 - from))
+    // While a pinned chat is carried, the others make room for it at once.
+    val shown = if (dragging != null && from >= 0) TGChats.reordered(rows, dragging!!, steps) else rows
+    // The list keeps its place by key: when the first rows change order (a pin carried down, a new
+    // message on top) it would follow the old first row down. At the top, the top stays in view.
+    val list = rememberLazyListState()
+    val atTop by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 } }
+    val first = remember { TGFirstRow() }
+    val firstId = shown.firstOrNull()?.id
+    if (firstId != first.id) {
+        if (atTop && first.id != null) list.requestScrollToItem(0)
+        first.id = firstId
+    }
+    val pull = rememberPullToRefreshState()
+
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = { scope.launch { refreshing = true; store.chats.refresh(); refreshing = false } },
+        modifier = Modifier.fillMaxSize(),
+        state = pull,
+        indicator = {
+            PullToRefreshDefaults.Indicator(pull, refreshing, Modifier.align(Alignment.TopCenter),
+                containerColor = theme.panel, color = theme.strong)
+        },
+    ) {
+        LazyColumn(Modifier.fillMaxSize(), state = list) {
+            if (rows.isEmpty()) item("empty") {
+                val loading = if (archive) chats.archived == null else !chats.loaded && state.connection != "offline"
+                Box(Modifier.fillMaxWidth().height(120.dp)) {
+                    TGEmpty(store.t(if (loading) "Cargando..." else "No hay chats."), busy = loading)
+                }
+            }
+            items(shown, key = { it.id }) { chat ->
+                val carried = chat.id == dragging
+                val selecting = selection.ids.isNotEmpty()
+                val canDrag = chat.pinned && !searching && !selecting
+                Box(
+                    (if (carried) Modifier.zIndex(1f) else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null,
+                        placementSpec = theme.spring()))
+                ) {
+                    TGSwipeRow(store, chat, enabled = dragging == null && selection.ids.isEmpty(), menu = menu, folders = { selection.foldersFor = listOf(it.id) }, profile = { open(TGRoute.Profile(it)) }) { perform ->
+                        TGChatRowView(
+                            store, chat, typing = chats.typing(chat.id),
+                            lifted = carried, pressed = pressed == chat.id || chat.id in selection.ids,
+                            modifier = Modifier
+                                .graphicsLayer { if (carried) translationY = offset - steps * rowPx }
+                                .semantics(mergeDescendants = true) {
+                                    if (!selecting) customActions = buildList {
+                                        fun action(label: String, run: () -> Unit) {
+                                            add(CustomAccessibilityAction(store.t(label)) { run(); true })
+                                        }
+                                        action(if (chat.hasUnread) "Marcar como leido" else "Marcar como no leido") { perform("read") }
+                                        action(if (chat.archived) "Desarchivar" else "Archivar") { perform("archive") }
+                                        action(if (chat.pinned) "Desfijar" else "Fijar") { perform("pin") }
+                                        action(if (chat.muted) "Activar sonido" else "Silenciar") { perform("mute") }
+                                        if (canDrag && rows.firstOrNull()?.id != chat.id) {
+                                            action("Move pin up") { scope.launch { store.chats.movePin(chat, -1) } }
+                                        }
+                                        if (canDrag && rows.getOrNull(pinned - 1)?.id != chat.id) {
+                                            action("Move pin down") { scope.launch { store.chats.movePin(chat, 1) } }
+                                        }
+                                    }
+                                    if (selecting) selected = chat.id in selection.ids
+                                    onClick(store.t(if (selecting) "Select" else "Abrir chat")) {
+                                        if (selecting) selection.toggle(chat.id) else open(TGRoute.Chat(chat))
+                                        true
+                                    }
+                                    onLongClick(store.t("More options")) { menu(TGMenuRequest(chat)); true }
+                                }
+                                .pointerInput(chat.id, canDrag, selecting) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown()
+                                        var cancelled = false
+                                        // The selection colour shows once the finger rests (not while flinging past).
+                                        var up = withTimeoutOrNull(90) {
+                                            waitForUpOrCancellation().also { if (it == null) cancelled = true }
+                                        }
+                                        if (!cancelled && up == null) {
+                                            pressed = chat.id
+                                            up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis - 90) {
+                                                waitForUpOrCancellation().also { if (it == null) cancelled = true }
+                                            }
+                                        }
+                                        if (cancelled) {
+                                            pressed = null
+                                            return@awaitEachGesture
+                                        }
+                                        if (up != null) {
+                                            up.consume()
+                                            pressed = null
+                                            if (selecting) selection.toggle(chat.id) else open(TGRoute.Chat(chat))
+                                            return@awaitEachGesture
+                                        }
+                                        pressed = null
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        if (selecting) { selection.toggle(chat.id); return@awaitEachGesture }
+                                        if (!canDrag) {
+                                            menu(TGMenuRequest(chat))
+                                            return@awaitEachGesture
+                                        }
+                                        rowPx = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == chat.id }?.size?.toFloat()
+                                            ?.coerceAtLeast(1f) ?: size.height.toFloat()
+                                        dragging = chat.id
+                                        offset = 0f
+                                        var moved = 0f
+                                        drag(down.id) { change ->
+                                            offset += change.positionChange().y
+                                            moved = max(moved, abs(offset))
+                                            change.consume()
+                                        }
+                                        val index = rows.indexOfFirst { it.id == chat.id }
+                                        val count = if (index < 0) 0 else (offset / rowPx).roundToInt()
+                                            .coerceIn(-index, max(0, pinned - 1 - index))
+                                        if (count != 0) scope.launch { store.chats.movePin(chat, count) }
+                                        dragging = null
+                                        offset = 0f
+                                        if (count == 0 && moved < 12.dp.toPx()) menu(TGMenuRequest(chat))
+                                    }
+                                },
+                        )
+                    }
+                }
+            }
+            if (!archive && chats.query.trim().length >= 2) {
+                item("global-title") { TGSectionTitle(store.t("Search in Telegram")) }
+                val found = chats.global
+                when {
+                    found == null -> item("global-wait") {
+                        Box(Modifier.fillMaxWidth().height(64.dp)) { TGEmpty("", busy = true) }
+                    }
+                    found.chats.isEmpty() && found.messages.isEmpty() -> item("global-none") {
+                        Box(Modifier.fillMaxWidth().height(64.dp)) { TGEmpty(store.t("Sin resultados.")) }
+                    }
+                    else -> {
+                        items(found.chats, key = { "g-${it.id}" }) { chat ->
+                            TGChatRowView(store, chat, typing = false, compact = true,
+                                modifier = Modifier.clickable { if (selection.ids.isNotEmpty()) selection.toggle(chat.id) else open(TGRoute.Chat(chat)) })
+                        }
+                        items(found.messages.size, key = { "m-$it" }) { index ->
+                            val item = found.messages[index]
+                            val chat = TGChat(id = item.peer, name = item.name, preview = item.text, date = item.date)
+                            TGChatRowView(store, chat, typing = false, modifier = Modifier.clickable { if (selection.ids.isNotEmpty()) selection.toggle(chat.id) else open(TGRoute.Chat(chat)) })
+                        }
+                    }
+                }
+            }
+            item("room") { Spacer(Modifier.height(96.dp)) }  // the floating button never hides the last row
+        }
+    }
+}
+
+/** The first row's id the list was last composed with (not state: it changes nothing on screen). */
+private class TGFirstRow { var id: Long? = null }
+
+/** The two swipe actions of Personalization («Al deslizar un chat hacia la derecha / izquierda»):
+ *  the row follows the finger over the action's name and springs back once it is done. */
+@Composable
+private fun TGSwipeRow(store: TGStore, chat: TGChat, enabled: Boolean, menu: (TGMenuRequest) -> Unit,
+                       folders: (TGChat) -> Unit, profile: (TGChat) -> Unit, content: @Composable ((String) -> Unit) -> Unit) {
+    val theme = LocalTGTheme.current
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val current by rememberUpdatedState(chat)
+    // The web reads the finger's direction on screen; in right-to-left layouts «start» is the right.
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val toEnd = if (rtl) theme.swipeLeft else theme.swipeRight
+    val toStart = if (rtl) theme.swipeRight else theme.swipeLeft
+    val perform: (String) -> Unit = { action ->
+        val row = current
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        when (action) {
+            "read" -> scope.launch { if (row.hasUnread) store.chats.markRead(row) else store.chats.markUnread(row) }
+            "archive" -> scope.launch { store.chats.archive(row, !row.archived) }
+            "pin" -> scope.launch { store.chats.pin(row, !row.pinned) }
+            "mute" -> if (row.muted) scope.launch { store.chats.mute(row, false) } else menu(TGMenuRequest(row, muting = true))
+            "folders" -> folders(row)
+            "profile" -> profile(row)
+            "none" -> Unit
+            else -> menu(TGMenuRequest(row))
+        }
+    }
+    val swipe = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            when (value) {
+                SwipeToDismissBoxValue.StartToEnd -> perform(toEnd)
+                SwipeToDismissBoxValue.EndToStart -> perform(toStart)
+                SwipeToDismissBoxValue.Settled -> Unit
+            }
+            false
+        },
+        positionalThreshold = { it * 0.25f },
+    )
+    SwipeToDismissBox(
+        state = swipe,
+        enableDismissFromStartToEnd = enabled && toEnd != "none",
+        enableDismissFromEndToStart = enabled && toStart != "none",
+        backgroundContent = {
+            val direction = swipe.dismissDirection
+            if (direction != SwipeToDismissBoxValue.Settled) {
+                val action = if (direction == SwipeToDismissBoxValue.StartToEnd) toEnd else toStart
+                val width = with(LocalDensity.current) { abs(runCatching { swipe.requireOffset() }.getOrDefault(0f)).toDp() }
+                Box(Modifier.fillMaxSize()) {
+                    Box(
+                        Modifier
+                            .align(if (direction == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .width(width)
+                            .background(theme.selected),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(store.t(SWIPE_LABELS[action] ?: "Menú del chat"), style = theme.small(0.78f, theme.strong),
+                            textAlign = TextAlign.Center, maxLines = 3, modifier = Modifier.padding(horizontal = 6.dp))
+                    }
+                }
+            }
+        },
+    ) { content(perform) }
+}
+
+/** One chat (`.row`): photo, name, typing or online, ticks and time over the last message (or the
+ *  draft in red), «*» pinned, «~» muted and the counter. */
+@Composable
+fun TGChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier: Modifier = Modifier, compact: Boolean = false,
+                  lifted: Boolean = false, pressed: Boolean = false) {
+    val theme = LocalTGTheme.current
+    val look = theme.presentation
+    val largeText = LocalDensity.current.fontScale >= 1.3f
+    val lift by animateFloatAsState(if (lifted) 1f else 0f, theme.spring(), label = "lift")
+    Row(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = look.rowHeight.dp)
+            .graphicsLayer {
+                scaleX = 1f + 0.02f * lift
+                scaleY = 1f + 0.02f * lift
+                shadowElevation = 10.dp.toPx() * lift
+            }
+            .background(if (lifted || pressed) theme.selected else Color.Transparent)
+            .tgSeparator(theme, look.separators, look.separatorInset.dp)
+            .padding(theme.emDp(0.7f)),
+        horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.6f)),
+    ) {
+        if (look.listAvatars) TGChatAvatar(store, chat, if (look.avatarSize > 0) look.avatarSize.dp else theme.emDp(2.6f))
+        Column(Modifier.weight(1f)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (chat.isSelf) store.t("Saved Messages") else chat.name,
+                    style = theme.style(TGTextStyle.BODY, color = theme.title).copy(fontWeight = theme.titleWeight,
+                    fontSize = theme.sized(look.nameFontSize, theme.ems(1f))),
+                    maxLines = if (largeText) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                val activity = when {
+                    !theme.listActivity -> null
+                    typing -> "···"
+                    chat.online -> "●"
+                    else -> null
+                }
+                if (activity != null) {
+                    Text(activity, style = theme.small(0.85f, theme.strong), modifier = Modifier.padding(start = theme.emDp(0.5f))
+                        .semantics { contentDescription = store.t(if (typing) "Typing…" else "Online") })
+                }
+                TICKS[chat.status]?.let { tick ->
+                    Text(tick, style = theme.small(0.8f, when (chat.status) {
+                        "read" -> theme.strong
+                        "failed" -> theme.danger
+                        else -> theme.muted
+                    }).copy(letterSpacing = if (chat.status == "failed") 0.sp else (-0.15f * theme.em * 0.8f).sp),
+                        // Phase 4b: TalkBack hears what went wrong, not marks; sent and read go unsaid, as in the chat.
+                        modifier = Modifier.padding(start = theme.emDp(0.3f)).clearAndSetSemantics {
+                            if (chat.status == "pending" || chat.status == "failed") {
+                                text = AnnotatedString(store.t(if (chat.status == "failed") "No enviado" else "Pendiente de envio"))
+                            }
+                        })
+                }
+                if (look.listTimes) {
+                    Text(TGChatTime.short(chat.date), style = theme.small(0.8f, theme.secondary)
+                        .copy(fontSize = theme.sized(look.metadataFontSize, theme.ems(0.8f))),
+                        modifier = Modifier.padding(start = theme.emDp(0.5f)))
+                }
+            }
+            if (!compact) Row(Modifier.fillMaxWidth().padding(top = theme.emDp(0.15f)), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    when {
+                        chat.draft.isNotEmpty() -> buildAnnotatedString {
+                            withStyle(SpanStyle(color = theme.danger)) { append(store.t("Draft") + ": " + chat.draft) }
+                        }
+                        else -> buildAnnotatedString {
+                            if (chat.out && chat.preview.isNotEmpty()) append(store.t("Tu") + ": ")
+                            append(chat.preview)
+                        }
+                    },
+                    style = theme.style(TGTextStyle.BODY, color = theme.secondary)
+                        .copy(fontSize = theme.sized(look.previewFontSize, theme.ems(1f))),
+                    maxLines = if (largeText) Int.MAX_VALUE else look.previewLines, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                )
+                val flags = (if (chat.pinned) "*" else "") + (if (chat.muted) "~" else "")
+                if (flags.isNotEmpty()) {
+                    // Phase 4b: TalkBack said «Fijar» and «Silenciar», what to do and not what is; the row's actions say it.
+                    Text(flags, style = theme.style(TGTextStyle.BODY, color = theme.muted), modifier = Modifier.padding(start = theme.emDp(0.5f))
+                        .clearAndSetSemantics {})
+                }
+                val count = if (chat.unread > 0) chat.unread.toString() else if (chat.unreadMark) "•" else ""
+                if (look.listBadges && count.isNotEmpty()) {
+                    Text(count, style = theme.small(0.85f, theme.background, bold = true), modifier = Modifier
+                        .padding(start = theme.emDp(0.5f))
+                        .background(if (chat.muted) theme.muted else theme.badge)
+                        .padding(horizontal = theme.emDp(0.4f)))
+                }
+            }
+        }
+    }
+}
+
+/** Photos already shown, so rows that scroll back in do not ask the core again. */
+private val avatarCache = LruCache<String, ImageBitmap>(160)
+private val pictureCache = LruCache<String, ImageBitmap>(4)
+
+internal suspend fun fetchImage(url: String): ImageBitmap? = withContext(Dispatchers.IO) {
+    runCatching {
+        (java.net.URI(url).toURL().openConnection() as java.net.HttpURLConnection).run {
+            connectTimeout = 5_000
+            try {
+                if (responseCode == 200) inputStream.use { BitmapFactory.decodeStream(it) }?.asImageBitmap() else null
+            } finally {
+                disconnect()
+            }
+        }
+    }.getOrNull()
+}
+
+/** The chat's photo (/avatar, with «Button corners») over its initials in a circle on Telegram's
+ *  gradient while it loads or when there is none, as the web's avatar(). */
+@Composable
+fun TGChatAvatar(store: TGStore, chat: TGChat, size: Dp) {
+    val theme = LocalTGTheme.current
+    val (top, bottom) = TGChat.PALETTE[chat.palette]
+    val account = store.state.collectAsState().value.account
+    val url = if (chat.photo != null && account != null)
+        store.client.resource("/avatar", mapOf("peer" to chat.id.toString(), "account_key" to account, "p" to chat.photo)) else null
+    val photo by produceState(url?.let { avatarCache.get(it) }, url) {
+        if (url != null && value == null) value = fetchImage(url)?.also { avatarCache.put(url, it) }
+    }
+    val image = photo
+    Box(
+        Modifier.size(size).clip(if (image != null) theme.buttonShape else CircleShape)
+            .background(Brush.verticalGradient(listOf(TGTheme.hex(top), TGTheme.hex(bottom)))),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (image != null) Image(image, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        else Text(chat.initials, style = theme.style(TGTextStyle.BODY, color = Color.White)
+            // A share of the circle, not of the text size: large text does not spill out of it.
+            .copy(fontWeight = FontWeight.SemiBold, fontSize = with(LocalDensity.current) { (size * 0.36f).toSp() }), maxLines = 1)
+    }
+}
+
+// ---- the chat's sheet
+
+/** A long press: «+-- Chat --+», its last message, then «> actions» (mute leads to its durations). */
+@Composable
+internal fun TGChatMenu(store: TGStore, request: TGMenuRequest, onDismiss: () -> Unit, open: (TGRoute) -> Unit,
+                        select: () -> Unit = {}, folders: () -> Unit = {}, ask: (TGEnding) -> Unit = {}) {
+    val theme = LocalTGTheme.current
+    val scope = rememberCoroutineScope()
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val chat = request.chat
+    var muting by remember { mutableStateOf(request.muting) }
+    val finish: (suspend () -> Unit) -> Unit = { work ->
+        scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss() }
+        scope.launch { work() }
+    }
+    TGSheet(onDismiss, sheet, chat.name) {
+        if (chat.preview.isNotEmpty()) {
+            TGMessage(chat, store, Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = store.t("Abrir chat")) {
+                finish { open(TGRoute.Chat(chat)) }
+            }.padding(horizontal = theme.emDp(0.4f), vertical = theme.emDp(0.3f)))
+        }
+        AnimatedContent(muting, transitionSpec = { fadeIn(theme.spring()) togetherWith fadeOut(theme.spring()) },
+            label = "menu") { durations ->
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (durations) {
+                    listOf("For 1 hour" to 3600L, "For 8 hours" to 8 * 3600L, "For 1 day" to 86400L,
+                        "For 7 days" to 7 * 86400L, "Forever" to null).forEach { (label, seconds) ->
+                        TGSheetItem(store.t(label)) { finish { store.chats.mute(chat, true, seconds) } }
+                    }
+                    TGSheetItem(store.t("Cancelar")) { if (request.muting) finish {} else muting = false }
+                } else {
+                    TGSheetItem(store.t("Select")) { onDismiss(); select() }
+                    TGSheetItem(store.t("Add to folder")) { onDismiss(); folders() }
+                    TGSheetItem(store.t(if (chat.hasUnread) "Marcar como leido" else "Marcar como no leido")) {
+                        finish { if (chat.hasUnread) store.chats.markRead(chat) else store.chats.markUnread(chat) }
+                    }
+                    TGSheetItem(store.t(if (chat.pinned) "Desfijar" else "Fijar")) { finish { store.chats.pin(chat, !chat.pinned) } }
+                    TGSheetItem(store.t(if (chat.muted) "Activar sonido" else "Silenciar")) {
+                        if (chat.muted) finish { store.chats.mute(chat, false) } else muting = true
+                    }
+                    TGSheetItem(store.t(if (chat.archived) "Desarchivar" else "Archivar")) {
+                        finish { store.chats.archive(chat, !chat.archived) }
+                    }
+                    if (chat.pinned) {
+                        TGSheetItem(store.t("Move pin up")) { finish { store.chats.movePin(chat, -1) } }
+                        TGSheetItem(store.t("Move pin down")) { finish { store.chats.movePin(chat, 1) } }
+                    }
+                    // Phase 3k: a secret chat with this person, a secret chat's key, or exporting the chat; each
+                    // once this sheet has gone.
+                    store.chatTools(chat) { open(TGRoute.Chat(it)) }.forEach { tool ->
+                        TGSheetItem(tool.title(modern = false)) {
+                            scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); store.launch(tool.work) }
+                        }
+                    }
+                    // Phase 3j: «Clear history», «Leave» or «Delete chat»: the question rises once this sheet has gone.
+                    store.endings(chat).forEach { (label, ending) ->
+                        TGSheetItem(store.t(label), danger = true) {
+                            scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); ask(ending) }
+                        }
+                    }
+                    TGSheetItem(store.t("Cancelar")) { finish {} }
+                }
+            }
+        }
+    }
+}
+
+/** A message as the web draws it without bubbles (`.msg`): sender and time over the text, own
+ *  messages marked with a line at their start (phase 2b brings the conversation itself). */
+@Composable
+private fun TGMessage(chat: TGChat, store: TGStore, modifier: Modifier = Modifier) {
+    val theme = LocalTGTheme.current
+    // «Burbujas»: the message in its bubble with «Bubble corners»; off, the web's plain line.
+    val bubble = RoundedCornerShape(theme.bubbleRadius.dp)
+    Column(
+        modifier
+            .fillMaxWidth()
+            .then(if (theme.bubbles) Modifier.clip(bubble).background(if (chat.out) theme.selected else theme.panel) else Modifier)
+            .drawBehind {
+                if (chat.out && !theme.bubbles) drawLine(theme.line, Offset(1.dp.toPx(), 0f), Offset(1.dp.toPx(), size.height), strokeWidth = 2.dp.toPx())
+            }
+            .padding(horizontal = theme.emDp(0.45f), vertical = theme.emDp(0.35f)),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.6f))) {
+            Text(if (chat.out) store.t("Tú") else chat.name, style = theme.small(0.82f, theme.strong, bold = true),
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Text(TGChatTime.clock(chat.date), style = theme.small(0.82f, theme.muted))
+        }
+        TGMessageText(theme, chat.preview, theme.style(TGTextStyle.BODY))
+    }
+}
+
+// ---- new chat and the floating button
+
+/** «Nuevo chat»: an @username or an international phone, then the chat opens over the list. */
+@Composable
+private fun TGNewChatSheet(store: TGStore, onDismiss: () -> Unit, open: (TGChat) -> Unit) {
+    val theme = LocalTGTheme.current
+    val scope = rememberCoroutineScope()
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var value by remember { mutableStateOf(TextFieldValue("@", TextRange(1))) }  // typing goes after the @
+    var busy by remember { mutableStateOf(false) }
+    val focus = remember { FocusRequester() }
+    val ready = value.text.trim().length >= 2 && !busy
+    val go: () -> Unit = {
+        if (ready) {
+            busy = true
+            scope.launch {
+                val chat = store.chats.resolve(value.text)
+                busy = false
+                if (chat != null) {
+                    sheet.hide()
+                    open(chat)
+                }
+            }
+        }
+    }
+    TGSheet(onDismiss, sheet, store.t("Nuevo chat")) {
+        LaunchedEffect(Unit) { delay(250); runCatching { focus.requestFocus() } }
+        Column(Modifier.padding(horizontal = theme.emDp(0.4f)).imePadding(), verticalArrangement = Arrangement.spacedBy(theme.emDp(0.5f)),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            TGInput(value, { value = it }, Modifier.focusRequester(focus), label = store.t("Nuevo chat"),
+                keyboard = KeyboardType.Uri, action = ImeAction.Go, onAction = go, readOnly = busy)
+            Text(store.t("Introduce un @usuario o telefono internacional."), style = theme.small(0.82f, theme.muted),
+                modifier = Modifier.fillMaxWidth())
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (busy) TGSpinner(theme.strong)
+                TGButton(store.t("Continuar"), go, primary = true, enabled = ready)
+            }
+        }
+    }
+}
+
+/** A square button over the list (the person's «Button corners»), framed in the text colour, that the
+ *  finger can carry to any corner; it stays where it was left. */
+@Composable
+private fun TGFloatingButton(label: String, moveLabel: String, visible: Boolean, action: () -> Unit) {
+    val theme = LocalTGTheme.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("tg_native", Context.MODE_PRIVATE) }
+    // 0 top start, 1 top end, 2 bottom start, 3 bottom end.
+    var corner by remember { mutableIntStateOf(prefs.getInt("floating_corner", 3)) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val size = 56.dp
+        val margin = 18.dp
+        fun place(which: Int): Offset = with(density) {
+            val x = if (which % 2 == 0) margin.toPx() else (maxWidth - margin - size).toPx()
+            val y = if (which < 2) (theme.emDp(9f) + 24.dp).toPx() else (maxHeight - margin - size).toPx()
+            Offset(x, y)
+        }
+        val position = remember { Animatable(place(corner), Offset.VectorConverter) }
+        LaunchedEffect(maxWidth, maxHeight) { position.snapTo(place(corner)) }
+        var lifted by remember { mutableStateOf(false) }
+        val grow by animateFloatAsState(if (lifted) 1.12f else 1f, theme.spring(), label = "lift")
+        // It shrinks into its own corner while a screen covers the list or the search is open.
+        val shown by animateFloatAsState(if (visible) 1f else 0f, theme.spring(), label = "shown")
+        if (shown == 0f && !visible) return@BoxWithConstraints
+        Box(
+            Modifier
+                .offset { IntOffset(position.value.x.roundToInt(), position.value.y.roundToInt()) }
+                .size(size)
+                .graphicsLayer {
+                    val scale = grow * (0.5f + 0.5f * shown)
+                    scaleX = scale
+                    scaleY = scale
+                    alpha = shown
+                }
+                .shadow(if (lifted) 16.dp else 8.dp, theme.buttonShape)
+                .tgButtonEffects(theme, theme.buttonShape)
+                .clip(theme.buttonShape)
+                .background(theme.panel)
+                .border(1.dp, theme.text, theme.buttonShape)
+                .clickable(enabled = visible, role = Role.Button, onClickLabel = label) { action() }
+                .pointerInput(Unit) {
+                    var velocity = Offset.Zero
+                    detectDragGestures(
+                        onDragStart = { lifted = true; haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
+                        onDragEnd = {
+                            lifted = false
+                            val end = position.value + velocity * 0.12f
+                            val nearest = (0..3).minBy { (place(it) - end).let { d -> hypot(d.x, d.y) } }
+                            corner = nearest
+                            prefs.edit().putInt("floating_corner", nearest).apply()
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch { position.animateTo(place(nearest), theme.spring()) }
+                        },
+                        onDragCancel = {
+                            lifted = false
+                            scope.launch { position.animateTo(place(corner), theme.spring()) }
+                        },
+                    ) { change, amount ->
+                        change.consume()
+                        velocity = amount / (1f / 60f)
+                        scope.launch { position.snapTo(position.value + amount) }
+                    }
+                }
+                .semantics {
+                    contentDescription = label
+                    customActions = listOf(CustomAccessibilityAction(moveLabel) {
+                        corner = (corner + 1) % 4
+                        prefs.edit().putInt("floating_corner", corner).apply()
+                        scope.launch { position.animateTo(place(corner), theme.spring()) }
+                        true
+                    })
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            val icon = TGIcons.of("✎")
+            if (theme.presentation.controls == "icons" && icon != null) Icon(icon, null, tint = theme.strong, modifier = Modifier.size(24.dp))
+            else Text("✎", style = theme.small(1.5f, theme.strong))
+        }
+    }
+}
+
+/** The list's times: the hour today, the weekday this week, the date before (app.js's shortTime). */
+object TGChatTime {
+    fun short(seconds: Long?): String {
+        if (seconds == null || seconds <= 0) return ""
+        val date = Date(seconds * 1000)
+        val now = Calendar.getInstance()
+        val then = Calendar.getInstance().apply { time = date }
+        if (now.get(Calendar.YEAR) == then.get(Calendar.YEAR) && now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)) {
+            return clock(seconds)
+        }
+        if (System.currentTimeMillis() - date.time < 7 * 86_400_000L) return SimpleDateFormat("EEE", tgDateLocale).format(date)
+        return SimpleDateFormat("dd/MM/yy", Locale.getDefault()).format(date)
+    }
+
+    fun clock(seconds: Long?): String =
+        if (seconds == null || seconds <= 0) "" else SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(seconds * 1000))
+}

@@ -1,7 +1,7 @@
 [tool.briefcase]
 project_name = "TG-ASCII"
 bundle = "org.tgas"
-version = "3.5.1"
+version = "4.0.0"
 url = "https://github.com/MiguelCKxd/TeleGraph"
 license.file = "LICENSE"
 author = "TeleGraph"
@@ -23,6 +23,8 @@ requires = ["toga-cocoa~=0.5.7"]
 requires = ["toga-iOS~=0.5.7"]
 # iPhone, iPad, Watch and notification extension share the candidate build.
 info."CFBundleVersion" = "1"
+# Only standard encryption (HTTPS/MTProto via system and Python libraries): exempt, as in TestFlight 3.4–3.5.
+info."ITSAppUsesNonExemptEncryption" = false
 info."NSAppTransportSecurity" = { NSAllowsLocalNetworking = true }
 info."NSPhotoLibraryAddUsageDescription" = "TeleGraph saves photos and videos to your library only when you ask."
 info."UIStatusBarStyle" = "UIStatusBarStyleLightContent"

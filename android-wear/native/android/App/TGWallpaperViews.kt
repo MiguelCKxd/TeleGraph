@@ -1,0 +1,539 @@
+// 4.0 phase 3l: each chat's background behind its messages (wallpapers.js paintChatWallpaper), «Fondo del
+// chat» with its editor (openWallpaperMenu, editWallpaper) and a message's words while its chat is translated
+// automatically (app.js messageText: «Traducción · Mostrar original»), in «Clásico» and «Moderno».
+// TGWallpapers.kt and TGConversation.kt do the work.
+package org.tgas.nativeui
+
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.dp
+import androidx.core.graphics.PathParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+// ---- a message's words while the chat is translated
+
+/** What the open chat's translation shows (only what a message needs: the rows change only when it does). */
+internal data class TGTranslationLook(
+    val translate: String? = null,
+    val translated: Map<Long, TGTranslation> = emptyMap(),
+    val originals: Set<Long> = emptySet(),
+)
+
+internal val LocalTGTranslation = compositionLocalOf { TGTranslationLook() }
+
+/** The open chat's translation for the messages under it. */
+@Composable
+internal fun TGTranslationProvider(store: TGStore, content: @Composable () -> Unit) {
+    val conversation by store.conversation.state.collectAsState()
+    val look = remember(conversation.translate, conversation.translated, conversation.originals) {
+        TGTranslationLook(conversation.translate, conversation.translated, conversation.originals)
+    }
+    CompositionLocalProvider(LocalTGTranslation provides look, content = content)
+}
+
+/**
+ * What [message] says, with its formatting: translated when its chat is (app.js messageText), then a line that
+ * turns it back to its own words («Traducción · Mostrar original») and again («Traducción»).
+ */
+@Composable
+internal fun TGMessageBody(store: TGStore, message: TGMessage, style: TextStyle, linkColor: Color?, quiet: Color) {
+    val theme = LocalTGTheme.current
+    val look = LocalTGTranslation.current
+    val translation = if (look.translate == null || message.service) null
+        else look.translated[message.id]?.takeIf { it.text.isNotBlank() }
+    if (translation == null) {
+        TGRichText(theme, message.body, message.formats, style, linkColor = linkColor)
+        return
+    }
+    val original = message.id in look.originals
+    Column {
+        if (original) TGRichText(theme, message.body, message.formats, style, linkColor = linkColor)
+        else TGRichText(theme, translation.text, translation.formats, style, linkColor = linkColor)
+        Text(if (original) store.t("Translation") else store.t("Translation") + " · " + store.t("Show original"),
+            style = theme.small(0.78f, quiet),
+            modifier = Modifier.padding(top = 2.dp).clickable(role = Role.Button) { store.conversation.toggleOriginal(message.id) })
+    }
+}
+
+// ---- the background behind a chat's messages
+
+/** The picture of a chat tool in «Moderno». */
+internal fun TGChatTool.icon(): ImageVector = when (symbol) {
+    "window" -> TGModernIcons.Chat
+    "lock" -> Icons.Filled.Lock
+    "background" -> TGModernIcons.Photos
+    "translate" -> TGModernIcons.Translate
+    "bell" -> Icons.Filled.Notifications
+    "phone" -> TGModernIcons.Call
+    "video" -> TGModernIcons.Videocam
+    "conference" -> TGModernIcons.Group
+    "group_call" -> TGModernIcons.Waveform
+    else -> Icons.Filled.Share
+}
+
+private fun TGStore.wallpaperUrl(file: String, preview: Boolean = false): String =
+    client.resource("/chat-wallpaper", mapOf("account" to (state.value.account ?: ""), "name" to file, "preview" to if (preview) "1" else "0"))
+
+/**
+ * What [peer]'s screen shows behind its messages (wallpapers.js paintChatWallpaper): its background, or the
+ * interface's picture. Telegram's background is asked for when the chat follows Telegram's.
+ */
+@Composable
+internal fun TGChatBackdropView(store: TGStore, peer: Long) {
+    val wallpapers by store.wallpapers.state.collectAsState()
+    val shell by store.state.collectAsState()
+    LaunchedEffect(peer, wallpapers.look, shell.connection, shell.account) { store.wallpapers.refresh(peer) }
+    when (val backdrop = remember(wallpapers, peer, shell.connection) { store.wallpapers.backdrop(peer, wallpapers) }) {
+        TGChatBackdrop.Interface -> TGBackdrop(store)
+        is TGChatBackdrop.Picture -> TGBackdrop(store, backdrop.name)
+        is TGChatBackdrop.Wallpaper -> TGWallpaperPicture(store.wallpaperUrl(backdrop.file), backdrop.vector, backdrop.motion,
+            Modifier.fillMaxSize())
+    }
+}
+
+/** A chat background: a picture filling the place, or Telegram's drawing of a pattern (the SVG the core makes
+ *  of it, drawn here: TGPattern). [motion] moves it a little as the phone tilts (wallpapers.js: 115 %). */
+@Composable
+private fun TGWallpaperPicture(url: String, vector: Boolean, motion: Boolean, modifier: Modifier) {
+    val theme = LocalTGTheme.current
+    val tilt = if (motion && !theme.reduceMotion) rememberTilt() else null
+    val moving = if (tilt == null) Modifier else Modifier.graphicsLayer {
+        scaleX = 1.15f
+        scaleY = 1.15f
+        translationX = tilt.first * size.width * 0.07f
+        translationY = tilt.second * size.height * 0.07f
+    }
+    Box(modifier.clipToBounds()) {
+        if (vector) {
+            // The state outlives a change of [url]: the last drawing stays until the new one is ready.
+            val drawing by produceState(patternCache.get(url), url) {
+                value = patternCache.get(url) ?: fetchPattern(url)?.also { patternCache.put(url, it) } ?: value
+            }
+            drawing?.let { TGPatternCanvas(it, Modifier.fillMaxSize().then(moving)) }
+        } else {
+            val image by produceState(wallpaperCache.get(url), url) {
+                value = wallpaperCache.get(url) ?: fetchImage(url)?.also { wallpaperCache.put(url, it) } ?: value
+            }
+            image?.let { Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().then(moving)) }
+        }
+    }
+}
+
+private val wallpaperCache = android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(3)
+private val patternCache = android.util.LruCache<String, TGPatternDrawing>(3)
+
+/** A pattern ready to draw: its paths, made once. */
+private class TGPatternDrawing(val pattern: TGPattern, val paths: List<Pair<android.graphics.Path, TGPatternShape>>)
+
+/** The pattern's SVG from the core, read and made into paths away from the screen (null: it could not be). */
+private suspend fun fetchPattern(url: String): TGPatternDrawing? = withContext(Dispatchers.IO) {
+    runCatching {
+        val data = (java.net.URI(url).toURL().openConnection() as java.net.HttpURLConnection).run {
+            connectTimeout = 5_000
+            try {
+                // At most the limit and one byte more (which TGPattern then refuses); readNBytes needs Android 13.
+                if (responseCode == 200) inputStream.use { stream ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(64 * 1024)
+                    while (out.size() <= TG_PATTERN_LIMIT) {
+                        val read = stream.read(buffer, 0, minOf(buffer.size, TG_PATTERN_LIMIT + 1 - out.size()))
+                        if (read < 0) break
+                        out.write(buffer, 0, read)
+                    }
+                    out.toByteArray()
+                } else null
+            } finally {
+                disconnect()
+            }
+        } ?: return@runCatching null
+        val pattern = TGPattern.parse(data) ?: return@runCatching null
+        TGPatternDrawing(pattern, pattern.shapes.mapNotNull { shape ->
+            runCatching { PathParser.createPathFromPathData(shape.path) }.getOrNull()?.let { path ->
+                if (shape.evenOdd) path.fillType = android.graphics.Path.FillType.EVEN_ODD
+                path to shape
+            }
+        })
+    }.getOrNull()
+}
+
+/** The pattern as the web draws its SVG: the colours' gradient, and over it the drawing in black or white,
+ *  covering the place (xMidYMid slice). */
+@Composable
+private fun TGPatternCanvas(drawing: TGPatternDrawing, modifier: Modifier) {
+    val pattern = drawing.pattern
+    val (left, top, width, height) = pattern.viewBox
+    val back = remember(pattern) {
+        val colors = pattern.colors.map { (0xFF000000 or it).toInt() }.let { if (it.size == 1) it + it else it }
+        android.graphics.Paint().apply {
+            shader = android.graphics.LinearGradient(0f, 0f, 0f, 1f, colors.toIntArray(),
+                FloatArray(colors.size) { it / (colors.size - 1f) }, android.graphics.Shader.TileMode.CLAMP).apply {
+                setLocalMatrix(android.graphics.Matrix().apply {
+                    setRotate(pattern.rotation, 0.5f, 0.5f)
+                    postScale(width, height)
+                    postTranslate(left, top)
+                })
+            }
+        }
+    }
+    val ink = remember(pattern) { if (pattern.white) android.graphics.Color.WHITE else android.graphics.Color.BLACK }
+    val fill = remember(pattern) { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = ink } }
+    val strokes = remember(pattern) { HashMap<TGPatternShape, android.graphics.Paint>() }
+    val place = remember { android.graphics.Matrix() }
+    Canvas(modifier) {
+        val scale = maxOf(size.width / width, size.height / height)
+        drawIntoCanvas { canvas ->
+            val native = canvas.nativeCanvas
+            native.save()
+            native.translate((size.width - width * scale) / 2f, (size.height - height * scale) / 2f)
+            native.scale(scale, scale)
+            native.translate(-left, -top)
+            native.drawRect(left, top, left + width, top + height, back)
+            // The whole drawing at the pattern's intensity (where paths cross it is not darker).
+            native.saveLayerAlpha(left, top, left + width, top + height, (pattern.opacity * 255).toInt().coerceIn(0, 255))
+            drawing.paths.forEach { (path, shape) ->
+                native.save()
+                place.setValues(floatArrayOf(shape.matrix[0], shape.matrix[2], shape.matrix[4],
+                    shape.matrix[1], shape.matrix[3], shape.matrix[5], 0f, 0f, 1f))
+                native.concat(place)
+                if (shape.fill) native.drawPath(path, fill)
+                if (shape.stroke) native.drawPath(path, strokes.getOrPut(shape) {
+                    android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = ink
+                        style = android.graphics.Paint.Style.STROKE
+                        strokeWidth = shape.strokeWidth
+                        strokeMiter = shape.miter
+                        strokeCap = when (shape.cap) {
+                            "round" -> android.graphics.Paint.Cap.ROUND
+                            "square" -> android.graphics.Paint.Cap.SQUARE
+                            else -> android.graphics.Paint.Cap.BUTT
+                        }
+                        strokeJoin = when (shape.join) {
+                            "round" -> android.graphics.Paint.Join.ROUND
+                            "bevel" -> android.graphics.Paint.Join.BEVEL
+                            else -> android.graphics.Paint.Join.MITER
+                        }
+                    }
+                })
+                native.restore()
+            }
+            native.restore()
+            native.restore()
+        }
+    }
+}
+
+/** How far the phone leans from where it was when the chat opened, -1 to 1 on each side (null: no sensor). */
+@Composable
+private fun rememberTilt(): Pair<Float, Float>? {
+    val context = LocalContext.current
+    var x by remember { mutableFloatStateOf(0f) }
+    var y by remember { mutableFloatStateOf(0f) }
+    var present by remember { mutableStateOf(false) }
+    DisposableEffect(context) {
+        val sensors = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val gravity = sensors?.getDefaultSensor(Sensor.TYPE_GRAVITY) ?: sensors?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        var start: Pair<Float, Float>? = null
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                val now = event.values[0] to event.values[1]
+                val base = start ?: now.also { start = it }
+                // Slowly, as the web follows the pointer.
+                x += ((-(now.first - base.first) / 4f).coerceIn(-1f, 1f) - x) * 0.15f
+                y += (((now.second - base.second) / 4f).coerceIn(-1f, 1f) - y) * 0.15f
+                present = true
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+        if (gravity != null) sensors?.registerListener(listener, gravity, SensorManager.SENSOR_DELAY_UI)
+        onDispose { sensors?.unregisterListener(listener) }
+    }
+    return if (present) x to y else 0f to 0f
+}
+
+// ---- «Fondo del chat»
+
+/** «Aplicar a»'s words for one choice. */
+private fun TGStore.syncLabel(choice: String, chat: TGChat): String = when (choice) {
+    "devices" -> if (chat.isAll) t("Save to my Telegram backgrounds") else t("On all my devices (Telegram)")
+    "both" -> t("Also for {name}").replace("{name}", chat.name) + " · Telegram Premium"
+    else -> t("Only on this device")
+}
+
+/** «Fondo del chat»'s sheets over any screen: its choices, «Fondos de Telegram», where to restore and the editor. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TGWallpaperHost(store: TGStore, modern: Boolean) {
+    val wallpapers by store.wallpapers.state.collectAsState()
+    wallpapers.menu?.let { chat ->
+        key("menu", chat.id) {
+            TGWallpaperChoices(store, modern, chat.name, store.wallpapers.actions(chat).map { action ->
+                store.t(action.key) to suspend { store.wallpapers.choose(chat, action) }
+            }) { store.wallpapers.dismissMenu() }
+        }
+    }
+    wallpapers.gallery?.let { (chat, records) ->
+        key("gallery", chat.id) {
+            TGWallpaperChoices(store, modern, store.t("Telegram backgrounds"), records.map { record ->
+                record.name to suspend { store.wallpapers.pick(chat, record) }
+            }) { store.wallpapers.dismissGallery() }
+        }
+    }
+    wallpapers.restoring?.let { chat ->
+        key("restore", chat.id) {
+            val sync = store.wallpapers.state.value.look.choices[chat.id.toString()]?.sync.orEmpty()
+            TGWallpaperChoices(store, modern, store.t("Restore default"), listOf(
+                store.t("Only on this device") to suspend { store.wallpapers.apply(chat, "reset", "") },
+                store.t("Also in Telegram") to suspend { store.wallpapers.apply(chat, "reset", sync) },
+            )) { store.wallpapers.dismissRestore() }
+        }
+    }
+    wallpapers.editor?.let { editor -> key("editor", editor.chat.id, editor.source, editor.key, editor.record?.id) { TGWallpaperEditorSheet(store, editor, modern) } }
+}
+
+/** A list of choices in a sheet; a choice closes it, then starts its work. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TGWallpaperChoices(store: TGStore, modern: Boolean, title: String, items: List<Pair<String, suspend () -> Unit>>,
+                               onGone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = !modern)
+    val then: (suspend () -> Unit) -> Unit = { work ->
+        scope.launch { sheet.hide() }.invokeOnCompletion {
+            onGone()
+            store.launch(work)
+        }
+    }
+    TGToolChoices(store, sheet, modern, title, items.map { (text, work) -> text to { then(work) } }, onGone,
+        close = { scope.launch { sheet.hide() }.invokeOnCompletion { onGone() } })
+}
+
+/**
+ * «Vista previa y edición» (wallpapers.js editWallpaper): the preview the core draws, the colours and their
+ * angle, the pattern's intensity, motion, blur and «Aplicar a»; «Aplicar» sets it. The preview is drawn again
+ * a moment after each change.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun TGWallpaperEditorSheet(store: TGStore, editor: TGWallpaperEditor, modern: Boolean) {
+    val theme = LocalTGTheme.current
+    val scope = rememberCoroutineScope()
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // The colour being changed (its index), whose choices show under the colours.
+    var changing by remember { mutableStateOf<Int?>(null) }
+    val close: () -> Unit = { scope.launch { sheet.hide() }.invokeOnCompletion { store.wallpapers.closeEditor() } }
+    val apply: () -> Unit = {
+        scope.launch {
+            if (store.wallpapers.applyEditor()) sheet.hide()
+        }
+    }
+    val title = store.t("Preview and edit")
+    val content: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(if (modern) 14.dp else theme.emDp(0.6f))) {
+            // The preview, as tall as a quarter of the screen (wallpapers.js .wallpaper-preview).
+            Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.aspectRatio(0.75f).clip(RoundedCornerShape(if (modern) 12.dp else theme.buttonRadius.dp))
+                    .border(1.dp, theme.line, RoundedCornerShape(if (modern) 12.dp else theme.buttonRadius.dp))
+                    .semantics { contentDescription = store.t("Preview") }, contentAlignment = Alignment.Center) {
+                    val file = editor.preview
+                    if (file != null) TGWallpaperPicture(store.wallpaperUrl(file, preview = true), file.endsWith(".svg"), motion = false,
+                        Modifier.fillMaxSize())
+                    else if (modern) CircularProgressIndicator(color = theme.strong, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                    else TGSpinner(theme.strong)
+                }
+            }
+            if (editor.editableColors) {
+                Text(store.t("Color"), style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.85f, theme.muted))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    editor.colors.forEachIndexed { index, value ->
+                        TGColorSwatch(value, chosen = changing == index, label = store.t("Color") + " ${index + 1}") {
+                            changing = if (changing == index) null else index
+                        }
+                    }
+                    if (editor.colors.size < 4) TGButton("+", {
+                        store.wallpapers.change { it.copy(colors = it.colors + "#79a9ba") }
+                        changing = editor.colors.size
+                    }, label = store.t("Color") + " +")
+                    if (editor.colors.size > 1) TGButton("−", {
+                        store.wallpapers.change { it.copy(colors = it.colors.dropLast(1)) }
+                        changing = null
+                    }, label = store.t("Color") + " −")
+                }
+                // The colour being changed: any of the spectrum (TGColourPicker.kt).
+                changing?.takeIf { it < editor.colors.size }?.let { index ->
+                    key(index) {
+                        TGColourSpectrum(editor.colors[index], Color.Gray, modern, store.t("Color") + " ${index + 1}") { value ->
+                            store.wallpapers.change { it.copy(colors = it.colors.toMutableList().also { list -> if (index < list.size) list[index] = value }) }
+                        }
+                    }
+                }
+                // «Restablecer»: the background's own colours again (Telegram's, or the app's green).
+                if (!editor.ownColorsShown) TGButton(store.t("Restablecer"), {
+                    store.wallpapers.change { it.copy(colors = it.ownColors) }
+                })
+                TGWallpaperSlider(store.t("Rotation"), "${editor.rotation}°", editor.rotation.toFloat(), 0f..315f, steps = 6, modern) { value ->
+                    store.wallpapers.change { it.copy(rotation = (value / 45f).toInt().coerceIn(0, 7) * 45) }
+                }
+            }
+            if (editor.pattern) {
+                TGWallpaperSlider(store.t("Intensity"), editor.intensity.toString(), editor.intensity.toFloat(), -100f..100f, steps = 19, modern) { value ->
+                    store.wallpapers.change { it.copy(intensity = (value / 10f).toInt() * 10) }
+                }
+            }
+            TGComposeToggle(store.t("Motion"), editor.motion, { on -> store.wallpapers.change { it.copy(motion = on) } }, modern)
+            if (editor.blurs) TGComposeToggle(store.t("Blur"), editor.blur, { on -> store.wallpapers.change { it.copy(blur = on) } }, modern)
+            Text(store.t("Apply to"), style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.85f, theme.muted))
+            if (modern) {
+                Column(Modifier.clip(RoundedCornerShape(12.dp)).background(theme.text.copy(alpha = 0.06f))) {
+                    editor.syncChoices.forEach { choice ->
+                        Row(Modifier.fillMaxWidth().clickable(role = Role.RadioButton) { store.wallpapers.change { it.copy(sync = choice) } }
+                            .semantics { selected = editor.sync == choice }.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(store.syncLabel(choice, editor.chat), style = theme.style(TGTextStyle.BODY), modifier = Modifier.weight(1f))
+                            if (editor.sync == choice) Text("✓", style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong))
+                        }
+                    }
+                }
+            } else {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.3f)), verticalArrangement = Arrangement.spacedBy(theme.emDp(0.3f))) {
+                    editor.syncChoices.forEach { choice ->
+                        TGButton(store.syncLabel(choice, editor.chat), { store.wallpapers.change { it.copy(sync = choice) } },
+                            primary = editor.sync == choice)
+                    }
+                }
+            }
+            editor.problem?.let { Text(it, style = theme.small(0.9f, theme.danger)) }
+        }
+    }
+    if (!modern) {
+        TGSheet(close, sheet, title) {
+            Column(Modifier.weight(1f, fill = false).tgSheetCap(0.75f).verticalScroll(rememberScrollState())
+                .padding(horizontal = theme.emDp(0.4f)).padding(bottom = theme.emDp(0.4f))) { content() }
+            Row(Modifier.fillMaxWidth().padding(top = theme.emDp(0.4f)),
+                horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.4f), Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (editor.busy) TGSpinner(theme.strong)
+                TGButton(store.t("Apply"), apply, primary = true, enabled = !editor.busy)
+                TGButton(store.t("Cancelar"), close, enabled = !editor.busy)
+            }
+        }
+    } else {
+        TGToolModernSheet(sheet, title, store.t("Cancelar"), close, { store.wallpapers.closeEditor() }, trailing = {
+            if (editor.busy) CircularProgressIndicator(color = theme.strong, strokeWidth = 2.dp, modifier = Modifier.padding(horizontal = 20.dp).size(20.dp))
+            else TextButton(apply) {
+                Text(store.t("Apply"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong), maxLines = 1)
+            }
+        }) {
+            Column(Modifier.weight(1f, fill = false).tgSheetCap(0.8f).verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp).padding(top = 6.dp, bottom = 24.dp)) { content() }
+        }
+    }
+}
+
+/** One colour: a round swatch; the one being changed is ringed. */
+@Composable
+private fun TGColorSwatch(value: String, chosen: Boolean, label: String, onClick: () -> Unit) {
+    val theme = LocalTGTheme.current
+    val color = runCatching { Color(android.graphics.Color.parseColor(value)) }.getOrDefault(Color.Gray)
+    Box(Modifier.size(38.dp).clip(CircleShape).background(color)
+        .border(if (chosen) 3.dp else 1.dp, if (chosen) theme.strong else theme.line, CircleShape)
+        .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+        .semantics { contentDescription = label; selected = chosen })
+}
+
+/** «Giro» and «Intensidad»: a slider in «Moderno»; in «Clásico», buttons a step down and up. */
+@Composable
+private fun TGWallpaperSlider(label: String, shown: String, value: Float, range: ClosedFloatingPointRange<Float>, steps: Int, modern: Boolean,
+                              onChange: (Float) -> Unit) {
+    val theme = LocalTGTheme.current
+    val step = (range.endInclusive - range.start) / (steps + 1)
+    if (modern) {
+        Column {
+            Row {
+                Text(label, style = theme.style(TGTextStyle.BODY), modifier = Modifier.weight(1f))
+                Text(shown, style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+            }
+            Slider(value, onChange, valueRange = range, steps = steps,
+                colors = SliderDefaults.colors(thumbColor = theme.controlStrong, activeTrackColor = theme.controlStrong,
+                    inactiveTrackColor = theme.secondary.copy(alpha = 0.3f)),
+                modifier = Modifier.semantics { contentDescription = label })
+        }
+    } else {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.4f))) {
+            Text(label, style = theme.small(0.9f, theme.text), modifier = Modifier.weight(1f))
+            TGButton("−", { onChange((value - step).coerceIn(range)) }, enabled = value > range.start, label = "$label −")
+            Text(shown, style = theme.small(0.9f, theme.strong))
+            TGButton("+", { onChange((value + step).coerceIn(range)) }, enabled = value < range.endInclusive, label = "$label +")
+        }
+    }
+}

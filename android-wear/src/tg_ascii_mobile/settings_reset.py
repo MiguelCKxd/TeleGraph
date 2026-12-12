@@ -13,8 +13,10 @@ CUSTOMIZATION_PREFS = ('reduce_animations', 'bubble_radius', 'button_radius', 'm
                        'logo_theme', 'logo_variant', 'logo_color', 'telegram_backgrounds',
                        *EFFECT_DEFAULTS)
 APPEARANCE_LOOK = ('font', 'layout', 'side_width', 'windows', 'presentation')
+# 4.0: «native» is the native designs' own options (material, movements, vibration, floating button),
+# which Personalization shows with the designs.
 CUSTOMIZATION_LOOK = ('background', 'dim', 'chats', 'chat_sync', 'background_sync', 'effects',
-                       'icon', 'brand_logo', 'brand_photo', 'official_logo', 'native_dialogs')
+                       'icon', 'brand_logo', 'brand_photo', 'official_logo', 'native_dialogs', 'native')
 
 
 async def reset_settings(core, scope, account):

@@ -5,7 +5,9 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
@@ -37,7 +39,15 @@ public class KeepAliveService extends Service {
         Notification notification = builder.setSmallIcon(org.tgas.tg_ascii_mobile.R.drawable.ic_telegraph_notification).setContentTitle(title)
                 .setContentText(text).setOngoing(true).setContentIntent(pending).build();
         if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING);
+            // The type the manifest declares: remoteMessaging, or specialUse in the
+            // Google Play build (tools/android/play_config.py). The work is the same.
+            int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING;
+            try {
+                type = getPackageManager().getServiceInfo(new ComponentName(this, KeepAliveService.class), 0)
+                        .getForegroundServiceType();
+            } catch (PackageManager.NameNotFoundException ignored) {
+            }
+            startForeground(1, notification, type);
         } else {
             startForeground(1, notification);
         }

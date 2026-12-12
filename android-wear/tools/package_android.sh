@@ -1,15 +1,22 @@
 #!/bin/zsh
-# Release APK signed with the existing key. Use --aab on the phone build to
-# produce the signed Play bundle from the same Gradle sources as the APK.
+# Release APK signed with the existing key, for GitHub and Telegram.
+# --aab: the Google Play build (TELEGRAPH_STORE=play, PENDIENTES-4.0.md 2.1-2.2) of
+# the phone or of Wear OS (not Wear OS Legacy, which is not on Play). It delivers
+# only the signed bundle: its APK has the Play changes and is used for the checks.
 set -euo pipefail
 here=${0:A:h:h}
 cd "$here"
 app=${APP:-tg_ascii_mobile}
-if (( $# > 1 )) || [[ -n ${1:-} && ( $1 != --aab || $app != tg_ascii_mobile ) ]]; then
-  print -u2 'Usage: tools/package_android.sh [--aab (phone only)]'
+if (( $# > 1 )) || [[ -n ${1:-} && ( $1 != --aab || ${WEAR_LEGACY:-0} == 1 ) ]]; then
+  print -u2 'Usage: tools/package_android.sh [--aab (Google Play; not Wear OS Legacy)]'
   exit 2
 fi
 make_bundle=${1:-}
+if [[ $make_bundle == --aab ]]; then
+  export TELEGRAPH_STORE=play
+else
+  export TELEGRAPH_STORE=
+fi
 export APP=$app
 export ANDROID_HOME=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}
 
@@ -80,7 +87,10 @@ if [[ $make_bundle == --aab ]]; then
   python3 tools/check_mobile_resources.py "$app" "$unsigned_bundle"
   python3 tools/check_android_pages.py "$unsigned_bundle"
   python3 tools/android/check_build_paths.py "$unsigned_bundle"
-  python3 tools/android/check_native_symbols.py "$unsigned_bundle" "$symbols"
+  if [[ "$app" == tg_ascii_mobile ]]; then
+    # The copy kept above: the bundle's Gradle run leaves no symbols of its own behind.
+    python3 tools/android/check_native_symbols.py "$unsigned_bundle" "$working/symbols.zip"
+  fi
   jarsigner -keystore "$TGAS_KEYSTORE" -storepass:env TGAS_STORE_PASSWORD \
     -keypass:env TGAS_KEY_PASSWORD -signedjar "$working/signed.aab" "$unsigned_bundle" "$TGAS_KEY_ALIAS"
   jarsigner -verify "$working/signed.aab"
@@ -91,5 +101,7 @@ fi
 if [[ -f "$working/symbols.zip" ]]; then
   mv -f "$working/symbols.zip" "$symbol_dir/TeleGraph-$name-$version-$build_number-$checksum.zip"
 fi
-mv -f "$working/signed.apk" "$out"
-shasum -a 256 "$out"
+if [[ $make_bundle != --aab ]]; then
+  mv -f "$working/signed.apk" "$out"
+  shasum -a 256 "$out"
+fi

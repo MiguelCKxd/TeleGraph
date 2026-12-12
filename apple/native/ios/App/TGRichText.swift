@@ -1,0 +1,775 @@
+// 4.0 phase 3i: a message's formatting and links on iOS, as app.js formatText and linkify (bold, italic,
+// underline, strikethrough, spoiler, monospace, links and quotes; web and mail addresses, @usernames and
+// #hashtags in its plain text), the composer's formatting (applyFormat, refreshFormats, draftContents)
+// and «Buscar en el chat» (searchInChat). As native/android/App/TGRichText.kt and TGRichTextViews.kt.
+import SwiftUI
+import UIKit
+
+/// One piece of a text's formatting: UTF-16 [start, end), its style and its argument (a link's address).
+public struct TGFormat: Hashable, Sendable {
+    public var start: Int
+    public var end: Int
+    public var style: String
+    public var argument = ""
+
+    /// The core's `formats`: [[start, end, style, argument]], in UTF-16 as the web's strings.
+    static func list(_ value: JSONValue?) -> [TGFormat] {
+        value?.array?.compactMap { row in
+            guard let start = row[0]?.int.map(Int.init), let end = row[1]?.int.map(Int.init), let style = row[2]?.string,
+                  start >= 0, end > start, !style.isEmpty else { return nil }
+            return TGFormat(start: start, end: end, style: style, argument: row[3]?.string ?? "")
+        } ?? []
+    }
+}
+
+/// Where a tap on a text's link goes: a web or mail address, a @username's chat, or a #hashtag's search.
+public struct TGTextLink: Hashable, Sendable {
+    public enum Kind: String, Sendable { case web, mail, mention, hashtag }
+    public var kind: Kind
+    public var target: String
+
+    /// app.js LINK, with its \w spelled out: JavaScript's is ASCII.
+    private static let w = "A-Za-z0-9_"
+    static let pattern = try! NSRegularExpression(pattern:
+        #"\b(?:https?://|t\.me/|www\.)[^\s<>"]+[^\s<>".,;:!?)\]'»]"# +
+        "|\\b[\(w).+-]+@[\(w)-]+(?:\\.[\(w)-]+)+" +
+        "|(?<![\(w)@])@[A-Za-z][\(w)]{3,31}\\b" +
+        "|(?<![\(w)#&])#[\\p{L}\\p{N}_]{1,64}", options: [.caseInsensitive])
+    private static let mail = try! NSRegularExpression(pattern: "^[\(w).+-]+@[\(w)-]+(?:\\.[\(w)-]+)+$", options: [.caseInsensitive])
+    private static let scheme = try! NSRegularExpression(pattern: "^[a-z][a-z0-9+.-]*:", options: [.caseInsensitive])
+
+    /// The links in `text` (app.js linkify) and where each one is (UTF-16).
+    static func find(_ text: String) -> [(range: Range<Int>, link: TGTextLink)] {
+        let ns = text as NSString
+        return pattern.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { match in
+            let value = ns.substring(with: match.range)
+            let link: TGTextLink?
+            if value.hasPrefix("@") {
+                link = TGTextLink(kind: .mention, target: String(value.dropFirst()))
+            } else if value.hasPrefix("#") {
+                link = TGTextLink(kind: .hashtag, target: value)
+            } else if mail.firstMatch(in: value, range: NSRange(location: 0, length: (value as NSString).length)) != nil {
+                link = TGTextLink(kind: .mail, target: "mailto:" + value)
+            } else {
+                link = browserURL(value).map { TGTextLink(kind: .web, target: $0) }
+            }
+            guard let link else { return nil }
+            return (match.range.location..<match.range.location + match.range.length, link)
+        }
+    }
+
+    /// app.js messageBrowserUrl: an http(s) address with a host and no user or password (https:// when it
+    /// has no scheme), or nil.
+    static func browserURL(_ value: String) -> String? {
+        if value.isEmpty || value.unicodeScalars.contains(where: { $0.properties.isWhitespace || $0.value < 0x20 || $0.value == 0x7f }) {
+            return nil
+        }
+        let full = scheme.firstMatch(in: value, range: NSRange(location: 0, length: (value as NSString).length)) != nil
+            ? value : "https://" + value
+        guard let colon = full.firstIndex(of: ":") else { return nil }
+        let name = full[..<colon].lowercased()
+        guard name == "http" || name == "https" else { return nil }
+        let rest = full[full.index(after: colon)...]
+        guard rest.hasPrefix("//") else { return nil }
+        let authority = rest.dropFirst(2).prefix { !"/?#".contains($0) }
+        if authority.contains("@") { return nil }
+        let host: Substring
+        if authority.hasPrefix("[") {
+            host = authority.firstIndex(of: "]").map { authority[...$0] } ?? authority
+        } else {
+            host = authority.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+        }
+        return host.isEmpty || host == "[]" ? nil : full
+    }
+}
+
+/// A stretch of a text with one formatting (app.js formatText's parts); `link`: where a tap on it goes.
+public struct TGTextRun: Hashable, Sendable {
+    public var start: Int
+    public var end: Int
+    public var styles: Set<String> = []
+    public var link: TGTextLink?
+    public var spoiler: Bool { styles.contains("spoiler") }
+}
+
+/// A paragraph of a message: its own text, or a quote (Telegram's quotes are blocks; a collapsed one
+/// opens with a tap).
+public struct TGTextBlock: Hashable, Sendable {
+    public var start: Int
+    public var end: Int
+    public var runs: [TGTextRun]
+    public var quote = false
+    public var collapsed = false
+    /// Nothing to draw but the words.
+    public var plain: Bool { !quote && runs.allSatisfy { $0.styles.isEmpty && $0.link == nil } }
+}
+
+public enum TGRichText {
+    /// The styles drawn over the words; quotes cut the text into blocks instead.
+    static let inline: Set<String> = ["bold", "italic", "underline", "strike", "spoiler", "code"]
+    private static let quotes: Set<String> = ["quote", "collapsed_quote"]
+
+    /// `text` cut into its paragraphs and runs (UTF-16). No `formats` with «Texto ASCII»; no links when
+    /// `links` is off (Settings › Advanced features).
+    static func blocks(_ text: String, formats: [TGFormat], links: Bool) -> [TGTextBlock] {
+        let units = Array(text.utf16)
+        let length = units.count
+        let spans = formats.map { TGFormat(start: min(max($0.start, 0), length), end: min(max($0.end, 0), length),
+                                           style: $0.style, argument: $0.argument) }
+            .filter { $0.end > $0.start }
+        let found = links ? TGTextLink.find(text) : []
+        var blocks: [TGTextBlock] = []
+        var previousQuote = false
+        let newline = UInt16(UInt8(ascii: "\n"))
+        func add(_ from: Int, _ to: Int, quote: TGFormat?, nextQuote: Bool) {
+            var start = from, end = to
+            // The line breaks around a quote belong to its block.
+            if quote == nil, previousQuote, start < end, units[start] == newline { start += 1 }
+            if nextQuote, start < end, units[end - 1] == newline { end -= 1 }
+            if quote != nil, start < end, units[end - 1] == newline { end -= 1 }
+            previousQuote = quote != nil
+            guard start < end else { return }
+            blocks.append(TGTextBlock(start: start, end: end, runs: runs(start, end, spans, found, links), quote: quote != nil,
+                                      collapsed: quote?.style == "collapsed_quote"))
+        }
+        var at = 0
+        for quote in spans.filter({ quotes.contains($0.style) }).sorted(by: { $0.start < $1.start }) where quote.start >= at {
+            add(at, quote.start, quote: nil, nextQuote: true)
+            add(quote.start, quote.end, quote: quote, nextQuote: false)
+            at = quote.end
+        }
+        add(at, length, quote: nil, nextQuote: false)
+        return blocks
+    }
+
+    private static func runs(_ start: Int, _ end: Int, _ spans: [TGFormat], _ found: [(range: Range<Int>, link: TGTextLink)],
+                             _ links: Bool) -> [TGTextRun] {
+        var cuts: Set<Int> = [start, end]
+        for span in spans where !quotes.contains(span.style) {
+            if (start...end).contains(span.start) { cuts.insert(span.start) }
+            if (start...end).contains(span.end) { cuts.insert(span.end) }
+        }
+        for item in found {
+            if (start...end).contains(item.range.lowerBound) { cuts.insert(item.range.lowerBound) }
+            if (start...end).contains(item.range.upperBound) { cuts.insert(item.range.upperBound) }
+        }
+        let points = cuts.sorted()
+        return zip(points, points.dropFirst()).map { a, b in
+            let covering = spans.filter { $0.start <= a && $0.end >= b }
+            let styles = Set(covering.map(\.style)).intersection(inline)
+            // A formatted link takes the words (its address may be gone: then they stay words).
+            let link: TGTextLink?
+            if !links {
+                link = nil
+            } else if let formatted = covering.first(where: { $0.style == "link" }) {
+                link = TGTextLink.browserURL(formatted.argument).map { TGTextLink(kind: .web, target: $0) }
+            } else {
+                link = found.first { $0.range.lowerBound <= a && $0.range.upperBound >= b }?.link
+            }
+            return TGTextRun(start: a, end: b, styles: styles, link: link)
+        }
+    }
+}
+
+/// Formatting being written (app.js state.formats): UTF-16 [start, end) and the words it covers, so it
+/// follows them as the rest of the text changes (refreshFormats).
+public struct TGDraftFormat: Hashable, Sendable {
+    public var start: Int
+    public var end: Int
+    public var style: String
+    public var argument = ""
+    public var text: String
+
+    /// The composer's styles and their names (app.js FORMAT_BUTTONS), then «Clear formatting».
+    static let styles: [(style: String, key: String)] = [
+        ("bold", "Bold"), ("italic", "Italic"), ("underline", "Underline"), ("strike", "Strikethrough"), ("spoiler", "Spoiler"),
+        ("code", "Monospace"), ("link", "Link"), ("quote", "Quote"), ("collapsed_quote", "Collapsed quote"),
+        ("clear", "Clear formatting"),
+    ]
+    /// What a link's address may be (app.js applyFormat).
+    static let address = try! NSRegularExpression(pattern: #"^(https?|tg)://\S+$"#, options: [.caseInsensitive])
+
+    static func validAddress(_ value: String) -> Bool {
+        address.firstMatch(in: value, range: NSRange(location: 0, length: (value as NSString).length)) != nil
+    }
+
+    private static func piece(_ text: String, _ start: Int, _ end: Int) -> String {
+        let units = Array(text.utf16)
+        return String(decoding: units[start..<end], as: UTF16.self)
+    }
+
+    /// `style` over `text`'s [start, end): it goes on, or comes off when that very span had it.
+    static func applied(_ list: [TGDraftFormat], text: String, start: Int, end: Int, style: String, argument: String = "") -> [TGDraftFormat] {
+        guard start >= 0, end <= text.utf16.count, start < end else { return list }
+        if let same = list.firstIndex(where: { $0.start == start && $0.end == end && $0.style == style }) {
+            var left = list
+            left.remove(at: same)
+            return left
+        }
+        return list + [TGDraftFormat(start: start, end: end, style: style, argument: argument, text: piece(text, start, end))]
+    }
+
+    /// «Clear formatting»: all of it with nothing selected, else what touches [start, end).
+    static func cleared(_ list: [TGDraftFormat], start: Int, end: Int) -> [TGDraftFormat] {
+        start >= end ? [] : list.filter { $0.end <= start || $0.start >= end }
+    }
+
+    /// After an edit: each span stays on its words, or moves to their nearest copy, or goes.
+    static func follow(_ list: [TGDraftFormat], text: String) -> [TGDraftFormat] {
+        if list.isEmpty { return list }
+        let units = Array(text.utf16)
+        return list.compactMap { span in
+            let words = Array(span.text.utf16)
+            guard !words.isEmpty, words.count <= units.count else { return nil }
+            if span.end <= units.count, span.start >= 0, Array(units[span.start..<span.start + words.count]) == words { return span }
+            var best = -1
+            for at in 0...(units.count - words.count) where units[at] == words[0] && Array(units[at..<at + words.count]) == words {
+                if best < 0 || abs(at - span.start) < abs(best - span.start) { best = at }
+            }
+            guard best >= 0 else { return nil }
+            var moved = span
+            moved.start = best
+            moved.end = best + words.count
+            return moved
+        }
+    }
+
+    /// For the core (send, send_files, draft): [[start, end, style, argument]] in code points.
+    static func spans(_ list: [TGDraftFormat], in text: String) -> JSONValue {
+        let units = Array(text.utf16)
+        func points(_ at: Int) -> Int { String(decoding: units[..<at], as: UTF16.self).unicodeScalars.count }
+        return .array(list.compactMap { span in
+            let start = min(max(span.start, 0), units.count), end = min(max(span.end, 0), units.count)
+            guard start < end else { return nil }
+            return .array([.number(Double(points(start))), .number(Double(points(end))), .string(span.style), .string(span.argument)])
+        })
+    }
+
+    /// A draft's `formats` (code points) over its `text`.
+    static func list(_ value: JSONValue?, text: String) -> [TGDraftFormat] {
+        let scalars = Array(text.unicodeScalars)
+        func units(_ at: Int) -> Int { scalars[..<at].reduce(0) { $0 + $1.utf16.count } }
+        return value?.array?.compactMap { row in
+            guard let first = row[0]?.int.map(Int.init), let last = row[1]?.int.map(Int.init), let style = row[2]?.string,
+                  first >= 0, last > first, last <= scalars.count, !style.isEmpty else { return nil }
+            let start = units(first), end = units(last)
+            return TGDraftFormat(start: start, end: end, style: style, argument: row[3]?.string ?? "", text: piece(text, start, end))
+        } ?? []
+    }
+}
+
+extension Array where Element == TGDraftFormat {
+    /// What the composer's words look like.
+    var formats: [TGFormat] { map { TGFormat(start: $0.start, end: $0.end, style: $0.style, argument: $0.argument) } }
+}
+
+// MARK: the views
+
+/// The links of a text that stay in the app: tgas-link://mention?value=name, …/hashtag?value=#tag and
+/// …/spoiler (caught before the system would open them).
+private enum TGLinkScheme {
+    static let scheme = "tgas-link"
+
+    static func url(_ kind: String, _ value: String = "") -> URL? {
+        var parts = URLComponents()
+        parts.scheme = scheme
+        parts.host = kind
+        if !value.isEmpty { parts.queryItems = [URLQueryItem(name: "value", value: value)] }
+        return parts.url
+    }
+}
+
+/// A message's text with its formatting, links and quotes. A tap on a hidden spoiler shows them all;
+/// a collapsed quote opens with a tap. Without formatting or links it is the plain text.
+@available(iOS 17.0, *)
+struct TGRichTextView: View {
+    @ObservedObject var store: TGStore
+    @ObservedObject var conversation: TGConversation
+    let text: String
+    let formats: [TGFormat]
+    let font: Font
+    let ink: Color
+    var linkColor: Color?
+    @Environment(\.tgTheme) private var theme
+    @Environment(\.tgNavigate) private var navigate
+    @Environment(\.openURL) private var openURL
+    @State private var revealed = false
+    @State private var opened: Set<Int> = []
+
+    var body: some View {
+        let blocks = TGRichText.blocks(text, formats: store.asciiText ? [] : formats, links: store.textLinks)
+        if blocks.allSatisfy(\.plain) {
+            Text(text).font(font).foregroundStyle(ink).tgMessageText(theme)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                    if block.quote {
+                        let open = !block.collapsed || opened.contains(index)
+                        words(block)
+                            .lineLimit(open ? nil : 3)
+                            .padding(.leading, 9).padding(.trailing, 6).padding(.vertical, 3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(alignment: .leading) {
+                                ZStack(alignment: .leading) {
+                                    (linkColor ?? ink).opacity(0.08)
+                                    Rectangle().fill(linkColor ?? ink).frame(width: 3)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                            .onTapGesture { if block.collapsed { if open { opened.remove(index) } else { opened.insert(index) } } }
+                            .accessibilityHint(block.collapsed ? store.t("Collapsed quote") : "")
+                    } else {
+                        words(block)
+                    }
+                }
+            }
+            .environment(\.openURL, OpenURLAction { url in follow(url) })
+        }
+    }
+
+    @ViewBuilder
+    private func words(_ block: TGTextBlock) -> some View {
+        let shown = Text(attributed(block)).font(font).foregroundStyle(ink).tint(linkColor ?? ink).tgMessageText(theme)
+        if !revealed, block.runs.contains(where: \.spoiler) {
+            // Phase 4b: a screen reader says «[Spoiler]» for the hidden words, not each shade, and can show them.
+            shown
+                .accessibilityLabel(spoken(block))
+                .accessibilityAction(named: store.t("Spoiler")) { withAnimation(theme.spring) { revealed = true } }
+        } else {
+            shown
+        }
+    }
+
+    private func spoken(_ block: TGTextBlock) -> String {
+        let units = Array(text.utf16)
+        return block.runs.map { run in
+            run.spoiler ? "[\(store.t("Spoiler"))]" : String(decoding: units[run.start..<run.end], as: UTF16.self)
+        }.joined()
+    }
+
+    private func attributed(_ block: TGTextBlock) -> AttributedString {
+        let units = Array(text.utf16)
+        var whole = AttributedString()
+        for run in block.runs {
+            let words = String(decoding: units[run.start..<run.end], as: UTF16.self)
+            var piece: AttributedString
+            if run.spoiler && !revealed {
+                // Hidden: its words cannot be read (a link's colour would show them), a tap shows them.
+                piece = AttributedString(String(repeating: "▒", count: max(1, words.count)))
+                piece.link = TGLinkScheme.url("spoiler")
+                piece.swiftUI.foregroundColor = ink.opacity(0.45)
+            } else {
+                piece = AttributedString(words)
+                var intent: InlinePresentationIntent = []
+                if run.styles.contains("bold") { intent.insert(.stronglyEmphasized) }
+                if run.styles.contains("italic") { intent.insert(.emphasized) }
+                if run.styles.contains("code") { intent.insert(.code) }
+                if run.styles.contains("strike") { intent.insert(.strikethrough) }
+                if !intent.isEmpty { piece.inlinePresentationIntent = intent }
+                if run.styles.contains("code") || run.spoiler { piece.swiftUI.backgroundColor = ink.opacity(0.1) }
+                if let link = run.link {
+                    piece.link = url(link)
+                    piece.swiftUI.underlineStyle = .single
+                } else if run.styles.contains("underline") {
+                    piece.swiftUI.underlineStyle = .single
+                }
+            }
+            whole += piece
+        }
+        return whole
+    }
+
+    private func url(_ link: TGTextLink) -> URL? {
+        switch link.kind {
+        case .web, .mail: return URL(string: link.target)
+        case .mention: return TGLinkScheme.url("mention", link.target)
+        case .hashtag: return TGLinkScheme.url("hashtag", link.target)
+        }
+    }
+
+    private func follow(_ url: URL) -> OpenURLAction.Result {
+        // Choosing messages: a tap chooses, it does not open.
+        guard conversation.selection == nil else { return .handled }
+        guard url.scheme == TGLinkScheme.scheme else {
+            store.expectExternal()
+            return .systemAction(url)
+        }
+        let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "value" }?.value ?? ""
+        switch url.host {
+        case "spoiler":
+            withAnimation(theme.spring) { revealed = true }
+        case "mention":
+            Task { if let chat = await conversation.chatNamed(value) { navigate(.chat(chat)) } }
+        case "hashtag":
+            conversation.tool = .search(value)
+        default:
+            break
+        }
+        return .handled
+    }
+}
+
+/// What the composer's words look like while they have formatting (iOS's field draws plain text).
+@available(iOS 17.0, *)
+struct TGComposerPreview: View {
+    @ObservedObject var store: TGStore
+    @ObservedObject var conversation: TGConversation
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        if conversation.editing == nil, !conversation.composerFormats.isEmpty, !store.asciiText {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "textformat").font(.caption).foregroundStyle(theme.muted).accessibilityHidden(true)
+                TGRichTextView(store: store, conversation: conversation, text: conversation.composerText,
+                               formats: conversation.composerFormats.formats, font: modern ? theme.font(.subheadline) : theme.ems(0.85),
+                               ink: theme.muted, linkColor: theme.strong)
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(store.t("Formatting"))
+        }
+    }
+}
+
+/// The composer's chosen words, as UTF-16 [start, end) (iOS 18 tells where they are).
+struct TGComposerChoice: Equatable {
+    var start = 0
+    var end = 0
+    var collapsed: Bool { start >= end }
+}
+
+/// The format bar (app.js FORMAT_BUTTONS): over the chosen words, or (iOS 17, which does not tell
+/// what is chosen) over all of them. «Link» asks for its address in a sheet.
+@available(iOS 17.0, *)
+struct TGFormatBar: View {
+    @ObservedObject var store: TGStore
+    @ObservedObject var conversation: TGConversation
+    let choice: TGComposerChoice?
+    let modern: Bool
+    let focused: Bool
+    /// The cursor after the formatted words (iOS 18).
+    let place: (Int) -> Void
+    @Environment(\.tgTheme) private var theme
+
+    private static let faces: [String: (classic: String, symbol: String)] = [
+        "bold": ("B", "bold"), "italic": ("I", "italic"), "underline": ("U", "underline"), "strike": ("S", "strikethrough"),
+        "spoiler": ("▒", "eye.slash"), "code": ("</>", "chevron.left.forwardslash.chevron.right"), "link": ("🔗", "link"),
+        "quote": ("❝", "text.quote"), "collapsed_quote": ("❝…", "text.append"), "clear": ("✕", "xmark"),
+    ]
+
+    private var visible: Bool {
+        guard conversation.editing == nil, !store.asciiText else { return false }
+        if let choice { return !choice.collapsed || !conversation.composerFormats.isEmpty }
+        return focused && !conversation.composerText.isEmpty || !conversation.composerFormats.isEmpty
+    }
+
+    var body: some View {
+        if visible {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: modern ? 6 : theme.emLength(0.3)) {
+                    ForEach(TGDraftFormat.styles, id: \.style) { item in
+                        let face = Self.faces[item.style] ?? (item.style, "textformat")
+                        if modern {
+                            Button { use(item.style) } label: {
+                                Image(systemName: face.symbol).font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(theme.text).frame(width: 40, height: 34)
+                                    .background(theme.text.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(store.t(item.key))
+                        } else {
+                            TGButton(face.classic, label: store.t(item.key)) { use(item.style) }
+                        }
+                    }
+                }
+                .padding(.horizontal, modern ? 4 : 0)
+            }
+            .transition(.opacity)
+        }
+    }
+
+    private func use(_ style: String) {
+        let length = conversation.composerText.utf16.count
+        // iOS 17: what is chosen is not known, so the bar formats the whole text.
+        let start = choice?.start ?? 0, end = choice?.end ?? length
+        TGHaptics.tap()
+        if start >= end && style != "clear" {
+            store.toast = store.t("Select the text to format first.")
+        } else if style == "link" {
+            conversation.tool = .formatLink(start: start, end: end)
+        } else if conversation.format(style, start: start, end: end, caret: choice == nil) {
+            if choice != nil { place(end) }
+        }
+    }
+}
+
+/// The composer's field: iOS 18 tells which words are chosen (for the format bar); iOS 17 does not.
+@available(iOS 17.0, *)
+struct TGComposerField: View {
+    @Binding var text: String
+    @Binding var choice: TGComposerChoice?
+    /// A cursor to put at this UTF-16 place, set once by the format bar.
+    @Binding var caret: Int?
+    let prompt: Text
+    var focus: FocusState<Bool>.Binding
+
+    var body: some View {
+        if #available(iOS 18.0, *) {
+            TGSelectingField(text: $text, choice: $choice, caret: $caret, prompt: prompt, focus: focus)
+        } else {
+            TextField("", text: $text, prompt: prompt, axis: .vertical).focused(focus)
+        }
+    }
+}
+
+@available(iOS 18.0, *)
+private struct TGSelectingField: View {
+    @Binding var text: String
+    @Binding var choice: TGComposerChoice?
+    @Binding var caret: Int?
+    let prompt: Text
+    var focus: FocusState<Bool>.Binding
+    @State private var selection: TextSelection?
+
+    var body: some View {
+        TextField("", text: $text, selection: $selection, prompt: prompt, axis: .vertical)
+            .focused(focus)
+            .onAppear { choice = TGComposerChoice() }
+            .onChange(of: selection) { _, value in choice = Self.choice(value, in: text) }
+            .onChange(of: text) { _, value in choice = Self.choice(selection, in: value) }
+            .onChange(of: caret) { _, value in
+                guard let value else { return }
+                caret = nil
+                let units = text.utf16
+                if let index = units.index(units.startIndex, offsetBy: min(value, units.count), limitedBy: units.endIndex) {
+                    selection = TextSelection(insertionPoint: index)
+                }
+            }
+    }
+
+    static func choice(_ selection: TextSelection?, in text: String) -> TGComposerChoice {
+        guard let selection, case .selection(let range) = selection.indices,
+              range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex else { return TGComposerChoice() }
+        let length = text.utf16.count
+        return TGComposerChoice(start: min(range.lowerBound.utf16Offset(in: text), length),
+                                end: min(range.upperBound.utf16Offset(in: text), length))
+    }
+}
+
+/// «Buscar en el chat» (app.js searchInChat): words, a day, or both; the results go to their message.
+@available(iOS 17.0, *)
+struct TGChatSearchSheet: View {
+    @ObservedObject var store: TGStore
+    @ObservedObject var conversation: TGConversation
+    let query: String
+    let modern: Bool
+    /// Closes the sheet, then runs `work`.
+    let then: (@escaping () -> Void) -> Void
+    @Environment(\.tgTheme) private var theme
+    @State private var text = ""
+    @State private var day: Date?
+    @State private var found: [TGMessage] = []
+    @State private var status = ""
+    @State private var asked = false
+    @State private var choosing = false
+    @FocusState private var focused: Bool
+
+    private func close() { then {} }
+
+    private func go(_ message: TGMessage) {
+        let conversation = conversation
+        then {
+            Task {
+                // The composer takes the keyboard back as the sheet goes: without it, the message stays in view.
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                await conversation.jump(message.id)
+            }
+        }
+    }
+
+    private func search() {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty || day != nil else { return }
+        status = store.t("Cargando...")
+        Task {
+            do {
+                let messages = try await conversation.search(words, day: day)
+                // A day alone goes to its first message (app.js: the date's own message).
+                if words.isEmpty, let first = messages.first {
+                    go(first)
+                    return
+                }
+                found = messages
+                status = messages.isEmpty ? store.t("Sin resultados.") : ""
+            } catch {
+                found = []
+                status = store.failureText(error) ?? status
+            }
+        }
+    }
+
+    private func dayLabel(_ date: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return store.t("Hoy") }
+        if calendar.isDateInYesterday(date) { return store.t("Ayer") }
+        return date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted).locale(Locale(identifier: store.language.isEmpty ? "es" : store.language)))
+    }
+
+    private func line(_ message: TGMessage) -> String {
+        let when = message.date.map { Date(timeIntervalSince1970: $0) }
+            .map { $0.formatted(Date.FormatStyle(date: .numeric, time: .shortened)) } ?? message.time
+        let who = message.out ? store.t("Tú") : message.sender
+        return when + " " + (who.isEmpty ? "" : who + ": ") + message.quote
+    }
+
+    var body: some View {
+        Group {
+            if modern { modernBody } else { classicBody }
+        }
+        .onAppear {
+            guard !asked else { return }
+            asked = true
+            text = query
+            if !query.isEmpty { search() } else { focused = true }
+        }
+    }
+
+    private var field: some View {
+        TextField("", text: $text, prompt: TGPrompt(store.t("Buscar en el chat"), theme))
+            .focused($focused)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .submitLabel(.search)
+            .onSubmit(search)
+            .font(modern ? theme.font(.body) : theme.ems(1))
+            .foregroundStyle(theme.text)
+            .tint(theme.text)
+            .accessibilityLabel(store.t("Buscar en el chat"))
+    }
+
+    private func moveDay(_ by: Int) {
+        let calendar = Calendar.current
+        let start = calendar.startOfDay(for: day ?? Date())
+        guard let next = calendar.date(byAdding: .day, value: day == nil ? 0 : by, to: start),
+              next <= calendar.startOfDay(for: Date()) else { return }
+        day = next
+    }
+
+    private var classicBody: some View {
+        TGSheet(title: store.t("Buscar en el chat")) {
+            VStack(alignment: .leading, spacing: theme.emLength(0.4)) {
+                HStack(spacing: theme.emLength(0.3)) {
+                    field
+                        .padding(.horizontal, theme.emLength(0.6))
+                        .padding(.vertical, theme.emLength(0.45))
+                        .background(theme.fill(theme.panel), in: theme.buttonShape)
+                        .overlay(theme.buttonShape.stroke(theme.line, lineWidth: 1))
+                    TGButton(store.t("Buscar"), primary: true, action: search)
+                }
+                HStack(spacing: theme.emLength(0.3)) {
+                    Text(store.t("Date") + ":").font(theme.ems(0.9)).foregroundStyle(theme.muted)
+                    TGSymbolButton("‹", label: store.t("Previous page")) { moveDay(-1) }
+                    Text(day.map(dayLabel) ?? "—").font(theme.ems(0.95, bold: true)).foregroundStyle(theme.strong)
+                    TGSymbolButton("›", label: store.t("Next page")) { moveDay(1) }
+                        .disabled(day == nil || Calendar.current.isDateInToday(day!))
+                    if day != nil { TGSymbolButton("×", label: store.t("Quitar")) { day = nil } }
+                }
+                if !status.isEmpty { Text(status).font(theme.ems(0.85)).foregroundStyle(theme.muted) }
+            }
+            .padding(.horizontal, theme.emLength(0.4))
+            .padding(.bottom, theme.emLength(0.3))
+            if !found.isEmpty {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(found) { message in TGSheetItem(line(message)) { go(message) } }
+                    }
+                }
+                .frame(maxHeight: UIScreen.main.bounds.height * 0.4)
+            }
+            TGSheetItem(store.t("Cancelar"), action: close)
+        }
+    }
+
+    private var modernBody: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(theme.muted)
+                        field
+                        if !text.isEmpty {
+                            Button { text = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(theme.muted) }
+                                .buttonStyle(.plain).accessibilityLabel(store.t("Quitar"))
+                        }
+                    }
+                    HStack {
+                        Button {
+                            choosing.toggle()
+                        } label: {
+                            Label(day.map(dayLabel) ?? store.t("Date"), systemImage: "calendar")
+                                .font(theme.font(.subheadline)).foregroundStyle(day == nil ? theme.text : theme.background)
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(day == nil ? theme.text.opacity(0.08) : theme.strong, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        if day != nil {
+                            Button { day = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(theme.muted) }
+                                .buttonStyle(.plain).accessibilityLabel(store.t("Quitar"))
+                        }
+                    }
+                    if choosing {
+                        DatePicker(store.t("Date"), selection: Binding(get: { day ?? Date() }, set: { day = Calendar.current.startOfDay(for: $0) }),
+                                   in: ...Date(), displayedComponents: .date)
+                            .datePickerStyle(.graphical)
+                            .tint(theme.strong)
+                            .environment(\.locale, Locale(identifier: store.language.isEmpty ? "es" : store.language))
+                        Button(store.t("Buscar")) {
+                            if day == nil { day = Calendar.current.startOfDay(for: Date()) }
+                            choosing = false
+                            search()
+                        }
+                        .frame(maxWidth: .infinity).foregroundStyle(theme.controlStrong)
+                    }
+                    if !status.isEmpty { Text(status).font(theme.font(.footnote)).foregroundStyle(theme.muted) }
+                }
+                .listRowBackground(Rectangle().fill(theme.fill(theme.panel)))
+                if !found.isEmpty {
+                    Section {
+                        ForEach(found) { message in
+                            Button { go(message) } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack {
+                                        Text(message.out ? store.t("Tú") : message.sender).font(theme.font(.subheadline, bold: true))
+                                            .foregroundStyle(theme.strong).lineLimit(1)
+                                        Spacer()
+                                        Text(message.date.map { Date(timeIntervalSince1970: $0).formatted(date: .numeric, time: .shortened) }
+                                             ?? message.time)
+                                            .font(theme.font(.caption)).foregroundStyle(theme.muted)
+                                    }
+                                    Text(message.quote).font(theme.font(.body)).foregroundStyle(theme.text).lineLimit(2)
+                                }
+                            }
+                        }
+                    }
+                    .listRowBackground(Rectangle().fill(theme.fill(theme.panel)))
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(theme.fill(theme.background))
+            .navigationTitle(store.t("Buscar en el chat"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrong)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(store.t("Buscar"), action: search).foregroundStyle(theme.controlStrong)
+                }
+            }
+        }
+    }
+}

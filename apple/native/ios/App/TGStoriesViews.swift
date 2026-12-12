@@ -1,0 +1,1091 @@
+// 4.0 phase 3q: «Historias» drawn in both designs (stories.js storiesView and storyViewer). The list: TeleGraph's
+// bar, «[ Publish story ]» and dashed rows in «Clásico»; the system's list with photos in rings, a context menu
+// and a swipe in «Moderno». The viewer covers the screen in both: progress bars, a tap on the left or right
+// for the previous or next story, holding it pauses, a swipe to the side turns a cube to the next person and
+// a swipe down closes it. The model is TGStories.swift; as native/android/App/TGStoriesViews.kt.
+import AVFoundation
+import PhotosUI
+import SwiftUI
+
+@available(iOS 17.0, *)
+struct TGStoriesScreen: View {
+    @ObservedObject var store: TGStore
+    let modern: Bool
+    @StateObject private var stories: TGStories
+    @Environment(\.tgTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.tgNavigate) private var navigate
+    @State private var item: PhotosPickerItem?
+
+    init(store: TGStore, modern: Bool) {
+        self.store = store
+        self.modern = modern
+        _stories = StateObject(wrappedValue: TGStories(store: store))
+    }
+
+    var body: some View {
+        Group {
+            if modern { modernBody } else { classicBody }
+        }
+        .task { await stories.refresh() }
+        .tgStorySheets(store, stories, modern: modern, inViewer: false)
+        .photosPicker(isPresented: $stories.picking, selection: $item, matching: .any(of: [.images, .videos]),
+                      preferredItemEncoding: .compatible)
+        .onChange(of: item) { _, chosen in
+            guard let chosen else { return }
+            item = nil
+            Task {
+                guard let picked = try? await chosen.loadTransferable(type: TGPickedFile.self) else {
+                    store.toast = store.t("Error")
+                    return
+                }
+                await stories.stage(picked.url)
+                try? FileManager.default.removeItem(at: picked.url.deletingLastPathComponent())
+            }
+        }
+        .fullScreenCover(isPresented: $stories.viewing) {
+            TGStoryViewer(store: store, stories: stories, modern: modern) { chat in
+                // «Open chat» from the viewer: once it has gone.
+                Task {
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    navigate(.chat(chat))
+                }
+            }
+            .environment(\.tgTheme, theme)
+        }
+        .onChange(of: store.account) { stories.close() }
+        .onChange(of: store.locked) { _, locked in if locked { stories.close() } }
+    }
+
+    /// Opens the viewer at someone's stories without the system's slide: it fades in by itself.
+    private func open(_ peer: Int64) {
+        guard let index = stories.groups?.firstIndex(where: { $0.peer == peer }) else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { stories.open(index) }
+    }
+
+    private var title: String { store.t(stories.hidden ? "Hidden stories" : "Stories") }
+
+    // MARK: «Clásico»
+
+    private var classicBody: some View {
+        ZStack {
+            theme.background.ignoresSafeArea()
+            TGBackdrop(store: store)
+            VStack(spacing: 0) {
+                TGBar {
+                    TGSymbolButton("<", label: store.t("Volver")) { dismiss() }
+                    TGBarTitle(title)
+                    TGSymbolButton("↻", label: store.t("Actualizar")) { Task { await stories.refresh() } }
+                }
+                TGFlow(spacing: theme.emLength(0.4)) {
+                    if stories.uploading { TGSpinner(color: theme.strong) }
+                    TGButton(store.t("Publish story"), primary: true) { stories.picking = true }.disabled(stories.uploading)
+                    TGButton(store.t(stories.hidden ? "Stories" : "Hidden stories")) { Task { await stories.refresh(hidden: !stories.hidden) } }
+                        .accessibilityAddTraits(stories.hidden ? .isSelected : [])
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, theme.emLength(0.6))
+                .padding(.vertical, theme.emLength(0.4))
+                .tgSeparator(theme, style: "dashed", color: theme.line)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if let problem = stories.problem {
+                            TGEmpty(text: problem)
+                            TGButton(store.t("Reintentar")) { Task { await stories.refresh() } }.frame(maxWidth: .infinity)
+                        } else if let groups = stories.groups {
+                            if groups.isEmpty {
+                                TGEmpty(text: store.t(stories.hidden ? "No hidden stories." : "No active stories."))
+                            }
+                            ForEach(stories.sections) { section in
+                                if let heading = stories.heading(section.key) {
+                                    Text(heading).font(theme.ems(0.85, bold: true)).foregroundStyle(theme.muted)
+                                        .padding(.horizontal, theme.emLength(0.8)).padding(.top, theme.emLength(0.7))
+                                        .padding(.bottom, theme.emLength(0.2))
+                                        .accessibilityAddTraits(.isHeader)
+                                }
+                                // The groups themselves, not their places: a list asked for again may put another one there.
+                                ForEach(section.items.map { groups[$0] }) { group in classicRow(group) }
+                            }
+                        } else {
+                            TGEmpty(text: store.t("Cargando..."), busy: true).frame(minHeight: 120)
+                        }
+                    }
+                    .padding(.bottom, theme.emLength(2))
+                }
+            }
+        }
+        .toolbar(.hidden, for: .navigationBar)
+    }
+
+    private func classicRow(_ group: TGStoryGroup) -> some View {
+        HStack(spacing: theme.emLength(0.4)) {
+            Button { open(group.peer) } label: {
+                HStack(spacing: theme.emLength(0.6)) {
+                    TGStoryRing(unread: group.unread, color: theme.strong, line: theme.line) {
+                        TGChatAvatar(store: store, chat: stories.avatar(group), size: theme.emLength(2.4))
+                    }
+                    VStack(alignment: .leading, spacing: theme.emLength(0.1)) {
+                        Text(stories.name(group) + (group.reacted.map { " " + $0 } ?? ""))
+                            .font(theme.ems(1, bold: group.unread)).foregroundStyle(group.unread ? theme.strong : theme.text).lineLimit(1)
+                        Text(stories.subtitle(group)).font(theme.ems(0.82)).foregroundStyle(theme.muted).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(TGItemPressStyle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(stories.name(group) + ", " + stories.subtitle(group))
+            .accessibilityAddTraits(.isButton)
+            if !group.own {
+                TGSymbolButton("⋯", label: store.t("More")) { stories.sheet = .groupMenu(group.peer) }
+            }
+        }
+        .padding(.horizontal, theme.emLength(0.8))
+        .padding(.vertical, theme.emLength(0.45))
+        .tgSeparator(theme, style: "dashed", color: theme.line)
+    }
+
+    // MARK: «Moderno»
+
+    private var modernBody: some View {
+        Group {
+            if let problem = stories.problem {
+                VStack(spacing: 14) {
+                    Text(problem).font(theme.font(.body)).foregroundStyle(theme.secondary).multilineTextAlignment(.center)
+                    Button(store.t("Reintentar")) { Task { await stories.refresh() } }.buttonStyle(.bordered).tint(theme.controlStrong)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let groups = stories.groups {
+                List {
+                    if groups.isEmpty {
+                        Text(store.t(stories.hidden ? "No hidden stories." : "No active stories."))
+                            .font(theme.font(.body)).foregroundStyle(theme.secondary).listRowBackground(theme.panel)
+                    }
+                    ForEach(stories.sections) { section in
+                        Section {
+                            ForEach(section.items.map { groups[$0] }) { group in modernRow(group) }
+                        } header: {
+                            if let heading = stories.heading(section.key) {
+                                Text(heading).font(theme.font(.footnote)).foregroundStyle(theme.secondary).textCase(nil)
+                            }
+                        }
+                    }
+                }
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+                .refreshable { await stories.refresh() }
+            } else {
+                HStack(spacing: 10) {
+                    ProgressView().tint(theme.secondary)
+                    Text(store.t("Cargando...")).font(theme.font(.body)).foregroundStyle(theme.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background(theme.background.ignoresSafeArea())
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(theme.fill(theme.bar), for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { Task { await stories.refresh(hidden: !stories.hidden) } } label: {
+                    Image(systemName: stories.hidden ? "eye" : "eye.slash")
+                        .accessibilityLabel(store.t(stories.hidden ? "Stories" : "Hidden stories"))
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                if stories.uploading {
+                    ProgressView().tint(theme.controlStrong)
+                } else {
+                    Button { stories.picking = true } label: {
+                        Image(systemName: "plus.circle").accessibilityLabel(store.t("Publish story"))
+                    }
+                }
+            }
+        }
+    }
+
+    private func modernRow(_ group: TGStoryGroup) -> some View {
+        Button { open(group.peer) } label: {
+            HStack(spacing: 12) {
+                TGStoryRing(unread: group.unread, color: theme.controlStrong, line: theme.muted.opacity(0.5), modern: true) {
+                    TGModernChatAvatar(store: store, chat: stories.avatar(group), size: 48)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text(stories.name(group)).font(theme.font(.body, bold: true)).foregroundStyle(theme.text).lineLimit(1)
+                        if let reacted = group.reacted { Text(reacted).font(theme.font(.footnote)) }
+                    }
+                    Text(stories.subtitle(group)).font(theme.font(.footnote)).foregroundStyle(theme.secondary).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(theme.panel)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(stories.name(group) + ", " + stories.subtitle(group))
+        .accessibilityAddTraits(.isButton)
+        .contextMenu {
+            if !group.own {
+                Button { navigate(.chat(stories.chat(group))) } label: { Label(store.t("Open chat"), systemImage: "bubble.left") }
+                Button { stories.toggleHidden(group.peer) } label: {
+                    Label(store.t(group.hidden ? "Show stories" : "Hide stories"), systemImage: group.hidden ? "eye" : "eye.slash")
+                }
+            }
+        }
+        .swipeActions(edge: .trailing) {
+            if !group.own {
+                Button { stories.toggleHidden(group.peer) } label: {
+                    Label(store.t(group.hidden ? "Show stories" : "Hide stories"), systemImage: group.hidden ? "eye" : "eye.slash")
+                }
+                .tint(theme.controlStrong)
+            }
+        }
+    }
+}
+
+/// A photo in a ring: the accent colour while there is something new, a faint line once all were seen.
+@available(iOS 17.0, *)
+struct TGStoryRing<Content: View>: View {
+    let unread: Bool
+    let color: Color
+    let line: Color
+    var modern = false
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .padding(3)
+            .overlay {
+                if modern && unread {
+                    Circle().stroke(AngularGradient(colors: [color, color.opacity(0.55), color], center: .center), lineWidth: 2.5)
+                } else {
+                    Circle().stroke(unread ? color : line, lineWidth: unread ? 2 : 1)
+                }
+            }
+    }
+}
+
+// MARK: the sheets
+
+@available(iOS 17.0, *)
+extension View {
+    /// The sheets and questions of the stories: over the list, or over the viewer while it is up.
+    func tgStorySheets(_ store: TGStore, _ stories: TGStories, modern: Bool, inViewer: Bool,
+                       openChat: ((TGChat) -> Void)? = nil) -> some View {
+        modifier(TGStorySheetsModifier(store: store, stories: stories, modern: modern, inViewer: inViewer, openChat: openChat))
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGStorySheetsModifier: ViewModifier {
+    @ObservedObject var store: TGStore
+    @ObservedObject var stories: TGStories
+    let modern: Bool
+    let inViewer: Bool
+    let openChat: ((TGChat) -> Void)?
+    @Environment(\.tgNavigate) private var navigate
+    @State private var next: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: Binding(get: { stories.viewing == inViewer ? stories.sheet : nil }, set: { stories.sheet = $0 }), onDismiss: {
+                stories.sheetClosed()
+                let work = next
+                next = nil
+                work?()
+            }) { sheet in
+                TGStorySheetView(store: store, stories: stories, sheet: sheet, modern: modern, openChat: openChat ?? { navigate(.chat($0)) }) { work in
+                    next = work
+                    stories.sheet = nil
+                }
+            }
+            .tgSettingQuestion(store, modern: modern,
+                               question: Binding(get: { stories.viewing == inViewer ? stories.question : nil }, set: { stories.question = $0 }))
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGStorySheetView: View {
+    @ObservedObject var store: TGStore
+    @ObservedObject var stories: TGStories
+    let sheet: TGStorySheet
+    let modern: Bool
+    let openChat: (TGChat) -> Void
+    /// Closes the sheet, then runs `work`.
+    let then: (@escaping () -> Void) -> Void
+    @Environment(\.tgTheme) private var theme
+    @State private var written = ""
+    @State private var audience = "contacts"
+
+    private func close() { then {} }
+
+    private func go(_ work: @escaping @MainActor () async -> Void) -> () -> Void {
+        { then { Task { await work() } } }
+    }
+
+    var body: some View {
+        switch sheet {
+        case .groupMenu(let peer):
+            if let group = stories.group(peer) {
+                choices(group.name, [
+                    (store.t("Open chat"), false, { then { openChat(stories.chat(group)) } }),
+                    (store.t(group.hidden ? "Show stories" : "Hide stories"), false, { then { stories.toggleHidden(peer) } }),
+                ])
+            }
+        case .storyMenu:
+            if let group = stories.currentGroup, let story = stories.currentStory {
+                choices(stories.name(group), tgStoryActions(store, stories, group, story).map { action in
+                    (action.title, action.danger, { then { action.run() } })
+                })
+            }
+        case .seers(let views, let reactions, let forwards, let rows):
+            seers(stories.seersLine(views: views, reactions: reactions, forwards: forwards), rows)
+        case .reportReasons(let peer, let id, let title, let reasons):
+            choices(title.isEmpty ? store.t("Report") : title, reasons.map { reason in
+                (reason.text, false, go { _ = await stories.report(peer: peer, id: id, option: reason.option) })
+            })
+        case .reportComment(let peer, let id, let option, let optional):
+            TGComposeForm(store: store, title: store.t("Report"), action: store.t("Send"), modern: modern,
+                          ready: optional || !written.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          submit: { await stories.report(peer: peer, id: id, option: option,
+                                                         message: written.trimmingCharacters(in: .whitespacesAndNewlines)) },
+                          close: close) {
+                TGComposeField(label: store.t("Add a comment for Telegram") + (optional ? "" : " *"), text: $written, modern: modern,
+                               lines: 3...6)
+            }
+        case .publish(let key, let name):
+            // Moderno's bar has the title between «Cancel» and the action: the action names it, the title the section.
+            TGComposeForm(store: store, title: store.t(modern ? "Stories" : "Publish story"), action: store.t("Publish story"), modern: modern, ready: true,
+                          submit: { await stories.publish(key: key, caption: written, audience: audience) },
+                          close: close) {
+                Text(name).font(modern ? theme.font(.body, bold: true) : theme.ems(1, bold: true)).foregroundStyle(theme.text).lineLimit(2)
+                TGComposeField(label: store.t("Caption"), text: $written, modern: modern, lines: 2...5)
+                audiencePicker
+                Text(store.t("Visible for 24 hours. Telegram applies your account’s posting limits."))
+                    .font(modern ? theme.font(.footnote) : theme.ems(0.82)).foregroundStyle(modern ? theme.secondary : theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    @ViewBuilder private var audiencePicker: some View {
+        if modern {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(store.t("Audience")).font(theme.font(.footnote)).foregroundStyle(theme.secondary)
+                Picker(store.t("Audience"), selection: $audience) {
+                    ForEach(tgStoryAudiences, id: \.0) { item in Text(store.t(item.1)).tag(item.0) }
+                }
+                .pickerStyle(.segmented)
+            }
+        } else {
+            TGLabeledField(label: store.t("Audience")) {
+                TGFlow(spacing: theme.emLength(0.3)) {
+                    ForEach(tgStoryAudiences, id: \.0) { item in
+                        TGButton(store.t(item.1), primary: audience == item.0) { audience = item.0 }
+                            .accessibilityAddTraits(audience == item.0 ? .isSelected : [])
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: a list to choose from
+
+    @ViewBuilder
+    private func choices(_ title: String, _ items: [(String, Bool, () -> Void)]) -> some View {
+        if modern {
+            NavigationStack {
+                List {
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        Button(item.0, action: item.2).foregroundStyle(item.1 ? theme.danger : theme.text)
+                    }
+                    .listRowBackground(Rectangle().fill(theme.fill(theme.panel)))
+                }
+                .scrollContentBackground(.hidden)
+                .background(theme.fill(theme.background))
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrong)
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationBackground(theme.translucent ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(theme.background))
+            .presentationCornerRadius(theme.modernSheetRadius)
+        } else {
+            TGSheet(title: title) {
+                TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.55) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in TGSheetItem(item.0, danger: item.1, action: item.2) }
+                }
+                TGSheetItem(store.t("Cancelar"), action: close)
+            }
+        }
+    }
+
+    // MARK: «Viewers»
+
+    @ViewBuilder
+    private func seers(_ line: String, _ rows: [TGStorySeer]) -> some View {
+        if modern {
+            NavigationStack {
+                List {
+                    Section {
+                        if rows.isEmpty {
+                            Text(store.t("Nobody has seen this story yet.")).foregroundStyle(theme.secondary)
+                        }
+                        ForEach(rows) { row in
+                            HStack(spacing: 12) {
+                                TGModernChatAvatar(store: store, chat: seer(row), size: 36)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(row.name).font(theme.font(.body)).foregroundStyle(theme.text)
+                                    Text(stories.ago(row.date)).font(theme.font(.footnote)).foregroundStyle(theme.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                if let reaction = row.reaction { Text(reaction) }
+                            }
+                            .accessibilityElement(children: .combine)
+                        }
+                    } header: {
+                        Text(line).font(theme.font(.footnote)).foregroundStyle(theme.secondary).textCase(nil)
+                    }
+                    .listRowBackground(Rectangle().fill(theme.fill(theme.panel)))
+                }
+                .scrollContentBackground(.hidden)
+                .background(theme.fill(theme.background))
+                .navigationTitle(store.t("Viewers"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(store.t("Cerrar"), action: close).foregroundStyle(theme.controlStrong)
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationBackground(theme.translucent ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(theme.background))
+            .presentationCornerRadius(theme.modernSheetRadius)
+        } else {
+            TGSheet(title: store.t("Viewers")) {
+                Text(line).font(theme.ems(0.85)).foregroundStyle(theme.muted)
+                    .padding(.horizontal, theme.emLength(0.4)).padding(.bottom, theme.emLength(0.4))
+                TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.5) {
+                    if rows.isEmpty {
+                        TGEmpty(text: store.t("Nobody has seen this story yet."))
+                    }
+                    ForEach(rows) { row in
+                        HStack(spacing: theme.emLength(0.5)) {
+                            TGChatAvatar(store: store, chat: seer(row), size: theme.emLength(2))
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(row.name).font(theme.ems(1)).foregroundStyle(theme.text).lineLimit(1)
+                                Text(stories.ago(row.date)).font(theme.ems(0.82)).foregroundStyle(theme.muted)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            if let reaction = row.reaction { Text(reaction) }
+                        }
+                        .padding(.horizontal, theme.emLength(0.6)).padding(.vertical, theme.emLength(0.3))
+                        .tgSeparator(theme, style: "dashed", color: theme.line)
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                TGSheetItem(store.t("Cerrar"), action: close)
+            }
+        }
+    }
+
+    private func seer(_ row: TGStorySeer) -> TGChat {
+        if let known = store.chats.chat(row.id) { return known }
+        var chat = TGChat(id: row.id, name: row.name)
+        chat.photo = ""
+        return chat
+    }
+}
+
+/// One action of a story's «⋯» (stories.js storyActions).
+@available(iOS 17.0, *)
+struct TGStoryAction {
+    let title: String
+    var danger = false
+    let run: () -> Void
+}
+
+/// What a story allows: share, its link; on yours, who saw it, keeping it on your profile and deleting it; on
+/// someone else's, their chat, hiding their stories and reporting it.
+@available(iOS 17.0, *)
+@MainActor func tgStoryActions(_ store: TGStore, _ stories: TGStories, _ group: TGStoryGroup, _ story: TGStory,
+                               openChat: ((TGChat) -> Void)? = nil) -> [TGStoryAction] {
+    var actions: [TGStoryAction] = []
+    if !story.noforwards { actions.append(TGStoryAction(title: store.t("Share")) { stories.share() }) }
+    if stories.canCopyLink(group) { actions.append(TGStoryAction(title: store.t("Copy link")) { Task { await stories.copyLink() } }) }
+    if group.own {
+        actions.append(TGStoryAction(title: store.t("Viewers")) { Task { await stories.showSeers() } })
+        actions.append(TGStoryAction(title: store.t(story.pinned ? "Remove from profile" : "Keep on profile")) {
+            Task { await stories.togglePinned() }
+        })
+        actions.append(TGStoryAction(title: store.t("Delete story"), danger: true) { stories.askDelete() })
+    } else {
+        actions.append(TGStoryAction(title: store.t("Open chat")) {
+            stories.close()
+            openChat?(stories.chat(group))
+        })
+        actions.append(TGStoryAction(title: store.t(group.hidden ? "Show stories" : "Hide stories")) {
+            // As the web: the viewer closes, then the question comes over the list.
+            stories.close()
+            Task {
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                stories.toggleHidden(group.peer)
+            }
+        })
+        actions.append(TGStoryAction(title: store.t("Report"), danger: true) {
+            Task { _ = await stories.report(peer: group.peer, id: story.id) }
+        })
+    }
+    return actions
+}
+
+// MARK: the viewer
+
+/// The stories over everything: one person's at a time, the next person's coming round as a cube's face.
+@available(iOS 17.0, *)
+struct TGStoryViewer: View {
+    @ObservedObject var store: TGStore
+    @ObservedObject var stories: TGStories
+    let modern: Bool
+    let openChat: (TGChat) -> Void
+    @Environment(\.tgTheme) private var theme
+    /// «❚❚» or the reply field paused it; holding a finger pauses it too.
+    @State private var paused = false
+    @State private var holding = false
+    @State private var progress: Double = 0
+    @State private var ready = false
+    @State private var shown = false
+    @State private var drag: CGSize = .zero
+    @State private var holdTask: Task<Void, Never>?
+    @State private var menu = false
+    @State private var reply = ""
+    @FocusState private var typing: Bool
+
+    private var stopped: Bool {
+        paused || holding || typing || menu || stories.sheet != nil || stories.question != nil || !shown
+    }
+
+    /// The story showing, as «peer/id»: what restarts the bars and the photo's clock.
+    private var key: String {
+        guard let group = stories.currentGroup, let story = stories.currentStory else { return "" }
+        return "\(group.peer)/\(story.id)"
+    }
+
+    /// How far a drag down has gone, 0…1.
+    private var pull: CGFloat { min(1, max(0, drag.height) / 400) }
+
+    /// How far the cube has turned from the person it leaves (`stories.leaving`) to the one showing.
+    @State private var turn: Double = 0
+
+    /// One face of the cube: the person showing, and while it turns the person it leaves, at the story they were at.
+    private struct Face: Identifiable {
+        let group: TGStoryGroup
+        let story: Int
+        let active: Bool
+        var id: Int64 { group.peer }
+    }
+
+    private var faces: [Face] {
+        guard let groups = stories.groups, let current = stories.currentGroup else { return [] }
+        var result: [Face] = []
+        if let leaving = stories.leaving, leaving.peer != current.peer,
+           let group = groups.first(where: { $0.peer == leaving.peer }), group.stories.indices.contains(leaving.story) {
+            result.append(Face(group: group, story: leaving.story, active: false))
+        }
+        result.append(Face(group: current, story: stories.position.story, active: true))
+        return result
+    }
+
+    /// −1 (gone round to the left) … 0 (facing) … 1 (still to come from the right).
+    private func cubeTurn(_ face: Face) -> Double {
+        guard let leaving = stories.leaving else { return 0 }
+        let side: Double = leaving.forward ? 1 : -1
+        return face.active ? side * (1 - turn) : -side * turn
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(shown ? 1 - pull * 0.8 : 0).ignoresSafeArea()
+            // Both faces keep their place (and what they loaded) while the cube turns.
+            ForEach(faces) { face in
+                page(face.group, face.story, active: face.active)
+                    .modifier(TGCubeFace(turn: cubeTurn(face)))
+                    .allowsHitTesting(face.active)
+                    .accessibilityHidden(!face.active)
+            }
+        }
+        // The app's short messages stay under the viewer: they show here, under the header.
+        .overlay(alignment: .top) {
+            if let line = store.toast {
+                Text(line).font(modern ? theme.font(.footnote) : theme.ems(0.85)).foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.black.opacity(0.6), in: Capsule())
+                    .padding(.top, 92).padding(.horizontal, 24)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.2), value: store.toast)
+        .offset(y: max(0, drag.height))
+        .scaleEffect(1 - pull * 0.15)
+        .opacity(shown ? 1 : 0)
+        .presentationBackground(.clear)
+        .statusBarHidden()
+        .tgStorySheets(store, stories, modern: modern, inViewer: true, openChat: openChat)
+        .confirmationDialog(stories.currentGroup.map(stories.name) ?? "", isPresented: $menu, titleVisibility: .visible) {
+            if let group = stories.currentGroup, let story = stories.currentStory {
+                ForEach(Array(tgStoryActions(store, stories, group, story, openChat: openChat).enumerated()), id: \.offset) { _, action in
+                    // Once the dialog has gone: what it starts may raise a sheet or a question.
+                    Button(action.title, role: action.danger ? .destructive : nil) {
+                        Task {
+                            try? await Task.sleep(nanoseconds: 300_000_000)
+                            action.run()
+                        }
+                    }
+                }
+            }
+            Button(store.t("Cancelar"), role: .cancel) {}
+        }
+        .onAppear { withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.2)) { shown = true } }
+        .onChange(of: stories.leaving) { _, now in
+            guard let now else { return }
+            turn = 0
+            withAnimation(theme.reduceMotion ? nil : .easeInOut(duration: 0.4)) { turn = 1 } completion: {
+                guard stories.leaving?.serial == now.serial else { return }
+                stories.turned(now.serial)
+                turn = 0
+            }
+        }
+        .onChange(of: key, initial: true) {
+            progress = 0
+            ready = false
+            reply = ""
+        }
+        .task(id: "\(key)|\(stopped)|\(ready)") { await tick() }
+    }
+
+    /// A photo's clock: six seconds once it has loaded, while nothing stops it.
+    private func tick() async {
+        guard ready, !stopped, stories.currentStory?.video == false else { return }
+        let step = 0.05
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: UInt64(step * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            progress = min(1, progress + step / tgStoryPhotoSeconds)
+            if progress >= 1 { return stories.move(1) }
+        }
+    }
+
+    /// Closes with the viewer fading and sliding down.
+    private func leave() {
+        typing = false
+        withAnimation(theme.reduceMotion ? nil : .easeIn(duration: 0.18)) {
+            shown = false
+            drag = .zero
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { stories.close() }
+        }
+    }
+
+    /// One person's page; `active` is the one showing (the other is the face the cube turns away from).
+    @ViewBuilder
+    private func page(_ group: TGStoryGroup, _ index: Int, active: Bool) -> some View {
+        let story = group.stories.indices.contains(index) ? group.stories[index] : nil
+        ZStack {
+            Color.black
+            if let story {
+                TGStoryMedia(store: store, address: { stories.url(group, story, view: $0) }, video: story.video,
+                             stopped: stopped || !active, modern: modern,
+                             ready: {
+                                 guard active else { return }
+                                 ready = true
+                                 stories.read(group, story)
+                             },
+                             progress: { value in if active { progress = value } },
+                             ended: { if active { stories.move(1) } })
+                    .id("\(group.peer)/\(story.id)")
+                    .accessibilityLabel(story.caption.isEmpty ? stories.name(group) : story.caption)
+            }
+            if active { touchArea }
+            VStack(spacing: 0) {
+                header(group, story, index, active: active)
+                Spacer(minLength: 0)
+                if let story { footer(group, story, index) }
+            }
+            .opacity(holding ? 0 : 1)
+            .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.15), value: holding)
+        }
+        .accessibilityAction(named: store.t("Next")) { stories.move(1) }
+        .accessibilityAction(named: store.t("Previous")) { stories.move(-1) }
+    }
+
+    /// A tap on the left third goes back, anywhere else forward; holding pauses; a swipe to the side changes
+    /// person and one down closes.
+    private var touchArea: some View {
+        GeometryReader { box in
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            if holdTask == nil {
+                                holdTask = Task {
+                                    try? await Task.sleep(nanoseconds: 250_000_000)
+                                    if !Task.isCancelled { holding = true }
+                                }
+                            }
+                            if value.translation.height > 0 && abs(value.translation.height) > abs(value.translation.width) {
+                                drag = value.translation
+                            }
+                        }
+                        .onEnded { value in
+                            holdTask?.cancel()
+                            holdTask = nil
+                            let moved = value.translation
+                            let held = holding
+                            holding = false
+                            if moved.height > 120 && moved.height > abs(moved.width) { return leave() }
+                            withAnimation(theme.reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8)) { drag = .zero }
+                            if abs(moved.width) > 60 && abs(moved.width) > abs(moved.height) {
+                                return stories.moveGroup(moved.width < 0 ? 1 : -1)
+                            }
+                            if held || abs(moved.width) > 12 || abs(moved.height) > 12 { return }
+                            if typing { typing = false; return }
+                            stories.move(value.location.x < box.size.width / 3 ? -1 : 1)
+                        }
+                )
+        }
+        .accessibilityHidden(true)
+    }
+
+    // MARK: the header
+
+    @ViewBuilder
+    private func header(_ group: TGStoryGroup, _ story: TGStory?, _ index: Int, active: Bool) -> some View {
+        VStack(spacing: modern ? 10 : theme.emLength(0.4)) {
+            bars(group, index, active: active)
+            HStack(spacing: modern ? 10 : theme.emLength(0.4)) {
+                if modern {
+                    TGModernChatAvatar(store: store, chat: stories.avatar(group), size: 36)
+                } else {
+                    TGChatAvatar(store: store, chat: stories.avatar(group), size: theme.emLength(2))
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(stories.name(group)).font(modern ? theme.font(.subheadline, bold: true) : theme.ems(0.95, bold: true))
+                        .foregroundStyle(.white).lineLimit(1)
+                    if let story {
+                        let details = [stories.ago(story.date), story.edited ? store.t("edited") : "", story.pinned ? "📌" : ""]
+                            .filter { !$0.isEmpty }.joined(separator: " · ")
+                        if !details.isEmpty {
+                            Text(details).font(modern ? theme.font(.caption) : theme.ems(0.78)).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                if modern {
+                    modernButton(paused ? "play.fill" : "pause.fill", store.t(paused ? "Play" : "Pause")) { paused.toggle() }
+                    modernButton("ellipsis", store.t("More")) { menu = true }
+                    modernButton("xmark", store.t("Cerrar")) { leave() }
+                } else {
+                    classicButton(paused ? "▶" : "❚❚", store.t(paused ? "Play" : "Pause")) { paused.toggle() }
+                    classicButton("⋯", store.t("More")) { stories.sheet = .storyMenu }
+                    classicButton("×", store.t("Cerrar")) { leave() }
+                }
+            }
+        }
+        .padding(.horizontal, modern ? 12 : theme.emLength(0.6))
+        .padding(.top, 8)
+        .padding(.bottom, 24)
+        .background(LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom).allowsHitTesting(false))
+    }
+
+    /// One bar for each story of this person: the ones seen full, the one showing filling up.
+    private func bars(_ group: TGStoryGroup, _ at: Int, active: Bool) -> some View {
+        HStack(spacing: 3) {
+            ForEach(Array(group.stories.enumerated()), id: \.element.id) { index, _ in
+                GeometryReader { box in
+                    let fill = index < at ? 1 : index == at ? (active ? progress : 1) : 0
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(.white.opacity(0.35))
+                        Capsule().fill(.white).frame(width: box.size.width * fill)
+                    }
+                }
+                .frame(height: modern ? 2.5 : 2)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func modernButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 40, height: 40).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private func classicButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text("[" + symbol + "]").font(theme.ems(1, bold: true)).foregroundStyle(.white)
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    // MARK: the footer
+
+    @ViewBuilder
+    private func footer(_ group: TGStoryGroup, _ story: TGStory, _ index: Int) -> some View {
+        VStack(alignment: .leading, spacing: modern ? 10 : theme.emLength(0.45)) {
+            if !story.caption.isEmpty {
+                Text(story.caption).font(modern ? theme.font(.body) : theme.ems(0.95)).foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if group.own {
+                let stats = stories.stats(story)
+                if !stats.isEmpty {
+                    Button { Task { await stories.showSeers() } } label: {
+                        Text(stats).font(modern ? theme.font(.footnote) : theme.ems(0.85)).foregroundStyle(.white.opacity(0.8))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(store.t("Viewers"))
+                }
+            } else {
+                reactions(story)
+                if group.kind == "user" { replyField }
+            }
+            if !modern { classicNav(group, index) }
+        }
+        .padding(.horizontal, modern ? 14 : theme.emLength(0.6))
+        .padding(.top, 28)
+        .padding(.bottom, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .top, endPoint: .bottom).allowsHitTesting(false))
+    }
+
+    private func reactions(_ story: TGStory) -> some View {
+        HStack(spacing: modern ? 4 : theme.emLength(0.2)) {
+            ForEach(tgStoryReactions, id: \.self) { emoji in
+                let chosen = story.reaction == emoji
+                Button { Task { await stories.react(emoji) } } label: {
+                    Text(emoji).font(.system(size: modern ? 24 : 22))
+                        .frame(minWidth: 40, minHeight: 40)
+                        .background(chosen ? .white.opacity(0.3) : .clear, in: modern ? AnyShape(Circle()) : AnyShape(Rectangle()))
+                        .overlay { if chosen && !modern { Rectangle().stroke(.white, lineWidth: 1) } }
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(chosen ? .isSelected : [])
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(store.t("React"))
+    }
+
+    private var replyField: some View {
+        HStack(spacing: modern ? 8 : theme.emLength(0.4)) {
+            TextField("", text: $reply, prompt: Text(store.t("Reply privately…")).foregroundStyle(.white.opacity(0.6)))
+                .focused($typing)
+                .submitLabel(.send)
+                .onSubmit { send() }
+                .foregroundStyle(.white)
+                .tint(.white)
+                .font(modern ? theme.font(.body) : theme.ems(0.95))
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .background(.white.opacity(0.12), in: modern ? AnyShape(Capsule()) : AnyShape(Rectangle()))
+                .overlay { (modern ? AnyShape(Capsule()) : AnyShape(Rectangle())).stroke(.white.opacity(typing ? 0.9 : 0.4), lineWidth: 1) }
+                .accessibilityLabel(store.t("Reply privately…"))
+            if modern {
+                Button(action: send) {
+                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 30)).foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .disabled(reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityLabel(store.t("Send"))
+            } else {
+                classicButton(store.t("Send"), store.t("Send"), action: send)
+            }
+        }
+    }
+
+    private func send() {
+        let text = reply
+        Task {
+            if await stories.reply(text) {
+                reply = ""
+                typing = false
+            }
+        }
+    }
+
+    /// «[ Previous ] 2 / 5 [ Next ]», as the web's .story-nav.
+    private func classicNav(_ group: TGStoryGroup, _ index: Int) -> some View {
+        let first = stories.groups?.first?.peer == group.peer && index == 0
+        return HStack {
+            classicButton(store.t("Previous"), store.t("Previous")) { stories.move(-1) }
+                .disabled(first)
+                .opacity(first ? 0.4 : 1)
+            Spacer()
+            Text("\(index + 1) / \(group.stories.count)").font(theme.ems(0.85)).foregroundStyle(.white.opacity(0.75))
+            Spacer()
+            classicButton(store.t("Next"), store.t("Next")) { stories.move(1) }
+        }
+    }
+}
+
+// MARK: the photo or the video
+
+/// A story's picture or video, filling the width; says when it is ready (marked seen and the clock starts),
+/// how far a video has played and when it ended.
+@available(iOS 17.0, *)
+private struct TGStoryMedia: View {
+    @ObservedObject var store: TGStore
+    /// The address for one showing: the core downloads it once for it.
+    let address: (String) -> URL
+    let video: Bool
+    let stopped: Bool
+    let modern: Bool
+    let ready: () -> Void
+    let progress: (Double) -> Void
+    let ended: () -> Void
+    @Environment(\.tgTheme) private var theme
+    @State private var player: AVPlayer?
+    @State private var failed = false
+    @State private var started = false
+    @State private var watcher: Any?
+    @State private var view = UUID().uuidString
+
+    private var url: URL { address(view) }
+
+    var body: some View {
+        ZStack {
+            if failed {
+                Text(store.t("Media unavailable.")).font(modern ? theme.font(.body) : theme.ems(1)).foregroundStyle(.white)
+            } else if video {
+                if let player { TGStoryPlayerView(player: player) }
+                if !started { ProgressView().tint(.white) }
+            } else {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case .success(let image): image.resizable().scaledToFit().onAppear(perform: ready)
+                    case .failure: Color.clear.onAppear { failed = true }
+                    default: ProgressView().tint(.white)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { if video { begin() } }
+        .onDisappear { stop() }
+        .onChange(of: stopped) { _, now in
+            guard let player else { return }
+            if now { player.pause() } else { player.play() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { note in
+            guard let item = player?.currentItem, note.object as? AVPlayerItem === item, !stopped else { return }
+            ended()
+        }
+        .task(id: player.map(ObjectIdentifier.init)) { await watch() }
+    }
+
+    private func begin() {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        let player = AVPlayer(url: url)
+        watcher = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { time in
+            guard let duration = player.currentItem?.duration.seconds, duration.isFinite, duration > 0 else { return }
+            progress(min(1, time.seconds / duration))
+        }
+        self.player = player
+        if !stopped { player.play() }
+    }
+
+    private func stop() {
+        if let watcher { player?.removeTimeObserver(watcher) }
+        watcher = nil
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil
+    }
+
+    /// Ready once it plays; «Media unavailable.» if it fails.
+    private func watch() async {
+        while let player, !Task.isCancelled {
+            if player.currentItem?.status == .failed {
+                failed = true
+                return
+            }
+            if !started && player.timeControlStatus == .playing {
+                started = true
+                ready()
+                if stopped { player.pause() }
+            }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+    }
+}
+
+/// The video without controls: the viewer's taps belong to the stories.
+private struct TGStoryPlayerView: UIViewRepresentable {
+    let player: AVPlayer
+
+    final class Surface: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+
+    func makeUIView(context: Context) -> Surface {
+        let view = Surface()
+        view.playerLayer.videoGravity = .resizeAspect
+        view.playerLayer.player = player
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: Surface, context: Context) {
+        if view.playerLayer.player !== player { view.playerLayer.player = player }
+    }
+}
+
+// MARK: the cube
+
+/// A face of the cube the viewer turns between people: `turn` is how far it has gone round, −1 (gone to the
+/// left) to 1 (still to come from the right).
+private struct TGCubeFace: ViewModifier, Animatable {
+    var turn: Double
+
+    // Animatable asks from outside the main actor (Swift 6); the turn is a plain number.
+    nonisolated var animatableData: Double {
+        get { turn }
+        set { turn = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        GeometryReader { box in
+            content
+                .frame(width: box.size.width, height: box.size.height)
+                .rotation3DEffect(.degrees(turn * 90), axis: (x: 0, y: 1, z: 0), anchor: turn < 0 ? .trailing : .leading, perspective: 0.4)
+                .offset(x: turn * box.size.width)
+        }
+    }
+}

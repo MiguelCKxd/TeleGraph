@@ -35,6 +35,23 @@ class CoreAccountBoundaryTests(IsolatedAsyncioTestCase):
             await self.core.api_contacts()
         self.assertIsNone(self.core.cached_detail('contacts'))
 
+    async def test_contact_changes_forget_the_kept_list_and_profile(self):
+        """4.0: with «Keep more loaded», adding or deleting a contact asks for the list and profile again."""
+        self.first.save_contact = AsyncMock()
+        self.first.add_contact = AsyncMock(return_value=SimpleNamespace(id=8))
+        self.first.profile_delete_contact = AsyncMock(return_value=None)
+        self.core.message_json = Mock(return_value={})
+        for peer, call in ((7, lambda: self.core.api_add_contact('Ana', '', '', peer=7)),
+                           (8, lambda: self.core.api_add_contact('Eva', '', '+34600', peer=None)),
+                           (7, lambda: self.core.api_delete_contact(7))):
+            self.core.remember_detail('contacts', [{'id': 7}])
+            self.core.remember_detail(('profile', peer), {'id': peer, 'contact': False})
+            self.core.remember_detail(('profile', 9), {'id': 9, 'contact': False})
+            await call()
+            self.assertIsNone(self.core.cached_detail('contacts'))
+            self.assertIsNone(self.core.cached_detail(('profile', peer)))
+            self.assertIsNotNone(self.core.cached_detail(('profile', 9)))
+
     async def test_profile_change_after_read_never_mutates_the_new_account(self):
         async def profile(_):
             self.core.accounts.current = 'two'

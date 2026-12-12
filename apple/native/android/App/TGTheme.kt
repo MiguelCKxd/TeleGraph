@@ -1,0 +1,427 @@
+// 4.0: TeleGraph's look in Compose: the palette and text style of `native_look` (the same values
+// the watches and the iOS interface use), with the ASCII green on black when nothing was chosen.
+package org.tgas.nativeui
+
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.animation.core.animateFloatAsState
+
+/** Text sizes of the system's styles (as on iOS), multiplied by the app's text scale. */
+enum class TGTextStyle(val size: Float) {
+    LARGE_TITLE(34f), TITLE2(22f), TITLE3(20f), HEADLINE(17f), BODY(17f), SUBHEADLINE(15f),
+    FOOTNOTE(13f), CAPTION(12f), CAPTION2(11f)
+}
+
+/** «Composición de la interfaz» (presentation.py / web/presentation.js): what the web interface lets
+ *  each device change in its bars, lists and controls. Zero sizes and absent colours keep the default. */
+@Immutable
+data class TGPresentation(
+    /** brackets «[ Text ]», plain «Text» or icons. */
+    val controls: String = "brackets",
+    /** The list's header action: the menu «≡», or «✎» for a new chat beside «⋯». */
+    val primaryAction: String = "menu",
+    val listTitle: String = "",
+    val headerAlignment: String = "left",
+    val showOnline: Boolean = true,
+    /** «+-- Title --+», «> item» and «## Section»; off, the plain words. */
+    val textDecoration: Boolean = true,
+    /** dashed, solid or none. */
+    val separators: String = "dashed",
+    val separatorInset: Int = 0,
+    val rowHeight: Int = 0,
+    val avatarSize: Int = 0,
+    val previewLines: Int = 1,
+    val listAvatars: Boolean = true,
+    val listTimes: Boolean = true,
+    val listBadges: Boolean = true,
+    val titleColor: Color? = null,
+    val secondaryColor: Color? = null,
+    val panelColor: Color? = null,
+    val separatorColor: Color? = null,
+    val badgeColor: Color? = null,
+    val controlColor: Color? = null,
+    val headerFontSize: Int = 0,
+    val nameFontSize: Int = 0,
+    val previewFontSize: Int = 0,
+    val metadataFontSize: Int = 0,
+    val titleWeight: Int = 700,
+    val buttonHeight: Int = 44,
+) {
+    companion object {
+        fun from(source: Any?): TGPresentation {
+            val base = TGPresentation()
+            fun string(key: String, fallback: String) = (lookup(source, key) as? String) ?: fallback
+            fun number(key: String, fallback: Int) = (lookup(source, key) as? Number)?.toInt() ?: fallback
+            fun flag(key: String, fallback: Boolean) = (lookup(source, key) as? Boolean) ?: fallback
+            fun color(key: String) = (lookup(source, key) as? String)?.takeIf { it.length == 7 }?.let(TGTheme::hex)
+            return TGPresentation(
+                controls = string("controls", base.controls), primaryAction = string("primary_action", base.primaryAction),
+                listTitle = string("list_title", ""), headerAlignment = string("header_alignment", base.headerAlignment),
+                showOnline = flag("show_online", true), textDecoration = flag("text_decoration", true),
+                separators = string("separators", base.separators), separatorInset = number("separator_inset", 0),
+                rowHeight = number("row_height", 0), avatarSize = number("avatar_size", 0),
+                previewLines = number("preview_lines", 1).coerceIn(1, 4), listAvatars = flag("list_avatars", true),
+                listTimes = flag("list_times", true), listBadges = flag("list_badges", true),
+                titleColor = color("title_color"), secondaryColor = color("secondary_color"), panelColor = color("panel_color"),
+                separatorColor = color("separator_color"), badgeColor = color("badge_color"), controlColor = color("control_color"),
+                headerFontSize = number("header_font_size", 0), nameFontSize = number("name_font_size", 0),
+                previewFontSize = number("preview_font_size", 0), metadataFontSize = number("metadata_font_size", 0),
+                titleWeight = number("title_weight", 700), buttonHeight = number("button_height", 44).coerceAtLeast(44),
+            )
+        }
+    }
+}
+
+/** A value of the look, whether it arrived as a map or still as a JSON object. */
+internal fun lookup(source: Any?, key: String): Any? = when (source) {
+    is Map<*, *> -> source[key]
+    is org.json.JSONObject -> source.opt(key).takeUnless { it == org.json.JSONObject.NULL }
+    else -> null
+}
+
+@Immutable
+data class TGTheme(
+    val background: Color = hex("#08100c"),
+    val panel: Color = hex("#0e1b13"),
+    val text: Color = hex("#8cf5a6"),
+    val muted: Color = hex("#80a98c"),
+    val strong: Color = hex("#bdffcd"),
+    val dark: Boolean = true,
+    val name: String = "TeleGraph",
+    val scale: Float = 1f,
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val font: String = "",
+    val reduceMotion: Boolean = false,
+    // The rest of the web interface's look (native_ui.interface_look).
+    val line: Color = hex("#294d34"),
+    val selected: Color = hex("#1d3928"),
+    val danger: Color = hex("#ff8f8f"),
+    /** «Button corners» and «Menu corners» in px; zero keeps TeleGraph's square corners. */
+    val buttonRadius: Int = 0,
+    val menuRadius: Int = 0,
+    val bubbleRadius: Int = 0,
+    /** The background picture chosen on this device (/background) and how much the palette veils it. */
+    val picture: String = "",
+    val dim: Int = 55,
+    /** What swiping a chat right and left does (none, menu, read, archive, pin, mute, profile, folders). */
+    val swipeRight: String = "read",
+    val swipeLeft: String = "menu",
+    /** «Typing and online in the chat list» (advanced features). */
+    val listActivity: Boolean = true,
+    /** /logo's parameters (variant, colour, theme) for the app's logo. */
+    val brandLogo: Map<String, String> = emptyMap(),
+    val presentation: TGPresentation = TGPresentation(),
+    /** The chosen design («Diseños», designs.py): "classic" (TeleGraph's terminal look) or "modern". */
+    val design: String = "classic",
+    /** Personalization › Effects (core.effects_json): message text, buttons, panels. */
+    val effects: TGEffects = TGEffects(),
+    /** «Burbujas»: messages in bubbles (with «Bubble corners»), or the web's plain lines. */
+    val bubbles: Boolean = false,
+    /** «Color de burbujas recibidas / enviadas», or null for the design's own. */
+    val bubbleIn: Color? = null,
+    val bubbleOut: Color? = null,
+    // The native designs' own options (native_ui.NATIVE_OPTIONS).
+    val translucent: Boolean = false,
+    val haptics: Boolean = true,
+    /** normal, fast or gentle. */
+    val motion: String = "normal",
+    val floatingButton: Boolean = true,
+) {
+    val modern: Boolean get() = design == "modern"
+    // The presentation colours over the palette, as presentation.css does.
+    val title: Color get() = presentation.titleColor ?: strong
+    val secondary: Color get() = presentation.secondaryColor ?: muted
+    val bar: Color get() = presentation.panelColor ?: panel
+    val separator: Color get() = presentation.separatorColor ?: line
+    val badge: Color get() = presentation.badgeColor ?: text
+    val control: Color get() = presentation.controlColor ?: text
+    val controlStrong: Color get() = presentation.controlColor ?: strong
+    val decorated: Boolean get() = presentation.textDecoration
+
+    /** One «em» of the interface's text (the web's --size), for sizes the web gives in em. */
+    val em: Float get() = TGTextStyle.BODY.size * scale
+
+    /** The app's typeface at one of the text sizes; the system's font scale still applies (sp). */
+    fun style(style: TGTextStyle, bold: Boolean = false, color: Color = text): TextStyle {
+        // «Message text» effects (bold, italic…) touch only messages, as in the web: see messageStyle.
+        val strongWeight = bold
+        var family: FontFamily = FontFamily.Monospace
+        var weight = if (strongWeight) FontWeight.Bold else FontWeight.Normal
+        when (font) {
+            "sans", "system", "sf", "sf_compact", "humanist", "smallcaps", "rounded", "sf_rounded", "casual" ->
+                family = FontFamily.SansSerif
+            "serif", "classic", "book", "new_york", "noto_serif" -> family = FontFamily.Serif
+            "handwriting" -> family = FontFamily.Cursive
+            "light" -> { family = FontFamily.SansSerif; weight = if (strongWeight) FontWeight.SemiBold else FontWeight.Light }
+            "medium" -> { family = FontFamily.SansSerif; weight = if (strongWeight) FontWeight.Black else FontWeight.Medium }
+            else -> Unit  // "", courier, mono, typewriter: the ASCII look
+        }
+        return TextStyle(
+            color = color, fontFamily = family, fontWeight = weight,
+            fontStyle = if (font == "handwriting") FontStyle.Italic else FontStyle.Normal,
+            fontSize = (style.size * scale).sp,
+        )
+    }
+
+    /** Springs for movement at the chosen speed, or none when «Disable all animations» is on. */
+    fun <T> spring(): FiniteAnimationSpec<T> = when {
+        reduceMotion -> snap()
+        motion == "fast" -> spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium)
+        motion == "gentle" -> spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessLow)
+        else -> spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
+    }
+
+    /** The text over a chosen bubble colour: black or white by its luminance, as app.js's --bubble-*-ink. */
+    fun bubbleInk(out: Boolean): Color? = (if (out) bubbleOut else bubbleIn)?.let { color ->
+        fun linear(c: Float) = if (c <= 0.04045f) c / 12.92f else Math.pow((c + 0.055) / 1.055, 2.4).toFloat()
+        val luminance = 0.2126f * linear(color.red) + 0.7152f * linear(color.green) + 0.0722f * linear(color.blue)
+        if (luminance > 0.179f) Color.Black else Color.White
+    }
+
+    /** Bars, menus and sheets: the palette's colour, or a see-through one with «Translúcido». */
+    fun fill(color: Color): Color = if (translucent) color.copy(alpha = 0.8f) else color
+
+    companion object {
+        fun from(look: Map<String, Any?>): TGTheme {
+            val base = TGTheme()
+            fun color(key: String, fallback: Color) = (look[key] as? String)?.let(::hex) ?: fallback
+            return TGTheme(
+                background = color("bg", base.background),
+                panel = color("panel", base.panel),
+                text = color("text", base.text),
+                muted = color("muted", base.muted),
+                strong = color("strong", base.strong),
+                dark = (look["bg"] as? String)?.let { luminance(it) < 0.5 } ?: true,
+                name = look["name"] as? String ?: base.name,
+                scale = (look["scale"] as? Number)?.toFloat() ?: 1f,
+                bold = look["bold"] as? Boolean ?: false,
+                italic = look["italic"] as? Boolean ?: false,
+                font = look["font"] as? String ?: "",
+                reduceMotion = look["reduce_animations"] as? Boolean ?: false,
+                line = color("line", base.line),
+                selected = color("selected", base.selected),
+                danger = color("danger", base.danger),
+                buttonRadius = (look["button_radius"] as? Number)?.toInt() ?: 0,
+                menuRadius = (look["menu_radius"] as? Number)?.toInt() ?: 0,
+                bubbleRadius = (look["bubble_radius"] as? Number)?.toInt() ?: 0,
+                picture = look["background"] as? String ?: "",
+                dim = (look["dim"] as? Number)?.toInt() ?: 55,
+                swipeRight = look["swipe_right"] as? String ?: "read",
+                swipeLeft = look["swipe_left"] as? String ?: "menu",
+                listActivity = look["list_activity"] as? Boolean ?: true,
+                brandLogo = listOf("variant", "color", "theme").mapNotNull { key ->
+                    (lookup(look["brand_logo"], key) as? String)?.let { key to it }
+                }.toMap(),
+                presentation = TGPresentation.from(look["presentation"]),
+                design = look["design"] as? String ?: "classic",
+                effects = TGEffects.from(look["effects"]),
+                bubbles = look["bubbles"] as? Boolean ?: false,
+                bubbleIn = (look["bubble_in"] as? String)?.takeIf { it.length == 7 }?.let(::hex),
+                bubbleOut = (look["bubble_out"] as? String)?.takeIf { it.length == 7 }?.let(::hex),
+                translucent = lookup(look["native"], "material") == "translucent",
+                haptics = lookup(look["native"], "haptics") as? Boolean ?: true,
+                motion = lookup(look["native"], "motion") as? String ?: "normal",
+                floatingButton = lookup(look["native"], "floating_button") as? Boolean ?: true,
+            )
+        }
+
+        fun hex(value: String): Color {
+            val number = value.trimStart('#').toLongOrNull(16) ?: 0
+            return Color(red = ((number shr 16) and 0xFF).toInt(), green = ((number shr 8) and 0xFF).toInt(),
+                blue = (number and 0xFF).toInt())
+        }
+
+        fun luminance(value: String): Double {
+            val number = value.trimStart('#').toLongOrNull(16) ?: 0
+            return (0.2126 * ((number shr 16) and 0xFF) + 0.7152 * ((number shr 8) and 0xFF) + 0.0722 * (number and 0xFF)) / 255
+        }
+    }
+}
+
+/**
+ * Personalization › Effects, as web/app.js applySettings turns them into CSS: sizes in px (zero is
+ * off) and colours (null follows the theme: the background for text, the line for controls).
+ */
+@Immutable
+data class TGEffects(
+    val bold: Boolean = false, val italic: Boolean = false, val strike: Boolean = false, val uppercase: Boolean = false,
+    val underline: Float = 0f, val textShadow: Float = 0f, val textBorder: Float = 0f,
+    val buttonBorder: Float = 0f, val buttonShadow: Float = 0f, val menuBorder: Float = 0f, val menuShadow: Float = 0f,
+    val underlineColor: Color? = null, val textShadowColor: Color? = null, val textBorderColor: Color? = null,
+    val buttonBorderColor: Color? = null, val buttonShadowColor: Color? = null,
+    val menuBorderColor: Color? = null, val menuShadowColor: Color? = null,
+) {
+    companion object {
+        fun from(source: Any?): TGEffects {
+            fun size(key: String) = (lookup(source, key) as? Number)?.toFloat() ?: 0f
+            fun flag(key: String) = lookup(source, key) as? Boolean ?: false
+            fun color(key: String) = (lookup(source, key + "_color") as? String)?.takeIf { it.length == 7 }?.let(TGTheme::hex)
+            return TGEffects(
+                bold = flag("text_bold"), italic = flag("text_italic"), strike = flag("text_strike"), uppercase = flag("text_uppercase"),
+                underline = size("text_underline"), textShadow = size("text_shadow"), textBorder = size("text_border"),
+                buttonBorder = size("button_border"), buttonShadow = size("button_shadow"),
+                menuBorder = size("menu_border"), menuShadow = size("menu_shadow"),
+                underlineColor = color("text_underline"), textShadowColor = color("text_shadow"), textBorderColor = color("text_border"),
+                buttonBorderColor = color("button_border"), buttonShadowColor = color("button_shadow"),
+                menuBorderColor = color("menu_border"), menuShadowColor = color("menu_shadow"),
+            )
+        }
+    }
+}
+
+/**
+ * «Message text» effects over a message's style: bold, italic, strikethrough, shadow and outline.
+ * The underline, with its thickness and colour, is drawn by [TGMessageText].
+ */
+fun TGTheme.messageStyle(base: TextStyle): TextStyle {
+    val decorations = listOfNotNull(
+        androidx.compose.ui.text.style.TextDecoration.LineThrough.takeIf { effects.strike },
+    )
+    val shadow = when {
+        effects.textShadow > 0 -> androidx.compose.ui.graphics.Shadow(effects.textShadowColor ?: background,
+            androidx.compose.ui.geometry.Offset(1f, 1f), effects.textShadow)
+        effects.textBorder > 0 -> androidx.compose.ui.graphics.Shadow(effects.textBorderColor ?: background,
+            androidx.compose.ui.geometry.Offset.Zero, effects.textBorder)
+        else -> null
+    }
+    return base.copy(
+        fontWeight = if (effects.bold) FontWeight.Bold else base.fontWeight,
+        fontStyle = if (effects.italic) FontStyle.Italic else base.fontStyle,
+        textDecoration = if (decorations.isEmpty()) base.textDecoration
+            else androidx.compose.ui.text.style.TextDecoration.combine(decorations),
+        shadow = shadow ?: base.shadow,
+    )
+}
+
+/** A message's words in capitals with the «Capitals» effect. */
+fun TGTheme.messageText(text: String): String = if (effects.uppercase) text.uppercase() else text
+
+/**
+ * A message's text with every «Message text» effect. The «Underline» is drawn under each line as the
+ * web's text-decoration does: `effects.underline` px thick (dp here), in its colour or the text's.
+ */
+@Composable
+fun TGMessageText(theme: TGTheme, text: String, style: TextStyle, modifier: Modifier = Modifier) =
+    TGEffectText(theme, androidx.compose.ui.text.AnnotatedString(theme.messageText(text)), style, modifier)
+
+/** Phase 3i: [text] (with its formatting, already in capitals when the effect asks) with the other «Message
+ *  text» effects; at most [maxLines] lines (a collapsed quote). */
+@Composable
+fun TGEffectText(theme: TGTheme, text: androidx.compose.ui.text.AnnotatedString, style: TextStyle, modifier: Modifier = Modifier,
+                 maxLines: Int = Int.MAX_VALUE) {
+    val styled = theme.messageStyle(style)
+    val thickness = theme.effects.underline
+    val overflow = if (maxLines == Int.MAX_VALUE) androidx.compose.ui.text.style.TextOverflow.Clip
+        else androidx.compose.ui.text.style.TextOverflow.Ellipsis
+    if (thickness <= 0) {
+        androidx.compose.material3.Text(text, style = styled, modifier = modifier, maxLines = maxLines, overflow = overflow)
+        return
+    }
+    val colour = theme.effects.underlineColor ?: styled.color.takeIf { it != Color.Unspecified } ?: theme.text
+    var layout by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+    androidx.compose.material3.Text(text, style = styled, onTextLayout = { layout = it }, maxLines = maxLines, overflow = overflow,
+        modifier = modifier.drawBehind {
+            val result = layout ?: return@drawBehind
+            val stroke = thickness.dp.toPx()
+            for (line in 0 until result.lineCount) {
+                val left = result.getLineLeft(line)
+                val right = result.getLineRight(line)
+                if (right <= left) continue
+                val y = result.getLineBaseline(line) + 1.dp.toPx() + stroke / 2
+                drawLine(colour, androidx.compose.ui.geometry.Offset(left, y), androidx.compose.ui.geometry.Offset(right, y), strokeWidth = stroke)
+            }
+        })
+}
+
+/** Buttons' «Border» and «Shadow» effects around `shape`. */
+fun Modifier.tgButtonEffects(theme: TGTheme, shape: androidx.compose.ui.graphics.Shape): Modifier {
+    val effects = theme.effects
+    var result = this
+    if (effects.buttonShadow > 0) {
+        val color = effects.buttonShadowColor ?: theme.line
+        result = result.shadow((effects.buttonShadow / 2).dp, shape, clip = false, ambientColor = color, spotColor = color)
+    }
+    if (effects.buttonBorder > 0) result = result.border(effects.buttonBorder.dp, effects.buttonBorderColor ?: theme.line, shape)
+    return result
+}
+
+/** Panels' («Panels and controls») «Border» and «Shadow» effects around `shape`: sheets, menus, fields. */
+fun Modifier.tgPanelEffects(theme: TGTheme, shape: androidx.compose.ui.graphics.Shape): Modifier {
+    val effects = theme.effects
+    var result = this
+    if (effects.menuShadow > 0) {
+        val color = effects.menuShadowColor ?: theme.line
+        result = result.shadow((effects.menuShadow / 2).dp, shape, clip = false, ambientColor = color, spotColor = color)
+    }
+    if (effects.menuBorder > 0) result = result.border(effects.menuBorder.dp, effects.menuBorderColor ?: theme.line, shape)
+    return result
+}
+
+internal fun Modifier.tgHeading(): Modifier = semantics { heading() }
+
+/** Allow labels to wrap fully with large system fonts, keeping the compact layout at normal sizes. */
+@Composable
+internal fun tgReadableLines(normal: Int = 1): Int =
+    if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f) Int.MAX_VALUE else normal
+
+private val providedTheme = staticCompositionLocalOf { TGTheme() }
+
+/** Compose clocks scale springs automatically. Also stop manual animation loops at system scale zero. */
+object LocalTGTheme {
+    val current: TGTheme @Composable get() = providedTheme.current
+
+    @Composable
+    infix fun provides(theme: TGTheme): androidx.compose.runtime.ProvidedValue<TGTheme> {
+        val resolver = androidx.compose.ui.platform.LocalContext.current.contentResolver
+        val scale = android.provider.Settings.Global.ANIMATOR_DURATION_SCALE
+        fun disabled() = android.provider.Settings.Global.getFloat(resolver, scale, 1f) == 0f
+        val reduced = androidx.compose.runtime.remember(resolver) { androidx.compose.runtime.mutableStateOf(disabled()) }
+        androidx.compose.runtime.DisposableEffect(resolver) {
+            val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) { reduced.value = disabled() }
+            }
+            resolver.registerContentObserver(android.provider.Settings.Global.getUriFor(scale), false, observer)
+            reduced.value = disabled()
+            onDispose { resolver.unregisterContentObserver(observer) }
+        }
+        return providedTheme provides if (reduced.value) theme.copy(reduceMotion = true) else theme
+    }
+}

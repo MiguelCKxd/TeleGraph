@@ -90,6 +90,43 @@ const KEYS = [
   'Group', 'Channel', 'User', 'Biografia', 'Description', 'Linked discussion / channel',
   'Accept calls', 'Accept secret chats',
   'Unirse / salir', 'Diseño del perfil',
+  // deletionItems: its labels and questions reach t() through a variable.
+  'Delete for me', 'Delete for everyone', 'Delete this message for everyone?', 'Delete this message for you?',
+  // FORMAT_BUTTONS: the titles of the format bar reach t() through a variable.
+  'Spoiler', 'Monospace', 'Quote', 'Collapsed quote', 'Clear formatting',
+  // 4.0 phase 3n: SETTINGS_SECTIONS, the states of the notification history and MOBILE_FEATURES reach t() through
+  // a variable; the native Settings ask for them by name.
+  'This section opens in the Web design.',
+  'Customization', 'Cuenta', 'App data', 'Received', 'Duplicate suppressed', 'Not shown', 'Shown in app',
+  'Submitted to system', 'Delivery failed',
+  'Original media in the viewer',
+  'Show photos at the highest quality available from Telegram, without recompression. Previews stay small. Uses more data and memory.',
+  'Native Liquid Glass',
+  'Use native Apple glass controls on iOS 26 or later. Respects Reduce Transparency and Reduce Motion. Off by default.',
+  'Encuestas y cuestionarios', 'Crear, votar y consultar resultados.', 'Listas de tareas',
+  'Crear y editar listas compartidas; requiere Premium para crearlas.', 'Compartir contactos',
+  'Elegir los datos de contacto que se enviarán.', 'Artículos', 'Crear y abrir publicaciones largas.',
+  'Estrellas y regalos', 'Catálogo, regalos, reacciones de pago y enlaces oficiales de compra.',
+  'Enlaces, menciones y etiquetas', 'Abrir enlaces de Telegram, perfiles y búsquedas de hashtags.',
+  'Historias y publicaciones del perfil', 'Consultar y publicar historias sólo al abrir su sección.',
+  'Traducción de chats', 'Traducir el historial del chat seleccionado con Telegram Premium.', 'Registro de llamadas',
+  'Consultar el historial de llamadas al abrir su pestaña.', 'Calls and video',
+  'Enable calls in Complex features. Microphone and camera start only when you call or answer.',
+  'Activity in the chat list',
+  'Shows ● when a contact is online and ··· while someone is typing, between the chat name and its unread counter.',
+  'Contact list details', 'Shows profile photo, activity status and Premium emoji status in the contact list.',
+  'Keep more loaded',
+  'TeleGraph works like an installed messaging app: profile photos, recent messages, previews and contact details stay ready on this device and screens open from them at once. Only what is really new is asked again. Uses more storage and memory.',
+  'Prepare content at startup',
+  'Once the chat list loads, profile photos, the latest messages of your first chats, their previews and emoji are prepared in the background. Uses more data and battery at startup.',
+  // The headings of the stories list (stories.js storiesView picks them with a condition).
+  'New', 'Seen',
+  // News: the sections, what Telegram may answer instead of a feed and the labels news.js names with a variable.
+  'Añadidos', 'Para ti', 'Noticias requiere Telegram Premium.', 'Noticias no está disponible en esta cuenta.',
+  'Esta versión no admite Noticias de Telegram.', 'No hay publicaciones.', 'Patrocinado', 'Recomendado',
+  'No se pudieron cargar las noticias.',
+  // Calls: the states drawNativeCall and drawGroupCall name with a variable.
+  'Calling…', 'Ringing…', 'Connecting…', 'Connected',
 ];
 
 const S = {};
@@ -497,6 +534,8 @@ const downloads = createDownloadController();
 const chatExporter = createChatExporter();
 
 const EVENTS = {
+  // 4.0: «Ajustes» chosen in a native design shows these Settings, with the way back in the bar.
+  designs(payload) { designVisit(payload); },
   downloads(payload) { downloads.update(payload); },
   chat_export(payload) { chatExporter.update(payload); },
   companion_export_request(payload) { chatExporter.companion(payload); },
@@ -1058,9 +1097,10 @@ function renderContent(kept = null) {
     reconcile(root, next);
   };
   root.className = '';
-  windowLayer.hidden = state.locked || state.stage !== 'ready';
+  windowLayer.hidden = state.locked || state.stage !== 'ready' || !!state.welcome;
   if (windowLayer.hidden || unavailableWindow()) windowLayer.querySelectorAll('.closing-window').forEach(node => node.remove());
   if (state.locked) return paint(...lockView().filter(Boolean));
+  if (state.welcome && WINDOW_CHAT === null) return paint(...welcomeView());
   if (unavailableWindow()) return paint(h('div', {class: 'center'}, t('The active account changed.')));
   if (state.stage === 'choose_account') return paint(...chooserView().filter(Boolean));
   if (state.stage !== 'ready') return paint(...loginView().filter(Boolean));
@@ -1645,9 +1685,11 @@ function shareChatWithTV(chat, topic, account) {
   const revision = state.accountRevision;
   const [toggle, allowed] = check(t('Permitir avisos y respuestas para este chat mientras ambos dispositivos estén abiertos'));
   const consent = chat.kind === 'channel' ? [] : [toggle];
+  const [cardToggle, cardAllowed] = check(t('Contact card'));
+  if (chat.kind === 'user' && !chat.self) consent.push(cardToggle);
   formSheet(t('Compartir con Apple TV'), [h('p', {}, topic ? chat.name + ' · ' + topic.title : chat.name), ...consent], t('Compartir'), async () => {
     if (state.locked || account !== state.account || revision !== state.accountRevision) return false;
-    await attempt(() => api('tv_share', {peer: chat.id, account, topic_id: topic?.id ?? null, allow_replies: consent.length > 0 && allowed.checked}));
+    await attempt(() => api('tv_share', {peer: chat.id, account, topic_id: topic?.id ?? null, allow_replies: consent.length > 0 && allowed.checked, include_contact_card: cardAllowed.checked}));
   });
 }
 
@@ -1666,7 +1708,7 @@ function chatTools(chat, inChat) {
     [t('Profile'), () => openProfile(chat)],
     [t('Buscar en el chat'), async () => { if (!inChat) await openChat(chat.id, true, chat); searchInChat(); }],
     PLATFORM === 'iOS' && !isSecret ? [t('Mostrar en Apple TV'), () => shareChatWithTV(chat, null, state.account)] : null,
-    PLATFORM === 'iOS' ? ['Desconectar Apple TV', () => attempt(() => api('tv_disconnect'))] : null,
+    PLATFORM === 'iOS' ? [t('Desconectar Apple TV'), () => attempt(() => api('tv_disconnect'))] : null,
     [t('Shared media'), () => openShared(chat, 'photos')],
     !isSecret ? [t('Pinned messages'), () => pinnedList(chat)] : null,
     !isSecret ? [t('Scheduled messages'), () => scheduledList(chat)] : null,
@@ -2324,6 +2366,21 @@ function dayLabel(seconds) {
   return date.toLocaleDateString(state.language, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 }
 
+// 4.0: when someone joined Telegram ({year, month, approx, after} from the core), as «≈ marzo de 2015»
+// in the app's language: ≈ marks an estimate from the user ID, ≥ a month past the newest known point.
+function joinedText(joined) {
+  if (!joined || !joined.year || !joined.month) return '';
+  const moment = Date.UTC(joined.year, joined.month - 1, 15);
+  let text = String(joined.month).padStart(2, '0') + '/' + joined.year;
+  for (const language of [state.language, String(state.language || '').split('-')[0], undefined]) {
+    try {
+      text = new Intl.DateTimeFormat(language || undefined, { year: 'numeric', month: 'long', timeZone: 'UTC', calendar: 'gregory' }).format(moment);
+      break;
+    } catch (_) { /* a language tag Intl does not accept (oc-aran): try the next one */ }
+  }
+  return (joined.after ? '≥ ' : joined.approx ? '≈ ' : '') + text;
+}
+
 const lastTap = { id: null, at: 0 };
 function quickReact(message, node) {
   const value = (state.settings && state.settings.quick_reaction) || '👍';
@@ -2680,7 +2737,7 @@ function drawNativeCall() {
   const local = h('img', {class: 'call-local', alt: '', hidden: true});
   const active = call.state === 'active';
   const actions = call.state === 'incoming'
-    ? [button(t('Answer'), () => nativeCallAction('accept'), 'primary'),
+    ? [button(t('Accept'), () => nativeCallAction('accept'), 'primary'),
        call.video ? button(t('Answer with video'), () => nativeCallAction('accept', {video: true})) : null,
        button(t('Decline'), () => nativeCallAction('end'), 'danger')]
     : [active && call.can_pip && (call.video || call.remote_video || call.screen) ? callPipButton(call) : null,
@@ -2757,7 +2814,7 @@ async function groupCallSheet(chat) {
     items.push([t('Start now'), () => groupCallAction('create', {peer: chat.id})]);
   }
   if (info.active && info.admin && !info.scheduled)
-    items.push([t('End call for everyone'), () => confirmThen(t('End call for everyone') + '?', () => manage('end')), 'danger']);
+    items.push([t('End call for everyone'), () => confirmThen(t('End call for everyone?'), () => manage('end')), 'danger']);
   const lines = [info.title || chat.name];
   if (info.active) lines.push(t('Participants') + ': ' + (info.participants_count || 0));
   else if (!info.admin) lines.push(t('No active call'));
@@ -2799,7 +2856,7 @@ function drawGroupCall() {
     call.conference || call.can_manage ? button(t('Add members'), () => inviteToGroupCall(call)) : null,
     button(t('Minimize'), () => { state.groupMinimised = true; drawGroupCall(); }),
     button(t('Hang up'), () => groupCallAction('leave'), 'danger'),
-    call.can_manage && !call.conference ? button(t('End call for everyone'), () => confirmThen(t('End call for everyone') + '?',
+    call.can_manage && !call.conference ? button(t('End call for everyone'), () => confirmThen(t('End call for everyone?'),
       () => groupCallAction('end_all'))) : null,
   ] : [button(t('Cancelar'), () => call.token ? groupCallAction('leave') : null, 'danger')];
   const people = (details?.items || []).map(person => h('div', {class: 'call-person', onclick: () => groupParticipantMenu(call, person)},
@@ -4395,6 +4452,9 @@ function windowMessage(win, message) {
     text ? messageText(message, win) : null,
     !message.visual && ['file', 'audio'].includes(message.kind)
       ? h('div', { class: 'file' }, h('button', { class: 'btn', onclick: (event) => { event.stopPropagation(); openFile(message, win.peer); } }, t('Open'))) : null,
+    // 4.0 phase 3w: «Join call» under a conference invitation, as in the chat (calls are the active account's).
+    message.kind === 'conference' && state.groupCallsAvailable && win.account === state.account
+      ? h('button', { class: 'comments-button', onclick: (event) => { event.stopPropagation(); conferenceInvitation(message, win.peer); } }, '📞 ' + t('Join call')) : null,
     messageReactions(message, win.peer),
     messageFooter(message));
 }
@@ -5488,7 +5548,12 @@ function deleteContact(person) {
   confirmThen(t('Delete contact') + ': ' + person.name + '?', () => attempt(() => api('delete_contact', { peer: person.id }), (result) => {
     queuedNote(result); state.contacts = null;
     if (state.view === 'contacts') loadContacts();
-    if (state.profile && state.profile.id === person.id) { state.profile.contact = false; if (state.view === 'profile') render(); }
+    if (state.profile && state.profile.id === person.id) {
+      state.profile.contact = false;
+      state.profile.mutual_contact = null;
+      state.profile.saved_contact_at = null;
+      if (state.view === 'profile') { render(); refreshProfile(); }
+    }
   }));
 }
 
@@ -5500,6 +5565,21 @@ function refreshProfile() {
     if (state.account !== account || state.profile !== profile || profile.request !== request) return;
     state.profile = data;
     if (state.view === 'profile') render();
+    if ((data.kind === 'user' || data.is_secret) && !data.is_self && !data.bot && !data.deleted) {
+      api('contact_facts', {account, peer: data.id}).then(facts => {
+        if (state.locked || state.account !== account || state.profile !== data || data.request || state.view !== 'profile') return;
+        const changed = 'mutual_contact' in facts && facts.mutual_contact !== data.mutual_contact;
+        if (changed) data.mutual_contact = facts.mutual_contact;
+        data.saved_contact_at = facts.saved_contact_at;
+        data.first_message_at = facts.first_message_at;
+        if (state.profileSection === 'info' && (changed || data.saved_contact_at || data.first_message_at)) {
+          const top = document.getElementById('profile-scroll')?.scrollTop || 0;
+          render();
+          const scroll = document.getElementById('profile-scroll');
+          if (scroll) scroll.scrollTop = top;
+        }
+      }, () => {});
+    }
     if (data.personal_channel && data.personal_channel_message) {
       api('personal_channel_preview', {peer: data.personal_channel, id: data.personal_channel_message}).then(preview => {
         if (!preview || state.account !== account || state.profile !== data) return;
@@ -5715,6 +5795,8 @@ function profileView() {
     return t(day) + ' ' + hours + ':' + minutes;
   };
   const relatedProfile = (peer, label) => peer ? button(t(label), () => openProfile({id: peer, name: t(label)})) : null;
+  const cardDate = stamp => stamp ? new Date(stamp * 1000).toLocaleDateString(state.language || undefined,
+    {year: 'numeric', month: 'long', day: 'numeric'}) : '';
   const intro = data.business_intro;
   const verification = data.bot_verification;
   const profileLinks = new Set((data.usernames || []).map(name => 'https://t.me/' + name));
@@ -5725,6 +5807,11 @@ function profileView() {
     copyField('Telegram ID', data.telegram_id ? String(data.telegram_id) : ''),
     copyField(t('Telefono internacional'), data.phone ? '+' + String(data.phone).replace(/^\+/, '') : ''),
     copyField(t('Birthday'), data.birthday || ''),
+    person ? field(t('Joined Telegram'), joinedText(data.joined)) : null,
+    field(t('Saved in your contacts'), cardDate(data.saved_contact_at)),
+    field(t('First retained message'), cardDate(data.first_message_at)),
+    typeof data.mutual_contact === 'boolean'
+      ? field(t('Contactos'), data.mutual_contact ? t('Te tiene en sus contactos') : t('No te tiene en sus contactos')) : null,
     person ? copyField(t('Type'), t(data.contact ? 'Contact' : 'User')) : null,
     field(t('Members'), data.members ? data.members.toLocaleString(state.language) + (data.online ? ' · ' + data.online + ' ' + t('Online') : '') : ''),
     field(t('Administrators'), data.admins ? String(data.admins) : ''),
@@ -6930,6 +7017,109 @@ function openDownloadHistory() {
   });
 }
 
+// 4.0 «Diseños» (designs.py): the whole interface is a design. «Web» is this page; «Clásico» and
+// «Moderno» are the native interfaces (SwiftUI on iOS, Compose on Android), so they appear only
+// where the app shell can show them. Later the designs people make join this list.
+// The native design Settings were opened from (design_settings), or null.
+function designVisit(result) {
+  const visiting = result && result.visiting ? (result.designs || []).find(design => design.id === result.current) || null : null;
+  const was = state.designVisit || null;
+  state.designVisit = visiting;
+  // Phase 3n: the section the native design asked for (one it does not draw yet); Personalization by default.
+  if (visiting && !was) go('settings', {settingsTab: SETTINGS_SECTIONS.some(([key]) => key === result.tab) ? result.tab : 'customization'});
+  else if (!!was !== !!visiting) render();
+}
+function designReturnButton() {
+  return h('button', {class: 'btn', onclick: () => attempt(() => api('design_return'), designVisit)},
+    '< ' + t(state.designVisit.name));
+}
+// 4.0: the first time the app opens (welcome_pending), each design with a preview drawn in the
+// person's palette, and the language; «Continuar» uses the design (native ones swap the window).
+function welcomeView() {
+  const welcome = state.welcome;
+  const designs = welcome.designs.filter(design => design.available);
+  const chosen = designs.find(design => design.id === welcome.choice) || designs[0];
+  const languages = h('select', {'aria-label': t('Idioma'), onchange: event => {
+    const language = event.target.value;
+    attempt(() => api('settings', {values: {language}}), async result => {
+      state.settings = result; applySettings();
+      await resync(); render();
+    });
+  }}, (state.languages || [[state.language, state.language]]).map(([code, name]) =>
+    h('option', {value: code, selected: code === state.language}, name)));
+  // «Tema»: the previews below repaint at once in the chosen palette.
+  const theme = h('select', {'aria-label': t('Tema'), onchange: event => {
+    const value = event.target.value;
+    attempt(() => api('settings', {values: {theme: value}}), result => { state.settings = result; applySettings(); render(); });
+  }}, [['dark', t('Oscuro')], ['light', t('Claro')], ['system', t('Sistema')]].map(([value, text]) =>
+    h('option', {value, selected: (state.settings?.theme || 'dark') === value}, text)));
+  if (!state.languages) api('languages').then(list => { state.languages = list; if (state.welcome) render(); }).catch(() => {});
+  const choices = h('div', {class: 'design-choices', role: 'radiogroup', 'aria-label': t('Diseños')}, designs.map(design =>
+    h('button', {class: 'design-choice', role: 'radio', 'aria-checked': String(design === chosen), 'aria-label': t(design.name),
+      onclick: () => { welcome.choice = design.id; render(); }},
+      designPreview(design.id), h('span', {class: 'design-name'}, t(design.name)))));
+  return [h('div', {class: 'center welcome'}, logo(),
+    h('h2', {}, t('Elige tu diseño')),
+    h('div', {class: 'setting welcome-language'}, h('span', {}, t('Idioma')), languages),
+    h('div', {class: 'setting welcome-language'}, h('span', {}, t('Tema')), theme),
+    choices,
+    h('p', {class: 'muted small design-note'}, chosen.note ? t(chosen.note) : ''),
+    button(t('Continuar'), () => attempt(() => api('welcome', {design: chosen.id}), () => {
+      state.welcome = null; render();
+    }), 'primary'),
+    h('p', {class: 'muted small'}, t('Puedes cambiarlo cuando quieras en Ajustes.')))];
+}
+// A small phone showing a design's chat list in the current palette: placeholder lines instead of
+// words, so it reads the same in every language.
+function designPreview(id) {
+  const lines = (...widths) => widths.map((width, index) => h('i', {class: index ? 'line' : 'line strong', style: `width:${width}%`}));
+  const rows = [[62, 80, 2], [48, 70, 0], [70, 56, 14], [40, 66, 0], [56, 74, 0]].map(([name, text, count], index) =>
+    h('div', {class: 'p-row'},
+      h('i', {class: 'p-avatar', style: `background:linear-gradient(${avatarColors[(index * 3 + 1) % 7].join(',')})`}),
+      h('div', {class: 'p-body'}, ...lines(name, text)),
+      count ? h('i', {class: 'p-badge'}) : null));
+  const brand = state.settings?.app_display_name || 'TeleGraph';
+  const bars = {
+    web: [h('div', {class: 'p-bar'}, h('b', {}, brand), h('span', {class: 'p-dot'}), h('span', {class: 'p-btn'}, '[≡]')),
+      h('div', {class: 'p-search'}), h('div', {class: 'p-tabs'}, h('i', {class: 'line strong', style: 'width:28%'}), h('i', {class: 'line', style: 'width:22%'}))],
+    classic: [h('div', {class: 'p-bar'}, h('span', {class: 'p-btn boxed'}, '<'), h('b', {}, brand), h('span', {class: 'p-btn boxed'}, '≡')),
+      h('div', {class: 'p-search'}), h('div', {class: 'p-tabs'}, h('i', {class: 'p-tab'}), h('i', {class: 'line', style: 'width:22%'}))],
+    modern: [h('div', {class: 'p-bar'}, h('span', {class: 'p-pill'}), h('span', {class: 'p-pill round'})),
+      h('b', {class: 'p-title'}, brand), h('div', {class: 'p-search'}), h('div', {class: 'p-tabs'}, h('i', {class: 'line strong', style: 'width:28%'}), h('i', {class: 'line', style: 'width:22%'}))],
+  };
+  return h('div', {class: `design-preview p-${id}`, 'aria-hidden': 'true'}, ...(bars[id] || bars.web), h('div', {class: 'p-list'}, rows),
+    id === 'web' ? null : h('span', {class: 'p-fab'}, '✎'));
+}
+// Personalization only the native designs can offer (native_ui.NATIVE_OPTIONS).
+function nativeOptionsSection() {
+  const options = (state.appearance || {}).native || {};
+  const saveNative = values => saveLook({native: values});
+  const choice = (key, label, choices) => h('label', {class: 'setting'}, h('span', {}, label),
+    h('select', {'aria-label': label, onchange: e => saveNative({[key]: e.target.value})},
+      choices.map(([value, text]) => h('option', {value, selected: (options[key] ?? choices[0][0]) === value}, text))));
+  const flag = (key, label) => switchSetting(label, options[key] !== false, () => saveNative({[key]: options[key] === false}));
+  return h('div', {class: 'section'}, h('h4', {}, t('Opciones de los diseños Clásico y Moderno')),
+    choice('material', t('Material de barras y menús'), [['solid', t('Opaco')], ['translucent', t('Translúcido')]]),
+    choice('motion', t('Velocidad de los movimientos'), [['normal', t('Normal')], ['fast', t('Rápida')], ['gentle', t('Suave')]]),
+    flag('haptics', t('Vibración')), flag('floating_button', t('Botón flotante')),
+    h('div', {class: 'muted small'}, t('Solo en los diseños Clásico y Moderno. Todos los demás ajustes de apariencia y personalización se aplican a todos los diseños.')));
+}
+function designsSection() {
+  const title = h('h4', {}, t('Diseños'));
+  const holder = h('div', {class: 'section'}, title, h('div', {class: 'muted small'}, t('Cargando...')));
+  const draw = result => {
+    holder.replaceChildren(title, ...result.designs.filter(design => design.available).map(design => {
+      const chosen = design.id === result.current;
+      return h('div', {class: 'setting column'},
+        h('button', {class: 'btn', 'aria-pressed': String(chosen),
+          onclick: () => chosen && !state.designVisit || attempt(() => api('design', {design: design.id}), result => { designVisit(result); draw(result); })},
+          (chosen ? '[x] ' : '[ ] ') + t(design.name)),
+        design.note ? h('div', {class: 'muted small'}, t(design.note)) : null);
+    }), h('div', {class: 'muted small'}, t('Pronto podrás crear, guardar, nombrar y compartir tus propios diseños.')));
+  };
+  attempt(() => api('designs'), draw);
+  return holder;
+}
 function settingsView() {
   const settings = state.settings;
   const account = state.account, revision = state.accountRevision;
@@ -6987,7 +7177,8 @@ function settingsView() {
     },
     customization: () => {
       const look = appearanceSection(save);
-      return [section(null, button(t('App logos'), () => { state.settingsTab = 'logos'; render(); }),
+      return [designsSection(), ['Android', 'iOS'].includes(PLATFORM) ? nativeOptionsSection() : null,
+        section(null, button(t('App logos'), () => { state.settingsTab = 'logos'; render(); }),
           ['Android', 'iOS'].includes(PLATFORM) ? lookToggle('native_dialogs', t('Usar más diálogos del sistema')) : null,
           toggle('reduce_animations', t('Disable all animations')),
           note(t('Animated emoji, stickers, transitions and effects stay still, so the app runs smoothly on slower devices. Off by default.'))),
@@ -7092,7 +7283,7 @@ function settingsView() {
     // Only the tab strip should move; scrollIntoView can also pan the iOS page/keyboard.
     tabs.scrollLeft += item.left - strip.left - (strip.width - item.width) / 2;
   });
-  return [h('div', {class: 'bar'}, backButton(), h('div', {class: 'title'}, t('Ajustes')), statusNode()),
+  return [h('div', {class: 'bar'}, state.designVisit ? designReturnButton() : backButton(), h('div', {class: 'title'}, t('Ajustes')), statusNode()),
     h('div', {class: 'search'}, search), tabs, scroll];
 }
 
@@ -7316,9 +7507,14 @@ connectionAlert.onclick = reconnect;
     attempt(() => api('chats'), (chats) => { state.chats = chats; drawChatList(); if (WINDOW_CHAT === null) restoreWindows(); });
     if (WINDOW_CHAT === null) refreshCallState();
   }
+  // The first time the app opens, the welcome screen with the designs and the language comes first.
+  const designs = WINDOW_CHAT === null && ['Android', 'iOS'].includes(PLATFORM) ? await api('designs').catch(() => null) : null;
+  if (designs?.welcome && !designs.visiting) state.welcome = {...designs, choice: designs.current};
   state.started = true;
   render();
   if (WINDOW_CHAT === null) api('launch_ready').catch(() => {});
+  // Shown from a native design for its Settings (design_settings): open them.
+  if (designs) designVisit(designs);
   openAndroidNotification().catch(() => {});
   if (WINDOW_CHAT !== null) {
     document.documentElement.classList.add('system-window');

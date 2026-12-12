@@ -1,0 +1,333 @@
+import SwiftUI
+
+private struct TGWindowWideKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    var tgWindowWide: Bool {
+        get { self[TGWindowWideKey.self] }
+        set { self[TGWindowWideKey.self] = newValue }
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGWindowWorkspace: ViewModifier {
+    @ObservedObject var store: TGStore
+    @ObservedObject var windows: TGWindows
+    let openChat: (TGChat) -> Void
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    init(store: TGStore, openChat: @escaping (TGChat) -> Void) {
+        self.store = store
+        windows = store.windows
+        self.openChat = openChat
+    }
+
+    func body(content: Content) -> some View {
+        GeometryReader { geo in
+            let docked = windows.wide ? windows.items.filter { $0.frame.docked } : []
+            ZStack(alignment: .topLeading) {
+                HStack(spacing: 0) {
+                    content.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if !docked.isEmpty {
+                        let width = min(360, geo.size.width * 0.43)
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 1) {
+                                ForEach(docked) { chat in
+                                    TGWindowPanel(model: chat, windows: windows, docked: true, bounds: geo.size, openChat: openChat)
+                                        .frame(width: width)
+                                }
+                            }.frame(maxHeight: .infinity)
+                        }
+                        .frame(width: min(CGFloat(docked.count) * width, geo.size.width * 0.56))
+                        // Only behind the column: the line colour does not spill into the safe area.
+                        .background(store.theme.line, ignoresSafeAreaEdges: [])
+                    }
+                }
+                ForEach(windows.items.filter { !windows.wide || !$0.frame.docked }) { chat in
+                    TGWindowPanel(model: chat, windows: windows, docked: false, bounds: geo.size, openChat: openChat)
+                }
+            }
+            .environment(\.tgWindowWide, windows.wide)
+            .onChange(of: geo.size, initial: true) { _, size in windows.measure(size) }
+            .onChange(of: typeSize, initial: true) { _, size in windows.measure(text: size) }
+        }
+        .onChange(of: phase) { _, next in if next != .active { Task { await windows.flushDrafts() } } }
+        .sheet(isPresented: $windows.listing) { TGWindowList(store: store, windows: windows) }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGWindowList: View {
+    @ObservedObject var store: TGStore
+    @ObservedObject var windows: TGWindows
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(windows.items) { item in
+                    HStack {
+                        Button(item.chat.name) { windows.restore(item) }.buttonStyle(.borderless)
+                        Spacer()
+                        Button { Task { await windows.close(item) } } label: { Image(systemName: "xmark") }
+                            .accessibilityLabel(store.t("Close chat")).buttonStyle(.borderless)
+                    }
+                }
+                if windows.items.isEmpty { Text(store.t("Sin resultados.")) }
+            }
+            .navigationTitle(store.t("Windows"))
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(store.t("Close")) { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGWindowPanel: View {
+    @ObservedObject var model: TGWindowChat
+    @ObservedObject var windows: TGWindows
+    let docked: Bool
+    let bounds: CGSize
+    let openChat: (TGChat) -> Void
+    @Environment(\.tgTheme) private var theme
+    @GestureState private var move = CGSize.zero
+    @GestureState private var resize = CGSize.zero
+    private var frame: TGWindowFrame {
+        var f = model.frame.fitted(in: bounds)
+        f.x += move.width; f.y += move.height; f.width += resize.width; f.height += resize.height
+        return f.fitted(in: bounds)
+    }
+
+    var body: some View {
+        let f = frame, minimized = f.minimized && !docked
+        VStack(spacing: 0) {
+            HStack(spacing: 3) {
+                Text(model.chat.name).bold().lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 8).contentShape(Rectangle())
+                    .gesture(drag, including: docked ? .none : .all)
+                    .onTapGesture { windows.bringForward(model) }
+                if !docked {
+                    control(minimized ? "arrow.up.left.and.arrow.down.right" : "minus", minimized ? "Open chat" : "Minimize") {
+                        var next = model.frame; next.minimized.toggle(); windows.change(model, next)
+                    }
+                }
+                if windows.wide {
+                    control(docked ? "macwindow" : "sidebar.trailing", docked ? "Float" : "Dock to the side") {
+                        var next = model.frame; next.docked = !docked; next.minimized = false; windows.change(model, next)
+                    }
+                }
+                control("arrow.up.right", "Open chat") { openChat(model.chat) }
+                control("xmark", "Close chat") { Task { await windows.close(model) } }
+            }
+            .padding(.horizontal, 6)
+            .frame(minHeight: 40)
+            .background(theme.panel)
+            if !minimized {
+                Divider()
+                TGWindowConversation(model: model)
+                if !docked {
+                    HStack {
+                        Spacer()
+                        Image(systemName: "arrow.down.right").padding(.horizontal, 8).padding(.vertical, 3)
+                            .contentShape(Rectangle()).gesture(grip).accessibilityLabel(model.store.t("Resize"))
+                            .accessibilityAdjustableAction { direction in
+                                var next = frame
+                                let step: CGFloat = direction == .increment ? 24 : -24
+                                next.width += step; next.height += step
+                                windows.change(model, next.fitted(in: bounds))
+                            }
+                    }.background(theme.panel)
+                }
+            }
+        }
+        .frame(width: docked ? nil : f.width, height: docked ? nil : minimized ? 44 : f.height)
+        .frame(maxHeight: docked ? .infinity : nil)
+        .background(theme.background, in: RoundedRectangle(cornerRadius: docked ? 0 : theme.modern ? 12 : 1))
+        .overlay { RoundedRectangle(cornerRadius: docked ? 0 : theme.modern ? 12 : 1).strokeBorder(theme.line).allowsHitTesting(false) }
+        .shadow(color: .black.opacity(docked ? 0 : 0.22), radius: 5)
+        .foregroundStyle(theme.text)
+        .font(theme.modern ? theme.font(.subheadline) : theme.ems(0.9))
+        .offset(x: docked ? 0 : f.x, y: docked ? 0 : f.y)
+        .simultaneousGesture(TapGesture().onEnded { if !docked { windows.bringForward(model) } })
+    }
+
+    private func control(_ icon: String, _ key: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: icon).frame(minWidth: 29, minHeight: 38) }
+            .buttonStyle(.plain).accessibilityLabel(model.store.t(key))
+    }
+
+    private var drag: some Gesture {
+        DragGesture(coordinateSpace: .global).updating($move) { value, state, _ in state = value.translation }
+            .onEnded { value in
+                var next = model.frame.fitted(in: bounds)
+                next.x += value.translation.width; next.y += value.translation.height
+                windows.bringForward(model); windows.change(model, next.fitted(in: bounds))
+            }
+    }
+
+    private var grip: some Gesture {
+        DragGesture(coordinateSpace: .global).updating($resize) { value, state, _ in state = value.translation }
+            .onEnded { value in
+                var next = model.frame.fitted(in: bounds)
+                next.width = min(bounds.width - next.x, next.width + value.translation.width)
+                next.height = min(bounds.height - next.y, next.height + value.translation.height)
+                windows.change(model, next.fitted(in: bounds))
+            }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGWindowConversation: View {
+    @ObservedObject var model: TGWindowChat
+    @Environment(\.tgTheme) private var theme
+    @State private var bottomVisible = true
+    private var store: TGStore { model.store }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let error = model.failure {
+                HStack {
+                    Text(error).font(.footnote)
+                    Button(store.t("Reintentar")) { Task { await model.open(read: false) } }
+                }.padding(4)
+            }
+            if model.loading { ProgressView().accessibilityLabel(store.t("Cargando...")) }
+            if let topics = model.topics, model.topic == nil {
+                ScrollView {
+                    LazyVStack(alignment: .leading) {
+                        ForEach(topics) { topic in
+                            Button { Task { await model.choose(topic) } } label: {
+                                Label(topic.title, systemImage: topic.closed ? "lock" : "number")
+                            }.disabled(model.loading)
+                        }
+                        if model.moreTopics != nil {
+                            Button(store.t("More")) { Task { await model.allTopics(more: true) } }.disabled(model.loading)
+                        }
+                        if topics.isEmpty && !model.loading { Text(store.t("Sin resultados.")) }
+                    }.padding()
+                }
+            } else {
+                if let topic = model.topic {
+                    HStack {
+                        Button(store.t("Todos los temas")) { Task { await model.allTopics() } }.disabled(model.sending)
+                        Spacer()
+                        Text(topic.title).lineLimit(1)
+                    }.padding(4)
+                }
+                ScrollViewReader { reader in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 5) {
+                            if !model.loading && model.messages.isEmpty { Text(store.t("No hay mensajes en este chat.")) }
+                            ForEach(model.messages.suffix(200)) { msg in
+                                message(msg)
+                            }
+                            Color.clear.frame(height: 1).id("end")
+                                .onAppear { bottomVisible = true }.onDisappear { bottomVisible = false }
+                        }.padding(.horizontal, 6)
+                    }
+                    // A picture that loads after the jump to the end does not leave the last messages out of sight.
+                    .defaultScrollAnchor(.bottom)
+                    .task(id: model.topic?.id) { reader.scrollTo("end", anchor: .bottom) }
+                    .onChange(of: model.messages.last?.id) { old, _ in
+                        if old == nil || bottomVisible { reader.scrollTo("end", anchor: .bottom) }
+                    }
+                }
+                .background { TGChatBackdropView(store: store, wallpapers: store.wallpapers, peer: model.id) }
+                composer
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func message(_ msg: TGMessage) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if !msg.service {
+                HStack { Text(msg.sender).bold(); Spacer(minLength: 2); Text(msg.time) }.font(.caption)
+            }
+            if msg.visual && store.inlineMedia {
+                AsyncImage(url: model.api.resource("/media", ["peer": String(model.id), "id": String(msg.id), "thumb": "1"])) { phase in
+                    if let image = phase.image { image.resizable().scaledToFit() } else { theme.line.opacity(0.3) }
+                }
+                // A fixed box: a picture that arrives after the jump to the end does not push the last messages out of sight.
+                .frame(width: 160, height: 100, alignment: .leading)
+            }
+            Text(msg.body.isEmpty ? msg.text : msg.body).multilineTextAlignment(.leading)
+            // Phase 3w: «Join call» under a conference invitation, as in the chat (calls are the active account's).
+            if msg.kind == "conference" && store.calls.groupAvailable && model.account == store.account {
+                TGConferenceButton(store: store, peer: model.id, message: msg, modern: theme.modern)
+            }
+        }
+        .padding(5)
+        .background(msg.out ? theme.selected : theme.panel, in: RoundedRectangle(cornerRadius: theme.bubbleRadius))
+        .frame(maxWidth: .infinity, alignment: msg.service ? .center : msg.out ? .trailing : .leading)
+        .contextMenu {
+            if !msg.service && model.canWrite {
+                Button(store.t("Responder")) { model.reply(to: msg.id) }
+            }
+            Button(store.t("Copiar")) { tgCopy(store, msg.body) }
+        }
+        .accessibilityAction(named: Text(store.t("Responder"))) { model.reply(to: msg.id) }
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if let reply = model.reply {
+                HStack {
+                    Text(store.t("Respondiendo a") + " " + (model.messages.first { $0.id == reply }?.body ?? String(reply))).lineLimit(1)
+                    Spacer()
+                    Button { model.reply(to: nil) } label: { Image(systemName: "xmark") }.accessibilityLabel(store.t("Cancelar"))
+                }.font(.caption)
+            }
+            if !model.files.isEmpty { Text(model.files.map(\.name).joined(separator: " · ")).font(.caption).lineLimit(2) }
+            if model.files.contains(where: \.isPhoto) {
+                Picker(store.t("Photo quality"), selection: Binding(get: { model.quality }, set: model.quality)) {
+                    ForEach(TGAttachment.qualities, id: \.0) { id, label in Text(store.t(label)).tag(id) }
+                }
+            }
+            HStack {
+                TextField(store.t("Escribe un mensaje"), text: Binding(get: { model.text }, set: model.edit), axis: .vertical)
+                    .lineLimit(1...4).textFieldStyle(.roundedBorder)
+                    .disabled(!model.canWrite)
+                Button { Task { await model.send() } } label: { Image(systemName: "paperplane.fill").padding(4) }
+                    .accessibilityLabel(store.t("Enviar")).disabled(!model.canSend)
+            }
+        }.padding(5)
+    }
+}
+
+/// A secondary iPad scene hosts just its own chat, using a separate store permanently bound to its account.
+@available(iOS 17.0, *)
+struct TGSystemChatScene: View {
+    @ObservedObject var store: TGStore
+    @ObservedObject private var windows: TGWindows
+    let peer: Int64
+    let account: String
+    @Environment(\.scenePhase) private var phase
+    init(store: TGStore, peer: Int64, account: String) {
+        self.store = store
+        windows = store.windows
+        self.peer = peer
+        self.account = account
+    }
+    var body: some View {
+        Group {
+            if !store.started { ProgressView() }
+            else if store.locked {
+                if store.theme.modern { TGModernLockView(store: store) } else { TGLockView(store: store) }
+            } else if store.account == account, store.stage == .ready {
+                if let chat = windows.items.first {
+                    NavigationStack {
+                        TGWindowConversation(model: chat).navigationTitle(chat.chat.name).navigationBarTitleDisplayMode(.inline)
+                    }
+                } else { ProgressView() }
+            } else { Text(store.t("The active account changed.")) }
+        }
+        .environment(\.tgTheme, store.theme)
+        .environment(\.layoutDirection, store.rtl ? .rightToLeft : .leftToRight)
+        .preferredColorScheme(store.theme.dark ? .dark : .light)
+        .tint(store.theme.controlStrong)
+        .background(store.theme.background)
+        .onAppear { store.start() }
+        .onDisappear { store.stop() }
+        .onChange(of: store.revision, initial: true) { _, _ in windows.openScene(peer: peer, account: account) }
+        .onChange(of: phase) { _, next in if next != .active { Task { await windows.flushDrafts() } } }
+    }
+}

@@ -1,0 +1,225 @@
+// 4.0: the SwiftUI interface's client of the Python core's local server (see tools/api_schema.py).
+// The typed calls are generated in Generated/TGAPI.swift; this file holds the transport.
+import Foundation
+
+/// Any JSON value, as the core sends and receives it.
+public enum JSONValue: Codable, Hashable, Sendable {
+    case null
+    case bool(Bool)
+    case number(Double)
+    case string(String)
+    case array([JSONValue])
+    case object([String: JSONValue])
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() { self = .null }
+        else if let value = try? container.decode(Bool.self) { self = .bool(value) }
+        else if let value = try? container.decode(Double.self) { self = .number(value) }
+        else if let value = try? container.decode(String.self) { self = .string(value) }
+        else if let value = try? container.decode([JSONValue].self) { self = .array(value) }
+        else { self = .object(try container.decode([String: JSONValue].self)) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .null: try container.encodeNil()
+        case .bool(let value): try container.encode(value)
+        case .number(let value):
+            // Whole numbers travel as integers: Telegram ids do not fit a float's exponent form.
+            if value.rounded() == value, abs(value) < 9.0e15 { try container.encode(Int64(value)) }
+            else { try container.encode(value) }
+        case .string(let value): try container.encode(value)
+        case .array(let value): try container.encode(value)
+        case .object(let value): try container.encode(value)
+        }
+    }
+
+    public subscript(key: String) -> JSONValue? {
+        if case .object(let value) = self { return value[key] }
+        return nil
+    }
+
+    public subscript(index: Int) -> JSONValue? {
+        if case .array(let value) = self, value.indices.contains(index) { return value[index] }
+        return nil
+    }
+
+    public var string: String? { if case .string(let value) = self { return value }; return nil }
+    public var bool: Bool? { if case .bool(let value) = self { return value }; return nil }
+    public var double: Double? { if case .number(let value) = self { return value }; return nil }
+    public var int: Int64? { double.map { Int64($0) } }
+    public var array: [JSONValue]? { if case .array(let value) = self { return value }; return nil }
+    public var object: [String: JSONValue]? { if case .object(let value) = self { return value }; return nil }
+    public var isNull: Bool { self == .null }
+
+    /// A typed model from this value (screens decode what they show).
+    public func decode<T: Decodable>(_ type: T.Type) throws -> T {
+        try JSONDecoder().decode(type, from: JSONEncoder().encode(self))
+    }
+}
+
+extension JSONValue: ExpressibleByNilLiteral, ExpressibleByBooleanLiteral, ExpressibleByIntegerLiteral,
+    ExpressibleByFloatLiteral, ExpressibleByStringLiteral, ExpressibleByArrayLiteral, ExpressibleByDictionaryLiteral {
+    public init(nilLiteral: ()) { self = .null }
+    public init(booleanLiteral value: Bool) { self = .bool(value) }
+    public init(integerLiteral value: Int64) { self = .number(Double(value)) }
+    public init(floatLiteral value: Double) { self = .number(value) }
+    public init(stringLiteral value: String) { self = .string(value) }
+    public init(arrayLiteral elements: JSONValue...) { self = .array(elements) }
+    public init(dictionaryLiteral elements: (String, JSONValue)...) {
+        self = .object(Dictionary(elements, uniquingKeysWith: { _, last in last }))
+    }
+}
+
+public enum TGClientError: LocalizedError, Equatable {
+    /// The core answered {"ok": false, "error": ...}: the text is already translated.
+    case core(String)
+    /// The local server refused the token (403) or does not know the method (404).
+    case refused(Int)
+    /// The local server is restarting (the app came back from the background).
+    case reconnecting
+
+    public var errorDescription: String? {
+        switch self {
+        case .core(let message): return message.isEmpty ? "Error" : message
+        case .refused(let status): return "HTTP \(status)"
+        case .reconnecting: return "The local server is reconnecting."
+        }
+    }
+}
+
+/// One event from GET /events.
+public struct TGEvent: Decodable, Sendable {
+    public let type: String
+    public let data: JSONValue
+    /// The active account when it was emitted; nil while locked.
+    public let account: String?
+
+    public var known: TGEventType? { TGEventType(rawValue: type) }
+}
+
+/// The connection to the core's local server: 127.0.0.1, a random port and a per-launch token.
+public final class TGClient: @unchecked Sendable {
+    public let base: URL
+    private let token: String
+    /// Set for a chat in its own window, bound to one account (X-TG-Window-Account).
+    public let windowAccount: String?
+    private let session: URLSession
+
+    public init(port: Int, token: String, windowAccount: String? = nil) {
+        base = URL(string: "http://127.0.0.1:\(port)")!
+        self.token = token
+        self.windowAccount = windowAccount
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 180  // the core bounds its own waits
+        configuration.timeoutIntervalForResource = 24 * 3600
+        configuration.httpMaximumConnectionsPerHost = 8
+        configuration.urlCache = nil
+        session = URLSession(configuration: configuration)
+    }
+
+    private init(sharing owner: TGClient, windowAccount: String) {
+        base = owner.base
+        token = owner.token
+        session = owner.session
+        self.windowAccount = windowAccount
+    }
+
+    /// Keep a workflow on its starting account, including resource URLs, uploads and HTTP retries.
+    public func bound(to account: String) -> TGClient {
+        if windowAccount != nil { return self }
+        return TGClient(sharing: self, windowAccount: account)
+    }
+
+    private func request(_ url: URL, method: String = "GET") -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue(token, forHTTPHeaderField: "X-TG-Token")
+        if let windowAccount { request.setValue(windowAccount, forHTTPHeaderField: "X-TG-Window-Account") }
+        return request
+    }
+
+    /// POST /api/<method>. Retries while the local server comes back, like the web interface did.
+    public func call(_ method: String, _ params: [String: JSONValue]) async throws -> JSONValue {
+        var request = request(base.appendingPathComponent("api/" + method), method: "POST")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(JSONValue.object(params))
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            do {
+                let (data, response) = try await session.data(for: request)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard status == 200 else { throw TGClientError.refused(status) }
+                let answer = try JSONDecoder().decode(JSONValue.self, from: data)
+                guard answer["ok"]?.bool == true else {
+                    throw TGClientError.core(answer["error"]?.string ?? "Error")
+                }
+                return answer["result"] ?? .null
+            } catch let error as URLError {
+                if error.code == .cancelled || Task.isCancelled { throw CancellationError() }
+                // A window may have opened or its message reached the outbox before the reply was lost.
+                let oneShot = ["system_window", "window_send", "send", "send_files"]
+                guard windowAccount == nil || !oneShot.contains(method), attempt < 6 else { throw TGClientError.reconnecting }
+                attempt += 1
+                try await Task.sleep(nanoseconds: UInt64(400_000_000 * attempt))
+            }
+        }
+    }
+
+    /// The URL of a GET resource (/media, /avatar...), with the token in the query as the web
+    /// interface sends it, for image and video views that cannot set headers.
+    public func resource(_ path: String, _ query: [String: String]) -> URL {
+        var components = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
+        var items = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+        items.append(URLQueryItem(name: "t", value: token))
+        if let windowAccount { items.append(URLQueryItem(name: "window_account", value: windowAccount)) }
+        components.queryItems = items
+        return components.url!
+    }
+
+    /// POST /upload: a file chosen in the interface, staged for sending. Returns the core's answer.
+    public func upload(_ file: URL, name: String) async throws -> JSONValue {
+        var components = URLComponents(url: base.appendingPathComponent("upload"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "name", value: name)]
+        let (data, response): (Data, URLResponse)
+        do {
+            try Task.checkCancellation()
+            (data, response) = try await session.upload(for: request(components.url!, method: "POST"), fromFile: file)
+        } catch let error as URLError where error.code == .cancelled || Task.isCancelled {
+            throw CancellationError()
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { throw TGClientError.refused(status) }
+        return try JSONDecoder().decode(JSONValue.self, from: data)
+    }
+
+    /// GET /events as an endless stream. It reconnects by itself; after each reconnection the
+    /// stream yields a synthetic "reconnected" event so screens resynchronize (as app.js does).
+    public func events() -> AsyncStream<TGEvent> {
+        AsyncStream { continuation in
+            let task = Task { () async -> Void in
+                var first = true
+                while !Task.isCancelled {
+                    do {
+                        let (bytes, response) = try await session.bytes(for: request(base.appendingPathComponent("events")))
+                        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw TGClientError.reconnecting }
+                        if !first { continuation.yield(TGEvent(type: "reconnected", data: .null, account: nil)) }
+                        first = false
+                        for try await line in bytes.lines where line.hasPrefix("data: ") {
+                            if let event = try? JSONDecoder().decode(TGEvent.self, from: Data(line.dropFirst(6).utf8)) {
+                                continuation.yield(event)
+                            }
+                        }
+                    } catch {}
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)  // the server's "retry: 1000"
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}
+

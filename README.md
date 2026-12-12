@@ -1,10 +1,10 @@
-# TeleGraph 3.5
+# TeleGraph 4.0
 
-TeleGraph es un cliente independiente de Telegram para ordenadores, teléfonos, tabletas y relojes. En Apple TV puedes leer las conversaciones y publicaciones que elijas compartir desde el iPhone.
+TeleGraph es un cliente independiente de Telegram para ordenadores, teléfonos, tabletas y relojes. En Apple TV puedes leer las conversaciones y publicaciones que elijas compartir desde el iPhone. En iPhone, iPad y Android puedes elegir entre tres diseños: Web, Clásico y Moderno.
 
 Noticias reúne publicaciones para las cuentas con acceso al servicio de Telegram. Al abrir una publicación puedes volver al mensaje de origen. Las historias ofrecen las reacciones y acciones que Telegram permite en cada una. El escritorio incorpora comunidades con temas y un gestor de descargas por cuenta. Las conversaciones se pueden exportar a HTML o JSON. En Apple TV se puede pedir la exportación en el iPhone y responder dentro de TeleGraph a avisos de chats autorizados.
 
-Este árbol corresponde a TeleGraph 3.5.1, compilación 1 para los teléfonos y relojes. Apple TV sigue en la 3.5.0, compilación 3. Las revisiones de cada plataforma figuran en `SOURCE-REVISIONS.json`.
+Este árbol corresponde a TeleGraph 4.0.0, compilación 1 para los teléfonos, los relojes y Apple TV. Windows, Mac y Linux siguen en la [3.5.1, compilación 1](https://github.com/MiguelCKxd/TeleGraph/releases/tag/v3.5.1). Las revisiones de cada plataforma figuran en `SOURCE-REVISIONS.json`.
 
 ## Instalación e inicio de sesión
 
