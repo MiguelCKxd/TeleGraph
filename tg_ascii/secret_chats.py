@@ -2017,6 +2017,11 @@ class SecretChatManager:
             result.append(self._to_chat_object(sess))
         return result
 
+    def first_message_date(self, peer_or_chat_id: int):
+        self._prune_expired_sync()
+        records = self.session_for_peer(peer_or_chat_id).messages
+        return min((int(row['date']) for row in records if row.get('date') and not row.get('service')), default=None)
+
     def history(self, peer_or_chat_id: int) -> list:
         self._prune_expired_sync()
         sess = self.session_for_peer(peer_or_chat_id)

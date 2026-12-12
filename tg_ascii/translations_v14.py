@@ -2,7 +2,7 @@
 
 Languages: es, ca (also used by ca-valencia), ru, pl, uk, pt (pt-PT, as the
 rest of the catalogue), it, fr. Other languages show English for these labels
-until they are translated; see AUDITORIA-CLAUDE-1.4.md.
+until they are translated.
 """
 KEYS = [
     'Activity in the chat list', 'Also save to this device’s contacts', 'Attach', 'Auto',

@@ -1,4 +1,4 @@
-"""3.0.0.2 labels: the switch that turns off every animation. Written by Claude."""
+"""3.0.0.2 labels: the switch that turns off every animation."""
 KEYS = [
     'Disable all animations',
     'Animated emoji, stickers, transitions and effects stay still, so the app runs smoothly on slower devices. Off by default.',

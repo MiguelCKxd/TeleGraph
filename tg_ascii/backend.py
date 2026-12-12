@@ -59,8 +59,13 @@ class Chat:
     has_link: bool = False
 
 
-@dataclass
-class Message:
+class _MessageExtras:
+    # Expiring attachments can carry extra runtime metadata.
+    __slots__ = ('__dict__', '__weakref__')
+
+
+@dataclass(slots=True)
+class Message(_MessageExtras):
     id: int
     sender: str
     text: str

@@ -1,7 +1,6 @@
 """TG-ASCII 1.4 labels for the remaining 22 interface languages.
 
-Written for this release by the AI integrator (Claude); not yet reviewed by
-native speakers. Placeholders and leading/trailing spaces match the English
+Not yet reviewed by native speakers. Placeholders and leading/trailing spaces match the English
 keys (enforced by tests/test_locales.py). Order of every row: ORDER.
 """
 ORDER = ('zh-Hans', 'ja', 'ko', 'el', 'eu', 'gl', 'oc-aran', 'an', 'ar', 'nl', 'fi', 'be',

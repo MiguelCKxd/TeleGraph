@@ -1,4 +1,4 @@
-"""1.5.5 labels: archived chats list (More menu). Written by Claude."""
+"""1.5.5 labels: archived chats list (More menu)."""
 KEYS = ['Archived chats']
 _R = {
     'es': ('Chats archivados',),

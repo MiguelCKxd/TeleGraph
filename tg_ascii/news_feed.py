@@ -112,6 +112,12 @@ def _posts(messages, chats, embedded_previews=False):
                      'text':text, 'media':kind, 'can_share':bool(shareable and text),
                      'preview_safe':shareable and isinstance(media, (types.MessageMediaPhoto, types.MessageMediaDocument)),
                      'date':int(message.date.timestamp())})
+        # Telegram's per-platform restrictions of the post or its channel, as
+        # [platform, reason, text]. Only a store build that must honour them reads this.
+        restrictions = [[reason.platform, reason.reason, reason.text] for item in (message, channel)
+                        for reason in getattr(item, 'restriction_reason', None) or ()]
+        if restrictions:
+            rows[-1]['restrictions'] = restrictions
         if embedded_previews and rows[-1]['preview_safe']:
             source = getattr(media, 'photo', None) or getattr(media, 'document', None)
             sizes = getattr(source, 'sizes', None) or getattr(source, 'thumbs', None) or ()

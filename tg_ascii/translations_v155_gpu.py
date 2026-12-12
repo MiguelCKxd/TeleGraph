@@ -1,4 +1,4 @@
-"""1.5.5 labels: GPU video in group calls (from version B, off by default). Written by Claude."""
+"""1.5.5 labels: GPU video in group calls (from version B, off by default)."""
 KEYS = [
     'GPU video in group calls',
     'With the expanded view, the cameras are drawn by the graphics card in their own window, which can be enlarged or made full screen, and each camera is sent bigger and smoother. Off: the grid inside the call window, as in the original version.',

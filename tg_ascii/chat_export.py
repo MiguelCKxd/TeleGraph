@@ -18,7 +18,6 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
-from threading import Lock
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 from telethon import errors, functions as F, types as T, utils
@@ -26,8 +25,8 @@ from telethon import errors, functions as F, types as T, utils
 from .media_cache import has_expiry
 from .peer_tools import is_secret_peer
 
-_ACTIVE = set()
-_LOCK = Lock()
+from . import takeout_slot
+
 _CHUNK = 128 * 1024
 
 
@@ -626,10 +625,8 @@ def _publish(archive, destination, overwrite):
 async def _export(client, peer, destination, fmt, maximum, progress, cancelled, overwrite):
     await _progress(progress, 'preparing', dict(format=fmt, messages=0, files=0, bytes=0, skipped=0), cancelled)
     account = await _account(client)
-    with _LOCK:
-        if account in _ACTIVE or getattr(client.session, 'takeout_id', None):
-            raise ChatExportError('busy')
-        _ACTIVE.add(account)
+    if not takeout_slot.claim(client, account):
+        raise ChatExportError('busy')
     takeout = None
     try:
         # Resolve all access hashes in this account. Never trust an input peer's
@@ -694,8 +691,7 @@ async def _export(client, peer, destination, fmt, maximum, progress, cancelled, 
                 except (Exception, asyncio.CancelledError):
                     pass
         finally:
-            with _LOCK:
-                _ACTIVE.discard(account)
+            takeout_slot.release(account)
 
 
 FORMATS = ('html', 'json', 'both')

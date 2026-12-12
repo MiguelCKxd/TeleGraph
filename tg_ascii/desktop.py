@@ -1035,9 +1035,6 @@ class Desktop(DesktopFeatures):
             # first unread before reading anything (released in loaded/failed).
             self._read_hold_until = time.monotonic() + 8.0
         self.active, self.messages = chat_id, list(cached) if cached else []
-        # 3.5: a forum shows its topics in this window at once; other chats hide them.
-        from .desktop_forums import chat_selected
-        chat_selected(self, chat_id)
         request_token = self._history_request_token = object()
         self._history_key, self._history_changes = (self.ui_account, chat_id), []
         self.restore_draft()
@@ -1057,6 +1054,10 @@ class Desktop(DesktopFeatures):
             if getattr(self, '_canvas_chat_view', False) and hasattr(self, 'bubble_view'):
                 from .transitions import slide_in
                 slide_in(self, self.bubble_view)
+            # 3.3: a forum opens its topics, as Telegram does.
+            from .desktop_forums import chat_flags, open_topics
+            if chat_flags(next((item for item in getattr(self, 'chats', ()) if item.id == chat_id), None))[0]:
+                self.root.after_idle(lambda: open_topics(self, chat_id) if self.active == chat_id else None)
             # 1.4.1: open at the first unread message, as the official apps do,
             # so unread messages below the viewport are not marked as read.
             chat = next((item for item in getattr(self, 'chats', ()) if item.id == chat_id), None)
@@ -1251,8 +1252,6 @@ class Desktop(DesktopFeatures):
         self.history.insert('end',f'— {label} —\n','day_divider')
 
     def render_messages(self, follow=True):
-        from .desktop_forums import sync_pane
-        sync_pane(self)
         self.history.configure(spacing2=self.preferences.values.get('message_line_spacing',0))
         if hasattr(self, 'preview_cache') and getattr(self, 'active', None) is not None and not getattr(self, 'closing', False):
             # Every draw (classic, incremental or canvas) re-checks what is on
@@ -1619,9 +1618,6 @@ class Desktop(DesktopFeatures):
             from .offline_store import save_now
             save_now(self, wait=True)
         self.closing = True
-        if getattr(self, '_linked_owner', None) is None and getattr(self, 'notification_center', None) is not None:
-            # 3.5: no card may outlive the process that can answer its Reply.
-            self.notification_center.withdraw_all()
         from .desktop_downloads import stop
         stop(self, recursive=True)
         from .preload import stop as stop_preload
