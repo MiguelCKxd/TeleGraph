@@ -588,7 +588,7 @@ struct TGModernMembersScreen: View {
                 }
             }
         }
-        .toolbarBackground(theme.fill(theme.bar), for: .navigationBar)
+        .tgBarBackground(theme)
         .task {
             community.info = info
             let members = members

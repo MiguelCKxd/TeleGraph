@@ -160,7 +160,10 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, seed: TG
     // Phase 3l: the chat's own background (or the interface's picture).
     Box(Modifier.fillMaxSize()) { TGChatBackdropView(store, chat.id) }
     Column(Modifier.fillMaxSize().imePadding()) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).background(theme.fill(theme.bar)).padding(horizontal = 4.dp),
+        // 4.0.1: «Modo transparente»: the header is an island of glass.
+        Row(Modifier.fillMaxWidth().then(if (theme.transparent) Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                .tgGlass(theme, RoundedCornerShape(26.dp)) else Modifier.background(theme.fill(theme.bar)))
+            .heightIn(min = 60.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
             Row(Modifier.weight(1f).heightIn(min = 60.dp).clip(RoundedCornerShape(12.dp))
@@ -689,7 +692,8 @@ private fun TGModernMessageMenu(
             Column(Modifier.tgSheetCap(0.85f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (!message.service && conversation != null && conversation.reactionChoices.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth().clip(CircleShape).background(theme.fill(theme.background)).padding(6.dp),
+                    Row(Modifier.fillMaxWidth().clip(CircleShape).background(theme.fill(theme.background)).padding(6.dp)
+                        .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.SpaceEvenly) {
                         conversation.reactionChoices.forEach { value ->
                             val chosen = message.reactions.any { it.value == value && it.chosen }
@@ -705,6 +709,9 @@ private fun TGModernMessageMenu(
                 TGModernMessageView(store, chat, message, conversation?.message(message.replyTo), Modifier.padding(vertical = 10.dp))
                 dates.forEach { line ->
                     Text(line, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary), modifier = Modifier.padding(horizontal = 8.dp))
+                }
+                if (!secret && message.editable) TGModernSheetAction(store.t("Editar"), Icons.Filled.Edit) {
+                    finish { store.conversation.startEditing(message.id) }
                 }
                 if (!message.service) {
                     TGModernSheetAction(store.t("Responder"), TGModernIcons.Reply) { finish { store.conversation.reply(message.id) } }
@@ -736,9 +743,6 @@ private fun TGModernMessageMenu(
                     TGModernSheetAction(store.t("Open"), TGModernIcons.OpenFile) { finish { store.downloads.start(chat.id, message, "file") } }
                     TGModernSheetAction(store.t("Save"), TGModernIcons.Download) { finish { store.downloads.start(chat.id, message, "save") } }
                     TGModernSheetAction(store.t("Share"), Icons.Filled.Share) { finish { store.downloads.start(chat.id, message, "share") } }
-                }
-                if (message.editable()) TGModernSheetAction(store.t("Editar"), Icons.Filled.Edit) {
-                    finish { store.conversation.startEditing(message.id) }
                 }
                 message.link?.let { link ->
                     TGModernSheetAction(store.t("Open link"), TGModernIcons.Link) { finish { openLink(link) } }
@@ -808,7 +812,9 @@ private fun TGModernComposer(store: TGStore, chat: TGChat, conversation: TGConve
     if (recording) TGVoiceSheet(store, conversation, modern = true) { recording = false }
     composing?.let { kind -> TGComposeSheet(store, kind, modern = true) { composing = null } }
     TGSendSheets(store, chat, conversation, modern = true, sending) { sending = it }
-    Column(Modifier.fillMaxWidth().background(theme.fill(theme.bar)).padding(horizontal = 8.dp, vertical = 6.dp)) {
+    // 4.0.1: «Modo transparente»: no strip under the composer; its field is an island of glass.
+    Column(Modifier.fillMaxWidth().background(if (theme.transparent) Color.Transparent else theme.fill(theme.bar))
+        .padding(horizontal = 8.dp, vertical = 6.dp)) {
         AnimatedVisibility(target != null) {
             Row(Modifier.fillMaxWidth().padding(start = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(if (conversation.editing != null) Icons.Filled.Edit else TGModernIcons.Reply, null, tint = theme.strong,
@@ -848,8 +854,10 @@ private fun TGModernComposer(store: TGStore, chat: TGChat, conversation: TGConve
                     }
                 }
             }
-            Row(Modifier.weight(1f).heightIn(min = 46.dp).clip(RoundedCornerShape(23.dp)).background(theme.fill(theme.panel)),
+            Row(Modifier.weight(1f).heightIn(min = 46.dp).then(if (theme.transparent) Modifier.tgGlass(theme, RoundedCornerShape(23.dp))
+                else Modifier.clip(RoundedCornerShape(23.dp)).background(theme.fill(theme.panel))),
                 verticalAlignment = Alignment.Bottom) {
+                val art = tgComposerArt(store, conversation, field)
                 BasicTextField(
                     value = field,
                     onValueChange = {
@@ -858,9 +866,9 @@ private fun TGModernComposer(store: TGStore, chat: TGChat, conversation: TGConve
                     },
                     textStyle = theme.style(TGTextStyle.BODY),
                     cursorBrush = SolidColor(theme.strong),
-                    maxLines = 6,
-                    visualTransformation = if (conversation.editing == null) tgFormatTransformation(theme, conversation.composerFormats, theme.text)
-                        else androidx.compose.ui.text.input.VisualTransformation.None,
+                    maxLines = art.lines,
+                    onTextLayout = art.layout,
+                    visualTransformation = art.transformation,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = prompt },
                     decorationBox = { inner ->
@@ -870,7 +878,7 @@ private fun TGModernComposer(store: TGStore, chat: TGChat, conversation: TGConve
                             // Phase 4b: with large system text the prompt ends in «…» instead of being cut mid-sentence.
                             if (field.text.isEmpty()) Text(prompt, style = theme.style(TGTextStyle.BODY, color = theme.muted), maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
-                            inner()
+                            art.content(inner)
                         }
                     },
                 )
@@ -887,11 +895,17 @@ private fun TGModernComposer(store: TGStore, chat: TGChat, conversation: TGConve
             val ready = conversation.uploading == 0 &&
                 (field.text.isNotBlank() || (conversation.editing == null && conversation.attachments.isNotEmpty()))
             val shown by animateFloatAsState(if (ready) 1f else 0.4f, theme.spring(), label = "send")
-            Box {
+            val action = store.t(if (conversation.editing == null) "Enviar" else "Save")
+            if (field.text.isBlank() && conversation.editing == null && conversation.attachments.isEmpty()) {
+                IconButton({ recording = true }, Modifier.size(46.dp).clip(CircleShape).background(theme.strong),
+                    enabled = conversation.uploading == 0) {
+                    Icon(TGModernIcons.Mic, store.t("Voice message"), tint = theme.background, modifier = Modifier.size(23.dp))
+                }
+            } else Box {
                 // Holding it: its menu (without sound, for later, the messages for later; app.js sendOptions).
                 val choices = conversation.sendChoices(chat)
                 Box(Modifier.size(46.dp).alpha(shown).clip(CircleShape).background(theme.strong)
-                    .combinedClickable(role = Role.Button, onClickLabel = store.t("Enviar"), onLongClickLabel = store.t("More options"),
+                    .combinedClickable(role = Role.Button, onClickLabel = action, onLongClickLabel = store.t("More options"),
                         onLongClick = {
                             if (choices.isNotEmpty()) {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -899,7 +913,7 @@ private fun TGModernComposer(store: TGStore, chat: TGChat, conversation: TGConve
                             }
                         }) { if (ready) scope.launch { store.conversation.submit() } },
                     contentAlignment = Alignment.Center) {
-                    Icon(if (conversation.editing != null) Icons.Filled.Check else Icons.AutoMirrored.Filled.Send, store.t("Enviar"),
+                    Icon(if (conversation.editing != null) Icons.Filled.Check else Icons.AutoMirrored.Filled.Send, action,
                         tint = theme.background, modifier = Modifier.size(22.dp))
                 }
                 TGModernMaterial {

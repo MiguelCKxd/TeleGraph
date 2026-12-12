@@ -313,7 +313,8 @@ private fun TGWindowMessages(store: TGStore, item: TGWindow, modern: Boolean) {
                     val translation = item.translations[msg.id]?.takeIf { item.language != null && it.text.isNotBlank() }
                     var original by remember(item.language, msg.body) { mutableStateOf(false) }
                     val shown = translation?.takeUnless { original }
-                    TGRichText(theme, shown?.text ?: msg.body, shown?.formats ?: msg.formats, theme.style(TGTextStyle.BODY))
+                    TGRichText(theme, shown?.text ?: msg.body, shown?.formats ?: msg.formats, theme.style(TGTextStyle.BODY),
+                        store = store, client = store.client.forAccount(item.account), emoji = if (shown == null) msg.emoji else emptyList())
                     if (translation != null) Text(store.t(if (original) "Translation" else "Show original"), style = theme.small(0.8f, theme.muted),
                         modifier = Modifier.clickable(role = Role.Button) { original = !original })
                 }

@@ -141,7 +141,8 @@ internal fun TGContactsScreen(store: TGStore, chats: TGChatsState, open: (TGRout
         TGBackdrop(store)
         Column(Modifier.fillMaxSize()) {
             TGBar {
-                TGSymbolButton("<", store.t("Volver"), close)
+                // 4.0.1: a bottom tab's base has no way back.
+                if (!LocalTGTabRoot.current) TGSymbolButton("<", store.t("Volver"), close)
                 TGBarTitle(store.t("Contactos"))
                 TGConnectionStatus(store, shell.connection) { scope.launch { store.chats.reconnect() } }
                 TGSymbolButton("+", store.t("Actions"), { adding = true })
@@ -284,6 +285,7 @@ private fun TGContactRow(store: TGStore, contact: TGContact, chat: TGChat, chose
 @Composable
 internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (TGModernRoute) -> Unit, close: () -> Unit) {
     val theme = LocalTGTheme.current
+    val hero = LocalTGHero.current
     val model = store.contacts
     val contacts by model.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -300,7 +302,9 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
             Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).background(theme.fill(theme.bar)).padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
+                    // 4.0.1: a bottom tab's base has no way back.
+                    if (!LocalTGTabRoot.current) IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
+                    else androidx.compose.foundation.layout.Spacer(Modifier.padding(start = 12.dp))
                     Text(store.t("Contactos"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title),
                         maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis, modifier = Modifier.tgHeading().weight(1f))
                     Box {
@@ -363,6 +367,7 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                             Box {
                                 Row(
                                     Modifier.fillMaxWidth()
+                                        .tgHeroSource(hero, contact.id)
                                         .background(if (chosen == true) theme.selected else Color.Transparent)
                                         .combinedClickable(role = Role.Button, onLongClickLabel = store.t("Actions"),
                                             onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = contact.id }) {
@@ -400,6 +405,7 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                                     }
                                     TGModernMenuItem(store.t("Contact card"), Icons.Filled.AccountCircle) {
                                         menu = null
+                                        hero?.mark(contact.id)
                                         open(TGModernRoute.Profile(chatOf(contact)))
                                     }
                                     TGModernMenuItem(store.t("Select"), Icons.Filled.CheckCircle) { menu = null; model.toggle(contact.id) }

@@ -27,7 +27,8 @@ struct TGMessageBody: View {
             let original = conversation.originals.contains(message.id)
             VStack(alignment: .leading, spacing: modern ? 3 : 2) {
                 TGRichTextView(store: store, conversation: conversation, text: original ? message.body : translation.text,
-                               formats: original ? message.formats : translation.formats, font: font, ink: ink, linkColor: linkColor)
+                               formats: original ? message.formats : translation.formats, font: font, ink: ink, linkColor: linkColor,
+                               emoji: original ? message.emoji : [])
                 Button { conversation.toggleOriginal(message.id) } label: {
                     Text(original ? store.t("Translation") : store.t("Translation") + " · " + store.t("Show original"))
                         .font(modern ? theme.font(.footnote) : theme.ems(0.78)).foregroundStyle(quiet)
@@ -36,7 +37,7 @@ struct TGMessageBody: View {
             }
         } else {
             TGRichTextView(store: store, conversation: conversation, text: message.body, formats: message.formats, font: font, ink: ink,
-                           linkColor: linkColor)
+                           linkColor: linkColor, emoji: message.emoji)
         }
     }
 }

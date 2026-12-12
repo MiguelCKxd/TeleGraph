@@ -100,6 +100,8 @@ struct TGSettingsScreen: View {
     @StateObject private var settings: TGSettings
     @Environment(\.tgTheme) private var theme
     @Environment(\.dismiss) private var dismiss
+    /// 4.0.1: a bottom tab's root has no «<».
+    @Environment(\.tgTabRoot) private var tabRoot
     @Environment(\.tgNavigate) private var navigate
     @FocusState private var focused: Bool
 
@@ -117,7 +119,7 @@ struct TGSettingsScreen: View {
             TGBackdrop(store: store)
             VStack(spacing: 0) {
                 TGBar {
-                    TGSymbolButton("<", label: store.t("Volver")) { dismiss() }
+                    if !tabRoot { TGSymbolButton("<", label: store.t("Volver")) { dismiss() } }
                     TGBarTitle(store.t("Ajustes"))
                 }
                 searchBox
@@ -429,7 +431,7 @@ struct TGModernSettingsScreen: View {
         .background(theme.background.ignoresSafeArea())
         .navigationTitle(store.t("Ajustes"))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(theme.fill(theme.bar), for: .navigationBar)
+        .tgBarBackground(theme)
         .task { if !settings.loaded { await settings.load(TGSettingsTab(rawValue: tab ?? "")) } }
         .tgSettingsSheets(store, settings, modern: true) { chat, id in
             navigate(.chat(chat))

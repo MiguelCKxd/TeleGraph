@@ -109,14 +109,26 @@ data class TGChat(
 }
 
 /** A Telegram folder: the chats it shows and its own pinned order. */
-data class TGFolder(val id: Long, val title: String, val chats: Set<Long>, val pins: List<Long>) {
+data class TGFolder(val id: Long, val title: String, val chats: Set<Long>, val pins: List<Long>,
+                    /** 4.0.1: the folder's tag colour, 0-6 (Telegram's peer colours), or null when it has none. */
+                    val color: Int? = null) {
+    /** The tag's short name: the title without its emoji, cut to a few letters. */
+    val tag: String get() {
+        val text = title.filter { Character.isLetterOrDigit(it) || it == ' ' || it == '-' || it == '.' }.trim()
+        return if (text.length > 12) text.take(11) + "…" else text
+    }
+
     companion object {
+        /** 4.0.1: the tag colours (red, orange, violet, green, cyan, blue, pink), as Telegram draws folder tags. */
+        val tagColors = longArrayOf(0xFFE15052, 0xFFE0802B, 0xFFA05FF3, 0xFF27A910, 0xFF27ACCE, 0xFF3391D4, 0xFFDD4371)
+
         fun list(value: Any?): List<TGFolder> {
             val items = value as? JSONArray ?: return emptyList()
             return (0 until items.length()).mapNotNull { index ->
                 val item = items.optJSONObject(index) ?: return@mapNotNull null
                 TGFolder(item.optLong("id"), item.optString("title"), longs(item.optJSONArray("chats")).toSet(),
-                    longs(item.optJSONArray("pins")))
+                    longs(item.optJSONArray("pins")),
+                    item.optInt("color", -1).takeIf { !item.isNull("color") && it in 0..6 })
             }
         }
 
@@ -142,6 +154,8 @@ data class TGChatsState(
     val folder: Long? = null,
     /** Peer → until when (ms) someone is typing there. */
     val typing: Map<Long, Long> = emptyMap(),
+    /** 4.0.1: peer → what is being done there (chat_activity.py's codes: typing, voice, photo…). */
+    val actions: Map<Long, String> = emptyMap(),
     val query: String = "",
     val archiveQuery: String = "",
     /** Telegram's answer for [query] (2 letters or more), null while it is on its way. */
@@ -166,6 +180,31 @@ data class TGChatsState(
     }
 
     fun typing(peer: Long, now: Long = System.currentTimeMillis()): Boolean = (typing[peer] ?: 0) > now
+
+    /** 4.0.1: what someone is doing in [peer] right now, as the list says it («escribiendo…»), or null. */
+    fun activity(peer: Long, t: (String) -> String, now: Long = System.currentTimeMillis()): String? =
+        if (typing(peer, now)) t(activityKey(actions[peer] ?: "typing")) else null
+
+    /** 4.0.1: the folders [peer] is in, as Telegram's folder tags show them: not the folder open, three at most. */
+    fun tags(peer: Long): List<TGFolder> =
+        folders.asSequence().filter { it.id != folder && peer in it.chats && it.tag.isNotEmpty() }.take(3).toList()
+
+    companion object {
+        /** The translation key of a chat_activity.py code. */
+        fun activityKey(action: String): String = when (action) {
+            "voice" -> "recording a voice message…"
+            "round" -> "recording a video message…"
+            "video" -> "sending a video…"
+            "photo" -> "sending a photo…"
+            "file" -> "sending a file…"
+            "sticker" -> "choosing a sticker…"
+            "game" -> "playing a game…"
+            "location" -> "sending a location…"
+            "contact" -> "choosing a contact…"
+            "media" -> "sending media…"
+            else -> "typing…"
+        }
+    }
 
     fun chat(peer: Long): TGChat? = chats.firstOrNull { it.id == peer } ?: archived?.firstOrNull { it.id == peer }
 }
@@ -282,7 +321,12 @@ class TGChats(
                 val peer = data.optLong("peer")
                 val typing = !data.isNull("status") && data.optString("status").isNotEmpty()
                 val until = now() + 6000
-                mutable.update { old -> old.copy(typing = if (typing) old.typing + (peer to until) else old.typing - peer) }
+                val action = data.optString("action").ifEmpty { null }
+                mutable.update { old ->
+                    if (!typing) old.copy(typing = old.typing - peer)
+                    else old.copy(typing = old.typing + (peer to until),
+                        actions = old.actions + (peer to (action ?: old.actions[peer] ?: "typing")))
+                }
                 if (typing) scope.launch {
                     delay(6000)
                     mutable.update { old -> if ((old.typing[peer] ?: 0) <= now()) old.copy(typing = old.typing - peer) else old }

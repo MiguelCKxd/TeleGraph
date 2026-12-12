@@ -850,11 +850,12 @@ public extension TGClient {
         return try await call("draft", params)
     }
     @discardableResult
-    func edit(peer: JSONValue, id: JSONValue, text: JSONValue) async throws -> JSONValue {
+    func edit(peer: JSONValue, id: JSONValue, text: JSONValue, custom: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
         params["peer"] = peer
         params["id"] = id
         params["text"] = text
+        if let custom { params["custom"] = custom }
         return try await call("edit", params)
     }
     /// The page opens a picker/viewer of the system: do not lock for that.

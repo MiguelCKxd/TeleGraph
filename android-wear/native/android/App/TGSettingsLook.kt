@@ -28,7 +28,11 @@ private val NATIVE_CHOICES = listOf(
     Triple("material", "Material de barras y menús", listOf("solid" to "Opaco", "translucent" to "Translúcido")),
     Triple("motion", "Velocidad de los movimientos", listOf("normal" to "Normal", "fast" to "Rápida", "gentle" to "Suave")),
 )
-private val NATIVE_FLAGS = listOf("haptics" to "Vibración", "floating_button" to "Botón flotante")
+private val NATIVE_FLAGS = listOf(Triple("haptics", "Vibración", true), Triple("floating_button", "Botón flotante", true),
+    Triple("close_picker", "Close picker after choosing an emoji or sticker", true),
+    // 4.0.1: Telegram's folder tags, the bottom tabs and Modern's transparent bars.
+    Triple("folder_tags", "Folder tags in the chat list", false), Triple("tab_bar", "Bottom tabs", true),
+    Triple("transparent", "Transparent mode (Modern)", false))
 
 /** A group of effects (effectsSection): its title, its switches and its sizes with their most (core EFFECT_LIMITS). */
 private class TGEffectGroup(val title: String, val flags: List<Pair<String, String>>, val sizes: List<Triple<String, String, Int>>)
@@ -66,7 +70,7 @@ internal fun TGSettings.customizationSections(): List<TGSettingSection> {
     val options = NATIVE_CHOICES.map { (key, label, choices) ->
         TGSettingRow.Choice("n:$key", t(label), (native.opt(key) as? String) ?: choices[0].first,
             choices.map { TGSettingOption(it.first, t(it.second)) })
-    } + NATIVE_FLAGS.map { (key, label) -> TGSettingRow.Toggle("n:$key", t(label), native.opt(key) != false) } +
+    } + NATIVE_FLAGS.map { (key, label, fallback) -> TGSettingRow.Toggle("n:$key", t(label), native.opt(key) as? Boolean ?: fallback) } +
         TGSettingRow.Note("n:note", t("Solo en los diseños Clásico y Moderno. Todos los demás ajustes de apariencia y personalización se aplican a todos los diseños."))
     val main = TGSettingSection("", listOf(
         TGSettingRow.Link("a:logos", t("App logos"), ""),

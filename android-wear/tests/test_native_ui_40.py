@@ -160,16 +160,16 @@ class InterfaceLook(TestCase):
         self.assertTrue(look['uppercase'])
         self.assertEqual(look['effects'], {'text_uppercase': True})
         self.assertFalse(look['list_activity'])
-        self.assertEqual(look['native'], {'material': 'solid', 'haptics': True, 'motion': 'normal', 'floating_button': True})
+        self.assertEqual(look['native'], {'material': 'solid', 'haptics': True, 'motion': 'normal', 'floating_button': True, 'close_picker': True, 'folder_tags': False, 'tab_bar': True, 'transparent': False})
         self.assertEqual((look['background'], look['dim']), ('b.jpg', 40))
 
 
     def test_native_options_keep_valid_choices_only(self):
         from tg_ascii_mobile.native_ui import native_options
         self.assertEqual(native_options({'material': 'translucent', 'haptics': False, 'motion': 'fast', 'floating_button': 0}),
-                         {'material': 'translucent', 'haptics': False, 'motion': 'fast', 'floating_button': True})
+                         {'material': 'translucent', 'haptics': False, 'motion': 'fast', 'floating_button': True, 'close_picker': True, 'folder_tags': False, 'tab_bar': True, 'transparent': False})
         self.assertEqual(native_options({'material': 'glass', 'haptics': 'no', 'motion': None}),
-                         {'material': 'solid', 'haptics': True, 'motion': 'normal', 'floating_button': True})
+                         {'material': 'solid', 'haptics': True, 'motion': 'normal', 'floating_button': True, 'close_picker': True, 'folder_tags': False, 'tab_bar': True, 'transparent': False})
         self.assertEqual(native_options(None)['motion'], 'normal')
 
 
@@ -436,11 +436,13 @@ class NativeTexts(TestCase):
             self.assertEqual([key for key in catalogue if key in block], block)
 
     def test_window_and_compose_ai_keys_in_the_three_catalogues(self):
-        from tg_ascii_mobile.strings import NATIVE_ACCESSIBILITY_KEYS, NATIVE_COMPOSE_AI_KEYS, NATIVE_WINDOW_KEYS, web_keys
+        from tg_ascii_mobile.strings import (NATIVE_ACCESSIBILITY_KEYS, NATIVE_COMPOSE_AI_KEYS, NATIVE_LIST_KEYS,
+                                             NATIVE_WINDOW_KEYS, web_keys)
         block = list(NATIVE_COMPOSE_AI_KEYS)
+        tail = [*NATIVE_ACCESSIBILITY_KEYS, *NATIVE_LIST_KEYS]
         for catalogue in (self.keys(), self.kotlin_keys(), web_keys()):
             self.assertEqual([k for k in catalogue if k in NATIVE_WINDOW_KEYS], list(NATIVE_WINDOW_KEYS))
-            self.assertEqual(list(catalogue[-len(NATIVE_ACCESSIBILITY_KEYS):]), list(NATIVE_ACCESSIBILITY_KEYS))
+            self.assertEqual(list(catalogue[-len(tail):]), tail)
             self.assertEqual([key for key in catalogue if key in block], block)
 
     def test_every_web_key_has_its_own_text_in_every_supported_language(self):

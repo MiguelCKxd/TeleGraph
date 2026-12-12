@@ -292,7 +292,7 @@ extension View {
 struct TGComposerText: ViewModifier {
     @ObservedObject var conversation: TGConversation
     @Binding var text: String
-    var focus: FocusState<Bool>.Binding
+    var focus: Binding<Bool>
 
     func body(content: Content) -> some View {
         content
@@ -884,7 +884,7 @@ struct TGMessageSheet: View {
 
     var body: some View {
         let secret = chat.kind == "secret"
-        TGSheet(title: String(message.quote.prefix(60)).isEmpty ? store.t("Mensaje") : String(message.quote.prefix(60))) {
+        TGSheet(title: nil) {
             if !message.service {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: theme.emLength(0.2)) {
@@ -897,12 +897,16 @@ struct TGMessageSheet: View {
                 }
                 .padding(.bottom, theme.emLength(0.3))
             }
+            TGSheetTitle(message.quote.isEmpty ? store.t("Mensaje") : String(message.quote.prefix(60)))
             TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.62) {
                 ForEach(dates, id: \.self) { line in
                     Text(line).font(theme.ems(0.8)).foregroundStyle(theme.muted)
                         .padding(.horizontal, theme.emLength(0.6)).padding(.bottom, theme.emLength(0.2))
                 }
                 if !message.service {
+                    if !secret && message.editable {
+                        TGSheetItem(store.t("Editar")) { later { conversation.startEditing(message.id) } }
+                    }
                     TGSheetItem(store.t("Responder")) { finish { conversation.reply(message.id) } }
                 }
                 if !message.body.isEmpty {
@@ -931,7 +935,6 @@ struct TGMessageSheet: View {
                         }
                     }
                 }
-                if message.editable { TGSheetItem(store.t("Editar")) { finish { conversation.startEditing(message.id) } } }
                 if let link = message.link {
                     TGSheetItem(store.t("Open link")) { finish { store.expectExternal(); await UIApplication.shared.open(link) } }
                     TGSheetItem(store.t("Copy link")) {
@@ -987,7 +990,7 @@ struct TGChatComposer: View {
     @ObservedObject var conversation: TGConversation
     @Environment(\.tgTheme) private var theme
     @State private var text = ""
-    @FocusState private var focused: Bool
+    @State private var focused = false
     /// Phase 3d: «Adjuntar»'s sheet, what it chose (raised once the sheet has gone) and the picker that is up.
     @State private var attachMenu = false
     @State private var chosen: TGAttachKind?
@@ -1007,6 +1010,7 @@ struct TGChatComposer: View {
                 .disabled(conversation.attachmentRoom == 0)
             // Phase 3h: stickers and custom emoji (app.js stickerPicker, custom emoji first).
             TGSymbolButton("☺", label: store.t("Custom emoji") + " / " + store.t("Stickers")) {
+                if !theme.closePicker { focused = false }
                 conversation.tool = .stickers(custom: true, reactTo: nil)
             }
         }
@@ -1015,7 +1019,7 @@ struct TGChatComposer: View {
     /// The field, up to six lines.
     private var field: some View {
         TGComposerField(text: $text, choice: $choice, caret: $caret, prompt: TGPrompt(store.t("Escribe un mensaje"), theme),
-                        focus: $focused)
+                        focus: $focused, store: store, emoji: conversation.visibleEmoji(in: text))
             .lineLimit(1...6)
             .textInputAutocapitalization(.sentences)
             .autocorrectionDisabled(false)
@@ -1031,8 +1035,17 @@ struct TGChatComposer: View {
     }
 
     /// «>»: a tap sends, a hold offers the other ways (without sound, for later).
-    private var send: some View {
-        TGButton(">", primary: true, label: store.t("Enviar")) {
+    @ViewBuilder private var send: some View {
+        if conversation.editing == nil && conversation.attachments.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            TGSymbolButton("🎙", label: store.t("Voice message")) { attaching = .voice }
+                .disabled(conversation.uploading > 0)
+        } else {
+            submitButton
+        }
+    }
+
+    private var submitButton: some View {
+        TGButton(conversation.editing == nil ? ">" : "✓", primary: true, label: store.t(conversation.editing == nil ? "Enviar" : "Save")) {
             // The hold already opened its choices: letting go does not send as well.
             if held { held = false } else { Task { await conversation.submit() } }
         }

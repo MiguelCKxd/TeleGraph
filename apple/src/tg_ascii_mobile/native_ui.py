@@ -28,6 +28,12 @@ NATIVE_OPTIONS = {
     'haptics': (True, False),
     'motion': ('normal', 'fast', 'gentle'),
     'floating_button': (True, False),
+    'close_picker': (True, False),
+    # 4.0.1: the folders under each chat of the list, the bottom tabs (off: the list's menu, as in 4.0) and
+    # Modern's transparent bars.
+    'folder_tags': (False, True),
+    'tab_bar': (True, False),
+    'transparent': (False, True),
 }
 
 

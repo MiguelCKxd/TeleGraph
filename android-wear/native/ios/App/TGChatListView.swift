@@ -101,7 +101,8 @@ struct TGHomeView: View {
     private var floating: Bool { theme.floatingButton && router.atList && chats.query.isEmpty && !searchFocused && chats.selection.isEmpty }
 
     var body: some View {
-        TGHomeStacks(store: store, router: router, modern: false) {
+        TGHomeStacks(store: store, router: router, modern: false, tabs: TGTab.shown(store, theme), unread: chats.unreadChats,
+                     barHidden: searchFocused || !chats.selection.isEmpty) {
             TGChatListView(store: store, chats: chats, archive: false, path: router.listPath, searchFocused: $searchFocused,
                            compose: { composing = true })
         } destination: { route in
@@ -386,7 +387,8 @@ struct TGChatListView: View {
         let rtl = direction == .rightToLeft
         let leading = rtl ? theme.swipeLeft : theme.swipeRight
         let trailing = rtl ? theme.swipeRight : theme.swipeLeft
-        return TGChatRow(store: store, chat: chat, typing: chats.isTyping(chat.id))
+        return TGChatRow(store: store, chat: chat, typing: chats.isTyping(chat.id), doing: chats.activity(chat.id, store.t),
+                         tags: theme.folderTags ? chats.tags(chat.id) : [])
             .padding(.leading, chats.selection.isEmpty ? 0 : theme.emLength(2.4))
             .overlay(alignment: .leading) {
                 if !chats.selection.isEmpty {
@@ -532,19 +534,22 @@ struct TGListMenu: View {
         }
     }
 
+    /// 4.0.1: what the bottom tabs already open leaves the menu.
+    private var tabs: [TGTab] { TGTab.shown(store, theme) }
+
     @ViewBuilder private var items: some View {
         // Without the floating button (and without «✎» in the bar) a new chat starts here.
         if !theme.floatingButton && theme.presentation.primaryAction != "compose" {
             TGSheetItem(store.t("Nuevo chat")) { dismiss(); compose() }
         }
-        TGSheetItem(store.t("Contactos")) { open(.contacts); dismiss() }
+        if !tabs.contains(.contacts) { TGSheetItem(store.t("Contactos")) { open(.contacts); dismiss() } }
         TGSheetItem(store.t("Nuevo grupo")) { dismiss(); later { store.contacts.form = .community(channel: false) } }
         TGSheetItem(store.t("New channel")) { dismiss(); later { store.contacts.form = .community(channel: true) } }
         TGSheetItem(store.t("Archivados")) { open(.archive); dismiss() }
         TGSheetItem(store.t("Windows")) { dismiss(); later { store.windows.listing = true } }
-        TGSheetItem(store.t("Noticias")) { open(.news); dismiss() }
-        if store.calls.historyOn { TGSheetItem(store.t("Calls")) { open(.calls); dismiss() } }
-        if store.storiesOn { TGSheetItem(store.t("Stories")) { open(.stories); dismiss() } }
+        if !tabs.contains(.news) { TGSheetItem(store.t("Noticias")) { open(.news); dismiss() } }
+        if store.calls.historyOn && !tabs.contains(.calls) { TGSheetItem(store.t("Calls")) { open(.calls); dismiss() } }
+        if store.storiesOn && !tabs.contains(.stories) { TGSheetItem(store.t("Stories")) { open(.stories); dismiss() } }
         TGSheetItem(store.t("Descargas")) {
             dismiss()
             // Once this sheet has gone: two sheets cannot rise at once.
@@ -561,7 +566,7 @@ struct TGListMenu: View {
         }
         if canEdit { TGSheetItem(store.t("Editar")) { dismiss(); edit() } }
         TGSheetItem(store.t("Reconnect")) { dismiss(); Task { await chats.reconnect() } }
-        TGSheetItem(store.t("Ajustes")) { open(.settings(nil)); dismiss() }
+        if !tabs.contains(.settings) { TGSheetItem(store.t("Ajustes")) { open(.settings(nil)); dismiss() } }
         TGSheetItem(store.t("Diseños")) { withAnimation(theme.spring) { choosingDesign = true } }
         TGSheetItem(store.t("Cancelar")) { dismiss() }
     }
@@ -582,6 +587,10 @@ struct TGChatRow: View {
     @ObservedObject var store: TGStore
     let chat: TGChat
     let typing: Bool
+    /// 4.0.1: what someone is doing there («escribiendo…», «grabando un audio…»), said instead of the last message.
+    var doing: String? = nil
+    /// 4.0.1: «Etiquetas de carpetas»: the folders the chat is in.
+    var tags: [TGFolder] = []
     var compact = false
     @Environment(\.tgTheme) private var theme
 
@@ -591,7 +600,8 @@ struct TGChatRow: View {
         let look = theme.presentation
         HStack(alignment: .center, spacing: theme.emLength(0.6)) {
             if look.listAvatars {
-                TGChatAvatar(store: store, chat: chat, size: look.avatarSize > 0 ? look.avatarSize : theme.emLength(2.6))
+                TGChatAvatar(store: store, chat: chat, size: look.avatarSize > 0 ? look.avatarSize : theme.emLength(2.6),
+                             online: theme.listActivity && chat.online)
             }
             VStack(alignment: .leading, spacing: theme.emLength(0.15)) {
                 HStack(spacing: 0) {
@@ -628,6 +638,7 @@ struct TGChatRow: View {
                                 .contentTransition(.numericText())
                         }
                     }
+                    if !tags.isEmpty { TGFolderTags(tags: tags, modern: false) }
                 }
             }
         }
@@ -660,10 +671,12 @@ struct TGChatRow: View {
         }
     }
 
+    /// After the name: «···» while someone acts without a known action, and «●» online when the list has no photos
+    /// to put the dot on (4.0.1: the action itself goes in place of the last message).
     private var activity: String? {
         guard theme.listActivity else { return nil }
-        if typing { return "···" }
-        return chat.online ? "●" : nil
+        if typing && doing == nil { return "···" }
+        return chat.online && !theme.presentation.listAvatars ? "●" : nil
     }
 
     private var count: String? {
@@ -672,6 +685,7 @@ struct TGChatRow: View {
     }
 
     private var preview: Text {
+        if theme.listActivity, let doing { return Text(doing).foregroundStyle(theme.strong) }
         if !chat.draft.isEmpty {
             return Text(store.t("Draft") + ": " + chat.draft).foregroundStyle(theme.danger)
         }
@@ -686,6 +700,8 @@ struct TGChatAvatar: View {
     @ObservedObject var store: TGStore
     let chat: TGChat
     var size: CGFloat = 44
+    /// 4.0.1: the online dot on the photo, as Telegram's list.
+    var online = false
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
@@ -705,7 +721,58 @@ struct TGChatAvatar: View {
             }
         }
         .frame(width: size, height: size)
+        .overlay(alignment: .bottomTrailing) { if online { TGOnlineDot(size: size, ring: theme.background) } }
         .accessibilityHidden(true)
+    }
+}
+
+/// 4.0.1: «en línea» on a chat's photo: a green dot ringed with the list's background, as Telegram draws it.
+struct TGOnlineDot: View {
+    let size: CGFloat
+    let ring: Color
+
+    var body: some View {
+        let side = max(10, size * 0.26)
+        Circle().fill(Color(red: 0.2, green: 0.78, blue: 0.35))
+            .frame(width: side, height: side)
+            .overlay(Circle().stroke(ring, lineWidth: max(2, side * 0.2)))
+            .offset(x: -size * 0.02, y: -size * 0.02)
+    }
+}
+
+/// 4.0.1: «Etiquetas de carpetas»: the folders a chat is in, each in its colour (none: the muted one), under the row.
+/// Classic writes them as terminal tags («[Trabajo]»); Modern as Telegram's small rounded labels.
+@available(iOS 17.0, *)
+struct TGFolderTags: View {
+    let tags: [TGFolder]
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: theme.emLength(0.35)) {
+            ForEach(tags) { folder in
+                let color = folder.color.map { TGFolder.tagColor($0) } ?? theme.muted
+                if modern {
+                    Text(folder.tag).font(.system(size: 11, weight: .semibold)).foregroundStyle(color).lineLimit(1)
+                        .padding(.horizontal, 5).padding(.vertical, 1.5)
+                        .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                } else {
+                    Text("[" + folder.tag + "]").font(theme.ems(0.75)).foregroundStyle(color).lineLimit(1)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+@available(iOS 17.0, *)
+extension TGFolder {
+    /// The SwiftUI colour of a tag colour index (0-6).
+    static func tagColor(_ index: Int) -> Color {
+        let value = tagColors[max(0, min(index, tagColors.count - 1))]
+        return Color(red: Double((value >> 16) & 0xFF) / 255, green: Double((value >> 8) & 0xFF) / 255,
+                     blue: Double(value & 0xFF) / 255)
     }
 }
 

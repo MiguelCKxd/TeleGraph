@@ -490,7 +490,7 @@ struct TGModernForumScreen: View {
         .tint(theme.controlStrong)
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: store.t("Buscar temas"))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(theme.fill(theme.bar), for: .navigationBar)
+        .tgBarBackground(theme)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Button { navigate(.profile(chat)) } label: {

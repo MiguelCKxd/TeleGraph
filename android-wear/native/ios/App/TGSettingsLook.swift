@@ -15,7 +15,11 @@ private let tgNativeChoices: [(String, String, [(String, String)])] = [
     ("material", "Material de barras y menús", [("solid", "Opaco"), ("translucent", "Translúcido")]),
     ("motion", "Velocidad de los movimientos", [("normal", "Normal"), ("fast", "Rápida"), ("gentle", "Suave")]),
 ]
-private let tgNativeFlags = [("haptics", "Vibración"), ("floating_button", "Botón flotante")]
+private let tgNativeFlags = [("haptics", "Vibración", true), ("floating_button", "Botón flotante", true),
+                             ("close_picker", "Close picker after choosing an emoji or sticker", true),
+                             // 4.0.1: Telegram's folder tags, the bottom tabs and Modern's transparent bars.
+                             ("folder_tags", "Folder tags in the chat list", false), ("tab_bar", "Bottom tabs", true),
+                             ("transparent", "Transparent mode (Modern)", false)]
 
 /// The effects (effectsSection): each group's title, its switches and its sizes with their most (core EFFECT_LIMITS).
 private let tgEffectGroups: [(String, [(String, String)], [(String, String, Int)])] = [
@@ -50,7 +54,7 @@ extension TGSettings {
             .choice(key: "n:" + key, label: t(label), value: native[key]?.string ?? choices[0].0,
                     options: choices.map { TGSettingOption(value: $0.0, label: t($0.1)) })
         }
-        options += tgNativeFlags.map { key, label in .toggle(key: "n:" + key, label: t(label), on: native[key]?.bool != false) }
+        options += tgNativeFlags.map { key, label, fallback in .toggle(key: "n:" + key, label: t(label), on: native[key]?.bool ?? fallback) }
         options.append(.note(key: "n:note", text: t("Solo en los diseños Clásico y Moderno. Todos los demás ajustes de apariencia y personalización se aplican a todos los diseños.")))
         let main = TGSettingSection(title: "", rows: [
             .link(key: "a:logos", label: t("App logos"), value: ""),

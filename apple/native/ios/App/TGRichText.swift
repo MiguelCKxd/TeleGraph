@@ -290,6 +290,8 @@ struct TGRichTextView: View {
     let font: Font
     let ink: Color
     var linkColor: Color?
+    var emoji: [TGDraftEmoji] = []
+    @State private var pictures: [String: UIImage] = [:]
     @Environment(\.tgTheme) private var theme
     @Environment(\.tgNavigate) private var navigate
     @Environment(\.openURL) private var openURL
@@ -298,7 +300,7 @@ struct TGRichTextView: View {
 
     var body: some View {
         let blocks = TGRichText.blocks(text, formats: store.asciiText ? [] : formats, links: store.textLinks)
-        if blocks.allSatisfy(\.plain) {
+        if (emoji.isEmpty || store.asciiText) && blocks.allSatisfy(\.plain) {
             Text(text).font(font).foregroundStyle(ink).tgMessageText(theme)
         } else {
             VStack(alignment: .leading, spacing: 4) {
@@ -324,12 +326,13 @@ struct TGRichTextView: View {
                 }
             }
             .environment(\.openURL, OpenURLAction { url in follow(url) })
+            .tgEmojiImages(store, store.asciiText ? [] : emoji, $pictures)
         }
     }
 
     @ViewBuilder
     private func words(_ block: TGTextBlock) -> some View {
-        let shown = Text(attributed(block)).font(font).foregroundStyle(ink).tint(linkColor ?? ink).tgMessageText(theme)
+        let shown = inlineText(block).font(font).foregroundStyle(ink).tint(linkColor ?? ink).tgMessageText(theme)
         if !revealed, block.runs.contains(where: \.spoiler) {
             // Phase 4b: a screen reader says «[Spoiler]» for the hidden words, not each shade, and can show them.
             shown
@@ -347,9 +350,9 @@ struct TGRichTextView: View {
         }.joined()
     }
 
-    private func attributed(_ block: TGTextBlock) -> AttributedString {
+    private func inlineText(_ block: TGTextBlock) -> Text {
         let units = Array(text.utf16)
-        var whole = AttributedString()
+        var whole = Text("")
         for run in block.runs {
             let words = String(decoding: units[run.start..<run.end], as: UTF16.self)
             var piece: AttributedString
@@ -374,7 +377,21 @@ struct TGRichTextView: View {
                     piece.swiftUI.underlineStyle = .single
                 }
             }
-            whole += piece
+            // Never replace a hidden spoiler. Split inside this run, preserving links and formatting.
+            var start = run.start
+            if !store.asciiText && (revealed || !run.spoiler) {
+                for item in emoji where item.at >= start && item.at + item.alt.utf16.count <= run.end {
+                    guard let image = pictures[item.id] else { continue }
+                    var before = piece
+                    before.characters.replaceSubrange(before.startIndex..., with: String(decoding: units[start..<item.at], as: UTF16.self))
+                    whole = whole + Text(before) + Text(Image(uiImage: image)).accessibilityLabel(Text(item.alt)).baselineOffset(-theme.em * 0.18)
+                    start = item.at + item.alt.utf16.count
+                }
+            }
+            if start > run.start {
+                piece.characters.replaceSubrange(piece.startIndex..., with: String(decoding: units[start..<run.end], as: UTF16.self))
+            }
+            whole = whole + Text(piece)
         }
         return whole
     }
@@ -423,7 +440,7 @@ struct TGComposerPreview: View {
                 Image(systemName: "textformat").font(.caption).foregroundStyle(theme.muted).accessibilityHidden(true)
                 TGRichTextView(store: store, conversation: conversation, text: conversation.composerText,
                                formats: conversation.composerFormats.formats, font: modern ? theme.font(.subheadline) : theme.ems(0.85),
-                               ink: theme.muted, linkColor: theme.strong)
+                               ink: theme.muted, linkColor: theme.strong, emoji: conversation.composerEmoji)
                     .lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -513,13 +530,29 @@ struct TGComposerField: View {
     /// A cursor to put at this UTF-16 place, set once by the format bar.
     @Binding var caret: Int?
     let prompt: Text
-    var focus: FocusState<Bool>.Binding
+    let focus: Binding<Bool>
+    @FocusState private var plainFocus: Bool
+    let store: TGStore
+    let emoji: [TGDraftEmoji]
+    @Environment(\.tgTheme) private var theme
+    @State private var pictures: [String: UIImage] = [:]
 
     var body: some View {
-        if #available(iOS 18.0, *) {
-            TGSelectingField(text: $text, choice: $choice, caret: $caret, prompt: prompt, focus: focus)
+        if !emoji.isEmpty && !store.asciiText {
+            TGEmojiField(text: $text, choice: $choice, caret: $caret, focus: focus, theme: theme,
+                         emoji: emoji, pictures: pictures)
+                .tgEmojiImages(store, emoji, $pictures)
         } else {
-            TextField("", text: $text, prompt: prompt, axis: .vertical).focused(focus)
+            // SwiftUI owns focus only for its own text fields. UIKit manages the decorated field.
+            Group {
+                if #available(iOS 18.0, *) {
+                    TGSelectingField(text: $text, choice: $choice, caret: $caret, prompt: prompt, focus: $plainFocus)
+                } else {
+                    TextField("", text: $text, prompt: prompt, axis: .vertical).focused($plainFocus)
+                }
+            }
+            .onChange(of: focus.wrappedValue, initial: true) { _, value in plainFocus = value }
+            .onChange(of: plainFocus) { _, value in focus.wrappedValue = value }
         }
     }
 }

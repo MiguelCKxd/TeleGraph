@@ -37,7 +37,18 @@ NATIVE_COMPOSE_AI_KEYS = (
     "Telegram AI", "Proofread", "Add emojis", "Use in draft", "Draft changed. The result was not applied.",
 )
 
+NATIVE_CHAT_KEYS = ("Close picker after choosing an emoji or sticker",
+                    "Free crop", "Rotate", "Pencil", "Undo", "Green",
+                    "Choose Text, then click the image to place it. Undo removes the last edit.")
+
 NATIVE_ACCESSIBILITY_KEYS = ("Move to next corner",)
+
+# 4.0.1: what a chat is doing in the chat list, and the options of points 4–6.
+NATIVE_LIST_KEYS = (
+    "typing…", "recording a voice message…", "recording a video message…", "sending a video…", "sending a photo…",
+    "sending a file…", "choosing a sticker…", "playing a game…", "sending a location…", "choosing a contact…",
+    "sending media…", "Folder tags in the chat list", "Bottom tabs", "Transparent mode (Modern)",
+)
 
 MOBILE = {
     'Desconectar Apple TV': 'Disconnect Apple TV',
@@ -450,4 +461,9 @@ def install():
     # 4.0 phase 5: what the parity review found missing.
     from . import translations_mobile_5
     translations_mobile_5.install(CATALOGUES)
+    from . import translations_mobile_401b
+    translations_mobile_401b.install(CATALOGUES)
+    # 4.0.1 (points 3–6): activity in the list, folder tags, bottom tabs and transparent mode.
+    from . import translations_mobile_401a
+    translations_mobile_401a.install(CATALOGUES)
     _installed = True

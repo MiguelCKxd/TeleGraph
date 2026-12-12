@@ -1,7 +1,7 @@
 // 4.0 phase 2b: the open chat in «Moderno» on iOS. The same conversation as «Clásico»
 // (TGChatView.swift) with the system's look: bubbles with the person's «Bubble corners», who wrote in
-// groups, the answered message inside the bubble, ticks as symbols, reactions as chips; the system's
-// context menu lifts the message with its reactions and actions, a swipe answers it, and the
+// groups, the answered message inside the bubble, ticks as symbols, reactions as chips; the message
+// sheet lifts the message with its reactions and actions, a swipe answers it, and the
 // composer is a round field with a round «send». As native/android/App/TGModernChatView.kt.
 import SwiftUI
 
@@ -19,6 +19,8 @@ struct TGModernChatScreen: View {
     @Environment(\.tgTheme) private var theme
     @Environment(\.tgNavigate) private var navigate
     @Environment(\.dismiss) private var dismiss
+    @State private var pressed: TGMessage?
+    @State private var afterMenu: (() -> Void)?
     /// Phase 3j: «Clear history», «Leave» or «Delete chat», asked before it happens.
     @State private var ending: TGEnding?
     @State private var profile = false
@@ -208,15 +210,18 @@ struct TGModernChatScreen: View {
                                                 quickReact: { react(message, conversation.reactionChoices.first) },
                                                 react: { react(message, $0) }, view: { view(message) },
                                                 jump: { if let id = message.replyTo { Task { await conversation.jump(id) } } })
-                                .accessibilityActions { menu(message) }
-                                .contextMenu { menu(message) } preview: {
-                                    TGModernMessageView(store: store, chat: chat, message: message,
-                                                        replied: conversation.message(message.replyTo))
-                                        .padding(6).frame(width: 330)
-                                        .background(theme.background)
-                                        .preferredColorScheme(theme.dark ? .dark : .light)
-                                        .environment(\.tgTheme, theme)
+                                .accessibilityActions {
+                                    if !message.service {
+                                        ForEach(conversation.reactionChoices, id: \.self) { value in
+                                            Button(value) { react(message, value) }
+                                        }
+                                    }
+                                    menu(message)
                                 }
+                                .simultaneousGesture(LongPressGesture().onEnded { _ in
+                                    TGHaptics.tap()
+                                    pressed = message
+                                })
                                 .tgSwipeToReply(!message.service, rtl: store.rtl) { conversation.reply(message.id) }
                         }
                     case .pending(let pending):
@@ -265,7 +270,7 @@ struct TGModernChatScreen: View {
         // Phase 3l: the chat's own background (or the interface's picture).
         .background { ZStack { theme.background; TGChatBackdropView(store: store, wallpapers: store.wallpapers, peer: chat.id) }.ignoresSafeArea() }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(theme.fill(theme.bar), for: .navigationBar)
+        .tgBarBackground(theme)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Button { profile = true } label: { title }
@@ -330,6 +335,13 @@ struct TGModernChatScreen: View {
                 }
             }
         }
+        .sheet(item: $pressed, onDismiss: {
+            let action = afterMenu
+            afterMenu = nil
+            action?()
+        }) { message in
+            messageSheet(message)
+        }
         .tgConversation(conversation, peer: seed.id, topic: topic, comments: comments, channel: whole.name,
                         covered: profile || viewer != nil)
         .navigationDestination(isPresented: $profile) {
@@ -368,96 +380,141 @@ struct TGModernChatScreen: View {
         Task { await conversation.react(message.id, value) }
     }
 
-    /// The context menu: a row of reactions, then reply, copy, edit and the deletions.
+    /// Keep reactions above the preview even when the actions need to scroll.
+    private func messageSheet(_ message: TGMessage) -> some View {
+        VStack(spacing: 8) {
+            if !message.service {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(conversation.reactionChoices, id: \.self) { value in
+                            let chosen = message.reactions.contains { $0.value == value && $0.chosen }
+                            Button {
+                                pressed = nil
+                                react(message, value)
+                            } label: {
+                                Text(value).font(theme.font(.title2)).frame(width: 44, height: 44)
+                                    .background(chosen ? theme.selected : Color.clear, in: Circle())
+                            }
+                            .accessibilityAddTraits(chosen ? .isSelected : [])
+                        }
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .padding(6).background(theme.fill(theme.background), in: Capsule())
+            }
+            ScrollView {
+                VStack(spacing: 4) {
+                    TGModernMessageView(store: store, chat: chat, message: message, replied: conversation.message(message.replyTo))
+                        .allowsHitTesting(false).padding(.vertical, 8)
+                    menu(message)
+                }
+            }
+        }
+        .padding(.horizontal, 16).padding(.top, 24)
+        .presentationDetents([.fraction(0.82), .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(theme.fill(theme.panel))
+        .preferredColorScheme(theme.dark ? .dark : .light)
+        .environment(\.tgTheme, theme)
+    }
+
+    /// Wait for dismissal before opening another sheet or focusing the composer.
+    private func menuButton<L: View>(role: ButtonRole? = nil, action: @escaping () -> Void,
+                                     @ViewBuilder label: () -> L) -> some View {
+        Button(role: role) {
+            if pressed == nil { action() }
+            else { afterMenu = action; pressed = nil }
+        } label: {
+            label().frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.horizontal, 12).contentShape(Rectangle())
+        }
+        .font(theme.font(.body)).foregroundStyle(role == .destructive ? theme.danger : theme.text)
+        .background(theme.fill(theme.background), in: RoundedRectangle(cornerRadius: 12))
+    }
+
     @ViewBuilder
     private func menu(_ message: TGMessage) -> some View {
         let secret = chat.kind == "secret"
+        if !secret && message.editable {
+            menuButton { conversation.startEditing(message.id) } label: { Label(store.t("Editar"), systemImage: "pencil") }
+        }
         if !message.service {
-            ControlGroup {
-                ForEach(conversation.reactionChoices, id: \.self) { value in
-                    Button(value) { react(message, value) }
-                }
-            }
-            .controlGroupStyle(.palette)
-            Button { conversation.reply(message.id) } label: { Label(store.t("Responder"), systemImage: "arrowshape.turn.up.left") }
+            menuButton { conversation.reply(message.id) } label: { Label(store.t("Responder"), systemImage: "arrowshape.turn.up.left") }
         }
         if !message.body.isEmpty {
-            Button {
+            menuButton {
                 UIPasteboard.general.string = message.body
                 store.toast = store.t("Copiado.")
             } label: { Label(store.t("Copy text"), systemImage: "doc.on.doc") }
-            Button { conversation.tool = .selectText(message.body) } label: {
+            menuButton { conversation.tool = .selectText(message.body) } label: {
                 Label(store.t("Select text"), systemImage: "selection.pin.in.out")
             }
         }
         if message.kind == "sticker", let sticker = message.stickerID {
-            Button { conversation.tool = .pack(id: sticker, custom: false) } label: {
+            menuButton { conversation.tool = .pack(id: sticker, custom: false) } label: {
                 Label(store.t("View pack"), systemImage: "square.grid.2x2")
             }
         }
         if !secret && !message.service && !message.body.isEmpty && message.poll == nil {
-            Button { conversation.tool = .languages(message) } label: { Label(store.t("Translation"), systemImage: "translate") }
-            Button { Task { await conversation.summarize(message) } } label: {
+            menuButton { conversation.tool = .languages(message) } label: { Label(store.t("Translation"), systemImage: "translate") }
+            menuButton { Task { await conversation.summarize(message) } } label: {
                 Label(store.t("Summarize with Telegram AI"), systemImage: "text.redaction")
             }
         }
         if !secret && (message.voice || message.round) {
-            Button { Task { await conversation.transcribe(message) } } label: {
+            menuButton { Task { await conversation.transcribe(message) } } label: {
                 Label(store.t("Transcribe audio"), systemImage: "waveform")
             }
         }
         if message.kind != nil && !message.service && message.poll == nil {
             ForEach([("Open", "file", "arrow.up.forward.app"), ("Save", "save", "square.and.arrow.down"),
                      ("Share", "share", "square.and.arrow.up")], id: \.1) { label, action, symbol in
-                Button { Task { await store.downloads.start(peer: chat.id, message: message, action: action) } } label: {
+                menuButton { Task { await store.downloads.start(peer: chat.id, message: message, action: action) } } label: {
                     Label(store.t(label), systemImage: symbol)
                 }
             }
         }
-        if message.editable {
-            Button { conversation.startEditing(message.id) } label: { Label(store.t("Editar"), systemImage: "pencil") }
-        }
         if let link = message.link {
-            Button { store.expectExternal(); UIApplication.shared.open(link) } label: { Label(store.t("Open link"), systemImage: "safari") }
-            Button {
+            menuButton { store.expectExternal(); UIApplication.shared.open(link) } label: { Label(store.t("Open link"), systemImage: "safari") }
+            menuButton {
                 UIPasteboard.general.string = link.absoluteString
                 store.toast = store.t("Copiado.")
             } label: { Label(store.t("Copy link"), systemImage: "link") }
         }
         if !message.service {
             if chat.forwards([message]) {
-                Button { store.sharing.showSoon(.messages(peer: chat.id, ids: [message.id])) } label: {
+                menuButton { store.sharing.showSoon(.messages(peer: chat.id, ids: [message.id])) } label: {
                     Label(store.t("Reenviar"), systemImage: "arrowshape.turn.up.right")
                 }
-                Button { Task { await conversation.saveToSaved([message.id]) } } label: {
+                menuButton { Task { await conversation.saveToSaved([message.id]) } } label: {
                     Label(store.t("Save to Saved Messages"), systemImage: "bookmark")
                 }
             }
             if chat.kind != "secret" {
                 let pinned = conversation.isPinned(message.id)
-                Button { Task { await conversation.pin(message.id, unpin: pinned) } } label: {
+                menuButton { Task { await conversation.pin(message.id, unpin: pinned) } } label: {
                     Label(store.t(pinned ? "Desfijar" : "Fijar"), systemImage: pinned ? "pin.slash" : "pin")
                 }
             }
             if !secret && !message.out {
-                Button { Task { await conversation.report(message.id) } } label: {
+                menuButton { Task { await conversation.report(message.id) } } label: {
                     Label(store.t("Denunciar mensaje"), systemImage: "exclamationmark.bubble")
                 }
             }
-            Button { conversation.toggleSelected(message.id) } label: { Label(store.t("Select"), systemImage: "checkmark.circle") }
+            menuButton { conversation.toggleSelected(message.id) } label: { Label(store.t("Select"), systemImage: "checkmark.circle") }
             if !secret {
-                Button { Task { await conversation.showReactions(message) } } label: {
+                menuButton { Task { await conversation.showReactions(message) } } label: {
                     Label(store.t("Reactions"), systemImage: "face.smiling")
                 }
             }
         }
         if chat.deletesForMe {
-            Button(role: .destructive) { Task { await conversation.delete(message.id, everyone: false) } } label: {
+            menuButton(role: .destructive) { Task { await conversation.delete(message.id, everyone: false) } } label: {
                 Label(store.t("Eliminar"), systemImage: "trash")
             }
         }
         if chat.deletesForEveryone(message) {
-            Button(role: .destructive) { Task { await conversation.delete(message.id, everyone: true) } } label: {
+            menuButton(role: .destructive) { Task { await conversation.delete(message.id, everyone: true) } } label: {
                 Label(store.t("Eliminar para todos"), systemImage: "trash.fill")
             }
         }
@@ -467,7 +524,7 @@ struct TGModernChatScreen: View {
             Section {
                 if let edited { Text(edited) }
                 if conversation.knowsReadTime(message, chat: chat) {
-                    Button {
+                    menuButton {
                         Task {
                             if let line = await conversation.readLine(message, chat: chat, quiet: false) { store.toast = line }
                         }
@@ -602,7 +659,8 @@ struct TGModernMessageView: View {
             HStack(spacing: 4) {
                 if message.edited { Text(store.t("editado")) }
                 Text(message.time)
-                if message.out { Image(systemName: message.read ? "checkmark.circle.fill" : "checkmark") }
+                // 4.0.1: one tick sent, two read, as in Clásico and Telegram (it was a tick in a circle).
+                if message.out { TGModernTicks(read: message.read).frame(width: message.read ? 16 : 12, height: 11) }
             }
             .font(theme.font(.caption2)).foregroundStyle(quiet)
         }
@@ -681,7 +739,7 @@ struct TGModernComposer: View {
     @ObservedObject var conversation: TGConversation
     @Environment(\.tgTheme) private var theme
     @State private var text = ""
-    @FocusState private var focused: Bool
+    @State private var focused = false
     /// Phase 3d: the picker «Adjuntar» raised.
     @State private var attaching: TGAttachKind?
     /// Phase 3f: the sheet the send button's menu raised.
@@ -736,7 +794,7 @@ struct TGModernComposer: View {
                 }
                 HStack(alignment: .bottom, spacing: 0) {
                     TGComposerField(text: $text, choice: $choice, caret: $caret, prompt: TGPrompt(store.t("Escribe un mensaje"), theme),
-                                    focus: $focused)
+                                    focus: $focused, store: store, emoji: conversation.visibleEmoji(in: text))
                         .lineLimit(1...6)
                         .font(theme.font(.body))
                         .foregroundStyle(theme.text)
@@ -745,7 +803,10 @@ struct TGModernComposer: View {
                         .accessibilityLabel(store.t("Escribe un mensaje"))
                     // Phase 3h: stickers and custom emoji (app.js stickerPicker, custom emoji first).
                     if conversation.editing == nil {
-                        Button { conversation.tool = .stickers(custom: true, reactTo: nil) } label: {
+                        Button {
+                            if !theme.closePicker { focused = false }
+                            conversation.tool = .stickers(custom: true, reactTo: nil)
+                        } label: {
                             Image(systemName: "face.smiling").font(.system(size: 20)).foregroundStyle(theme.muted)
                                 .frame(width: 42, height: 44)
                         }
@@ -753,26 +814,32 @@ struct TGModernComposer: View {
                     }
                 }
                 .padding(.trailing, conversation.editing == nil ? 2 : 16)
-                .background(theme.fill(theme.panel), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                Button { Task { await conversation.submit() } } label: {
-                    Image(systemName: conversation.editing != nil ? "checkmark" : "arrow.up")
+                // 4.0.1: «Modo transparente»: the field is an island of glass over the conversation.
+                .tgIsland(theme, fill: theme.fill(theme.panel), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                let audio = conversation.editing == nil && conversation.attachments.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                Button {
+                    if audio { attaching = .voice }
+                    else if ready { Task { await conversation.submit() } }
+                } label: {
+                    Image(systemName: audio ? "mic.fill" : conversation.editing != nil ? "checkmark" : "arrow.up")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(theme.background)
                         .frame(width: 44, height: 44)
                         .background(theme.strong, in: Circle())
                 }
-                .opacity(ready ? 1 : 0.4)
+                .disabled(conversation.uploading > 0)
+                .opacity(ready || audio ? 1 : 0.4)
                 .animation(theme.spring, value: ready)
-                .accessibilityLabel(store.t("Enviar"))
+                .accessibilityLabel(store.t(audio ? "Voice message" : conversation.editing == nil ? "Enviar" : "Save"))
                 // Phase 3f: holding it (app.js sendOptions).
-                .contextMenu { sendMenu }
-                .accessibilityActions { sendMenu }
+                .contextMenu { if !audio { sendMenu } }
+                .accessibilityActions { if !audio { sendMenu } }
             }
             // Phase 3i: the format bar, under the field (the system's menu goes over the chosen words).
             TGFormatBar(store: store, conversation: conversation, choice: choice, modern: true, focused: focused) { caret = $0 }
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
-        .background(theme.fill(theme.bar))
+        .background(theme.glassBars ? AnyShapeStyle(Color.clear) : theme.fill(theme.bar))
         .animation(theme.spring, value: target?.id)
         .modifier(TGComposerText(conversation: conversation, text: $text, focus: $focused))
         .tgAttachPickers(store, conversation, kind: $attaching, modern: true)

@@ -71,6 +71,22 @@ fun tgCustomReaction(value: String): Boolean = value.isNotEmpty() && value.all {
  *  in the text, in UTF-16 units (as Kotlin's strings and the text field count). */
 data class TGDraftEmoji(val id: String, val alt: String, val at: Int) {
     companion object {
+        /** Incoming document and fallback pairs are in reading order, unlike draft spans. */
+        fun placed(pairs: JSONArray?, text: String): List<TGDraftEmoji> {
+            if (pairs == null || pairs.length() == 0) return emptyList()
+            var start = 0
+            return (0 until pairs.length()).mapNotNull { index ->
+                val pair = pairs.optJSONArray(index) ?: return@mapNotNull null
+                val id = pair.optString(0).takeIf { it.toLongOrNull() != null } ?: return@mapNotNull null
+                val alt = pair.opt(1) as? String ?: return@mapNotNull null
+                if (alt.isEmpty()) return@mapNotNull null
+                val at = text.indexOf(alt, start)
+                if (at < 0) return@mapNotNull null
+                start = at + alt.length
+                TGDraftEmoji(id, alt, at)
+            }
+        }
+
         /** Where they are once [old] became [new] (app.js updateDraftEmoji): those before the change stay,
          *  those after it move with it, those it touched are gone. */
         fun follow(list: List<TGDraftEmoji>, old: String, new: String): List<TGDraftEmoji> {

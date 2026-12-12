@@ -72,12 +72,13 @@ class ResetSettingsTests(IsolatedAsyncioTestCase):
     async def test_customization_resets_backgrounds_effects_and_corners_only(self):
         await self.core.api_appearance({'native_dialogs': True}, account='one')
         await self.core.api_appearance({'native': {'material': 'translucent', 'motion': 'fast', 'haptics': False,
-                                                   'floating_button': False}}, account='one')
+                                                   'floating_button': False, 'close_picker': False}}, account='one')
+        self.assertFalse(self.core.appearance()['native']['close_picker'])
         result = await self.core.api_reset_settings('customization', 'one')
         self.assertFalse(result['appearance']['native_dialogs'])
         # The native designs' own options are part of Personalization too (phase 5a)
         self.assertEqual(result['appearance']['native'],
-                         {'material': 'solid', 'haptics': True, 'motion': 'normal', 'floating_button': True})
+                         {'material': 'solid', 'haptics': True, 'motion': 'normal', 'floating_button': True, 'close_picker': True, 'folder_tags': False, 'tab_bar': True, 'transparent': False})
         self.assertEqual(result['settings']['button_radius'], 0)
         self.assertFalse(result['settings']['reduce_animations'])
         self.assertFalse(any(result['appearance']['effects'].values()))

@@ -1,5 +1,5 @@
 {
-  "version": "4.0.0",
+  "version": "4.0.1",
   "public_core_source": "fdda32d1c55ed80361918d65841b79e0c6b31b00",
   "core_tree": "8ade083567f3dd8770d8152815cc2af9793d4052",
   "tvos_sources": {
@@ -11,23 +11,26 @@
   "sources": {
     "desktop": "f630df14b1248e9b90f73757a875c5e441e77ffa",
     "linux": "ca8222b4435bbbaaae0398cd87cb23996b2c0a4e",
-    "android-wear": "de9b24095437160ae62a5c2956eddb7360d80e69",
-    "apple": "bc2d61b185a8c6f7ca2ed9cb3b1ea1591521119a"
+    "android-wear": "f7685255dbf179c8f85512095b66ed2c4ce5a124",
+    "apple": "962a02224923d0b7e80e42246badda37cc33159d"
   },
   "source_branches": {
     "desktop": "escritorio-v3.5.1-build1",
     "linux": "linux-v3.5.1-build1",
-    "android-wear": "movil-v4.0.0-build1",
-    "apple": "apple-v4.0.0-build1"
+    "android-wear": "movil-v4.0.1-build1",
+    "apple": "apple-v4.0.1-build1"
   },
   "platform_builds": {
     "ios_ipados_watchos_notification_extension": 1,
-    "android_wearos": 1,
-    "tvos": 1
+    "android_wearos": 1
   },
   "public_core_branch": "nucleo-movil-v4.0.0-build1",
   "desktop_and_linux": {
     "version": "3.5.1",
+    "build": 1
+  },
+  "tvos": {
+    "version": "4.0.0",
     "build": 1
   }
 }

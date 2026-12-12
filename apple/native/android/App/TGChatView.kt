@@ -90,7 +90,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -251,9 +250,6 @@ private fun Modifier.composedSwipe(rtl: Boolean, onReply: () -> Unit): Modifier 
             }
         }
 }
-
-/** Whether my message can be edited: text messages (and captions) of mine, not services. */
-internal fun TGMessage.editable(): Boolean = out && !service && (kind == null || visual) && body.isNotEmpty()
 
 /** «Eliminar para todos» where Telegram allows it (app.js deleteChoices). */
 internal fun TGChat.deletesForEveryone(message: TGMessage): Boolean =
@@ -735,7 +731,7 @@ private fun TGMessageSheet(
     // Phase 3g: when it was edited and read (mobile_controls.js showMessageDates).
     var dates by remember(message.id) { mutableStateOf(listOfNotNull(store.conversation.editedLine(message))) }
     LaunchedEffect(message.id) { store.conversation.readLine(message, chat)?.let { read -> dates = listOf(read) + dates } }
-    TGSheet(onDismiss, sheet, message.quote().take(60).ifEmpty { store.t("Mensaje") }) {
+    TGSheet(onDismiss, sheet, null) {
         if (!message.service && conversation != null) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = theme.emDp(0.3f)),
                 horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.2f))) {
@@ -747,10 +743,13 @@ private fun TGMessageSheet(
             }
         }
         Column(Modifier.weight(1f, fill = false).tgSheetCap(0.62f).verticalScroll(rememberScrollState())) {
+            Text(message.quote().take(60).ifEmpty { store.t("Mensaje") }, style = theme.small(1f, theme.strong),
+                modifier = Modifier.padding(theme.emDp(0.6f)))
             dates.forEach { line ->
                 Text(line, style = theme.small(0.8f, theme.muted),
                     modifier = Modifier.padding(horizontal = theme.emDp(0.6f)).padding(bottom = theme.emDp(0.2f)))
             }
+            if (!secret && message.editable) TGSheetItem(store.t("Editar")) { finish { store.conversation.startEditing(message.id) } }
             if (!message.service) TGSheetItem(store.t("Responder")) { finish { store.conversation.reply(message.id) } }
             if (message.body.isNotEmpty()) {
                 TGSheetItem(store.t("Copy text")) {
@@ -774,7 +773,6 @@ private fun TGMessageSheet(
                     TGSheetItem(store.t(label)) { finish { store.downloads.start(chat.id, message, action) } }
                 }
             }
-            if (message.editable()) TGSheetItem(store.t("Editar")) { finish { store.conversation.startEditing(message.id) } }
             message.link?.let { link ->
                 TGSheetItem(store.t("Open link")) { finish { openLink(link) } }
                 TGSheetItem(store.t("Copy link")) {
@@ -855,13 +853,15 @@ private fun TGChatComposer(store: TGStore, chat: TGChat, conversation: TGConvers
                 field = it
                 if (it.text != conversation.composerText) store.conversation.edited(it.text)
             }, store.t("Escribe un mensaje"), Modifier.weight(1f).focusRequester(focus),
-                visualTransformation = if (conversation.editing == null) tgFormatTransformation(theme, conversation.composerFormats, theme.text)
-                    else VisualTransformation.None)
+                art = tgComposerArt(store, conversation, field))
             // Holding it: without sound, for later, the messages for later (app.js sendOptions).
             val ready = conversation.uploading == 0 &&
                 (field.text.isNotBlank() || (conversation.editing == null && conversation.attachments.isNotEmpty()))
-            TGButton(">", { if (ready) scope.launch { store.conversation.submit() } }, Modifier.alpha(if (ready) 1f else 0.45f),
-                primary = true, label = store.t("Enviar"), longClickLabel = store.t("More options"),
+            if (field.text.isBlank() && conversation.editing == null && conversation.attachments.isEmpty()) {
+                TGSymbolButton("🎙", store.t("Voice message"), { recording = true }, enabled = conversation.uploading == 0)
+            } else TGButton(if (conversation.editing == null) ">" else "✓",
+                { if (ready) scope.launch { store.conversation.submit() } }, Modifier.alpha(if (ready) 1f else 0.45f),
+                primary = true, label = store.t(if (conversation.editing == null) "Enviar" else "Save"), longClickLabel = store.t("More options"),
                 onLongClick = {
                     if (conversation.sendChoices(chat).isNotEmpty()) {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -903,7 +903,7 @@ internal fun TGComposerFocus(conversation: TGConversationState, focus: FocusRequ
 /** The composer's field: several lines, the panel colour, the text colour's line while focused. */
 @Composable
 internal fun TGComposerField(value: TextFieldValue, onValueChange: (TextFieldValue) -> Unit, placeholder: String, modifier: Modifier = Modifier,
-                             visualTransformation: VisualTransformation = VisualTransformation.None) {
+                             art: TGComposerArt) {
     val theme = LocalTGTheme.current
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -912,9 +912,10 @@ internal fun TGComposerField(value: TextFieldValue, onValueChange: (TextFieldVal
         onValueChange = onValueChange,
         textStyle = theme.style(TGTextStyle.BODY),
         cursorBrush = SolidColor(theme.text),
-        maxLines = 6,
+        maxLines = art.lines,
+        onTextLayout = art.layout,
         interactionSource = interaction,
-        visualTransformation = visualTransformation,
+        visualTransformation = art.transformation,
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         modifier = modifier.semantics { contentDescription = placeholder },
         decorationBox = { inner ->
@@ -929,7 +930,7 @@ internal fun TGComposerField(value: TextFieldValue, onValueChange: (TextFieldVal
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (value.text.isEmpty()) Text(placeholder, style = theme.style(TGTextStyle.BODY, color = theme.muted), maxLines = 1)
-                inner()
+                art.content(inner)
             }
         },
     )

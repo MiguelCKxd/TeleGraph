@@ -408,7 +408,8 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         options['device_model'] = f'TeleGraph {self.system}'  # shown in Telegram's device list
         options['system_version'] = self.system
         options['app_version'] = __version__
-        return TelegramClient(session, api_id, api_hash, **options)
+        from .chat_activity import install
+        return install(TelegramClient(session, api_id, api_hash, **options))
 
     async def boot(self):
         try:
@@ -832,6 +833,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                 'reactions': [[str(value), count, chosen] for value, count, chosen in message.reactions],
                 'poll': poll_json(message.media), 'keyboard': keyboard_json(message.reply_markup),
                 'custom_emojis': [[str(ident), alt] for ident, alt in (message.custom_emojis or ())][:200],
+                'custom_spans': message_emoji_spans(message, text, visual),
                 'sticker_id': self.sticker_id(message), **audio,
                 # Channel posts with a discussion group: number of comments.
                 'comments': getattr(message, 'comments_count', None),
@@ -1313,7 +1315,9 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                 if peer == self.open_peer:
                     self.loop.create_task(self.refresh_header(peer))
             else:
-                self.emit('typing', {'peer': peer, 'status': status})
+                from .chat_activity import action_of
+                self.emit('typing', {'peer': peer, 'status': status,
+                                     'action': action_of(getattr(self.backend, 'client', None), peer)})
         elif kind == 'draft':
             peer, draft = payload
             self.receive_draft(peer, draft)
@@ -3214,7 +3218,9 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                            'pins': [utils.get_peer_id(p) for p in getattr(folder, 'pinned_peers', ())],
                            # Custom emoji in the folder name (Telegram's TextWithEntities).
                            'emojis': custom_emoji_spans(str(title), getattr(raw, 'entities', None)),
-                           'still': bool(getattr(folder, 'title_noanimate', False))})
+                           'still': bool(getattr(folder, 'title_noanimate', False)),
+                           # 4.0.1: the folder's tag colour (0-6, Telegram's peer colours), or None.
+                           'color': getattr(folder, 'color', None)})
         return result
 
     async def api_recent_searches(self, account, scope, query=None, clear=False):
@@ -4857,7 +4863,12 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         message = self.message_json(result)
         return {'queued': False, 'message': message}
 
-    async def api_edit(self, peer, id, text):
+    async def api_edit(self, peer, id, text, custom=()):
+        if custom:
+            from tg_ascii.message_tools import formatted_entities
+            _, spans = self.outgoing_format(text, (), custom)
+            entities = formatted_entities(text, (), spans)
+            return await self._action(self.backend.edit_existing(peer, id, text, entities=entities))
         return await self._action(self.backend.edit_existing(peer, id, text))
 
     async def api_delete(self, peer, id, everyone=False, account=None):
@@ -7019,6 +7030,20 @@ def custom_emoji_spans(text, entities, limit=20):
             continue
         spans.append([str(ident), alt])
     return spans[:limit]
+
+
+def message_emoji_spans(message, shown, visual):
+    """Preserve exact positions alongside the legacy Web pairs, even for identical fallbacks."""
+    raw = message.raw_text or ''
+    entities = getattr(message, 'entities', None)
+    if not raw or not entities or (not visual and raw != shown) or not message.custom_emojis:
+        return []
+    from tg_ascii.message_tools import entity_spans
+    try:
+        _, emojis = entity_spans(raw, entities)
+    except (AttributeError, TypeError, ValueError):
+        return []
+    return [[start, end, str(doc), alt] for start, end, doc, alt in sorted(emojis)[:200]]
 
 
 def formats_json(message, shown, visual):

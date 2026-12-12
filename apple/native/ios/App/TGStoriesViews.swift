@@ -14,6 +14,8 @@ struct TGStoriesScreen: View {
     @StateObject private var stories: TGStories
     @Environment(\.tgTheme) private var theme
     @Environment(\.dismiss) private var dismiss
+    /// 4.0.1: a bottom tab's root has no «<».
+    @Environment(\.tgTabRoot) private var tabRoot
     @Environment(\.tgNavigate) private var navigate
     @State private var item: PhotosPickerItem?
 
@@ -75,7 +77,7 @@ struct TGStoriesScreen: View {
             TGBackdrop(store: store)
             VStack(spacing: 0) {
                 TGBar {
-                    TGSymbolButton("<", label: store.t("Volver")) { dismiss() }
+                    if !tabRoot { TGSymbolButton("<", label: store.t("Volver")) { dismiss() } }
                     TGBarTitle(title)
                     TGSymbolButton("↻", label: store.t("Actualizar")) { Task { await stories.refresh() } }
                 }
@@ -189,7 +191,7 @@ struct TGStoriesScreen: View {
         .background(theme.background.ignoresSafeArea())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(theme.fill(theme.bar), for: .navigationBar)
+        .tgBarBackground(theme)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { Task { await stories.refresh(hidden: !stories.hidden) } } label: {

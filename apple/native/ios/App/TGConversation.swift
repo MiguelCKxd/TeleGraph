@@ -117,6 +117,7 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
     public var scheduled: Double?
     /// Phase 3i: its formatting (UTF-16, as the core sends it).
     public var formats: [TGFormat] = []
+    public var emoji: [TGDraftEmoji] = []
     /// Phase 3j: the discussion it answers in (a post's comments), a channel post's comments (0: none yet;
     /// nil: it has no discussion) and a bot's buttons under it, row by row.
     public var threadRoot: Int64?
@@ -133,7 +134,7 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
     }
 
     /// Whether my message can be edited: text messages (and captions) of mine, not services.
-    public var editable: Bool { out && !service && (kind == nil || visual) && !body.isEmpty }
+    public var editable: Bool { out && !service && forwarded == nil && (kind == nil || kind == "webpage" || (visual && kind != "sticker" && !round)) && !body.isEmpty }
 
     /// What a reply quote says about it: its text on one line, or its media.
     public var quote: String {
@@ -152,7 +153,7 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
         color = value["color"]?.int.map { Int($0) }
         text = value["text"]?.string ?? ""
         caption = value["caption"]?.string
-        kind = value["kind"]?.string
+        kind = value["kind"]?.string.flatMap { $0.isEmpty ? nil : $0 }
         visual = value["visual"]?.bool ?? false
         width = Int(value["w"]?.int ?? 0)
         height = Int(value["h"]?.int ?? 0)
@@ -170,7 +171,7 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
         replyTo = value["reply_to"]?.int
         topicID = value["topic_id"]?.int
         service = value["service"]?.bool ?? false
-        forwarded = value["forwarded"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+        forwarded = value["forwarded"]?.bool == true ? "true" : value["forwarded"]?.string.flatMap { $0.isEmpty ? nil : $0 }
         edited = value["edited"]?.bool ?? false
         editedAt = value["edited_at"]?.double
         round = value["round"]?.bool ?? false
@@ -182,6 +183,11 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
         poll = TGPoll(value["poll"])
         scheduled = value["scheduled"]?.double
         formats = TGFormat.list(value["formats"])
+        if let spans = value["custom_spans"]?.array, !spans.isEmpty {
+            emoji = TGDraftEmoji.list(.array(spans), text: body)
+        } else {
+            emoji = TGDraftEmoji.placed(value["custom_emojis"], in: body)
+        }
         threadRoot = value["thread_root"]?.int
         comments = value["comments"]?.int.map { Int($0) }
         keyboard = TGBotKey.rows(value["keyboard"])
@@ -393,7 +399,19 @@ public final class TGConversation: ObservableObject {
     @Published public private(set) var replyTo: Int64?
     @Published public private(set) var editing: Int64?
     /// The composer's text; `composerRevision` changes when it is replaced from here.
-    @Published public private(set) var composerText = ""
+    /// 4.0.1: a key typed changed it and redrew the whole chat (every message) once per key. Now it only
+    /// tells the screen when what the screen draws from it changes: whether there is something to send
+    /// (send or audio button, format bar) and the formatted preview, which follows the words.
+    public private(set) var composerText: String {
+        get { typedText }
+        set {
+            guard newValue != typedText else { return }
+            if Self.blank(newValue) != Self.blank(typedText) || !composerFormats.isEmpty { objectWillChange.send() }
+            typedText = newValue
+        }
+    }
+    private var typedText = ""
+    private static func blank(_ text: String) -> Bool { text.allSatisfy(\.isWhitespace) }
     @Published public private(set) var composerRevision = 0
     /// Phase 3h: the custom emoji in the composer's text, and those of the draft the core keeps.
     @Published public private(set) var composerEmoji: [TGDraftEmoji] = []
@@ -859,9 +877,13 @@ public final class TGConversation: ObservableObject {
     /// The composer now holds `text`, with `emoji` in it.
     private func changed(_ text: String, emoji: [TGDraftEmoji]) {
         guard let peer else { return }
-        composerEmoji = emoji
+        // 4.0.1: assigned only when they change: each assignment redraws the chat.
+        if composerEmoji != emoji { composerEmoji = emoji }
         // Phase 3i: the formatting follows its words (app.js refreshFormats).
-        if editing == nil { composerFormats = TGDraftFormat.follow(composerFormats, text: text) }
+        if editing == nil, !composerFormats.isEmpty {
+            let formats = TGDraftFormat.follow(composerFormats, text: text)
+            if formats != composerFormats { composerFormats = formats }
+        }
         composerText = text
         guard editing == nil else { return }
         if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, Date().timeIntervalSince(typingSent) > 5 {
@@ -949,6 +971,26 @@ public final class TGConversation: ObservableObject {
         return true
     }
 
+    /// Replace only the staged photo that was edited. Keep its place even in a full album.
+    func replacePhoto(_ original: TGAttachment, file: URL) async -> Bool {
+        guard let peer, !store.locked, attachments.contains(original), editing == nil else { return false }
+        let session = composeSession, account = account
+        let name = (original.name as NSString).deletingPathExtension + ".png"
+        uploading += 1
+        let result = try? await api.upload(file, name: name)
+        if session == composeSession { uploading = max(0, uploading - 1) }
+        guard let photo = TGAttachment(result?["result"]) else { return false }
+        guard current(peer, account), session == composeSession, !store.locked, !Task.isCancelled,
+              let index = attachments.firstIndex(of: original) else {
+            _ = try? await api.discardFiles(keys: [.string(photo.key)])
+            return false
+        }
+        attachments[index] = photo
+        saveDraftSoon()
+        Task { _ = try? await api.discardFiles(keys: [.string(original.key)]) }
+        return true
+    }
+
     /// «x» on an attachment: it leaves the message and the core forgets the file.
     public func removeAttachment(_ key: String) {
         guard attachments.contains(where: { $0.key == key }) else { return }
@@ -974,6 +1016,13 @@ public final class TGConversation: ObservableObject {
         editing = nil
         draftTask?.cancel()
         draftTask = Task { [weak self] in await self?.saveDraft() }
+    }
+
+    /// Editing uses the original message's emoji, independently of any pending draft.
+    func visibleEmoji(in text: String) -> [TGDraftEmoji] {
+        guard let editing else { return composerEmoji }
+        guard let original = message(editing) else { return [] }
+        return TGDraftEmoji.follow(original.emoji, from: original.body, to: text)
     }
 
     /// Edit a message of mine: the composer takes its text.
@@ -1003,7 +1052,7 @@ public final class TGConversation: ObservableObject {
         var text = composerText
         while text.last?.isWhitespace == true { text.removeLast() }
         let editing = self.editing, reply = replyTo, emoji = composerEmoji, formatting = composerFormats
-        let custom = TGDraftEmoji.spans(emoji, in: text)
+        let custom = TGDraftEmoji.spans(visibleEmoji(in: text), in: text)
         let spans = TGDraftFormat.spans(formatting, in: text)
         // Files go with a new message only; its text is their caption (and may be empty).
         let files = editing == nil ? attachments : []
@@ -1033,7 +1082,7 @@ public final class TGConversation: ObservableObject {
         let done = await write { [self] in
             let sent = await run(peer, account) {
                 if let editing {
-                    try await self.api.edit(peer: Self.number(peer), id: Self.number(editing), text: .string(text))
+                    try await self.api.edit(peer: Self.number(peer), id: Self.number(editing), text: .string(text), custom: custom)
                 } else if !files.isEmpty {
                     try await self.api.sendFiles(peer: Self.number(peer), keys: .array(files.map { .string($0.key) }), caption: .string(text),
                                                  replyTo: reply.map(Self.number) ?? .null, silent: silent ? .bool(true) : nil,
@@ -1549,7 +1598,7 @@ public final class TGConversation: ObservableObject {
     /// Puts `alt` in the composer, after its text (iOS 17's text field does not tell where the cursor
     /// is); with `id` it is a custom emoji, which goes with the message and the draft (app.js
     /// insertDraftEmoji: not while editing a message, which keeps plain text). `at` (UTF-16) puts it elsewhere.
-    public func insertEmoji(_ alt: String, id: String? = nil, at: Int? = nil) {
+    public func insertEmoji(_ alt: String, id: String? = nil, at: Int? = nil, focus: Bool = true) {
         guard peer != nil, !alt.isEmpty, id == nil || editing == nil else { return }
         let units = Array(composerText.utf16)
         let place = min(max(at ?? units.count, 0), units.count)
@@ -1569,7 +1618,7 @@ public final class TGConversation: ObservableObject {
         }
         changed(text, emoji: emoji)
         composerRevision += 1
-        composerFocus += 1
+        if focus { composerFocus += 1 }
     }
 
     /// Sends a sticker (app.js send_sticker): to this chat or topic, answering what the composer answers.

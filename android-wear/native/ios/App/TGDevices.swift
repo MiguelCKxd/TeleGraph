@@ -336,7 +336,7 @@ struct TGDevicesScreen: View {
         .background(theme.background.ignoresSafeArea())
         .navigationTitle(store.t("Devices"))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(theme.fill(theme.bar), for: .navigationBar)
+        .tgBarBackground(theme)
     }
 
     private func header(_ text: String) -> some View {
