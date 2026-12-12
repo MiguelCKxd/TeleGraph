@@ -58,8 +58,9 @@ class MobileDraftTests(unittest.IsolatedAsyncioTestCase):
         path.parent.mkdir()
         path.write_text(json.dumps({'windows': [{'peer': 10, 'name': 'Legacy'}]}))
         self.assertEqual(self.core.appearance()['windows'], [])
-        first = await self.core.api_appearance({'windows': [{'peer': 20, 'name': 'First'}]}, account='account')
-        self.assertEqual(first['windows'][0]['name'], 'First')
+        layout = {'peer': 20, 'name': 'First', 'x': 27, 'y': 41, 'w': 305, 'h': 360, 'minimized': True}
+        first = await self.core.api_appearance({'windows': [layout]}, account='account')
+        self.assertEqual(first['windows'], [{**layout, 'account': 'account', 'docked': False}])
 
         self.core.accounts.current = 'other'
         self.assertEqual(self.core.appearance()['windows'], [])

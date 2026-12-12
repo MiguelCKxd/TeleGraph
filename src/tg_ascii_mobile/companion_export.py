@@ -51,19 +51,3 @@ async def offer(core, account, peer, source, request_id, still_authorized):
     finally:
         core._companion_export_busy = False
 
-
-async def watch_offer(core, request, reachable):
-    account, backend = core.account, core.backend
-    require_phone(core, account, backend)
-    mode, owner = request.get('mode'), request.get('account')
-    if mode == 'own':
-        identity = getattr(backend.client, '_self_id', None)
-        if not identity:
-            me = await asyncio.wait_for(backend.client.get_me(), 5)
-            identity = getattr(me, 'id', None)
-        if not identity or owner != f'watch:{identity}':
-            raise ValueError('Selecciona en el iPhone la misma cuenta que en el Apple Watch.')
-    elif mode != 'phone' or owner != account:
-        raise ValueError('La cuenta del Apple Watch ha cambiado.')
-    return await offer(core, account, request.get('peer'), 'apple_watch', request.get('request_id'),
-                       lambda: core.backend is backend and reachable())

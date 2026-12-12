@@ -38,7 +38,7 @@ function storyGroupRow(feed, index) {
   const ring = h('span', { class: 'story-ring' + (group.unread ? ' unread' : ''), 'aria-hidden': 'true' },
     avatar(group.peer, group.name));
   const subtitle = [storyCount(group.stories.length), storyAgo(newest)];
-  if (unseen) subtitle.unshift(t('{count} new').replace('{count}', unseen));
+  if (unseen) subtitle.unshift(unseen === 1 ? t('1 new') : t('{count} new').replace('{count}', unseen));
   const reacted = group.stories.find(story => story.reaction)?.reaction;
   const row = h('button', { class: 'row story-row' + (group.unread ? ' unread' : ''),
     'aria-label': (group.own ? t('Your stories') : group.name) + ', ' + subtitle.join(', '),

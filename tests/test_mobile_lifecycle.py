@@ -178,7 +178,7 @@ class LifecycleTests(IsolatedAsyncioTestCase):
         self.core.watch_forum = AsyncMock(return_value=False)
         async def changed(peer):
             self.core.accounts.current = 'b'
-        self.core.reload_and_read = changed
+        self.core.refresh_history = changed
         with self.assertRaises((ValueError, PermissionError)):
             await self.core.watch_request({'op': 'messages', 'peer': 42, 'account': 'a'})
 
@@ -207,7 +207,7 @@ class LifecycleTests(IsolatedAsyncioTestCase):
         self.core.watch_forum = AsyncMock(return_value=False)
         async def changed(peer):
             self.core.locked = True
-        self.core.reload_and_read = changed
+        self.core.refresh_history = changed
         with self.assertRaises(PermissionError):
             await self.core.watch_request({'op': 'messages', 'peer': 42, 'account': 'a'})
 

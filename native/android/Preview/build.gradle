@@ -1,0 +1,62 @@
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:9.3.1'
+        // The Compose compiler; its version is the Kotlin version AGP 9.3.1 brings (2.2.10).
+        classpath 'org.jetbrains.kotlin:compose-compiler-gradle-plugin:2.2.10'
+    }
+}
+
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.plugin.compose'
+
+// Outside native/android: every .kt under it is a source of this app.
+layout.buildDirectory = file('../../../build/native-preview')
+
+// The preview exercises the shipping chat Activity without including the Python app's other Java bridges.
+def windowSources = layout.buildDirectory.dir('generated/sources/chatWindow').get().asFile
+def syncWindowActivity = tasks.register('syncWindowActivity', Sync) {
+    from '../../../tools/android/ChatWindowActivity.java'
+    into windowSources
+}
+tasks.named('preBuild').configure { dependsOn syncWindowActivity }
+
+android {
+    namespace 'org.tgas.nativepreview'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'org.tgas.nativepreview'
+        minSdk 24
+        targetSdk 36
+        versionCode 1
+        versionName '4.0-preview'
+    }
+    sourceSets {
+        main {
+            manifest.srcFile 'AndroidManifest.xml'
+            // TGClient.kt, generated/TGApi.kt, App/ and this folder's activity.
+            kotlin.srcDirs = ['..']
+            java.srcDir windowSources
+        }
+    }
+    buildFeatures {
+        compose true
+    }
+    // Phase 4c: tools/native_perf.py measures `installRelease`, which runs as TeleGraph's phone build
+    // (briefcase's release: not debuggable, no R8). Signed with the debug key, for the emulator only.
+    buildTypes {
+        release {
+            signingConfig signingConfigs.debug
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+apply from: 'compose-dependencies.gradle'

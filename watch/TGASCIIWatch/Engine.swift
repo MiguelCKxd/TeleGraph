@@ -124,6 +124,7 @@ final class Engine: ObservableObject {
         UserDefaults.standard.set(true, forKey: "ownConnectionSetOnWatch")
         own = enabled
         if !enabled {
+            WatchCache.clear(own: true)  // 3.6: nothing of the watch's own account stays
             linked = false
             account = ""
         }
@@ -179,6 +180,7 @@ final class Engine: ObservableObject {
         guard result["ok"] == true else {
             throw PhoneError.failed(L("No se pudo cerrar la sesión.", "Could not sign out."))
         }
+        WatchCache.clear(own: true)
         linked = false
         account = ""
     }

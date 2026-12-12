@@ -7,7 +7,6 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
-from tg_ascii_mobile.companion_export import watch_offer
 from tg_ascii_mobile.tv import answer_tv_request, notify_shared_chat, share_chat
 
 
@@ -31,7 +30,7 @@ class CompanionActions(IsolatedAsyncioTestCase):
         self.message = NS(id=18, outgoing=False, service=False, media=None)
         self.req = str(uuid4())
 
-    async def test_native_watch_delegate_checks_is_reachable_before_acknowledging(self):
+    async def test_native_watch_delegate_replies_once_and_no_longer_offers_exports(self):
         from tg_ascii_mobile.app import TgAsciiMobile
 
         class NSObject:
@@ -63,24 +62,36 @@ class CompanionActions(IsolatedAsyncioTestCase):
         with patch.dict(sys.modules, {'rubicon.objc': objc, 'rubicon.objc.runtime': runtime}):
             TgAsciiMobile.install_watch_bridge(NS(core=self.core))
 
-        request = dict(op='offer_chat_export', mode='phone', account='qa', peer=88, request_id=self.req)
-        payload = {'json': json.dumps(request)}
-        message = NS(objectForKey_=payload.__getitem__)
-        for connected in (True, False):
-            session.connected = connected
+        seen = []
+
+        async def watch_request(request):
+            seen.append(request['op'])
+            if request['op'] != 'config':
+                raise ValueError('unknown')
+            return {'own': False}
+        self.core.watch_request = watch_request
+        for op, expected in (('config', {'own': False}), ('offer_chat_export', None)):
+            request = dict(op=op, mode='phone', account='qa', peer=88, request_id=self.req)
+            message = NS(objectForKey_={'json': json.dumps(request)}.__getitem__)
             answers = []
             await asyncio.to_thread(session.delegate.session_didReceiveMessage_replyHandler_,
                                     session, message, answers.append)
             self.assertEqual(len(answers), 1)
             result = json.loads(answers[0]['json'])
-            if connected:
-                self.assertEqual(result, {'accepted': True})
-                event = json.loads(self.view.get_nowait())
-                self.assertEqual(event['data']['request_id'], self.req)
-                self.assertEqual(event['data']['source'], 'apple_watch')
+            if expected:
+                self.assertEqual(result, expected)
             else:
-                self.assertIn('error', result)
+                self.assertIn('error', result)  # 3.6: the watch no longer exports chats.
             self.assertTrue(self.view.empty())
+        self.assertEqual(seen, ['config', 'offer_chat_export'])
+
+        # 3.6: with the phone's messages locked, the error says so and the watch clears its copy.
+        self.core.locked = True
+        message = NS(objectForKey_={'json': json.dumps({'op': 'messages', 'peer': 88})}.__getitem__)
+        answers = []
+        await asyncio.to_thread(session.delegate.session_didReceiveMessage_replyHandler_,
+                                session, message, answers.append)
+        self.assertEqual(json.loads(answers[0]['json']), {'error': 'unknown', 'code': 'locked'})
 
     def packet(self):
         frame, connection = self.link.share_connection_.call_args.args
@@ -125,39 +136,6 @@ class CompanionActions(IsolatedAsyncioTestCase):
             self.assertFalse(self.packet()['accepted'])
         self.assertTrue(self.view.empty())
         self.core.api_export_info.assert_not_awaited()
-
-    async def test_watch_own_session_must_match_phone_and_stay_reachable(self):
-        request = {'mode': 'own', 'account': 'watch:102', 'peer': 88, 'request_id': self.req}
-        with self.assertRaises(ValueError):
-            await watch_offer(self.core, request, lambda: True)
-        request['account'] = 'watch:101'
-        with self.assertRaises(ValueError):
-            await watch_offer(self.core, request, lambda: False)
-        result = await watch_offer(self.core, request, lambda: True)
-        self.assertEqual(result, {'accepted': True})
-        self.assertEqual(json.loads(self.view.get_nowait())['data']['source'], 'apple_watch')
-
-    async def test_watch_bound_phone_account_protection_no_window_or_lock_during_lookup(self):
-        req = {'mode': 'phone', 'account': 'old', 'peer': 88, 'request_id': self.req}
-        with self.assertRaises(ValueError):
-            await watch_offer(self.core, req, lambda: True)
-        req['account'] = 'qa'
-        self.core.api_export_info.side_effect = PermissionError('protected')
-        with self.assertRaises(PermissionError):
-            await watch_offer(self.core, req, lambda: True)
-        self.core.api_export_info.side_effect = None
-        auxiliary = asyncio.Queue()
-        auxiliary.window_account = 'qa'
-        self.core.subscribers = [auxiliary]
-        with self.assertRaises(ValueError):
-            await watch_offer(self.core, req, lambda: True)
-        self.core.subscribers = [self.view]
-        def lock(**_):
-            self.core.locked = True
-        self.core.api_export_info.side_effect = lock
-        with self.assertRaises(ValueError):
-            await watch_offer(self.core, req, lambda: True)
-        self.assertTrue(self.view.empty())
 
     async def test_only_opted_in_chat_supplies_notice_without_content(self):
         await self.share()

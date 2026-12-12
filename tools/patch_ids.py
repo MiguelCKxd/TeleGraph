@@ -16,6 +16,16 @@ IOS_ID = 'org.tgas.ios'
 IOS_LAUNCH_STORYBOARD = 'TeleGraphLaunch'
 build = Path(__file__).resolve().parents[1] / 'build' / APP
 platform = sys.argv[1].lower()
+# Store builds (PENDIENTES-4.0.md): only what each store requires.
+#   appstore: the iPhone build sent to App Store review honours Telegram's iOS
+#             restrictions (store_restrictions.py), on the phone and the watch.
+#   play:     the Google Play bundles: Wear OS gets its own versionCode range and
+#             the phone's keep-alive service is declared as specialUse.
+# Empty (the default) for every other build: TestFlight, the GitHub and Telegram APKs.
+STORE = os.environ.get('TELEGRAPH_STORE', '')
+if not (STORE == '' or (STORE == 'appstore' and platform == 'ios' and APP == 'tg_ascii_mobile')
+        or (STORE == 'play' and platform == 'android' and not LEGACY_WEAR)):
+    raise ValueError(f'TELEGRAPH_STORE={STORE!r} does not apply to {platform} {APP}')
 
 # Briefcase writes the version only when it creates a project; keep it in
 # step with pyproject.toml on every build.
@@ -27,6 +37,10 @@ major, minor, patch = (int(part) for part in VERSION.split('.')[:3])
 # (Android needs a higher versionCode, TestFlight a new CFBundleVersion).
 BUILD = int((Path(__file__).resolve().parents[1] / 'build-number').read_text().strip() or 1)
 VERSION_CODE = major * 1000000 + minor * 10000 + patch * 100 + BUILD   # Briefcase's scheme + build
+if STORE == 'play' and WATCH:
+    # Google Play: the Wear OS bundle shares org.tgas.android with the phone, and
+    # one app cannot repeat a versionCode. The watch's codes start at 100,000,000.
+    VERSION_CODE += 100_000_000
 # Reuse Briefcase's native Info.plist override for an iOS-only rebuild.
 IOS_BUILD = str(CONFIG['app']['tg_ascii_mobile'].get('iOS', {}).get('info', {}).get('CFBundleVersion', BUILD))
 if not re.fullmatch(r'[1-9][0-9]{0,3}', IOS_BUILD):
@@ -333,6 +347,12 @@ if platform == 'android':
             text = text.replace('android {', 'android {\n' + ndk, 1)
         if symbols not in text:
             text = text.replace('        release {', '        release {\n' + symbols, 1)
+        # 4.0: the Compose interface (native/android), the «Clásico» and «Moderno» designs.
+        from android import native_interface
+        text = native_interface.app_gradle(text)
+        root_gradle = gradle.parent.parent / 'build.gradle'
+        root_gradle.write_text(native_interface.root_gradle(root_gradle.read_text()))
+        native_interface.install(gradle.parent)
     for dependency in dependencies:
         if dependency not in text:
             text = text.replace('dependencies {', f'dependencies {{\n    implementation "{dependency}"', 1)
@@ -375,6 +395,11 @@ if platform == 'android':
         # second activity (and a second core) in the same process.
         text = text.replace('android:name="org.beeware.android.MainActivity"',
                             'android:name="org.beeware.android.MainActivity"\n            android:launchMode="singleTask"', 1)
+    # Phase 4a: turning, folding or unfolding the phone and a tablet's split screen lay the interface
+    # out again (the wide view) instead of starting the activity, and the core, over.
+    sys.path.insert(0, str(Path(__file__).resolve().parent / 'android'))
+    from fold_config import keep_running_on_fold
+    text = keep_running_on_fold(text)
     if WATCH:
         from prune_wear_web import prune_wear_web
         prune_wear_web(gradle.parent)
@@ -383,11 +408,13 @@ if platform == 'android':
             text = text.replace('<application', '<uses-feature android:name="android.hardware.type.watch" />\n    <application', 1)
         if 'com.google.android.wearable.standalone' not in text:
             text = text.replace('</application>', '    <meta-data android:name="com.google.android.wearable.standalone" android:value="true" />\n    </application>', 1)
+        # 3.6: voice messages recorded on the watch.
+        if '"android.permission.RECORD_AUDIO"' not in text:
+            text = text.replace('<application', '<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <application', 1)
     else:
         # Notifications, calls, screen sharing, and the service that keeps the connection in the background.
         permissions = ('android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS',
                        'android.permission.POST_NOTIFICATIONS', 'android.permission.FOREGROUND_SERVICE',
-                       'android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING',
                        'android.permission.FOREGROUND_SERVICE_PHONE_CALL',
                        'android.permission.FOREGROUND_SERVICE_MICROPHONE',
                        'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
@@ -399,11 +426,10 @@ if platform == 'android':
         for permission in permissions:
             if f'"{permission}"' not in text:
                 text = text.replace('<application', f'<uses-permission android:name="{permission}" />\n    <application', 1)
-        if 'org.tgas.keepalive.KeepAliveService' not in text:
-            text = text.replace('</application>', '    <service android:name="org.tgas.keepalive.KeepAliveService" android:exported="false"'
-                                ' android:foregroundServiceType="remoteMessaging" />\n    </application>', 1)
-        text = re.sub(r'(android:name="org.tgas.keepalive.KeepAliveService"[^>]*android:foregroundServiceType=)"[^"]+"',
-                      r'\1"remoteMessaging"', text)
+        # The keep-alive service: remoteMessaging, or specialUse in the Google Play build (play_config.py).
+        sys.path.insert(0, str(Path(__file__).resolve().parent / 'android'))
+        from play_config import keep_alive_service
+        text = keep_alive_service(text, STORE == 'play')
         java = build / 'android' / 'gradle' / 'app' / 'src' / 'main' / 'java' / 'org' / 'tgas' / 'keepalive'
         java.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(Path(__file__).with_name('android') / 'KeepAliveService.java', java / 'KeepAliveService.java')
@@ -561,6 +587,14 @@ elif platform == 'ios':
         credentials.write_text(f'API_ID = {number}\nAPI_HASH = {secret!r}\n')
     else:
         shutil.copyfile(Path(__file__).resolve().parents[1] / 'src/tg_ascii/_app_credentials.py', credentials)
+    # The App Store review build honours Telegram's iOS restrictions (store_restrictions.py);
+    # add_watch_target.py gives the watch's own client the same marker. The project is
+    # reused between builds, so any other build removes it.
+    marker = build / 'ios' / 'xcode' / 'TGASCII' / 'app' / 'tg_ascii_mobile' / '_store.py'
+    if STORE == 'appstore':
+        marker.write_text("STORE = 'appstore'\n")
+    else:
+        marker.unlink(missing_ok=True)
 
     for project in (build / 'ios' / 'xcode').glob('*.xcodeproj/project.pbxproj'):
         text = project.read_text()

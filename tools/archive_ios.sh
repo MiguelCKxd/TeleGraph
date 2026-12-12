@@ -2,6 +2,14 @@
 # Build and verify a signed iOS archive without replacing an earlier archive.
 set -euo pipefail
 here=${0:A:h:h}
+# TELEGRAPH_STORE=appstore: the build sent to App Store review, which hides what
+# Telegram restricts on iOS (store_restrictions.py). Give it its own build number.
+store=${TELEGRAPH_STORE:-}
+if [[ -n "$store" && "$store" != appstore ]]; then
+  echo "TELEGRAPH_STORE must be empty or appstore for iOS" >&2
+  exit 1
+fi
+export TELEGRAPH_STORE=$store
 export APP=tg_ascii_mobile
 export WATCH_PYTHON=1
 export TELEGRAPH_WATCH_PYTHON_FRAMEWORK=${TELEGRAPH_WATCH_PYTHON_FRAMEWORK:-"$here/../watch-python/support-dual/Python.xcframework"}
@@ -52,6 +60,15 @@ if ! /usr/bin/unzip -p "$watch/app.zip" _app_credentials.py | cmp -s - "$phone/a
   exit 1
 fi
 /usr/bin/unzip -p "$watch/app.zip" tgwatch/__init__.py >/dev/null
+/usr/bin/unzip -p "$watch/app.zip" tgwatch/store_restrictions.py >/dev/null
+# The App Store marker is in both clients, or in neither.
+marked=0
+[[ -f "$phone/app/tg_ascii_mobile/_store.py" ]] && marked=$((marked + 1))
+/usr/bin/unzip -p "$watch/app.zip" tgwatch/_store.py >/dev/null 2>&1 && marked=$((marked + 1))
+if [[ "$store" == appstore && $marked != 2 || -z "$store" && $marked != 0 ]]; then
+  echo "The App Store marker does not match TELEGRAPH_STORE='$store'" >&2
+  exit 1
+fi
 /usr/bin/unzip -p "$watch/app_packages.zip" telethon/__init__.py >/dev/null
 /usr/bin/unzip -p "$watch/python-stdlib.zip" encodings/__init__.py >/dev/null
 if [[ -n "$(find "$watch" -type f -name '*.py' -print -quit)" ]]; then
@@ -93,7 +110,7 @@ if ! xcrun nm -gU "$phone/$executable" | awk '
 fi
 version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$phone/Info.plist")
 build=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$phone/Info.plist")
-out="$archive_dir/TeleGraph-iOS-$version-$build.xcarchive"
+out="$archive_dir/TeleGraph-iOS-$version-$build${store:+-$store}.xcarchive"
 if [[ -e "$out" || -L "$out" ]]; then
   echo "Archive already exists: $out" >&2
   exit 1

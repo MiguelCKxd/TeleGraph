@@ -1,0 +1,483 @@
+// 4.0 phase 3i: a message's formatting and links on Android, as app.js formatText and linkify, the
+// composer's formatting (its format bar and the words drawn as they will go) and «Buscar en el chat»
+// (searchInChat), in «Clásico» and «Moderno». TGRichText.kt holds what they show.
+package org.tgas.nativeui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDefaults
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.SelectableDates
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import java.text.DateFormat
+import java.util.Calendar
+import java.util.TimeZone
+
+/** What a chat's texts show and where a tap on their links goes; each chat screen has its own. */
+internal class TGTextLinks(val formats: Boolean, val links: Boolean, val spoiler: String, val follow: ((TGTextLink) -> Unit)?)
+
+internal val LocalTGTextLinks = staticCompositionLocalOf { TGTextLinks(formats = true, links = false, spoiler = "Spoiler", follow = null) }
+
+/**
+ * A chat's links (app.js linkify): web and mail addresses open in what the system has for them, a @username
+ * opens its chat ([openChat]) and a #hashtag «Buscar en el chat»; nothing while messages are being chosen.
+ * Formatting stays off with «Texto ASCII», and links with Settings › Advanced features › Links.
+ */
+@Composable
+internal fun TGTextLinksProvider(store: TGStore, openChat: (TGChat) -> Unit, content: @Composable () -> Unit) {
+    val shell by store.state.collectAsState()
+    val openLink = rememberLinkOpener()
+    val scope = rememberCoroutineScope()
+    val opening by rememberUpdatedState(openChat)
+    val opener by rememberUpdatedState(openLink)
+    val spoiler = store.t("Spoiler")
+    val links = remember(shell.asciiText, "links" in shell.featuresOff, spoiler) {
+        TGTextLinks(formats = !shell.asciiText, links = "links" !in shell.featuresOff, spoiler = spoiler) { link ->
+            if (store.conversation.state.value.selection == null) when (link.kind) {
+                TGTextLink.Kind.WEB, TGTextLink.Kind.MAIL -> opener(link.target)
+                TGTextLink.Kind.MENTION -> scope.launch { store.conversation.chatNamed(link.target)?.let { opening(it) } }
+                TGTextLink.Kind.HASHTAG -> store.conversation.showTool(TGMessageTool.Search(link.target))
+            }
+        }
+    }
+    CompositionLocalProvider(LocalTGTextLinks provides links, content = content)
+}
+
+/**
+ * A message's text with its formatting and links (app.js formatText): its paragraphs, and its quotes with a
+ * line at their side (a collapsed one shows three lines until it is tapped). A spoiler hides its words
+ * until one is tapped, as Telegram uncovers them all. Links take [linkColor] (the text's by default).
+ */
+@Composable
+internal fun TGRichText(theme: TGTheme, text: String, formats: List<TGFormat>, style: TextStyle, modifier: Modifier = Modifier,
+                        linkColor: Color? = null) {
+    val context = LocalTGTextLinks.current
+    val shown = if (context.formats) formats else emptyList()
+    val blocks = remember(text, shown, context.links) { TGRichText.blocks(text, shown, context.links) }
+    if (blocks.isEmpty() || (blocks.size == 1 && blocks[0].plain && blocks[0].start == 0 && blocks[0].end == text.length)) {
+        TGMessageText(theme, text, style, modifier)
+        return
+    }
+    var revealed by remember(text) { mutableStateOf(false) }
+    val opened = remember(text) { mutableStateMapOf<Int, Boolean>() }
+    val ink = style.color.takeIf { it != Color.Unspecified } ?: theme.text
+    val tint = linkColor ?: ink
+    // A link takes only the taps on its words: Compose would widen a short one to 48 dp, over the line
+    // under it.
+    val base = LocalViewConfiguration.current
+    val exact = remember(base) {
+        object : ViewConfiguration by base {
+            override val minimumTouchTargetSize: DpSize get() = DpSize.Zero
+        }
+    }
+    CompositionLocalProvider(LocalViewConfiguration provides exact) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        blocks.forEachIndexed { index, block ->
+            val words = tgAnnotated(theme, text, block, ink, tint, revealed, { revealed = true }, context.follow)
+            // Phase 4b: hidden words are only drawn transparent, so TalkBack read them; it says «[Spoiler]» and can show them.
+            val said = if (revealed || block.runs.none { it.spoiler }) Modifier else {
+                val spoken = block.runs.joinToString("") { if (it.spoiler) "[${context.spoiler}]" else text.substring(it.start, it.end) }
+                Modifier.clearAndSetSemantics {
+                    this.text = AnnotatedString(spoken)
+                    customActions = listOf(CustomAccessibilityAction(context.spoiler) { revealed = true; true })
+                }
+            }
+            if (!block.quote) TGEffectText(theme, words, style, said)
+            else {
+                val open = !block.collapsed || opened[index] == true
+                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(ink.copy(alpha = 0.07f))
+                    .drawBehind { drawRect(ink.copy(alpha = 0.55f), size = Size(3.dp.toPx(), size.height)) }
+                    .then(if (block.collapsed) Modifier.clickable(role = Role.Button) { opened[index] = !open } else Modifier)
+                    .padding(start = 9.dp, end = 6.dp, top = 3.dp, bottom = 3.dp)) {
+                    TGEffectText(theme, words, style, said, maxLines = if (open) Int.MAX_VALUE else 3)
+                }
+            }
+        }
+    }
+    }
+}
+
+/** A block's runs as Compose draws them: links and hidden spoilers take taps. */
+private fun tgAnnotated(theme: TGTheme, text: String, block: TGTextBlock, ink: Color, tint: Color, revealed: Boolean,
+                        reveal: () -> Unit, follow: ((TGTextLink) -> Unit)?): AnnotatedString = buildAnnotatedString {
+    for (run in block.runs) {
+        val piece = theme.messageText(text.substring(run.start, run.end))
+        val link = run.link
+        var span = tgSpan(run.styles, ink)
+        if (link != null) {
+            span = span.copy(color = tint, textDecoration = TextDecoration.combine(listOfNotNull(span.textDecoration, TextDecoration.Underline)))
+        }
+        when {
+            run.spoiler && !revealed -> withLink(LinkAnnotation.Clickable("spoiler",
+                TextLinkStyles(span.copy(color = Color.Transparent, background = ink.copy(alpha = 0.32f), textDecoration = null))) { reveal() }) {
+                append(piece)
+            }
+            link != null && follow != null -> withLink(LinkAnnotation.Clickable(link.target, TextLinkStyles(span)) { follow(link) }) {
+                append(piece)
+            }
+            else -> withStyle(span) { append(piece) }
+        }
+    }
+}
+
+/** The look of [styles] over text of colour [ink]. */
+private fun tgSpan(styles: Collection<String>, ink: Color): SpanStyle {
+    val lines = listOfNotNull(TextDecoration.Underline.takeIf { "underline" in styles }, TextDecoration.LineThrough.takeIf { "strike" in styles })
+    return SpanStyle(
+        fontWeight = if ("bold" in styles) FontWeight.Bold else null,
+        fontStyle = if ("italic" in styles) FontStyle.Italic else null,
+        fontFamily = if ("code" in styles) FontFamily.Monospace else null,
+        background = if ("code" in styles) ink.copy(alpha = 0.1f) else Color.Unspecified,
+        textDecoration = if (lines.isEmpty()) null else TextDecoration.combine(lines),
+    )
+}
+
+/**
+ * The composer's words with their formatting, as the message will show them (the field draws them so,
+ * instead of the web's preview). Spoilers are shaded, links take the theme's strong colour.
+ */
+internal fun tgFormatTransformation(theme: TGTheme, formats: List<TGDraftFormat>, ink: Color): VisualTransformation =
+    if (formats.isEmpty()) VisualTransformation.None else VisualTransformation { text ->
+        val words = AnnotatedString.Builder(text).apply {
+            for (format in formats) {
+                val start = format.start.coerceIn(0, text.length)
+                val end = format.end.coerceIn(0, text.length)
+                if (start >= end) continue
+                addStyle(when (format.style) {
+                    "spoiler" -> SpanStyle(background = ink.copy(alpha = 0.25f))
+                    "link" -> SpanStyle(color = theme.strong, textDecoration = TextDecoration.Underline)
+                    "quote", "collapsed_quote" -> SpanStyle(fontStyle = FontStyle.Italic, background = ink.copy(alpha = 0.07f))
+                    else -> tgSpan(listOf(format.style), ink)
+                }, start, end)
+            }
+        }.toAnnotatedString()
+        TransformedText(words, OffsetMapping.Identity)
+    }
+
+/** A format bar button's face (app.js FORMAT_BUTTONS). */
+private val FORMAT_FACES = mapOf("bold" to "B", "italic" to "I", "underline" to "U", "strike" to "S", "spoiler" to "▒",
+    "code" to "</>", "link" to "🔗", "quote" to "❝", "collapsed_quote" to "❝…", "clear" to "✕")
+
+/**
+ * The composer's format bar (app.js format-bar): it shows while words are chosen or the text has some
+ * formatting. A style goes over the chosen words (or comes off them); «Link» asks for its address.
+ */
+@Composable
+internal fun TGFormatBar(store: TGStore, conversation: TGConversationState, field: androidx.compose.ui.text.input.TextFieldValue,
+                         modern: Boolean, onField: (androidx.compose.ui.text.input.TextFieldValue) -> Unit) {
+    val theme = LocalTGTheme.current
+    val shown = conversation.editing == null && (!field.selection.collapsed || conversation.composerFormats.isNotEmpty())
+    AnimatedVisibility(shown) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = if (modern) 6.dp else 0.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (modern) 6.dp else theme.emDp(0.2f)),
+            verticalAlignment = Alignment.CenterVertically) {
+            TGDraftFormat.STYLES.forEach { (style, name) ->
+                val label = store.t(name)
+                val face = FORMAT_FACES.getValue(style)
+                val apply: () -> Unit = {
+                    val chosen = field.selection
+                    when {
+                        chosen.collapsed && style != "clear" -> store.showToast(store.t("Select the text to format first."))
+                        style == "link" -> store.conversation.showTool(TGMessageTool.FormatLink(chosen.min, chosen.max))
+                        // The words stay where they are; the cursor goes after them (app.js setSelectionRange).
+                        store.conversation.format(style, chosen.min, chosen.max, caret = false) ->
+                            onField(field.copy(selection = androidx.compose.ui.text.TextRange(chosen.max)))
+                    }
+                }
+                if (!modern) TGButton(face, apply, label = label)
+                else Box(Modifier.heightIn(min = 34.dp).clip(RoundedCornerShape(10.dp)).background(theme.text.copy(alpha = 0.08f))
+                    .clickable(role = Role.Button, onClickLabel = label, onClick = apply)
+                    .semantics { contentDescription = label }.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                    Text(face, style = theme.style(TGTextStyle.BODY, color = theme.controlStrong).merge(tgSpan(listOf(style), theme.text)
+                        .copy(background = Color.Unspecified)))
+                }
+            }
+        }
+    }
+}
+
+// ---- «Buscar en el chat»
+
+/** A day here as the core wants it: its midnight (in milliseconds). */
+private fun tgMidnight(calendar: Calendar): Long = (calendar.clone() as Calendar).apply {
+    set(Calendar.HOUR_OF_DAY, 0)
+    set(Calendar.MINUTE, 0)
+    set(Calendar.SECOND, 0)
+    set(Calendar.MILLISECOND, 0)
+}.timeInMillis
+
+/**
+ * «Buscar en el chat» (app.js searchInChat): words and a day, in «Clásico»'s sheet or «Moderno»'s. A result
+ * goes to its message; a day without words, to its first message. In a topic it searches the topic.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TGChatSearchSheet(store: TGStore, sheet: SheetState, modern: Boolean, tool: TGMessageTool.Search,
+                               then: (() -> Unit) -> Unit, run: (suspend () -> Unit) -> Unit, gone: () -> Unit, close: () -> Unit) {
+    val theme = LocalTGTheme.current
+    val scope = rememberCoroutineScope()
+    val shell by store.state.collectAsState()
+    val locale = tgLocale(shell.language)
+    val today = remember { tgMidnight(Calendar.getInstance()) }
+    var query by remember { mutableStateOf(tool.query) }
+    /** The day chosen (its midnight here), or none. */
+    var day by remember { mutableStateOf<Long?>(null) }
+    var found by remember { mutableStateOf<List<TGMessage>>(emptyList()) }
+    var status by remember { mutableStateOf("") }
+    var picking by remember { mutableStateOf(false) }
+    val asked = remember { intArrayOf(0) }
+    val goTo: (Long) -> Unit = { id -> then { run { store.conversation.jump(id) } } }
+    val search: () -> Unit = {
+        val words = query.trim()
+        val chosen = day
+        val request = ++asked[0]
+        if (words.isEmpty() && chosen == null) {
+            found = emptyList()
+            status = ""
+        } else scope.launch {
+            status = store.t("Cargando...")
+            val result = runCatching {
+                store.conversation.search(words, chosen?.let { Calendar.getInstance().apply { timeInMillis = it } })
+            }
+            if (request != asked[0]) return@launch
+            result.onSuccess { list ->
+                if (words.isEmpty() && list.isNotEmpty()) goTo(list.first().id)
+                else {
+                    found = list
+                    status = if (list.isEmpty()) store.t("Sin resultados.") else ""
+                }
+            }.onFailure { error ->
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                found = emptyList()
+                status = (error as? TGClientError.Core)?.message ?: store.t("Error")
+            }
+        }
+    }
+    LaunchedEffect(Unit) { if (query.isNotBlank()) search() }
+    val dayLabel: (Long) -> String = { midnight ->
+        when (midnight) {
+            today -> store.t("Hoy")
+            tgMidnight(Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }) -> store.t("Ayer")
+            else -> DateFormat.getDateInstance(DateFormat.MEDIUM, locale).format(java.util.Date(midnight))
+        }
+    }
+    val stamp: (TGMessage) -> String = { message ->
+        message.date?.let { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, locale).format(java.util.Date(it * 1000)) }
+            ?: message.time
+    }
+    val field: @Composable () -> Unit = {
+        val prompt = store.t("Buscar en el chat")
+        BasicTextField(query, { query = it }, singleLine = true,
+            textStyle = theme.style(TGTextStyle.BODY),
+            cursorBrush = SolidColor(if (modern) theme.strong else theme.text),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { search() }),
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = prompt },
+            decorationBox = { inner ->
+                if (modern) {
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(theme.text.copy(alpha = 0.08f))
+                        .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Search, null, tint = theme.muted, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Box(Modifier.weight(1f)) {
+                            if (query.isEmpty()) Text(prompt, style = theme.style(TGTextStyle.BODY, color = theme.muted), maxLines = 1)
+                            inner()
+                        }
+                    }
+                } else {
+                    Box(Modifier.fillMaxWidth().clip(theme.buttonShape).background(theme.fill(theme.panel))
+                        .border(1.dp, theme.line, theme.buttonShape)
+                        .padding(horizontal = theme.emDp(0.6f), vertical = theme.emDp(0.45f))) {
+                        if (query.isEmpty()) Text(prompt, style = theme.style(TGTextStyle.BODY, color = theme.muted), maxLines = 1)
+                        inner()
+                    }
+                }
+            })
+    }
+    if (!modern) {
+        TGSheet(gone, sheet, store.t("Buscar en el chat")) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.3f))) {
+                Box(Modifier.weight(1f)) { field() }
+                TGButton(store.t("Buscar"), search, primary = true)
+            }
+            // The day: from today back, one at a time («‹» an earlier one, «›» a later one).
+            Row(Modifier.padding(top = theme.emDp(0.3f)), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.3f))) {
+                val shownDay = day
+                Text(store.t("Date") + ":", style = theme.small(0.9f, theme.muted))
+                TGSymbolButton("‹", store.t("Date") + " −1", {
+                    day = tgMidnight(Calendar.getInstance().apply { timeInMillis = shownDay ?: (today + 86_400_000L); add(Calendar.DAY_OF_YEAR, -1) })
+                })
+                Text(shownDay?.let(dayLabel) ?: "—", style = theme.small(1f, theme.strong, bold = true))
+                TGSymbolButton("›", store.t("Date") + " +1", {
+                    val next = tgMidnight(Calendar.getInstance().apply { timeInMillis = shownDay ?: today; add(Calendar.DAY_OF_YEAR, 1) })
+                    day = if (next > today) null else next
+                }, enabled = shownDay != null)
+                if (shownDay != null) TGSymbolButton("×", store.t("Cancelar"), { day = null })
+            }
+            if (status.isNotEmpty()) Text(status, style = theme.small(0.9f, theme.muted),
+                modifier = Modifier.padding(horizontal = theme.emDp(0.4f), vertical = theme.emDp(0.3f)))
+            Column(Modifier.weight(1f, fill = false).tgSheetCap(0.5f).verticalScroll(rememberScrollState())) {
+                found.forEach { message ->
+                    TGSheetItem(stamp(message) + " " + (if (message.out) store.t("Tú") else message.sender) + ": " + message.quote().take(120)) {
+                        goTo(message.id)
+                    }
+                }
+            }
+            TGSheetItem(store.t("Cancelar"), onClick = close)
+        }
+    } else {
+        TGToolModernSheet(sheet, store.t("Buscar en el chat"), store.t("Cancelar"), close, gone) {
+            Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                field()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.clip(RoundedCornerShape(16.dp)).background(theme.text.copy(alpha = 0.08f))
+                        .clickable(role = Role.Button) { picking = true }.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.DateRange, null, tint = theme.controlStrong, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(day?.let(dayLabel) ?: store.t("Date"), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.controlStrong))
+                    }
+                    if (day != null) IconButton({ day = null; search() }) {
+                        Icon(Icons.Filled.Close, store.t("Cancelar"), tint = theme.muted)
+                    }
+                }
+                if (status.isNotEmpty()) Text(status, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.muted))
+                Column(Modifier.tgSheetCap(0.55f).verticalScroll(rememberScrollState())) {
+                    found.forEach { message ->
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .clickable(role = Role.Button, onClickLabel = store.t("Go to message")) { goTo(message.id) }
+                            .padding(horizontal = 4.dp, vertical = 8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (message.out) store.t("Tú") else message.sender, style = theme.style(TGTextStyle.SUBHEADLINE, bold = true,
+                                    color = theme.strong), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                Text(stamp(message), style = theme.style(TGTextStyle.CAPTION, color = theme.secondary))
+                            }
+                            Text(message.quote(), style = theme.style(TGTextStyle.BODY), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+        if (picking) {
+            val dates = rememberDatePickerState(
+                initialSelectedDateMillis = (day ?: today).let { local ->
+                    // The picker counts days in UTC.
+                    val here = Calendar.getInstance().apply { timeInMillis = local }
+                    Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                        clear()
+                        set(here.get(Calendar.YEAR), here.get(Calendar.MONTH), here.get(Calendar.DAY_OF_MONTH))
+                    }.timeInMillis
+                },
+                selectableDates = object : SelectableDates {
+                    override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= System.currentTimeMillis()
+                },
+            )
+            val configuration = LocalConfiguration.current
+            val localized = remember(configuration, locale) { android.content.res.Configuration(configuration).apply { setLocale(locale) } }
+            TGModernMaterial {
+                    DatePickerDialog(onDismissRequest = { picking = false }, confirmButton = {
+                        TextButton({
+                            picking = false
+                            dates.selectedDateMillis?.let { utc ->
+                                val picked = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = utc }
+                                day = Calendar.getInstance().apply {
+                                    clear()
+                                    set(picked.get(Calendar.YEAR), picked.get(Calendar.MONTH), picked.get(Calendar.DAY_OF_MONTH))
+                                }.timeInMillis
+                                search()
+                            }
+                        }) { Text(store.t("Buscar"), color = theme.controlStrong) }
+                    }, dismissButton = {
+                        TextButton({ picking = false }) { Text(store.t("Cancelar"), color = theme.controlStrong) }
+                    }, colors = DatePickerDefaults.colors(containerColor = theme.fill(theme.panel))) {
+                        // Inside the dialog: its own window gives the device's language back.
+                        CompositionLocalProvider(LocalConfiguration provides localized) {
+                            DatePicker(dates, title = null, showModeToggle = false,
+                                colors = DatePickerDefaults.colors(containerColor = theme.fill(theme.panel)))
+                        }
+                    }
+            }
+        }
+    }
+}

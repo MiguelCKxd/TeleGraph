@@ -6,10 +6,34 @@ import shutil
 from add_watch_target import IOS_TARGET, add_to_list, add_to_section
 
 
+# 4.0: native/ios/App, in a fixed order (their place gives their project IDs).
+NATIVE_APP = ('TGStore.swift', 'TGTheme.swift', 'TGRootView.swift', 'TGLoginViews.swift', 'TGNativeRoot.swift',
+              'TGChats.swift', 'TGChatListView.swift', 'TGTerminal.swift', 'TGModern.swift',
+              'TGConversation.swift', 'TGChatView.swift', 'TGModernChatView.swift', 'TGMedia.swift',
+              'TGProfile.swift', 'TGModernProfile.swift', 'TGDownloads.swift', 'TGViewer.swift',
+              'TGContacts.swift', 'TGShare.swift', 'TGAttach.swift', 'TGForum.swift', 'TGCompose.swift',
+              'TGMessageTools.swift', 'TGStickers.swift', 'TGRichText.swift', 'TGChatExtras.swift',
+              'TGSecretExport.swift', 'TGWallpapers.swift', 'TGWallpaperViews.swift',
+              'TGSettings.swift', 'TGSettingsViews.swift',
+              'TGCommunity.swift', 'TGCommunityViews.swift',
+              'TGSettingsAccount.swift', 'TGSettingsAccountViews.swift', 'TGDevices.swift', 'TGSettingsLook.swift',
+              'TGStories.swift', 'TGStoriesViews.swift', 'TGNews.swift', 'TGNewsViews.swift',
+              'TGProfileExtras.swift', 'TGProfileAppearance.swift', 'TGCalls.swift', 'TGCallsViews.swift',
+              'TGWindows.swift', 'TGWindowsViews.swift', 'TGNotices.swift', 'TGWide.swift')
+
+
 def configure_glass(xcode):
-    source_names = ('TGNativeGlass.swift', 'TGNativeGeometry.swift', 'TGNativeViewport.swift', 'TGNativeDialogs.swift', 'TGAESIGE.swift')
-    for name in source_names:
-        source = Path(__file__).parent / 'ios' / name
+    tools = Path(__file__).parent
+    native = tools.parent / 'native' / 'ios'
+    sources = [tools / 'ios' / name for name in
+               ('TGNativeGlass.swift', 'TGNativeGeometry.swift', 'TGNativeViewport.swift', 'TGNativeDialogs.swift', 'TGAESIGE.swift')]
+    # 4.0: the native SwiftUI interface (the «Clásico» and «Moderno» designs). Appended: earlier IDs stay put.
+    sources += [native / 'TGClient.swift', native / 'Generated' / 'TGAPI.swift',
+                *(native / 'App' / name for name in NATIVE_APP)]
+    source_names = tuple(source.name for source in sources)
+    if len(set(source_names)) != len(source_names):
+        raise ValueError('Two Swift sources share a name')
+    for source in sources:
         shutil.copyfile(source, xcode / 'TGASCII' / source.name)
     project = xcode / 'TG-ASCII.xcodeproj' / 'project.pbxproj'
     prefix = '34A61A55'

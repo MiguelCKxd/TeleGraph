@@ -1,7 +1,7 @@
 import Foundation
 import WatchConnectivity
 
-struct ChatItem: Identifiable, Decodable, Hashable {
+struct ChatItem: Identifiable, Codable, Hashable {
     let id: Int64
     let name: String
     let unread: Int
@@ -59,7 +59,7 @@ struct SecretInfoItem: Decodable {
     let fingerprint_emojis: [String]?
 }
 
-struct MessageItem: Identifiable, Decodable, Hashable {
+struct MessageItem: Identifiable, Codable, Hashable {
     let id: Int64
     let sender: String
     let text: String
@@ -89,11 +89,113 @@ struct WatchReadDetails: Decodable {
 struct SenderPortrait: Decodable { let image: Data? }
 
 enum PhoneError: LocalizedError {
-    case unreachable, failed(String)
+    case unreachable, failed(String), locked(String)
     var errorDescription: String? {
         switch self {
         case .unreachable: return L("Abre TeleGraph en el iPhone.", "Open TeleGraph on your iPhone.")
-        case .failed(let text): return text
+        case .failed(let text), .locked(let text): return text
+        }
+    }
+
+    /// The phone app's messages are locked: nothing of them may stay on the watch.
+    static func isLocked(_ error: Error) -> Bool {
+        if case PhoneError.locked = error { return true }
+        return false
+    }
+}
+
+/// 3.6: the last chat list and the latest messages of the most recent chats, kept on the watch
+/// so the app opens at once and still shows something without the iPhone or the network.
+/// Secret chats keep neither messages nor previews; the phone's message lock, unlinking the
+/// watch's own account and an account change clear what belongs to them.
+enum WatchCache {
+    static let chatsKept = 12, messagesKept = 25
+    private struct Chats: Codable { var account: String?; var chats: [ChatItem] }
+
+    private static let folder: URL = {
+        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("watch-cache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }()
+
+    private static func source(_ own: Bool) -> String { own ? "own" : "phone" }
+
+    private static func safe(_ text: String) -> String {
+        String(text.map { $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_" })
+    }
+
+    private static func isSecret(_ chat: ChatItem) -> Bool { chat.kind == "secret" || chat.id < -2_000_000_000_000 }
+
+    private static func messagesFile(_ chat: ChatItem, topic: WatchTopic?, own: Bool) -> URL {
+        var name = "m-\(source(own))-\(safe(chat.account ?? ""))-\(chat.id)"
+        if let topic { name += "-t\(topic.id)" }
+        return folder.appendingPathComponent(name + ".json")
+    }
+
+    private static func read<T: Decodable>(_ url: URL, as type: T.Type) -> T? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    private static func write<T: Encodable>(_ value: T, to url: URL) {
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    static func chats(own: Bool) -> [ChatItem]? {
+        read(folder.appendingPathComponent("chats-\(source(own)).json"), as: Chats.self)?.chats
+    }
+
+    static func save(chats: [ChatItem], own: Bool) {
+        let url = folder.appendingPathComponent("chats-\(source(own)).json")
+        let account = chats.first(where: { $0.account != nil })?.account
+        if let previous = read(url, as: Chats.self), previous.account != account {
+            removeMessages(own: own)  // another account: its messages go
+        }
+        let kept = chats.map { chat -> ChatItem in
+            guard isSecret(chat) else { return chat }
+            return ChatItem(id: chat.id, name: chat.name, unread: chat.unread, pinned: chat.pinned, preview: "",
+                            kind: chat.kind, forum: chat.forum, has_link: chat.has_link, account: chat.account)
+        }
+        write(Chats(account: account, chats: kept), to: url)
+    }
+
+    static func messages(_ chat: ChatItem, topic: WatchTopic? = nil, own: Bool) -> [MessageItem]? {
+        guard !isSecret(chat) else { return nil }
+        return read(messagesFile(chat, topic: topic, own: own), as: [MessageItem].self)
+    }
+
+    static func save(messages: [MessageItem], of chat: ChatItem, topic: WatchTopic? = nil, own: Bool) {
+        guard !isSecret(chat), !messages.isEmpty else { return }
+        write(Array(messages.suffix(messagesKept)), to: messagesFile(chat, topic: topic, own: own))
+        // Only the most recently read chats keep their messages.
+        let manager = FileManager.default
+        let files = ((try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix("m-") }
+            .sorted {
+                let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return a > b
+            }
+        for old in files.dropFirst(chatsKept) { try? manager.removeItem(at: old) }
+    }
+
+    private static func removeMessages(own: Bool) {
+        let manager = FileManager.default
+        for file in (try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        where file.lastPathComponent.hasPrefix("m-\(source(own))-") {
+            try? manager.removeItem(at: file)
+        }
+    }
+
+    /// Everything of one connection (or of both).
+    static func clear(own: Bool? = nil) {
+        let manager = FileManager.default
+        for file in (try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
+            let name = file.lastPathComponent
+            if let own, !(name == "chats-\(source(own)).json" || name.hasPrefix("m-\(source(own))-")) { continue }
+            try? manager.removeItem(at: file)
         }
     }
 }
@@ -114,6 +216,13 @@ final class Phone: NSObject, ObservableObject, WCSessionDelegate {
 
     func request<T: Decodable>(_ body: [String: Any], as type: T.Type) async throws -> T {
         let session = WCSession.default
+        // 3.6: right after launch the session is still activating or finding the iPhone; wait a
+        // moment (the cached screens are already showing) instead of failing at once.
+        var waited = 0
+        while !(session.activationState == .activated && session.isReachable) && waited < 12 && !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            waited += 1
+        }
         guard session.activationState == .activated, session.isReachable else { throw PhoneError.unreachable }
         let payload = String(data: try JSONSerialization.data(withJSONObject: body), encoding: .utf8) ?? "{}"
         let reply: [String: Any] = try await withCheckedThrowingContinuation { continuation in
@@ -122,9 +231,40 @@ final class Phone: NSObject, ObservableObject, WCSessionDelegate {
         }
         guard let text = reply["json"] as? String, let data = text.data(using: .utf8) else { throw PhoneError.failed("?") }
         if let failure = try? JSONDecoder().decode([String: String].self, from: data), let message = failure["error"] {
+            if failure["code"] == "locked" {
+                WatchCache.clear(own: false)
+                throw PhoneError.locked(message)
+            }
             throw PhoneError.failed(message)
         }
         return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    private var transfers: [URL: CheckedContinuation<Void, Error>] = [:]
+    private let transferLock = NSLock()
+
+    /// 3.6: a file for the iPhone app (a voice message), answered when the iPhone has it.
+    /// The file is removed once delivered or failed.
+    func transfer(_ url: URL, request: [String: Any]) async throws {
+        let session = WCSession.default
+        guard session.activationState == .activated, session.isReachable else { throw PhoneError.unreachable }
+        let payload = String(data: try JSONSerialization.data(withJSONObject: request), encoding: .utf8) ?? "{}"
+        let key = url.standardizedFileURL
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            transferLock.lock()
+            transfers[key] = continuation
+            transferLock.unlock()
+            session.transferFile(url, metadata: ["json": payload])
+        }
+    }
+
+    func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
+        let url = fileTransfer.file.fileURL
+        try? FileManager.default.removeItem(at: url)
+        transferLock.lock()
+        let continuation = transfers.removeValue(forKey: url.standardizedFileURL)
+        transferLock.unlock()
+        if let error { continuation?.resume(throwing: error) } else { continuation?.resume() }
     }
 
     func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {

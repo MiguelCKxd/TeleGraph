@@ -1,0 +1,575 @@
+// 4.0 phase 2a: the chat list of the native interface on Android, fed by `chats`, `folders`,
+// `archived` and the `chats` / `chat` / `chat_patch` / `typing` events, as app.js's EVENTS and
+// drawChatList() do (and native/ios/App/TGChats.swift on iOS). No Compose here either, so it runs
+// (and is tested) on a desktop JVM beside TGStore.
+package org.tgas.nativeui
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.BreakIterator
+
+/** One row of the list: the fields of `Core.chat_json` the native screens show. */
+data class TGChat(
+    val id: Long,
+    val name: String,
+    val unread: Int = 0,
+    val pinned: Boolean = false,
+    val kind: String = "",
+    val muted: Boolean = false,
+    val archived: Boolean = false,
+    val forum: Boolean = false,
+    val color: Int? = null,
+    val photo: String? = null,
+    val online: Boolean = false,
+    val unreadMark: Boolean = false,
+    val preview: String = "",
+    val out: Boolean = false,
+    /** Seconds since 1970 of the last message, or null. */
+    val date: Long? = null,
+    /** pending, failed, sent, read or "" (the ticks of the last own message). */
+    val status: String = "",
+    val isSelf: Boolean = false,
+    val draft: String = "",
+    /** «Delete for me» and «Eliminar para todos» on received messages (app.js deleteChoices). */
+    val deleteLocal: Boolean = true,
+    val deleteReceived: Boolean = false,
+    /** The folder whose pins this row follows (folder tab without local pins), else null. */
+    val pinFolder: Long? = null,
+    /** Phase 3j: a channel with a discussion group, or a group with a channel (app.js «Debate vinculado»). */
+    val hasLink: Boolean = false,
+) {
+    val hasUnread: Boolean get() = unread > 0 || unreadMark
+
+    /** The first letter of the first and the last word, as app.js's initials(). */
+    val initials: String get() {
+        val words = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val first = { word: String ->
+            val breaks = BreakIterator.getCharacterInstance().apply { setText(word) }
+            word.substring(0, breaks.next().coerceAtLeast(1))
+        }
+        val text = (words.firstOrNull()?.let(first) ?: "") + (if (words.size > 1) first(words.last()) else "")
+        return text.uppercase().ifEmpty { "?" }
+    }
+
+    /** Which of the seven avatar gradients (TGChats.PALETTE), as app.js's avatarBackground(). */
+    val palette: Int get() {
+        color?.takeIf { it in PALETTE.indices }?.let { return it }
+        val raw = if (id <= -1_000_000_000_000L) -id - 1_000_000_000_000L else kotlin.math.abs(id)
+        return (raw % PALETTE.size).toInt()
+    }
+
+    companion object {
+        val PALETTE = listOf(
+            "#ff845e" to "#d45246", "#febb5b" to "#f68136", "#b694f9" to "#6c61df", "#9ad164" to "#46ba43",
+            "#5bcbe3" to "#359ad4", "#5caffa" to "#408acf", "#ff8aac" to "#d95574",
+        )
+
+        fun from(value: Any?): TGChat? {
+            val item = value as? JSONObject ?: return null
+            if (!item.has("id")) return null
+            fun text(key: String) = if (item.isNull(key)) "" else item.optString(key)
+            return TGChat(
+                id = item.optLong("id"),
+                name = text("name"),
+                unread = item.optInt("unread"),
+                pinned = item.optBoolean("pinned"),
+                kind = text("kind"),
+                muted = item.optBoolean("muted"),
+                archived = item.optBoolean("archived"),
+                forum = item.optBoolean("forum"),
+                color = if (item.isNull("color") || !item.has("color")) null else item.optInt("color"),
+                photo = if (item.isNull("photo") || !item.has("photo")) null else item.optString("photo"),
+                online = item.optBoolean("online"),
+                unreadMark = item.optBoolean("unread_mark"),
+                preview = text("preview"),
+                out = item.optBoolean("out"),
+                date = if (item.isNull("date") || !item.has("date")) null else item.optDouble("date").toLong(),
+                status = text("status"),
+                isSelf = item.optBoolean("self"),
+                draft = text("draft"),
+                deleteLocal = item.optBoolean("delete_local", true),
+                deleteReceived = item.optBoolean("delete_received"),
+                hasLink = item.optBoolean("has_link"),
+            )
+        }
+
+        fun list(value: Any?): List<TGChat> {
+            val items = value as? JSONArray ?: return emptyList()
+            return (0 until items.length()).mapNotNull { from(items.opt(it)) }
+        }
+    }
+}
+
+/** A Telegram folder: the chats it shows and its own pinned order. */
+data class TGFolder(val id: Long, val title: String, val chats: Set<Long>, val pins: List<Long>) {
+    companion object {
+        fun list(value: Any?): List<TGFolder> {
+            val items = value as? JSONArray ?: return emptyList()
+            return (0 until items.length()).mapNotNull { index ->
+                val item = items.optJSONObject(index) ?: return@mapNotNull null
+                TGFolder(item.optLong("id"), item.optString("title"), longs(item.optJSONArray("chats")).toSet(),
+                    longs(item.optJSONArray("pins")))
+            }
+        }
+
+        private fun longs(array: JSONArray?): List<Long> =
+            if (array == null) emptyList() else (0 until array.length()).map { array.optLong(it) }
+    }
+}
+
+/** A message found by the global search. */
+data class TGFoundMessage(val peer: Long, val name: String, val text: String, val date: Long?)
+
+data class TGSearchResults(val query: String, val chats: List<TGChat>, val messages: List<TGFoundMessage>)
+
+data class TGChatsState(
+    /** The account these chats belong to; null when nothing is loaded. */
+    val account: String? = null,
+    val chats: List<TGChat> = emptyList(),
+    val loaded: Boolean = false,
+    /** The archive, once opened (null: not loaded). */
+    val archived: List<TGChat>? = null,
+    val folders: List<TGFolder> = emptyList(),
+    /** The folder tab chosen (null: all chats). */
+    val folder: Long? = null,
+    /** Peer → until when (ms) someone is typing there. */
+    val typing: Map<Long, Long> = emptyMap(),
+    val query: String = "",
+    val archiveQuery: String = "",
+    /** Telegram's answer for [query] (2 letters or more), null while it is on its way. */
+    val global: TGSearchResults? = null,
+    val searching: Boolean = false,
+    val localPins: Boolean = false,
+) {
+    /** The rows of the main list or the archive: folder, folder pins and the search filter. */
+    fun rows(archive: Boolean = false, folderId: Long? = folder): List<TGChat> {
+        var source = if (archive) archived.orEmpty() else chats
+        val folder = if (archive) null else folders.firstOrNull { it.id == folderId }
+        if (folder != null) {
+            source = source.filter { it.id in folder.chats }
+            if (!localPins) {
+                val rank = folder.pins.withIndex().associate { it.value to it.index }
+                source = source.map { it.copy(pinFolder = folder.id, pinned = it.id in rank) }
+                    .sortedBy { rank[it.id] ?: rank.size }
+            }
+        }
+        val needle = (if (archive) archiveQuery else query).trim().lowercase()
+        return if (needle.isEmpty()) source else source.filter { it.name.lowercase().contains(needle) }
+    }
+
+    fun typing(peer: Long, now: Long = System.currentTimeMillis()): Boolean = (typing[peer] ?: 0) > now
+
+    fun chat(peer: Long): TGChat? = chats.firstOrNull { it.id == peer } ?: archived?.firstOrNull { it.id == peer }
+}
+
+class TGChats(
+    private val store: TGStore,
+    private val scope: CoroutineScope,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
+    private val mutable = MutableStateFlow(TGChatsState())
+    val state: StateFlow<TGChatsState> = mutable.asStateFlow()
+    private val api get() = store.client.api
+    private var loading: Job? = null
+    private var searchJob: Job? = null
+    private var foldersAt = 0L
+
+    /** The account whose list should be shown now, or null (signed out, locked, not ready). */
+    private fun wanted(): String? {
+        val shell = store.state.value
+        return if (shell.stage == TGStage.READY && !shell.locked) shell.account else null
+    }
+
+    /** Follows the shell: loads the list of a new account, forgets it when locked or signed out. */
+    fun follow() {
+        val account = wanted()
+        val localPins = store.state.value.localPins
+        if (account == null) {
+            if (mutable.value.account != null) clear()
+            return
+        }
+        mutable.update { it.copy(localPins = localPins) }
+        if (mutable.value.account == account && (mutable.value.loaded || loading?.isActive == true)) return
+        clear()
+        mutable.update { it.copy(account = account, localPins = localPins) }
+        loading = scope.launch { load(account) }
+    }
+
+    fun clear() {
+        loading?.cancel()
+        searchJob?.cancel()
+        mutable.value = TGChatsState()
+    }
+
+    private fun current(account: String) = wanted() == account && mutable.value.account == account
+
+    private suspend fun load(account: String) {
+        val chats = runCatching { api.chats() }.getOrNull()
+        if (!current(account)) return
+        if (chats is JSONArray) mutable.update { it.copy(chats = TGChat.list(chats), loaded = true) }
+        refreshFolders(account, refresh = true)
+    }
+
+    private suspend fun refreshFolders(account: String, refresh: Boolean) {
+        foldersAt = now()
+        val folders = runCatching { api.folders(refresh = refresh, account = account) }.getOrNull()
+        if (!current(account) || folders !is JSONArray) return
+        val list = TGFolder.list(folders)
+        mutable.update { it.copy(folders = list, folder = it.folder?.takeIf { id -> list.any { f -> f.id == id } }) }
+    }
+
+    /** Pull to refresh: the list and the folders again. */
+    suspend fun refresh() {
+        load(mutable.value.account ?: return)
+    }
+
+    suspend fun loadArchived() {
+        val account = mutable.value.account ?: return
+        val rows = runCatching { api.archived() }.getOrNull()
+        if (current(account) && rows is JSONArray) mutable.update { it.copy(archived = TGChat.list(rows)) }
+    }
+
+    fun closeArchive() = mutable.update { it.copy(archived = null, archiveQuery = "") }
+
+    /** The list's events. True when the event was one of them. */
+    fun receive(event: TGEvent): Boolean {
+        val state = mutable.value
+        val mine = state.account != null && (event.account == null || event.account == state.account)
+        when (event.type) {
+            "chats" -> {
+                if (!mine) return true
+                val rows = event.data as? JSONArray ?: return true
+                mutable.update { it.copy(chats = TGChat.list(rows), loaded = true) }
+                val account = state.account!!
+                if (state.archived != null) scope.launch { loadArchived() }
+                if (state.folders.isNotEmpty() && now() - foldersAt > 4000) {
+                    scope.launch { refreshFolders(account, refresh = false) }
+                }
+            }
+            // A chat changed without moving (read receipts, pending messages).
+            "chat_patch" -> {
+                if (!mine) return true
+                val chat = TGChat.from(event.data) ?: return true
+                mutable.update { old ->
+                    old.copy(chats = old.chats.map { if (it.id == chat.id) chat else it },
+                        archived = old.archived?.map { if (it.id == chat.id) chat else it })
+                }
+            }
+            // A chat with news: to the top (after the pinned ones), or out of the list if archived.
+            "chat" -> {
+                if (!mine) return true
+                val chat = TGChat.from(event.data) ?: return true
+                mutable.update { old ->
+                    val list = old.chats.toMutableList()
+                    val index = list.indexOfFirst { it.id == chat.id }
+                    if (index >= 0) list.removeAt(index)
+                    val pinned = list.count { it.pinned }
+                    if (!chat.archived) list.add(if (chat.pinned) (if (index >= 0) index else 0).coerceAtMost(list.size) else pinned, chat)
+                    old.copy(chats = list)
+                }
+            }
+            "typing" -> {
+                if (!mine) return true
+                val data = event.data as? JSONObject ?: return true
+                val peer = data.optLong("peer")
+                val typing = !data.isNull("status") && data.optString("status").isNotEmpty()
+                val until = now() + 6000
+                mutable.update { old -> old.copy(typing = if (typing) old.typing + (peer to until) else old.typing - peer) }
+                if (typing) scope.launch {
+                    delay(6000)
+                    mutable.update { old -> if ((old.typing[peer] ?: 0) <= now()) old.copy(typing = old.typing - peer) else old }
+                }
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    // ---- what the screen asks
+
+    fun selectFolder(id: Long?) = mutable.update { it.copy(folder = id) }
+
+    /** Operations initiated by a list sheet keep the account that opened it. */
+    private suspend fun <T> listRequest(account: String, work: suspend () -> T): T? {
+        if (!current(account)) return null
+        val revision = store.state.value.revision
+        return try {
+            work().takeIf { current(account) && store.state.value.revision == revision }
+        } catch (error: java.io.IOException) {
+            if (current(account)) store.showToast((error as? TGClientError.Core)?.message ?: store.t("Error"))
+            null
+        }
+    }
+
+    suspend fun folderChoices(account: String) = listRequest(account) {
+        TGFolder.list(api.folders(account = account, refresh = true))
+    }
+
+    suspend fun changeFolder(account: String, peers: List<Long>, folder: TGFolder): Boolean {
+        val peer = peers.singleOrNull() ?: return batch(account, peers, "folder", folder.id)
+        val rows = listRequest(account) {
+            api.folderMembership(account = account, folder = folder.id, peer = peer, include = peer !in folder.chats)
+        } ?: return false
+        adoptFolders(rows)
+        return true
+    }
+
+    suspend fun batch(account: String, peers: List<Long>, action: String, value: Any): Boolean {
+        if (peers.isEmpty()) return false
+        var done = 0
+        for (page in peers.distinct().chunked(200)) {
+            val result = listRequest(account) { api.chatsBatch(peers = page, account = account, action = action, value = value) }
+            if (result !is JSONObject) break
+            done += result.optInt("done")
+        }
+        if (!current(account)) return false
+        load(account)
+        if (current(account) && mutable.value.archived != null) loadArchived()
+        if (!current(account)) return false
+        val complete = done == peers.distinct().size
+        store.showToast(if (complete) store.t("Saved.") else "${store.t("Error")} · $done/${peers.size}")
+        return complete
+    }
+
+    suspend fun recent(account: String, section: String, clear: Boolean = false): List<String> = listRequest(account) {
+        val values = api.recentSearches(account = account, scope = section, clear = clear) as? JSONArray
+        (0 until (values?.length() ?: 0)).mapNotNull { values?.optString(it) }
+    }.orEmpty()
+
+    suspend fun frequent(account: String): List<TGChat> = listRequest(account) {
+        TGChat.list(api.frequentPeers(account = account) as? JSONArray).map { mutable.value.chat(it.id) ?: it }
+    }.orEmpty()
+
+    fun rememberSearch(query: String = mutable.value.query, section: String = "chats") {
+        val account = mutable.value.account ?: return
+        if (query.isNotBlank()) scope.launch {
+            listRequest(account) { api.recentSearches(account = account, scope = section, query = query) }
+        }
+    }
+
+    fun searchArchive(query: String) = mutable.update { it.copy(archiveQuery = query) }
+
+    /** The search field: filters the list at once and asks Telegram after a pause (2 letters or more). */
+    fun search(query: String) {
+        mutable.update { it.copy(query = query) }
+        searchJob?.cancel()
+        val needle = query.trim().lowercase()
+        if (needle.length < 2) {
+            mutable.update { it.copy(global = null, searching = false) }
+            return
+        }
+        if (mutable.value.global?.query == needle) return
+        mutable.update { it.copy(global = null, searching = true) }
+        val account = mutable.value.account ?: return
+        searchJob = scope.launch {
+            delay(600)
+            val found = runCatching { api.searchGlobal(query = needle) as? JSONObject }.getOrNull()
+            if (!current(account) || mutable.value.query.trim().lowercase() != needle) return@launch
+            val items = found?.optJSONArray("messages") ?: JSONArray()
+            val messages = (0 until items.length()).mapNotNull { index ->
+                val item = items.optJSONObject(index) ?: return@mapNotNull null
+                val message = item.optJSONObject("message")
+                TGFoundMessage(item.optLong("peer"), item.optString("name"), message?.optString("text").orEmpty(),
+                    message?.takeIf { it.has("date") && !it.isNull("date") }?.optDouble("date")?.toLong())
+            }
+            mutable.update {
+                it.copy(searching = false, global = TGSearchResults(needle, TGChat.list(found?.optJSONArray("chats")), messages))
+            }
+        }
+    }
+
+    /** One action on a chat: its local change at once, the core's answer later; undone if it fails. */
+    private suspend fun act(change: (TGChatsState) -> TGChatsState, work: suspend () -> Any?): Boolean {
+        val account = mutable.value.account ?: return false
+        mutable.update(change)
+        return try {
+            val result = work()
+            if (current(account) && (result as? JSONObject)?.optBoolean("queued") == true) {
+                store.showToast(store.t("Accion guardada; se enviara al volver la conexion."))
+            }
+            true
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            if (current(account)) {
+                store.showToast((error as? TGClientError.Core)?.message ?: store.t("Error"))
+                store.play(TGHaptic.ERROR)
+                load(account)
+                if (mutable.value.archived != null) loadArchived()
+            }
+            false
+        }
+    }
+
+    private fun patch(peer: Long, change: (TGChat) -> TGChat): (TGChatsState) -> TGChatsState = { old ->
+        old.copy(chats = old.chats.map { if (it.id == peer) change(it) else it },
+            archived = old.archived?.map { if (it.id == peer) change(it) else it })
+    }
+
+    suspend fun markRead(chat: TGChat) =
+        act(patch(chat.id) { it.copy(unread = 0, unreadMark = false) }) { api.markReadChat(peer = chat.id) }
+
+    suspend fun markUnread(chat: TGChat) =
+        act(patch(chat.id) { it.copy(unreadMark = true) }) { api.markUnread(peer = chat.id, unread = true) }
+
+    /** null: until turned back on; otherwise seconds (1 h, 8 h, 1 day, 7 days as Desktop). */
+    suspend fun mute(chat: TGChat, muted: Boolean, duration: Long? = null) =
+        act(patch(chat.id) { it.copy(muted = muted) }) {
+            if (muted) api.muteChat(peer = chat.id, muted = true, duration = duration) else api.muteChat(peer = chat.id, muted = false)
+        }
+
+    suspend fun archive(chat: TGChat, archived: Boolean) = act({ old ->
+        if (archived) old.copy(chats = old.chats.filter { it.id != chat.id },
+            archived = old.archived?.let { list -> listOf(chat.copy(archived = true)) + list.filter { it.id != chat.id } })
+        else old.copy(archived = old.archived?.filter { it.id != chat.id },
+            chats = old.chats.filter { it.id != chat.id }.let { list ->
+                val pinned = list.count { it.pinned }
+                list.take(pinned) + chat.copy(archived = false) + list.drop(pinned)
+            })
+    }) { api.archiveChat(peer = chat.id, archived = archived) }
+
+    suspend fun pin(chat: TGChat, pinned: Boolean) {
+        val folder = chat.pinFolder
+        if (folder != null) {
+            act({ old ->
+                old.copy(folders = old.folders.map { f ->
+                    if (f.id != folder) f else f.copy(pins = if (pinned) listOf(chat.id) + (f.pins - chat.id) else f.pins - chat.id)
+                })
+            }) { api.folderPin(folder = folder, peer = chat.id, account = mutable.value.account, pinned = pinned).also(::adoptFolders) }
+            return
+        }
+        act({ old ->
+            val list = old.chats.filter { it.id != chat.id }
+            val count = list.count { it.pinned }
+            val moved = chat.copy(pinned = pinned)
+            old.copy(chats = if (pinned) listOf(moved) + list else list.take(count) + moved + list.drop(count))
+        }) { api.pinChat(peer = chat.id, pinned = pinned) }
+    }
+
+    /**
+     * Moves a pinned chat [steps] places (negative: up) among the pinned ones of the list or of its
+     * folder: the new order at once, then one `move_pin` / `folder_pin` per place, as the web's arrows.
+     */
+    suspend fun movePin(chat: TGChat, steps: Int) {
+        if (steps == 0 || !chat.pinned) return
+        val folder = chat.pinFolder
+        val direction = if (steps < 0) -1 else 1
+        val account = mutable.value.account
+        act({ old ->
+            if (folder != null) old.copy(folders = old.folders.map { f -> if (f.id == folder) f.copy(pins = shifted(f.pins, chat.id, steps)) else f })
+            else if (chat.archived) old.copy(archived = old.archived?.let { reordered(it, chat.id, steps) })
+            else old.copy(chats = reordered(old.chats, chat.id, steps))
+        }) {
+            repeat(kotlin.math.abs(steps)) {
+                if (folder != null) adoptFolders(api.folderPin(folder = folder, peer = chat.id, account = account, direction = direction))
+                else api.movePin(peer = chat.id, direction = direction, account = account)
+            }
+            if (chat.archived) loadArchived()
+        }
+    }
+
+    private fun adoptFolders(value: Any?) {
+        if (value is JSONArray) mutable.update { it.copy(folders = TGFolder.list(value)) }
+    }
+
+    /** A chat by @username or phone (Nuevo chat); null when the core cannot find it. */
+    suspend fun resolve(value: String): TGChat? {
+        val account = mutable.value.account ?: return null
+        return try {
+            val chat = TGChat.from(api.resolve(value = value.trim()))
+            if (current(account)) chat else null
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            if (current(account)) {
+                store.showToast((error as? TGClientError.Core)?.message ?: store.t("Error"))
+                store.play(TGHaptic.ERROR)
+            }
+            null
+        }
+    }
+
+    // ---- phase 3j: clear, leave or delete a chat (app.js leaveItems), and its linked discussion
+
+    /**
+     * What a chat's menu offers to end it: «Leave» a group or channel, «Cerrar chat secreto» a secret one
+     * (phase 3k), «Delete chat» any other.
+     */
+    fun leaveLabel(chat: TGChat): String = when (chat.kind) {
+        "secret" -> "Cerrar chat secreto"
+        "group", "channel" -> "Leave"
+        else -> "Delete chat"
+    }
+
+    /** «Clear history»: its messages go (the row stays); the open chat empties at once. */
+    suspend fun clearHistory(chat: TGChat): Boolean {
+        val ok = act({ it }) { api.clearChat(peer = chat.id) }
+        if (ok) store.conversation.cleared(chat.id)
+        return ok
+    }
+
+    /** «Leave» a group or channel, «Delete chat», or close a secret chat (both ends, with its history): its row goes at once. */
+    suspend fun leave(chat: TGChat): Boolean = act({ old ->
+        old.copy(chats = old.chats.filter { it.id != chat.id }, archived = old.archived?.filter { it.id != chat.id })
+    }) {
+        when (chat.kind) {
+            "secret" -> api.secretDiscard(peer = chat.id, deleteHistory = true)
+            "group", "channel" -> api.leaveChat(peer = chat.id)
+            else -> api.deleteChat(peer = chat.id)
+        }
+    }
+
+    /** «Debate vinculado»: a channel's discussion group, or a group's channel; null when it has none. */
+    suspend fun linkedDiscussion(chat: TGChat): TGChat? {
+        val account = mutable.value.account ?: return null
+        val linked = try {
+            api.linkedDiscussion(peer = chat.id, account = account) as? JSONObject
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            if (current(account)) store.showToast((error as? TGClientError.Core)?.message ?: store.t("Error"))
+            return null
+        }
+        if (linked == null || !current(account)) return null
+        val id = linked.optLong("peer").takeIf { it != 0L } ?: return null
+        return mutable.value.chat(id) ?: TGChat(id = id, name = linked.optString("title"), kind = linked.optString("kind"),
+            forum = linked.optBoolean("forum"))
+    }
+
+    /** The person's own chat (Saved Messages). */
+    suspend fun savedMessages(): TGChat? {
+        val account = mutable.value.account ?: return null
+        val me = runCatching { api.savedMessages() as? JSONObject }.getOrNull() ?: return null
+        if (!current(account)) return null
+        val id = me.optLong("id")
+        return mutable.value.chat(id) ?: TGChat(id = id, name = store.t("Saved Messages"), isSelf = true)
+    }
+
+    suspend fun reconnect() {
+        runCatching { api.reconnect() }
+    }
+
+    companion object {
+        private fun shifted(order: List<Long>, peer: Long, steps: Int): List<Long> {
+            val index = order.indexOf(peer)
+            if (index < 0) return order
+            val list = order.toMutableList()
+            list.removeAt(index)
+            list.add((index + steps).coerceIn(0, list.size), peer)
+            return list
+        }
+
+        /** [peer] moved among the pinned rows of [chats] (the pinned ones come first). */
+        fun reordered(chats: List<TGChat>, peer: Long, steps: Int): List<TGChat> {
+            val pinned = chats.filter { it.pinned }
+            val order = shifted(pinned.map { it.id }, peer, steps)
+            val byId = pinned.associateBy { it.id }
+            return order.mapNotNull { byId[it] } + chats.filter { !it.pinned }
+        }
+    }
+}

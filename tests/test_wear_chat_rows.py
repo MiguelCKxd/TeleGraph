@@ -15,7 +15,7 @@ class WearChatRowsTests(TestCase):
             self.rows = list(children[6:])  # logo, name, News, Stories, logos, accents
             self.pages += 1
 
-        self.view = SimpleNamespace(core=SimpleNamespace(connection='online'), screen=None, active_account='a',
+        self.view = SimpleNamespace(core=SimpleNamespace(connection='online'), screen=None, active_account='a', stage='ready',
                                     display_name='TeleGraph', chats=[], open_news=None, open_stories=None, show_logos=None,
                                     show_accents=None, logo_row=lambda: 'logo', colour=lambda c: c,
                                     label=Mock(), button=lambda title, action, **style: (title, action, style),

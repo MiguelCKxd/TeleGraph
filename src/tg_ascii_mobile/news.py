@@ -33,7 +33,13 @@ class MobileNews:
                 self._news_ads[(section, ad['id'])] = None
             while len(self._news_ads) > 256:
                 self._news_ads.pop(next(iter(self._news_ads)))
+        from .store_restrictions import active, ignored_reasons, visible_news
+        if active():
+            # App Store build: no posts that Telegram restricts on iOS.
+            result['rows'] = visible_news(result.get('rows', ()), ignored_reasons(
+                getattr(backend, '_capability_config', None) or {}))
         for row in result.get('rows', ()):
+            row.pop('restrictions', None)
             row['text'] = self.text(row['text'])
             row['channel'] = self.text(row['channel'])
         return result

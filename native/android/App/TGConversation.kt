@@ -1,0 +1,1882 @@
+// 4.0 phase 2b: the open chat of the native interface on Android, fed by `open` and `older` and by the
+// `history` / `message` / `edit` / `delete` / `read` / `outbox` / `draft` / `header` / `typing`
+// events, as app.js's chatView and EVENTS do (and native/ios/App/TGConversation.swift on iOS). Plain
+// Kotlin like TGChats: it runs (and is tested) on a desktop JVM.
+// Phase 3c: selecting several messages, the pinned ones and going to a message (`context`).
+// Phase 3d: the files attached to the next message (`pick_files`, `send_files`, kept in the draft).
+// Phase 3e: the conversation of a forum's topic (`forum_open`, `forum_older`, `thread_root`, `topic_id`).
+// Phase 3f: polls (`send_poll`, `vote`, `poll_answer`, `poll_close`), checklists, articles, contact
+// cards, sending without sound or later (`scheduled`, `scheduled_action`) and reading an article.
+// Phase 3l: the chat translated automatically (Premium): `set_chat_translation`, `translate` with `chat`,
+// «Mostrar original» and the `chat_translation` event (app.js translateChat and translatePending).
+package org.tgas.nativeui
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** One reaction under a message: its emoji (or custom emoji id), how many and whether it is mine. */
+data class TGReaction(val value: String, val count: Int, val chosen: Boolean)
+
+/** One answer of a poll: its option (base64, as the core names it), its text and its votes. */
+data class TGPollAnswer(val option: String, val text: String, val voters: Int = 0, val chosen: Boolean = false,
+                        val correct: Boolean = false)
+
+/** A poll in a message, as app.js pollNode reads it. */
+data class TGPoll(
+    val question: String = "",
+    val answers: List<TGPollAnswer> = emptyList(),
+    val total: Int = 0,
+    val closed: Boolean = false,
+    val multiple: Boolean = false,
+    val quiz: Boolean = false,
+    val revoting: Boolean = false,
+    val openAnswers: Boolean = false,
+    val hiddenResults: Boolean = false,
+    val shuffle: Boolean = false,
+    val creator: Boolean = false,
+    val solution: String = "",
+    /** What goes with the question and with the explanation: "photo", "video" or null. */
+    val attachedMedia: String? = null,
+    val solutionMedia: String? = null,
+    val voted: Boolean = false,
+) {
+    /** Once voted (and the results are not hidden until it closes) or closed, the shares show. */
+    val showsResults: Boolean get() = closed || (voted && !hiddenResults)
+
+    /** A vote can no longer be cast: voted already or closed. */
+    val settled: Boolean get() = voted || closed
+
+    /** An answer's share of the voters, in whole percents (app.js: Math.round). */
+    fun share(answer: TGPollAnswer): Int = if (total > 0) Math.round(answer.voters * 100.0 / total).toInt() else 0
+
+    companion object {
+        fun from(value: Any?): TGPoll? {
+            val item = value as? JSONObject ?: return null
+            fun text(key: String) = if (item.isNull(key)) "" else item.optString(key)
+            fun media(key: String) = if (item.isNull(key) || !item.has(key)) null else item.optString(key).takeIf { it.isNotEmpty() }
+            val answers = item.optJSONArray("answers") ?: JSONArray()
+            return TGPoll(
+                question = text("question"),
+                answers = (0 until answers.length()).mapNotNull { index ->
+                    val entry = answers.optJSONObject(index) ?: return@mapNotNull null
+                    if (entry.isNull("option") || !entry.has("option")) return@mapNotNull null
+                    TGPollAnswer(entry.optString("option"), if (entry.isNull("text")) "" else entry.optString("text"),
+                        entry.optInt("voters"), entry.optBoolean("chosen"), entry.optBoolean("correct"))
+                },
+                total = item.optInt("total"),
+                closed = item.optBoolean("closed"),
+                multiple = item.optBoolean("multiple"),
+                quiz = item.optBoolean("quiz"),
+                revoting = item.optBoolean("revoting"),
+                openAnswers = item.optBoolean("open_answers"),
+                hiddenResults = item.optBoolean("hidden_results"),
+                shuffle = item.optBoolean("shuffle"),
+                creator = item.optBoolean("creator"),
+                solution = text("solution"),
+                attachedMedia = media("attached_media"),
+                solutionMedia = media("solution_media"),
+                voted = item.optBoolean("voted"),
+            )
+        }
+    }
+}
+
+/** What «Poll» fills in before it is sent (app.js pollSheet). */
+data class TGPollDraft(
+    val question: String = "",
+    val answers: List<String> = listOf("", ""),
+    /** The right answers of a quiz, by their place. */
+    val correct: Set<Int> = emptySet(),
+    val quiz: Boolean = false,
+    val solution: String = "",
+    val anonymous: Boolean = true,
+    val multiple: Boolean = false,
+    val openAnswers: Boolean = false,
+    val revoting: Boolean = true,
+    val shuffle: Boolean = false,
+    val hiddenResults: Boolean = false,
+    val subscribersOnly: Boolean = false,
+    val countries: String = "",
+    val closePeriod: String = "",
+) {
+    /** A question, two answers at least and, in a quiz, a right one. */
+    val ready: Boolean get() = question.isNotBlank() && answers.count { it.isNotBlank() } >= 2 && (!quiz || correct.isNotEmpty())
+}
+
+/** One message: the fields of `Core.message_json` the native screens show. */
+data class TGMessage(
+    val id: Long,
+    val sender: String = "",
+    val senderId: Long? = null,
+    val color: Int? = null,
+    val text: String = "",
+    val caption: String? = null,
+    val kind: String? = null,
+    val visual: Boolean = false,
+    val width: Int = 0,
+    val height: Int = 0,
+    val filename: String? = null,
+    val size: Long? = null,
+    /** An audio's length in seconds, whether it is a voice message, its title and performer. */
+    val duration: Int? = null,
+    val voice: Boolean = false,
+    val title: String? = null,
+    val performer: String? = null,
+    val time: String = "",
+    val date: Long? = null,
+    val out: Boolean = false,
+    val read: Boolean = true,
+    val replyTo: Long? = null,
+    /** The forum topic it belongs to, when its chat is a forum. */
+    val topicId: Long? = null,
+    val service: Boolean = false,
+    val forwarded: String? = null,
+    val edited: Boolean = false,
+    /** Phase 3g: when it was edited (seconds since 1970), and whether it is a round video message. */
+    val editedAt: Long? = null,
+    val round: Boolean = false,
+    val protected: Boolean = false,
+    val reactions: List<TGReaction> = emptyList(),
+    /** Phase 3f: the poll it carries, and when a message for later goes (seconds since 1970). */
+    val poll: TGPoll? = null,
+    val scheduled: Long? = null,
+    /** Phase 3h: a sticker's document, so «View pack» can find its pack. */
+    val stickerId: String? = null,
+    /** Phase 3i: the formatting of [body] (bold, links, quotes…), in UTF-16. */
+    val formats: List<TGFormat> = emptyList(),
+    /** Phase 3j: the discussion it answers in (a post's comments), a channel post's comments (0: none yet;
+     *  null: it has no discussion) and a bot's buttons under it, row by row. */
+    val threadRoot: Long? = null,
+    val comments: Int? = null,
+    val keyboard: List<List<TGBotKey>> = emptyList(),
+) {
+    /** What a bubble says: the text, or the caption and a label for the media. */
+    val body: String get() = if (visual) caption.orEmpty() else text
+
+    /** The media's label in the bubble while thumbnails do not come yet ([Foto], [Video]…), or null. */
+    val mediaLabel: String? get() = when {
+        kind == null || kind == "webpage" || !visual -> null
+        kind == "video" || kind == "round" -> "Vídeo"
+        else -> "Foto"
+    }
+
+    companion object {
+        fun from(value: Any?): TGMessage? {
+            val item = value as? JSONObject ?: return null
+            if (!item.has("id")) return null
+            fun text(key: String) = if (item.isNull(key)) "" else item.optString(key)
+            fun long(key: String) = if (item.isNull(key) || !item.has(key)) null else item.optLong(key)
+            val reactions = item.optJSONArray("reactions") ?: JSONArray()
+            return TGMessage(
+                id = item.optLong("id"),
+                sender = text("sender"),
+                senderId = long("sender_id"),
+                color = if (item.isNull("color") || !item.has("color")) null else item.optInt("color"),
+                text = text("text"),
+                caption = if (item.isNull("caption")) null else item.optString("caption"),
+                kind = if (item.isNull("kind")) null else item.optString("kind"),
+                visual = item.optBoolean("visual"),
+                width = item.optInt("w"),
+                height = item.optInt("h"),
+                filename = if (item.isNull("filename")) null else item.optString("filename"),
+                size = long("size"),
+                duration = long("duration")?.toInt(),
+                voice = item.optBoolean("voice"),
+                title = text("title").takeIf { it.isNotEmpty() },
+                performer = text("performer").takeIf { it.isNotEmpty() },
+                time = text("time"),
+                date = if (item.isNull("date") || !item.has("date")) null else item.optDouble("date").toLong(),
+                out = item.optBoolean("out"),
+                read = item.optBoolean("read", true),
+                replyTo = long("reply_to"),
+                topicId = long("topic_id"),
+                service = item.optBoolean("service"),
+                forwarded = if (item.isNull("forwarded")) null else item.optString("forwarded").takeIf { it.isNotEmpty() },
+                edited = item.optBoolean("edited"),
+                editedAt = if (item.isNull("edited_at") || !item.has("edited_at")) null else item.optDouble("edited_at").toLong(),
+                round = item.optBoolean("round"),
+                protected = item.optBoolean("protected"),
+                reactions = (0 until reactions.length()).mapNotNull { index ->
+                    val entry = reactions.optJSONArray(index) ?: return@mapNotNull null
+                    TGReaction(entry.optString(0), entry.optInt(1), entry.optBoolean(2))
+                },
+                poll = TGPoll.from(item.opt("poll")),
+                scheduled = if (item.isNull("scheduled") || !item.has("scheduled")) null else item.optDouble("scheduled").toLong(),
+                stickerId = item.opt("sticker_id")?.takeIf { it != JSONObject.NULL }?.let { if (it is Number) it.toLong().toString() else it.toString() }
+                    ?.takeIf { it.isNotEmpty() },
+                formats = TGFormat.list(item.opt("formats")),
+                threadRoot = long("thread_root"),
+                comments = if (item.isNull("comments") || !item.has("comments")) null else item.optInt("comments"),
+                keyboard = TGBotKey.rows(item.opt("keyboard")),
+            )
+        }
+
+        fun list(value: Any?): List<TGMessage> {
+            val rows = value as? JSONArray ?: return emptyList()
+            return (0 until rows.length()).mapNotNull { from(rows.opt(it)) }
+        }
+    }
+}
+
+/** Phase 3j: one of a bot's buttons under a message (core keyboard_json); [supported] is false for the ones
+ *  this app cannot do (the web leaves them disabled). */
+data class TGBotKey(val text: String, val kind: String, val row: Int, val column: Int, val signature: String, val supported: Boolean) {
+    companion object {
+        fun rows(value: Any?): List<List<TGBotKey>> {
+            val rows = value as? JSONArray ?: return emptyList()
+            return (0 until rows.length()).mapNotNull { r ->
+                val row = rows.optJSONArray(r) ?: return@mapNotNull null
+                (0 until row.length()).mapNotNull { c ->
+                    val key = row.optJSONObject(c) ?: return@mapNotNull null
+                    TGBotKey(key.optString("text"), key.optString("kind"), key.optInt("row", r), key.optInt("column", c),
+                        key.optString("signature"), key.optBoolean("supported"))
+                }.takeIf { it.isNotEmpty() }
+            }
+        }
+    }
+}
+
+/** Phase 3j: what a bot's button answered (core api_bot_button): a notice (in a window when [alert]),
+ *  words to copy, an address to open, a profile to open. */
+data class TGBotAnswer(val notice: String?, val alert: Boolean, val copy: String?, val url: String?, val profile: Long?)
+
+/** Phase 3j: a channel post's comments, read in its discussion group (app.js loadComments): the channel
+ *  ([source], named [channel]) and its [post]; [root] is the post's copy in the group, null until the core answers. */
+data class TGDiscussion(val source: Long, val post: Long, val channel: String, val root: Long? = null)
+
+/** A message on its way (the core's outbox): shown under the conversation until it arrives. */
+data class TGPending(
+    val key: String, val text: String, val state: String, val error: String, val replyTo: Long?,
+    /** It carries files (photos, a voice message…). */
+    val files: Boolean = false,
+    /** The forum topic (or the discussion) it goes to; null in the chat itself. */
+    val threadRoot: Long? = null,
+    /** Phase 3g: its whole text (`text` is cut), and when it was written (seconds since 1970). */
+    val full: String = text,
+    val created: Long? = null,
+) {
+    val failed: Boolean get() = state == "failed"
+
+    /** Waiting or failed: it can be sent again, changed or taken back (app.js drawOutbox). */
+    val settled: Boolean get() = state != "sending"
+
+    companion object {
+        /** The outbox as the core sends it (`{items: […]}`, or the items alone), for one thread of the chat. */
+        fun list(value: Any?, thread: Long? = null): List<TGPending> {
+            val items = (value as? JSONObject)?.optJSONArray("items") ?: value as? JSONArray ?: return emptyList()
+            return (0 until items.length()).mapNotNull { index ->
+                val item = items.optJSONObject(index) ?: return@mapNotNull null
+                TGPending(item.optString("key"), item.optString("text"), item.optString("state"),
+                    if (item.isNull("error")) "" else item.optString("error"),
+                    if (item.isNull("reply_to") || !item.has("reply_to")) null else item.optLong("reply_to"),
+                    item.optBoolean("files"),
+                    if (item.isNull("thread_root") || !item.has("thread_root")) null else item.optLong("thread_root"),
+                    if (item.isNull("full") || !item.has("full")) item.optString("text") else item.optString("full"),
+                    if (item.isNull("created") || !item.has("created")) null else item.optDouble("created").toLong())
+            }.filter { it.threadRoot == thread }
+        }
+    }
+}
+
+/** Phase 3g: one reason Telegram offers to report a message: its words and the option it stands for (hex). */
+data class TGReportReason(val text: String, val option: String)
+
+/** Phase 3g: a sheet raised over the chat by a message's menu or by the outbox (TGMessageTools.kt shows it). */
+sealed class TGMessageTool {
+    data class SelectText(val text: String) : TGMessageTool()
+    data class Languages(val message: TGMessage) : TGMessageTool()
+    data class Result(val title: String, val text: String) : TGMessageTool()
+    data class ReportReasons(val id: Long, val title: String, val reasons: List<TGReportReason>) : TGMessageTool()
+    data class ReportComment(val id: Long, val option: String, val optional: Boolean) : TGMessageTool()
+    /** Every reaction the chat allows, and (phase 3h) the custom emoji ones used lately. */
+    data class Reactions(val id: Long, val values: List<String>, val custom: List<String> = emptyList()) : TGMessageTool()
+    data class EditPending(val pending: TGPending) : TGMessageTool()
+    /** Phase 3h: the composer's picker (or, with [reactTo], a custom emoji to react with) and «View pack».
+     *  [at] is where the composer's cursor was (UTF-16), where an emoji goes in. */
+    data class Stickers(val custom: Boolean, val reactTo: Long? = null, val at: Int? = null) : TGMessageTool()
+    data class Pack(val id: String, val custom: Boolean, val at: Int? = null) : TGMessageTool()
+    /** Phase 3i: «Buscar en el chat» (a #hashtag's search starts with it), and the address of a link over
+     *  the composer's [start, end). */
+    data class Search(val query: String = "") : TGMessageTool()
+    data class FormatLink(val start: Int, val end: Int) : TGMessageTool()
+    /** Phase 3l: the language «Traducción automática (Premium)» translates the chat into. */
+    object ChatLanguages : TGMessageTool()
+
+    companion object {
+        /** The languages Telegram translates to (app.js TRANSLATE_LANGS), each in its own words. */
+        val languages: List<Pair<String, String>> = listOf(
+            "es" to "Español", "en" to "English", "ca" to "Català", "gl" to "Galego", "eu" to "Euskara",
+            "pt" to "Português", "fr" to "Français", "de" to "Deutsch", "it" to "Italiano", "nl" to "Nederlands",
+            "pl" to "Polski", "ru" to "Русский", "uk" to "Українська", "ro" to "Română", "el" to "Ελληνικά",
+            "tr" to "Türkçe", "ar" to "العربية", "he" to "עברית", "hi" to "हिन्दी", "zh" to "中文", "ja" to "日本語",
+            "ko" to "한국어", "vi" to "Tiếng Việt", "th" to "ไทย", "id" to "Bahasa Indonesia",
+        )
+    }
+}
+
+/** Phase 3l: a message as the chat's automatic translation says it (Core.display_translation). An empty
+ *  [text] means there is none: the message shows as it is. */
+data class TGTranslation(val text: String, val formats: List<TGFormat> = emptyList()) {
+    companion object {
+        val NONE = TGTranslation("")
+
+        fun from(value: Any?): TGTranslation? {
+            val item = value as? JSONObject ?: return null
+            return TGTranslation(item.optString("text"), TGFormat.list(item.opt("formats")))
+        }
+
+        /** `translated`: each message's translation by its id. */
+        fun map(value: Any?): Map<Long, TGTranslation> {
+            val items = value as? JSONObject ?: return emptyMap()
+            return items.keys().asSequence().mapNotNull { key ->
+                val id = key.toLongOrNull() ?: return@mapNotNull null
+                from(items.opt(key))?.let { id to it }
+            }.toMap()
+        }
+    }
+}
+
+/** A file waiting to go with the next message: staged in the core by its key (app.js state.attachments). */
+data class TGAttachment(val key: String, val name: String, val size: Long) {
+    /** A picture Telegram can send as a photo, so «Photo quality» applies (app.js isPhotoAttachment). */
+    val isPhoto: Boolean get() = name.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg", "png", "webp")
+
+    companion object {
+        /** The choices of «Photo quality» and their names (app.js PHOTO_QUALITY_CHOICES). */
+        val QUALITIES = listOf("sd" to "SD · Standard", "hd" to "HD · High quality", "original" to "Original as file")
+
+        fun list(value: Any?): List<TGAttachment> {
+            val rows = value as? JSONArray ?: return emptyList()
+            return (0 until rows.length()).mapNotNull { index ->
+                val item = rows.optJSONObject(index) ?: return@mapNotNull null
+                val key = item.optString("key")
+                if (key.isEmpty()) null else TGAttachment(key, item.optString("name").ifEmpty { key }, item.optLong("size"))
+            }
+        }
+    }
+}
+
+internal data class TGComposeInput(
+    val owner: String, val revision: Int, val session: Long, val editing: Long?,
+    val text: String, val emoji: List<TGDraftEmoji>, val formats: List<TGDraftFormat>,
+)
+
+internal data class TGComposeResult(val text: String, val emoji: List<TGDraftEmoji>, val formats: List<TGFormat>)
+
+data class TGConversationState(
+    /** The open chat; null when none is. */
+    val peer: Long? = null,
+    val account: String? = null,
+    /** The forum topic whose messages these are; null in an ordinary chat. */
+    val topic: TGForumTopic? = null,
+    /** Phase 3j: the channel post whose comments these are ([peer] is then its discussion group). */
+    val discussion: TGDiscussion? = null,
+    /** The topic is gone (deleted while it was open): nothing can be written to it. */
+    val topicGone: Boolean = false,
+    /** Oldest first, as the core keeps them. */
+    val messages: List<TGMessage> = emptyList(),
+    /** True until the first page arrives. */
+    val loading: Boolean = false,
+    val loadingOlder: Boolean = false,
+    /** No earlier messages to ask for. */
+    val reachedStart: Boolean = false,
+    val pending: List<TGPending> = emptyList(),
+    /** The header's line under the name («online», «last seen…», «3 members»). */
+    val status: String = "",
+    /** The draft as the core keeps it: the composer starts from it. */
+    val draft: String = "",
+    val draftReply: Long? = null,
+    /** The message the next one answers, and the one being edited. */
+    val replyTo: Long? = null,
+    val editing: Long? = null,
+    /** Bumped when the composer's text must be replaced (opening, editing, after sending). */
+    val composerRevision: Int = 0,
+    val composerText: String = "",
+    /** Phase 3h: the custom emoji in the composer's text and in the saved draft (app.js state.customEmoji). */
+    val composerEmoji: List<TGDraftEmoji> = emptyList(),
+    val draftEmoji: List<TGDraftEmoji> = emptyList(),
+    /** Phase 3i: the formatting in the composer's text and in the saved draft (app.js state.formats). */
+    val composerFormats: List<TGDraftFormat> = emptyList(),
+    val draftFormats: List<TGDraftFormat> = emptyList(),
+    /** Bumped when the composer should take the focus (an emoji went in). */
+    val composerFocus: Int = 0,
+    /** Where the cursor goes for one [composerRevision]: after the emoji that went in (revision, UTF-16
+     *  offset); any other revision puts it at the end. */
+    val composerCaret: Pair<Int, Int>? = null,
+    /** The reactions offered in the message menu. */
+    val reactionChoices: List<String> = listOf("👍", "❤️", "😂", "😮", "😢", "🙏"),
+    /** The messages chosen with «Select»; null while not selecting (app.js state.selection). */
+    val selection: Set<Long>? = null,
+    /** The chat's pinned messages, the latest first (app.js loadPinned). */
+    val pinned: List<TGMessage> = emptyList(),
+    /** The message to bring into view; [focusRevision] changes each time one is asked for. */
+    val focus: Long? = null,
+    val focusRevision: Int = 0,
+    /** Showing the messages around one that was gone to, not the newest ones (app.js jumpTo). */
+    val detached: Boolean = false,
+    /** The files that go with the next message (ten at most), how many are still being chosen or on
+     *  their way to the core, and how its photos are sent: sd, hd or original. */
+    val attachments: List<TGAttachment> = emptyList(),
+    val uploading: Int = 0,
+    val photoQuality: String = "sd",
+    /** Phase 3f: the article being read whole, over the chat. */
+    val reading: TGMessage? = null,
+    /** Phase 3g: the sheet a message's menu or the outbox raised over the chat. */
+    val tool: TGMessageTool? = null,
+    /** Phase 3l: the language the chat is translated into automatically (null: it is not), each message's
+     *  translation so far by id, and the ones shown in their own words again («Mostrar original»). */
+    val translate: String? = null,
+    val translated: Map<Long, TGTranslation> = emptyMap(),
+    val originals: Set<Long> = emptySet(),
+) {
+    /** Phase 3l: the translation a message shows while the chat is translated; null when it has none (yet). */
+    fun translation(message: TGMessage): TGTranslation? =
+        if (translate == null || message.service) null else translated[message.id]?.takeIf { it.text.isNotBlank() }
+
+    /** Whether the composer shows: always in a chat; in a topic, when it can be written to. */
+    val canWrite: Boolean get() = topic == null || (topic.canSend && !topicGone)
+
+    /** The thread the messages belong to (`thread_root`): the topic's, or the post's copy in its group. */
+    val threadRoot: Long? get() = topic?.id ?: discussion?.root
+
+    /** Comments asked for and not answered yet: [peer] is still the channel's, none of its events count. */
+    val awaitingThread: Boolean get() = discussion != null && discussion.root == null
+
+    /** How many more files fit (ten go with a message). */
+    val attachmentRoom: Int get() = maxOf(0, 10 - attachments.size - uploading)
+
+    /** The composer has something to send: text or files, and none of them still on its way. */
+    val canSubmit: Boolean get() = uploading == 0 && (composerText.isNotBlank() || (editing == null && attachments.isNotEmpty()))
+
+    fun message(id: Long?): TGMessage? = if (id == null) null else messages.firstOrNull { it.id == id }
+
+    /** The chosen messages, oldest first. */
+    val selected: List<TGMessage> get() = selection?.let { chosen -> messages.filter { it.id in chosen } }.orEmpty()
+
+    fun isPinned(id: Long): Boolean = pinned.any { it.id == id }
+}
+
+/** «Reenviar» and «Save to Saved Messages»: not from a secret chat, nor what its author protected. */
+fun TGChat.forwards(messages: List<TGMessage>): Boolean =
+    kind != "secret" && messages.isNotEmpty() && messages.none { it.protected || it.service }
+
+/** The first link in what a message says, for «Open link» and «Copy link». */
+val TGMessage.link: String?
+    get() = TG_LINK.find(body)?.value?.trimEnd('.', ',', ';', ':', '!', '?', ')', '»', '"', '\'')
+        ?.let { if (it.startsWith("www.", ignoreCase = true)) "https://$it" else it }
+
+private val TG_LINK = Regex("(?i)\\b(?:https?://|tg://|www\\.)[^\\s<>\"]+")
+
+/** The app's language (an app code such as es or zh-Hans) as a locale the system has, else the device's: for
+ *  the dates the app writes itself (a message's menu, the outbox, «Joined Telegram»). */
+fun tgLocale(language: String): java.util.Locale {
+    val wanted = java.util.Locale.forLanguageTag(language)
+    if (wanted.language.isEmpty()) return java.util.Locale.getDefault()
+    val known = java.text.DateFormat.getAvailableLocales().any { it.language == wanted.language }
+    return if (known) java.util.Locale.Builder().setLanguage(wanted.language).setScript(wanted.script).build()
+    else java.util.Locale.getDefault()
+}
+
+class TGConversation(
+    private val store: TGStore,
+    private val scope: CoroutineScope,
+) {
+    private val mutable = MutableStateFlow(TGConversationState())
+    val state: StateFlow<TGConversationState> = mutable.asStateFlow()
+    private val api get() = store.client.api
+    private var composeSession = 0L
+    private var loading: Job? = null
+    private var typingSent = 0L
+    private var draftJob: Job? = null
+    /** Drafts and sends reach the core one at a time, in order: a draft still on its way is never
+     *  saved after the message went (it would come back into the composer and stay as the draft). */
+    private val writes = Mutex()
+    /** Drafts this chat saved whose own `draft` event has not come back yet: those events change nothing. */
+    private val echoes = ArrayDeque<TGWindowDraft>()
+    /** The newest messages were asked for again after going to an old one: the next `history` replaces all. */
+    @Volatile private var wantsLatest = false
+    /** The attachments and their quality as the core keeps them in the draft. */
+    @Volatile private var draftFiles: List<String> = emptyList()
+    @Volatile private var draftQuality = "sd"
+    /** Where the page before starts in a topic (`forum_older`'s `before`). */
+    @Volatile private var cursor: Any? = null
+
+    private fun current(peer: Long, account: String?) =
+        mutable.value.peer == peer && mutable.value.account == account && store.state.value.account == account
+
+    /** Where in the chat: the topic's id, the channel post whose comments these are, or null in the chat itself. */
+    private fun place(state: TGConversationState = mutable.value): Any? =
+        state.topic?.id ?: state.discussion?.let { it.source to it.post }
+
+    /** The same, and still in the same place ([place]: a topic's id, a post's comments, or null). */
+    private fun current(peer: Long, account: String?, place: Any?) =
+        current(peer, account) && place(mutable.value) == place
+
+    /** The topic or the discussion as the API's `thread_root`: [Unset] (left out) in an ordinary chat. */
+    private fun thread(state: TGConversationState = mutable.value): Any = state.threadRoot ?: Unset
+
+    /** The topic as the API's `topic_id`: [Unset] outside a forum's topic (a post's comments have none). */
+    private fun topicOf(state: TGConversationState = mutable.value): Any = state.topic?.id ?: Unset
+
+    /** Follows the shell: another account, the lock or signing out closes the chat. */
+    fun follow() {
+        val shell = store.state.value
+        if (mutable.value.peer == null) return
+        if (shell.locked || shell.stage != TGStage.READY || shell.account != mutable.value.account) close()
+    }
+
+    /** Opens [peer] (or one of its topics): the cached messages at once, the fresh ones by the `history` event. */
+    fun open(peer: Long, topic: TGForumTopic? = null) {
+        if (mutable.value.peer == peer && mutable.value.topic?.id == topic?.id && mutable.value.discussion == null) return
+        close()
+        val account = store.state.value.account
+        mutable.value = TGConversationState(peer = peer, account = account, topic = topic, loading = true)
+        loading = scope.launch {
+            val answer = if (topic != null) {
+                // A topic's messages come with its answer; no `history` follows.
+                try {
+                    api.forumOpen(peer = peer, topicId = topic.id, account = account ?: Unset) as? JSONObject
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    if (current(peer, account, topic.id)) {
+                        store.showToast((error as? TGClientError.Core)?.message ?: store.t("Error"))
+                        mutable.update { it.copy(loading = false) }
+                    }
+                    return@launch
+                }
+            } else runCatching { api.open(peer = peer) as? JSONObject }.getOrNull()
+            if (!current(peer, account, topic?.id)) return@launch
+            // The chat's own translation (a topic's is not asked for here).
+            if (topic == null) mutable.update { adoptTranslation(it, answer, fresh = true) }
+            if (answer == null) {
+                mutable.update { it.copy(loading = false) }
+                return@launch
+            }
+            if (topic == null && answer.optBoolean("forum")) {
+                // A group with topics that its row did not announce: the screen shows its topics instead.
+                store.forums.remember(peer)
+                mutable.value = TGConversationState()
+                return@launch
+            }
+            val reached = if (topic != null) {
+                cursor = answer.opt("next")?.takeIf { it != JSONObject.NULL }
+                !answer.optBoolean("more")
+            } else null
+            val fresh = if (topic != null) TGForumTopic.from(answer.opt("topic")) else null
+            val draft = answer.optJSONObject("draft")
+            val text = draft?.optString("text").orEmpty()
+            val reply = draft?.takeIf { it.has("reply") && !it.isNull("reply") }?.optLong("reply")
+            val (files, quality) = filesOf(draft)
+            val emoji = TGDraftEmoji.list(draft?.opt("custom"), text)
+            val formats = TGDraftFormat.list(draft?.opt("formats"), text)
+            draftFiles = files.map { it.key }
+            draftQuality = quality
+            mutable.update {
+                it.copy(messages = merge(it.messages, TGMessage.list(answer.optJSONArray("messages"))),
+                    topic = fresh ?: it.topic, reachedStart = reached ?: it.reachedStart,
+                    loading = false, pending = TGPending.list(answer.opt("outbox"), topic?.id),
+                    draft = text, draftReply = reply, replyTo = reply, composerText = text, composerEmoji = emoji, draftEmoji = emoji,
+                    composerFormats = formats, draftFormats = formats,
+                    composerRevision = it.composerRevision + 1, attachments = files, photoQuality = quality)
+            }
+            translatePending()
+            runCatching { (api.defaultReactionChoices() as? JSONObject)?.optJSONArray("standard") }.getOrNull()?.let { choices ->
+                val list = (0 until choices.length()).map { choices.optString(it) }.filter { it.isNotEmpty() }
+                if (list.isNotEmpty() && current(peer, account, topic?.id)) mutable.update { it.copy(reactionChoices = list.take(6)) }
+            }
+            loadPinned()
+        }
+    }
+
+    /**
+     * Phase 3j: the comments of the channel [source]'s [post] (app.js loadComments): the core opens its
+     * discussion group, and the post's copy there comes first, then its comments, the draft and the outbox
+     * of that thread. Their events come as the group's; `history` never does.
+     */
+    fun openComments(source: Long, post: Long, channel: String) {
+        val now = mutable.value.discussion
+        if (now != null && now.source == source && now.post == post) return
+        close()
+        val account = store.state.value.account
+        val asked = TGDiscussion(source, post, channel)
+        val spot = source to post
+        mutable.value = TGConversationState(peer = source, account = account, discussion = asked, loading = true)
+        loading = scope.launch {
+            val answer = try {
+                api.comments(peer = source, id = post) as? JSONObject
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                if (current(source, account, spot)) {
+                    store.showToast((error as? TGClientError.Core)?.message ?: store.t("Error"))
+                    mutable.update { it.copy(loading = false) }
+                }
+                return@launch
+            }
+            if (!current(source, account, spot)) return@launch
+            val group = answer?.optLong("peer")?.takeIf { it != 0L }
+            val root = answer?.optLong("root_id")?.takeIf { it != 0L }
+            if (answer == null || group == null || root == null) {
+                mutable.update { it.copy(loading = false) }
+                return@launch
+            }
+            cursor = answer.opt("next")?.takeIf { it != JSONObject.NULL }
+            val draft = answer.optJSONObject("draft")
+            val text = draft?.optString("text").orEmpty()
+            val reply = draft?.takeIf { it.has("reply") && !it.isNull("reply") }?.optLong("reply")
+            val (files, quality) = filesOf(draft)
+            val emoji = TGDraftEmoji.list(draft?.opt("custom"), text)
+            val formats = TGDraftFormat.list(draft?.opt("formats"), text)
+            draftFiles = files.map { it.key }
+            draftQuality = quality
+            val messages = merge(listOfNotNull(TGMessage.from(answer.opt("root"))), TGMessage.list(answer.optJSONArray("messages")))
+            mutable.update {
+                adoptTranslation(it.copy(peer = group, discussion = asked.copy(root = root), messages = messages, loading = false,
+                    reachedStart = !answer.optBoolean("more"), pending = TGPending.list(answer.opt("outbox"), root),
+                    draft = text, draftReply = reply, replyTo = reply, composerText = text, composerEmoji = emoji, draftEmoji = emoji,
+                    composerFormats = formats, draftFormats = formats,
+                    composerRevision = it.composerRevision + 1, attachments = files, photoQuality = quality), answer, fresh = true)
+            }
+            translatePending()
+            loadPinned()
+        }
+    }
+
+    /**
+     * Phase 3j: one of a bot's buttons under [message] (app.js pressButton). What it answers comes back for
+     * the screen to show; a message it brings joins the chat. Null when it failed (said as a notice).
+     */
+    suspend fun pressButton(message: TGMessage, key: TGBotKey): TGBotAnswer? {
+        val old = mutable.value
+        val peer = old.peer ?: return null
+        val result = answer(peer, old.account) {
+            api.botButton(peer = peer, id = message.id, row = key.row, column = key.column, signature = key.signature)
+        }
+        if (result === FAILED || !current(peer, old.account, place(old))) return null
+        val data = result as? JSONObject ?: return null
+        TGMessage.from(data.opt("message"))?.let { fresh ->
+            mutable.update { it.copy(messages = if (it.message(fresh.id) != null) it.messages.map { m -> if (m.id == fresh.id) fresh else m }
+                else merge(it.messages, listOf(fresh))) }
+        }
+        fun text(name: String) = data.opt(name)?.takeIf { it != JSONObject.NULL }?.toString()?.takeIf { it.isNotEmpty() }
+        return TGBotAnswer(notice = text("notice"), alert = data.optBoolean("alert"), copy = text("copy"), url = text("url"),
+            profile = text("profile")?.toLongOrNull())
+    }
+
+    /** Phase 3j: «Clear history» went through: nothing of this chat stays on the screen (app.js leaveItems). */
+    fun cleared(peer: Long) {
+        if (mutable.value.peer != peer || mutable.value.threadRoot != null) return
+        mutable.update { it.copy(messages = emptyList(), pinned = emptyList(), selection = null, replyTo = null, editing = null,
+            detached = false, reachedStart = true) }
+    }
+
+    /** Leaves the chat: the composer's text stays as its draft. */
+    fun close() {
+        val old = mutable.value
+        val peer = old.peer ?: return
+        composeSession++
+        loading?.cancel()
+        draftJob?.cancel()
+        translating?.cancel()
+        translating = null
+        synchronized(echoes) { echoes.clear() }
+        wantsLatest = false
+        // What the composer holds and the core has not saved yet (typed or attached a moment ago)
+        // still becomes the draft, after the writes that were on their way.
+        val files = old.attachments.map { it.key }
+        val unsaved = old.editing == null && old.uploading == 0 && old.account != null &&
+            (old.composerText != old.draft || old.replyTo != old.draftReply || files != draftFiles ||
+                old.composerFormats != old.draftFormats || old.composerEmoji != old.draftEmoji || (files.isNotEmpty() && old.photoQuality != draftQuality))
+        draftFiles = emptyList()
+        draftQuality = "sd"
+        cursor = null
+        val thread = thread(old)
+        val custom = TGDraftEmoji.spans(old.composerEmoji, old.composerText)
+        val formats = TGDraftFormat.spans(old.composerFormats, old.composerText)
+        mutable.value = TGConversationState()
+        scope.launch {
+            if (unsaved) writes.withLock {
+                runCatching {
+                    if (files.isEmpty()) api.draft(peer = peer, account = old.account, text = old.composerText, formats = formats,
+                        custom = custom, reply = old.replyTo ?: JSONObject.NULL, files = JSONArray(), threadRoot = thread)
+                    else api.draft(peer = peer, account = old.account, text = old.composerText, formats = formats, custom = custom,
+                        reply = old.replyTo ?: JSONObject.NULL, files = JSONArray(files), threadRoot = thread, photoQuality = old.photoQuality)
+                }
+            }
+            runCatching { api.close(peer = peer) }
+        }
+    }
+
+    /** The page before the oldest message shown; nothing when one is on its way or none is left. */
+    suspend fun older() {
+        val old = mutable.value
+        val peer = old.peer ?: return
+        if (old.loadingOlder || old.reachedStart || old.loading) return
+        val first = old.messages.firstOrNull()?.id ?: return
+        mutable.update { it.copy(loadingOlder = true) }
+        old.discussion?.let { discussion ->
+            // The comments before (app.js: comments_older from where the last page ended).
+            val root = discussion.root ?: return
+            val asked = cursor
+            val answer = runCatching {
+                api.commentsOlder(peer = peer, rootId = root, offset = asked ?: 0) as? JSONObject
+            }.getOrNull()
+            if (!current(peer, old.account, place(old))) return
+            if (answer == null) {
+                mutable.update { it.copy(loadingOlder = false) }
+                return
+            }
+            val next = answer.opt("next")?.takeIf { it != JSONObject.NULL }
+            cursor = next
+            mutable.update {
+                adoptTranslation(it.copy(loadingOlder = false, reachedStart = !answer.optBoolean("more") || next == asked,
+                    messages = merge(TGMessage.list(answer.optJSONArray("messages")), it.messages)), answer)
+            }
+            translatePending()
+            return
+        }
+        old.topic?.let { topic ->
+            val answer = runCatching {
+                api.forumOlder(peer = peer, topicId = topic.id, before = cursor ?: 0, account = old.account ?: Unset) as? JSONObject
+            }.getOrNull()
+            if (!current(peer, old.account, topic.id)) return
+            if (answer == null) {
+                mutable.update { it.copy(loadingOlder = false) }
+                return
+            }
+            cursor = answer.opt("next")?.takeIf { it != JSONObject.NULL }
+            mutable.update {
+                it.copy(loadingOlder = false, reachedStart = !answer.optBoolean("more"),
+                    messages = merge(TGMessage.list(answer.optJSONArray("messages")), it.messages))
+            }
+            return
+        }
+        val answer = runCatching { api.older(peer = peer, before = first, account = old.account) as? JSONObject }.getOrNull()
+        if (!current(peer, old.account, null)) return
+        val page = TGMessage.list(answer?.optJSONArray("messages"))
+        mutable.update {
+            adoptTranslation(it.copy(loadingOlder = false, reachedStart = answer != null && page.none { m -> m.id < first },
+                messages = merge(page, it.messages)), answer)
+        }
+        translatePending()
+    }
+
+    // ---- the composer
+
+    internal fun composeInput(chat: TGChat): TGComposeInput? {
+        val old = mutable.value
+        val owner = old.account ?: return null
+        val shell = store.state.value
+        if (chat.kind == "secret" || old.peer != chat.id || owner != shell.account || shell.locked || shell.stage != TGStage.READY) return null
+        return TGComposeInput(owner, shell.revision, composeSession, old.editing, old.composerText, old.composerEmoji, old.composerFormats)
+    }
+
+    internal fun composeCurrent(input: TGComposeInput): Boolean {
+        val shell = store.state.value
+        val old = mutable.value
+        return shell.revision == input.revision && !shell.locked && shell.account == input.owner &&
+            composeSession == input.session && old.editing == input.editing
+    }
+
+    internal suspend fun composeAI(input: TGComposeInput, mode: String, language: String = interfaceLanguage): TGComposeResult? {
+        if (!composeCurrent(input) || input.text.isBlank()) return null
+        val spans = TGDraftEmoji.spans(input.emoji, input.text)
+        val pairs = JSONArray((0 until spans.length()).map { i ->
+            val span = spans.getJSONArray(i)
+            listOf(span.getString(2), span.getString(3))
+        })
+        val result = store.client.forAccount(input.owner).api.composeAi(input.text, mode, language, pairs) as? JSONObject ?: return null
+        if (!composeCurrent(input)) return null
+        val text = result.opt("text") as? String ?: return null
+        val returned = result.optJSONArray("emojis")
+        val emoji = buildList {
+            var start = 0
+            for (i in 0 until (returned?.length() ?: 0)) {
+                val pair = returned?.optJSONArray(i) ?: continue
+                val id = pair.optString(0).takeIf { it.toLongOrNull() != null } ?: continue
+                val alt = pair.opt(1) as? String ?: continue
+                val at = text.indexOf(alt, start)
+                if (alt.isNotEmpty() && at >= 0) {
+                    add(TGDraftEmoji(id, alt, at))
+                    start = at + alt.length
+                }
+            }
+        }
+        return TGComposeResult(text, emoji, TGFormat.list(result.opt("formats")))
+    }
+
+    internal fun applyComposeAI(input: TGComposeInput, result: TGComposeResult) {
+        if (!composeCurrent(input)) return
+        val old = mutable.value
+        if (old.composerText != input.text || old.composerEmoji != input.emoji || old.composerFormats != input.formats) {
+            store.showToast(store.t("Draft changed. The result was not applied."))
+            return
+        }
+        changed(result.text, result.emoji, revision = true, caret = result.text.length)
+    }
+
+    /** The text changed: «typing…» for the other side (at most every 5 s) and the draft after a pause. */
+    fun edited(text: String) {
+        val old = mutable.value
+        if (old.peer == null || text == old.composerText) return
+        changed(text, if (old.editing == null) TGDraftEmoji.follow(old.composerEmoji, old.composerText, text) else old.composerEmoji)
+    }
+
+    /** The composer now holds [text], with [emoji] in it ([revision]: its text is replaced, the cursor at [caret]).
+     *  Its formatting follows its words (app.js refreshFormats); an edit's text has none. */
+    private fun changed(text: String, emoji: List<TGDraftEmoji>, revision: Boolean = false, caret: Int? = null) {
+        val old = mutable.value
+        val peer = old.peer ?: return
+        val formats = if (old.editing == null) TGDraftFormat.follow(old.composerFormats, text) else old.composerFormats
+        mutable.update {
+            if (!revision) it.copy(composerText = text, composerEmoji = emoji, composerFormats = formats)
+            else it.copy(composerText = text, composerEmoji = emoji, composerFormats = formats, composerRevision = it.composerRevision + 1,
+                composerFocus = it.composerFocus + 1, composerCaret = caret?.let { at -> it.composerRevision + 1 to at })
+        }
+        if (old.editing != null) return
+        val now = System.currentTimeMillis()
+        if (text.isNotBlank() && now - typingSent > 5000) {
+            typingSent = now
+            scope.launch { runCatching { api.typing(peer = peer) } }
+        }
+        draftJob?.cancel()
+        draftJob = scope.launch {
+            delay(800)
+            saveDraft()
+        }
+    }
+
+    private suspend fun saveDraft() = writes.withLock {
+        val old = mutable.value
+        val peer = old.peer ?: return@withLock
+        val account = old.account ?: return@withLock
+        val files = old.attachments.map { it.key }
+        val quality = old.photoQuality
+        if (old.editing != null) return@withLock
+        if (old.composerText == old.draft && old.replyTo == old.draftReply && files == draftFiles &&
+            old.composerFormats == old.draftFormats && old.composerEmoji == old.draftEmoji && (files.isEmpty() || quality == draftQuality)) return@withLock
+        val text = old.composerText
+        val reply = old.replyTo
+        val emoji = old.composerEmoji
+        val custom = TGDraftEmoji.spans(emoji, text)
+        val formatting = old.composerFormats
+        val formats = TGDraftFormat.spans(formatting, text)
+        val thread = thread(old)
+        val echo = TGWindowDraft(text, reply, old.attachments, quality.takeIf { files.isNotEmpty() }, formatting, emoji)
+        synchronized(echoes) {
+            echoes.addLast(echo)
+            while (echoes.size > 8) echoes.removeFirst()  // the core says nothing when the draft did not change
+        }
+        // Once asked, the core saves it whatever happens here: it finishes, and a send waits for it.
+        val saved = withContext(NonCancellable) {
+            runCatching {
+                if (files.isEmpty()) api.draft(peer = peer, account = account, text = text, formats = formats, custom = custom,
+                    reply = reply ?: JSONObject.NULL, files = JSONArray(), threadRoot = thread)
+                else api.draft(peer = peer, account = account, text = text, formats = formats, custom = custom,
+                    reply = reply ?: JSONObject.NULL, files = JSONArray(files), threadRoot = thread, photoQuality = quality)
+            }.isSuccess
+        }
+        if (!saved) synchronized(echoes) { echoes.remove(echo) }
+        if (saved && current(peer, account, place(old))) {
+            draftFiles = files
+            draftQuality = quality
+            mutable.update { it.copy(draft = text, draftReply = reply, draftEmoji = emoji, draftFormats = formatting) }
+        }
+    }
+
+    // ---- attachments
+
+    /** The draft's files and their quality, as the core answers them. */
+    private fun filesOf(record: JSONObject?): Pair<List<TGAttachment>, String> {
+        val quality = record?.optString("photo_quality").orEmpty()
+        return TGAttachment.list(record?.optJSONArray("files")) to
+            (quality.takeIf { value -> TGAttachment.QUALITIES.any { it.first == value } } ?: "sd")
+    }
+
+    private fun saveDraftSoon() {
+        draftJob?.cancel()
+        draftJob = scope.launch { saveDraft() }
+    }
+
+    /**
+     * «Adjuntar»: the core raises the system's picker ([kind]: gallery, camera, audio or any) and stages
+     * what was chosen; it then waits over the composer. «any» sends photos untouched, as app.js does.
+     */
+    suspend fun pick(kind: String): Boolean {
+        val old = mutable.value
+        val peer = old.peer ?: return false
+        if (old.attachmentRoom == 0) return false
+        mutable.update { it.copy(uploading = it.uploading + 1) }
+        val answer = answer(peer, old.account) { api.pickFiles(kind = kind) }
+        val chosen = if (answer === FAILED) emptyList() else TGAttachment.list(answer)
+        if (!current(peer, old.account)) {
+            discard(chosen.map { it.key })
+            return false
+        }
+        var kept = emptyList<TGAttachment>()
+        mutable.update { now ->
+            kept = chosen.filter { new -> now.attachments.none { it.key == new.key } }.take(maxOf(0, 10 - now.attachments.size))
+            now.copy(uploading = maxOf(0, now.uploading - 1), attachments = now.attachments + kept,
+                photoQuality = if (kept.isEmpty()) now.photoQuality else if (kind == "any") "original"
+                    else if (now.attachments.isEmpty()) "sd" else now.photoQuality)
+        }
+        discard(chosen.filter { it !in kept }.map { it.key })
+        if (kept.isNotEmpty()) saveDraftSoon()
+        return kept.isNotEmpty()
+    }
+
+    private fun discard(keys: List<String>) {
+        if (keys.isNotEmpty()) scope.launch { runCatching { api.discardFiles(keys = JSONArray(keys)) } }
+    }
+
+    /** «x» on an attachment: it leaves the message and the core forgets the file. */
+    fun removeAttachment(key: String) {
+        if (mutable.value.attachments.none { it.key == key }) return
+        mutable.update { old -> old.copy(attachments = old.attachments.filter { it.key != key }) }
+        saveDraftSoon()
+        discard(listOf(key))
+    }
+
+    fun setPhotoQuality(value: String) {
+        if (TGAttachment.QUALITIES.none { it.first == value } || mutable.value.photoQuality == value) return
+        mutable.update { it.copy(photoQuality = value) }
+        saveDraftSoon()
+    }
+
+    fun reply(id: Long?) {
+        mutable.update { it.copy(replyTo = id, editing = null) }
+        draftJob?.cancel()
+        draftJob = scope.launch { saveDraft() }
+    }
+
+    /** Edit a message of mine: the composer takes its text. */
+    fun startEditing(id: Long) {
+        val message = mutable.value.message(id) ?: return
+        mutable.update {
+            it.copy(editing = id, replyTo = null, composerText = message.body, composerRevision = it.composerRevision + 1)
+        }
+    }
+
+    fun cancelEditing() = mutable.update {
+        it.copy(editing = null, replyTo = it.draftReply, composerText = it.draft, composerEmoji = it.draftEmoji,
+            composerFormats = it.draftFormats, composerRevision = it.composerRevision + 1)
+    }
+
+    /**
+     * Sends the composer's text (or saves the edit). False when nothing was done. [silent] sends it
+     * without sound; [schedule] («YYYY-MM-DDTHH:MM», local time) sends it then (app.js sendOptions).
+     */
+    suspend fun submit(silent: Boolean = false, schedule: String? = null): Boolean {
+        val old = mutable.value
+        val peer = old.peer ?: return false
+        if (old.uploading > 0) return false
+        val text = old.composerText.trimEnd()
+        val editing = old.editing
+        val emoji = old.composerEmoji
+        val custom = TGDraftEmoji.spans(emoji, text)
+        val formatting = old.composerFormats
+        val formats = TGDraftFormat.spans(formatting, text)
+        // Files go with a new message only; its text is their caption (and may be empty).
+        val files = if (editing == null) old.attachments else emptyList()
+        if (text.isBlank() && files.isEmpty()) return false
+        draftJob?.cancel()
+        // An edit that changes nothing only leaves the editing (app.js: nothing is sent).
+        if (editing != null && old.message(editing)?.body == text) {
+            cancelEditing()
+            return true
+        }
+        mutable.update {
+            it.copy(composerText = "", composerRevision = it.composerRevision + 1, replyTo = null, editing = null,
+                draft = if (editing == null) "" else it.draft, draftReply = if (editing == null) null else it.draftReply,
+                composerEmoji = if (editing == null) emptyList() else it.composerEmoji,
+                draftEmoji = if (editing == null) emptyList() else it.draftEmoji,
+                composerFormats = if (editing == null) emptyList() else it.composerFormats,
+                draftFormats = if (editing == null) emptyList() else it.draftFormats,
+                attachments = if (editing == null) emptyList() else it.attachments)
+        }
+        val done = writes.withLock {
+            if (editing != null) {
+                run(peer, old.account) { api.edit(peer = peer, id = editing, text = text) }
+            } else {
+                val thread = thread(old)
+                val topic = topicOf(old)
+                run(peer, old.account) {
+                    val quiet: Any = if (silent) true else Unset
+                    val later: Any = schedule ?: Unset
+                    if (files.isEmpty()) api.send(peer = peer, text = text, replyTo = old.replyTo ?: JSONObject.NULL, silent = quiet,
+                        schedule = later, spans = formats, custom = custom, account = old.account, threadRoot = thread, topicId = topic)
+                    else api.sendFiles(peer = peer, keys = JSONArray(files.map { it.key }), caption = text,
+                        replyTo = old.replyTo ?: JSONObject.NULL, silent = quiet, schedule = later, account = old.account,
+                        threadRoot = thread, spans = formats, custom = custom, topicId = topic, photoQuality = old.photoQuality)
+                }
+                    // The core clears the draft with the message (a save that was on its way went first).
+                    .also { sent ->
+                        if (sent && current(peer, old.account)) {
+                            draftFiles = emptyList()
+                            mutable.update { it.copy(draft = "", draftReply = null) }
+                        }
+                    }
+            }
+        }
+        if (!done && current(peer, old.account)) {
+            // Back into the composer, so nothing typed or attached is lost.
+            mutable.update { it.copy(composerText = text, composerRevision = it.composerRevision + 1,
+                replyTo = old.replyTo, editing = old.editing, attachments = if (editing == null) files else it.attachments,
+                composerEmoji = if (editing == null) emoji else it.composerEmoji,
+                composerFormats = if (editing == null) formatting else it.composerFormats) }
+        }
+        if (done) {
+            store.play(TGHaptic.SUCCESS)
+            if (schedule != null && current(peer, old.account)) store.showToast(store.t("Schedule message") + " ✓")
+        }
+        return done
+    }
+
+    suspend fun delete(id: Long, everyone: Boolean): Boolean {
+        val old = mutable.value
+        val peer = old.peer ?: return false
+        return run(peer, old.account) { api.delete(peer = peer, id = id, everyone = everyone, account = old.account) }
+    }
+
+    /** Toggles [value] on a message: shown at once, the core's `edit` confirms it. */
+    suspend fun react(id: Long, value: String): Boolean {
+        val old = mutable.value
+        val peer = old.peer ?: return false
+        val message = old.message(id) ?: return false
+        val mine = message.reactions.firstOrNull { it.chosen }
+        var list = message.reactions.map { if (it.chosen) it.copy(count = it.count - 1, chosen = false) else it }
+        if (mine?.value != value) {
+            list = if (list.any { it.value == value }) list.map { if (it.value == value) it.copy(count = it.count + 1, chosen = true) else it }
+            else list + TGReaction(value, 1, true)
+        }
+        replace(message.copy(reactions = list.filter { it.count > 0 }))
+        return run(peer, old.account) { api.react(peer = peer, id = id, value = if (mine?.value == value) "" else value) }
+    }
+
+    private suspend fun run(peer: Long, account: String?, work: suspend () -> Any?): Boolean =
+        answer(peer, account, work) !== FAILED
+
+    /** The core's answer, or [FAILED] (and the error as a notice) when it failed. */
+    private suspend fun answer(peer: Long, account: String?, work: suspend () -> Any?): Any? = try {
+        work()
+    } catch (error: Exception) {
+        if (error is kotlinx.coroutines.CancellationException) throw error
+        if (current(peer, account)) {
+            store.showToast((error as? TGClientError.Core)?.message ?: store.t("Error"))
+            store.play(TGHaptic.ERROR)
+        }
+        FAILED
+    }
+
+    private fun queued(result: Any?): Boolean = (result as? JSONObject)?.optBoolean("queued") == true
+
+    // ---- phase 3f: polls, checklists, articles, contact cards and messages for later
+
+    /**
+     * Sends what a sheet made (app.js sendDestination): to this chat or topic, answering what the
+     * composer answers, which is then used up (consumeReply). The poll or card that comes back shows at once.
+     */
+    private suspend fun compose(work: suspend (peer: Long, reply: Any, account: String?, thread: Any, topic: Any) -> Any?): Boolean {
+        val old = mutable.value
+        val peer = old.peer ?: return false
+        val reply = old.replyTo
+        val result = answer(peer, old.account) { work(peer, reply ?: JSONObject.NULL, old.account, thread(old), topicOf(old)) }
+        if (result === FAILED) return false
+        if (current(peer, old.account, place(old))) {
+            adopt(result, adding = true)
+            if (reply != null && mutable.value.replyTo == reply) reply(null)
+        }
+        store.play(TGHaptic.SUCCESS)
+        return true
+    }
+
+    /** A message the core answered with (app.js queuedNote): it replaces its old copy, or joins. */
+    private fun adopt(result: Any?, adding: Boolean = false) {
+        if (queued(result)) store.showToast(store.t("Accion guardada; se enviara al volver la conexion."))
+        val message = TGMessage.from((result as? JSONObject)?.opt("message")) ?: return
+        val topic = mutable.value.topic
+        if (adding && (topic == null || message.topicId == topic.id)) mutable.update { it.copy(messages = merge(it.messages, listOf(message))) }
+        else replace(message)
+    }
+
+    /** «Poll» (app.js pollSheet → send_poll). */
+    suspend fun sendPoll(draft: TGPollDraft): Boolean {
+        val countries = draft.countries.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        val period = draft.closePeriod.trim().toIntOrNull()
+        return compose { peer, reply, account, thread, topic ->
+            api.sendPoll(peer = peer, question = draft.question, answers = JSONArray(draft.answers.map { it.trim() }),
+                multiple = draft.multiple, quiz = draft.quiz, correct = JSONArray(draft.correct.sorted()),
+                anonymous = draft.anonymous, replyTo = reply, threadRoot = thread, account = account ?: Unset,
+                solution = draft.solution, openAnswers = !draft.quiz && draft.openAnswers,
+                revoting = !draft.quiz && draft.revoting, shuffle = draft.shuffle, hiddenResults = draft.hiddenResults,
+                subscribersOnly = draft.subscribersOnly, countries = JSONArray(countries),
+                closePeriod = period ?: JSONObject.NULL, topicId = topic)
+        }
+    }
+
+    /** «Checklist»: a title and one task per line (app.js checklistSheet). */
+    suspend fun sendChecklist(title: String, tasks: String): Boolean {
+        val items = tasks.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (title.isBlank() || items.isEmpty()) return false
+        return compose { peer, reply, account, thread, topic ->
+            api.sendChecklist(peer = peer, title = title, items = JSONArray(items), replyTo = reply, account = account ?: Unset,
+                threadRoot = thread, topicId = topic)
+        }
+    }
+
+    /** «Article»: Markdown or HTML (app.js articleSheet). */
+    suspend fun sendArticle(source: String, html: Boolean, rtl: Boolean, noLinks: Boolean): Boolean {
+        if (source.isBlank()) return false
+        return compose { peer, reply, account, thread, topic ->
+            api.sendArticle(peer = peer, source = source, format = if (html) "html" else "markdown", rtl = rtl, noautolink = noLinks,
+                replyTo = reply, account = account ?: Unset, threadRoot = thread, topicId = topic)
+        }
+    }
+
+    /** «Share contact»: a card with a name and a phone number (app.js shareContactSheet). */
+    suspend fun sendContact(first: String, last: String, phone: String): Boolean = compose { peer, reply, account, thread, topic ->
+        api.sendContact(peer = peer, first = first, last = last, phone = phone, replyTo = reply, threadRoot = thread,
+            account = account ?: Unset, topicId = topic)
+    }
+
+    /**
+     * A vote (one answer, several, or none to take it back), an answer added or the poll closed: the
+     * poll the core answers with shows at once (app.js pollNode's apply).
+     */
+    suspend fun vote(id: Long, options: List<String>): Boolean =
+        pollCall { peer, account -> api.vote(peer = peer, id = id, options = JSONArray(options), account = account ?: Unset) }
+
+    suspend fun addPollAnswer(id: Long, text: String): Boolean {
+        if (text.isBlank()) return false
+        return pollCall { peer, account -> api.pollAnswer(peer = peer, id = id, answer = text, account = account ?: Unset) }
+    }
+
+    suspend fun closePoll(id: Long): Boolean =
+        pollCall { peer, account -> api.pollClose(peer = peer, id = id, account = account ?: Unset) }
+
+    private suspend fun pollCall(work: suspend (peer: Long, account: String?) -> Any?): Boolean {
+        val old = mutable.value
+        val peer = old.peer ?: return false
+        val result = answer(peer, old.account) { work(peer, old.account) }
+        if (result === FAILED) return false
+        if (current(peer, old.account)) adopt(result)
+        return true
+    }
+
+    /** The chat's (or topic's) messages for later, soonest first (app.js scheduledList); null when it failed. */
+    suspend fun scheduledMessages(): List<TGMessage>? {
+        val old = mutable.value
+        val peer = old.peer ?: return null
+        val list = answer(peer, old.account) { api.scheduled(peer = peer, threadRoot = thread(old)) }
+        if (list === FAILED || !current(peer, old.account)) return null
+        return TGMessage.list(list)
+    }
+
+    /** «Send now» or «Delete» for a message for later: the list that is left, or null when it failed. */
+    suspend fun scheduledAction(id: Long, sendNow: Boolean): List<TGMessage>? {
+        val old = mutable.value
+        val peer = old.peer ?: return null
+        val list = answer(peer, old.account) { api.scheduledAction(peer = peer, id = id, sendNow = sendNow) }
+        if (list === FAILED || !current(peer, old.account)) return null
+        store.play(TGHaptic.SUCCESS)
+        store.showToast(store.t(if (sendNow) "Enviado." else "Saved."))
+        val topic = mutable.value.topic
+        return TGMessage.list(list).filter { topic == null || it.topicId == topic.id }
+    }
+
+    /** An article whole (app.js articleView): its text and how many photos its carousel has. */
+    suspend fun article(id: Long): Pair<String, Int>? {
+        val old = mutable.value
+        val peer = old.peer ?: return null
+        val data = answer(peer, old.account) { api.article(peer = peer, id = id) }
+        if (data === FAILED || !current(peer, old.account)) return null
+        val item = data as? JSONObject ?: return null
+        return (if (item.isNull("text")) "" else item.optString("text")) to item.optInt("photos")
+    }
+
+    /** Opens an article over the chat, or closes it (null). */
+    fun read(message: TGMessage?) = mutable.update { it.copy(reading = message) }
+
+    // ---- phase 3g: the message's tools and the outbox
+
+    /** Raises one of the tools over the chat, or closes it (null). */
+    fun showTool(tool: TGMessageTool?) = mutable.update { it.copy(tool = tool) }
+
+    // ---- phase 3l: the chat translated automatically (app.js translateChat, translatePending, toggleOriginal)
+
+    /** The batch of messages being translated (one at a time), started a moment after what asked for it. */
+    private var translating: Job? = null
+
+    /** «Traducción automática (Premium)» is offered here: in a chat or a post's comments, never a secret chat's
+     *  (a topic's is not: its menu is the topic's). */
+    val offersTranslation: Boolean
+        get() = mutable.value.let { it.peer != null && it.topic == null && !it.awaitingThread } &&
+            store.state.value.featuresOff.let { "chat_translation" !in it }
+
+    /**
+     * What an answer or an event says of the translation (`translate`, `translated`): another language (or the
+     * first answer, [fresh]) starts over; the same one adds what it brings (app.js applyChatTranslation).
+     */
+    private fun adoptTranslation(state: TGConversationState, data: JSONObject?, fresh: Boolean = false): TGConversationState {
+        if (data == null || !data.has("translate")) return state
+        val language = data.optString("translate").takeIf { !data.isNull("translate") && it.isNotEmpty() }
+        val found = TGTranslation.map(data.opt("translated"))
+        return if (fresh || language != state.translate) state.copy(translate = language, translated = found, originals = emptySet())
+        else state.copy(translated = state.translated + found)
+    }
+
+    /** The translations of [fresh] messages that no longer say the same go (they are asked for again). */
+    private fun retranslate(state: TGConversationState, fresh: List<TGMessage>): TGConversationState {
+        if (state.translate == null) return state
+        val changed = fresh.filter { new -> state.message(new.id)?.let { it.body != new.body } == true }.map { it.id }.toSet()
+        return if (changed.isEmpty()) state else state.copy(translated = state.translated - changed)
+    }
+
+    /**
+     * Asks for the translations still missing: the newest 60 messages with words and none yet, a moment after
+     * (app.js translatePending), then the next ones. A failure is said once; nothing more is asked until the
+     * chat changes.
+     */
+    fun translatePending() {
+        val state = mutable.value
+        val language = state.translate ?: return
+        val peer = state.peer ?: return
+        if (state.topic != null || state.awaitingThread || translating?.isActive == true) return
+        val account = state.account
+        val spot = place(state)
+        val root = state.discussion?.root
+        translating = scope.launch {
+            delay(300)
+            val now = mutable.value
+            if (!current(peer, account, spot) || now.translate != language) return@launch
+            val wanted = now.messages.filter { !it.service && it.body.isNotBlank() && it.id !in now.translated }.takeLast(60)
+            if (wanted.isEmpty()) return@launch
+            val result = try {
+                api.translate(peer = peer, ids = JSONArray(wanted.map { it.id }), language = language, chat = true,
+                    threadRoot = root ?: Unset) as? JSONObject
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                if (current(peer, account, spot) && mutable.value.translate == language)
+                    store.showToast((error as? TGClientError.Core)?.message ?: store.t("Error"))
+                return@launch
+            }
+            if (result == null || !current(peer, account, spot) || mutable.value.translate != language) return@launch
+            mutable.update { latest ->
+                // Only what still says the same as when it was asked for (the rest is asked for again).
+                val added = wanted.mapNotNull { asked ->
+                    latest.message(asked.id)?.takeIf { it.body == asked.body }?.let {
+                        asked.id to (TGTranslation.from(result.opt(asked.id.toString())) ?: TGTranslation.NONE)
+                    }
+                }
+                latest.copy(translated = latest.translated + added)
+            }
+            translating = null
+            translatePending()
+        }
+    }
+
+    /**
+     * «Traducción automática (Premium)»: the chat (or the post's comments) into [language], or back to the
+     * messages' own words when null (app.js translateChat). Without Telegram Premium the core says so.
+     */
+    suspend fun translateChat(language: String?) {
+        val old = mutable.value
+        val peer = old.peer ?: return
+        if (!offersTranslation) return
+        val root = old.discussion?.root
+        val result = answer(peer, old.account) {
+            api.setChatTranslation(peer = peer, language = language ?: Unset, threadRoot = root ?: Unset)
+        }
+        if (result === FAILED || !current(peer, old.account, place(old))) return
+        translating?.cancel()
+        translating = null
+        mutable.update { adoptTranslation(it, result as? JSONObject, fresh = true) }
+        translatePending()
+    }
+
+    /** «Mostrar original» under a translated message, and «Traducción» to see the translation again. */
+    fun toggleOriginal(id: Long) = mutable.update { old ->
+        if (old.translate == null) old else old.copy(originals = if (id in old.originals) old.originals - id else old.originals + id)
+    }
+
+    /** «Reintentar» a message the outbox could not send; the `outbox` event shows it going. */
+    suspend fun retryPending(key: String): Boolean {
+        val old = mutable.value
+        val peer = old.peer ?: return false
+        return run(peer, old.account) { api.outboxRetry(peer = peer, key = key) }
+    }
+
+    /** «Eliminar» a message still in the outbox: it is not sent. */
+    suspend fun removePending(key: String): Boolean {
+        val old = mutable.value
+        val peer = old.peer ?: return false
+        return run(peer, old.account) { api.outboxRemove(peer = peer, key = key) }
+    }
+
+    /** «Editar» a message waiting to be sent (app.js editPending); false, and why as a notice, when it could not change. */
+    suspend fun editPending(key: String, text: String): Boolean {
+        val old = mutable.value
+        val peer = old.peer ?: return false
+        if (text.isBlank()) return false
+        return run(peer, old.account) { api.outboxEdit(peer = peer, key = key, text = text.trim()) }
+    }
+
+    /** The app's language as Telegram takes it (app.js interfaceLanguage): its base, Occitan as Catalan,
+     *  Aragonese as Spanish. */
+    val interfaceLanguage: String
+        get() {
+            val base = store.state.value.language.ifEmpty { "en" }.substringBefore('-')
+            return when (base) { "oc" -> "ca"; "an" -> "es"; else -> base }
+        }
+
+    /** The languages «Translation» offers, the app's own first. */
+    val translationLanguages: List<Pair<String, String>>
+        get() = TGMessageTool.languages.sortedBy { it.first != interfaceLanguage }
+
+    /** «Translation» of one message (app.js translateMessage): shown in a sheet, or «Sin resultados.». */
+    suspend fun translate(message: TGMessage, language: String) {
+        val old = mutable.value
+        val peer = old.peer ?: return
+        val result = answer(peer, old.account) { api.translate(peer = peer, ids = JSONArray().put(message.id), language = language) }
+        if (result === FAILED || !current(peer, old.account)) return
+        val value = (result as? JSONObject)?.optJSONObject(message.id.toString())
+        if (value == null) store.showToast(store.t("Sin resultados."))
+        else showTool(TGMessageTool.Result(store.t("Translation"), value.optString("text")))
+    }
+
+    /** «Summarize with Telegram AI» (app.js summarizeMessage), in the app's language. */
+    suspend fun summarize(message: TGMessage) {
+        val old = mutable.value
+        val peer = old.peer ?: return
+        val loading = store.t("Cargando...")
+        store.showToast(loading)
+        val result = answer(peer, old.account) { api.summarize(peer = peer, id = message.id, language = interfaceLanguage) }
+        if (result === FAILED || !current(peer, old.account)) return
+        store.dismissToast(loading)
+        showTool(TGMessageTool.Result(store.t("Summarize with Telegram AI"), (result as? JSONObject)?.optString("text").orEmpty()))
+    }
+
+    /** «Transcribe audio» of a voice or round video message (app.js transcribeMessage). */
+    suspend fun transcribe(message: TGMessage) {
+        val old = mutable.value
+        val peer = old.peer ?: return
+        val loading = store.t("Cargando...")
+        store.showToast(loading)
+        val result = answer(peer, old.account) { api.transcribe(peer = peer, id = message.id) }
+        if (result === FAILED || !current(peer, old.account)) return
+        val data = result as? JSONObject
+        showTool(TGMessageTool.Result(store.t("Transcribe audio"), data?.optString("text").orEmpty()))
+        if (data?.optBoolean("pending") == true) store.showToast(store.t("Transcription pending. Open this action again later."))
+        else store.dismissToast(loading)
+    }
+
+    /** «Denunciar mensaje» (app.js reportMessage): Telegram answers with reasons to choose, a comment to
+     *  write or that it was reported. True once reported. */
+    suspend fun report(id: Long, option: String = "", comment: String = ""): Boolean {
+        val old = mutable.value
+        val peer = old.peer ?: return false
+        val account = old.account ?: return false
+        val result = answer(peer, account) {
+            api.reportMessage(account = account, peer = peer, id = id, option = option, comment = comment)
+        }
+        if (result === FAILED || !current(peer, account)) return false
+        val data = result as? JSONObject ?: return false
+        if (data.optBoolean("reported")) {
+            showTool(null)
+            store.showToast(store.t("Denuncia enviada a Telegram."))
+            store.play(TGHaptic.SUCCESS)
+            return true
+        }
+        val options = data.optJSONArray("options")
+        if (options != null) {
+            showTool(TGMessageTool.ReportReasons(id, if (data.isNull("title")) "" else data.optString("title"),
+                (0 until options.length()).mapNotNull { index ->
+                    val item = options.optJSONObject(index) ?: return@mapNotNull null
+                    TGReportReason(item.optString("text"), item.optString("option"))
+                }))
+        } else if (data.optBoolean("comment")) {
+            showTool(TGMessageTool.ReportComment(id, data.optString("option", option), data.optBoolean("optional")))
+        }
+        return false
+    }
+
+    /** «Reactions»: every reaction this chat allows and the custom emoji ones used lately (app.js reactionPicker). */
+    suspend fun showReactions(message: TGMessage) {
+        val old = mutable.value
+        val peer = old.peer ?: return
+        val data = answer(peer, old.account) { api.reactions(peer = peer, id = message.id) }
+        if (data === FAILED || !current(peer, old.account)) return
+        val standard = (data as? JSONObject)?.optJSONArray("standard") ?: JSONArray()
+        val custom = (data as? JSONObject)?.optJSONArray("custom") ?: JSONArray()
+        showTool(TGMessageTool.Reactions(message.id, (0 until standard.length()).mapNotNull { standard.opt(it) as? String },
+            (0 until custom.length()).mapNotNull { index -> custom.opt(index)?.takeIf { it != JSONObject.NULL }?.toString() }))
+    }
+
+    /** A date as a message's menu writes it: «10 dic 2026, 12:30». */
+    fun longDate(seconds: Long): String {
+        return java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT,
+            tgLocale(store.state.value.language))
+            .format(java.util.Date(seconds * 1000))
+    }
+
+    /** «Editado el 10 dic 2026, 12:30», for an edited message. */
+    fun editedLine(message: TGMessage): String? = message.editedAt?.let { store.t("Editado el") + " " + longDate(it) }
+
+    /** Whether Telegram can tell when a message was read (mobile_controls.js showMessageDates): a recent
+     *  message of mine in a private chat (once read) or in a group. */
+    fun knowsReadTime(message: TGMessage, chat: TGChat): Boolean {
+        val date = message.date ?: return false
+        if (!message.out || message.service || chat.isSelf || chat.kind !in setOf("user", "group")) return false
+        return System.currentTimeMillis() / 1000 - date <= 7 * 86_400 && (chat.kind != "user" || message.read)
+    }
+
+    /** «✓✓ Read time · 12:32», or for a group when its first reader read it and how many did; null (and why as
+     *  a notice unless [quiet]) when Telegram does not say. */
+    suspend fun readLine(message: TGMessage, chat: TGChat, quiet: Boolean = true): String? {
+        val old = mutable.value
+        val peer = old.peer ?: return null
+        val account = old.account ?: return null
+        if (!knowsReadTime(message, chat)) return null
+        val work: suspend () -> Any? = {
+            api.messageReadDetails(account = account, peer = peer, id = message.id, group = chat.kind == "group")
+        }
+        val details = if (quiet) runCatching { work() }.getOrNull() else answer(peer, account, work).takeIf { it !== FAILED }
+        if (!current(peer, account)) return null
+        val data = details as? JSONObject ?: return null
+        val prefix = "✓✓ " + store.t("Read time") + " · "
+        if (!data.isNull("read") && data.optString("read").isNotEmpty()) return prefix + data.optString("read")
+        val readers = data.optJSONArray("readers") ?: return null
+        val first = readers.optJSONObject(0) ?: return null
+        return prefix + longDate(first.optDouble("date").toLong()) + " (" + readers.length() + ")"
+    }
+
+    // ---- phase 3h: stickers and custom emoji
+
+    /**
+     * Puts [alt] in the composer at [at] (UTF-16; where the cursor was, or after the text); with [id] it is a
+     * custom emoji, which goes with the message and the draft (app.js insertDraftEmoji: not while editing a
+     * message, which keeps plain text). The cursor goes after it and the composer takes the focus.
+     */
+    fun insertEmoji(alt: String, id: String? = null, at: Int? = null) {
+        val old = mutable.value
+        if (old.peer == null || alt.isEmpty() || (id != null && old.editing != null)) return
+        val text = old.composerText
+        var place = (at ?: text.length).coerceIn(0, text.length)
+        // Not between the two halves of a character.
+        if (place in 1 until text.length && text[place - 1].isHighSurrogate() && text[place].isLowSurrogate()) place++
+        var emoji = old.composerEmoji
+        if (old.editing == null) {
+            emoji = TGDraftEmoji.inserted(emoji, place, alt)
+            if (id != null) emoji = emoji + TGDraftEmoji(id, alt, place)
+        }
+        changed(text.substring(0, place) + alt + text.substring(place), emoji, revision = true, caret = place + alt.length)
+    }
+
+    /** Sends a sticker (app.js send_sticker): to this chat or topic, answering what the composer answers. */
+    suspend fun sendSticker(id: String): Boolean = compose { peer, reply, account, thread, topic ->
+        api.sendSticker(peer = peer, id = id, replyTo = reply, threadRoot = thread, account = account ?: Unset, topicId = topic)
+    }
+
+    /** «View pack»: the pack of a sticker or custom emoji (it fails with the core's reason). */
+    suspend fun packOf(id: String): TGPackInfo {
+        val answer = api.stickerPackOf(id = id) as? JSONObject
+        val pack = TGStickerPack.from(answer?.opt("pack")) ?: throw TGClientError.Core(store.t("Pack unavailable."))
+        return TGPackInfo(pack, answer!!.optBoolean("installed"), TGStickerDoc.list(answer.opt("documents")))
+    }
+
+    /** «Save pack»: true when Telegram archived older packs to make room for it (the sheet says so, as it
+     *  says why it failed: a notice would stay under it). */
+    suspend fun installPack(id: String): Boolean {
+        val result = api.installPack(id = id) as? JSONObject
+        store.play(TGHaptic.SUCCESS)
+        return result?.optBoolean("archived") == true
+    }
+
+    // ---- phase 3i: formatting while writing, the text's links and «Buscar en el chat»
+
+    /**
+     * [style] over the composer's [start, end) (app.js applyFormat): it goes on, or comes off that very span;
+     * «clear» takes off what touches it (all of it with nothing selected). False when there is nothing to
+     * format. With [caret] the composer's text is set again, its cursor at the end of it and the focus in it
+     * (after the link's sheet); the format bar moves the cursor itself.
+     */
+    fun format(style: String, start: Int, end: Int, argument: String = "", caret: Boolean = true): Boolean {
+        val old = mutable.value
+        if (old.peer == null || old.editing != null) return false
+        val text = old.composerText
+        val from = minOf(start, end).coerceIn(0, text.length)
+        val to = maxOf(start, end).coerceIn(0, text.length)
+        val formats = when {
+            style == "clear" -> TGDraftFormat.cleared(old.composerFormats, from, to)
+            from >= to -> return false
+            else -> TGDraftFormat.applied(old.composerFormats, text, from, to, style, argument)
+        }
+        mutable.update {
+            if (!caret) it.copy(composerFormats = formats)
+            else it.copy(composerFormats = formats, composerRevision = it.composerRevision + 1, composerFocus = it.composerFocus + 1,
+                composerCaret = it.composerRevision + 1 to to)
+        }
+        saveDraftSoon()
+        return true
+    }
+
+    /** A link to [address] over [start, end); false, with a notice, when it is not an https://, http:// or tg:// one. */
+    fun formatLink(start: Int, end: Int, address: String): Boolean {
+        val value = address.trim()
+        if (!TGDraftFormat.ADDRESS.matches(value)) {
+            store.showToast(store.t("Use an https://, http:// or tg:// link."))
+            return false
+        }
+        return format("link", start, end, value)
+    }
+
+    /** A @username's chat (app.js openTelegramName); null, with a notice, when there is none. */
+    suspend fun chatNamed(name: String): TGChat? = try {
+        TGChat.from(api.resolve(value = "@$name"))
+    } catch (error: Throwable) {
+        if (error is kotlinx.coroutines.CancellationException) throw error
+        store.showToast((error as? TGClientError.Core)?.message ?: store.t("Error"))
+        null
+    }
+
+    /**
+     * «Buscar en el chat» (app.js searchInChat): this chat's (or topic's) messages with [query], on [day] (that
+     * day here) when there is one; with only a day, its first message. Fails with the core's reason.
+     */
+    suspend fun search(query: String, day: java.util.Calendar? = null): List<TGMessage> {
+        val old = mutable.value
+        val peer = old.peer ?: return emptyList()
+        var date: Any = JSONObject.NULL
+        var bounds: Any = JSONObject.NULL
+        if (day != null) {
+            val start = (day.clone() as java.util.Calendar).apply {
+                set(java.util.Calendar.HOUR_OF_DAY, 0)
+                set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            val end = (start.clone() as java.util.Calendar).apply { add(java.util.Calendar.DAY_OF_YEAR, 1) }
+            date = "%04d-%02d-%02d".format(java.util.Locale.ROOT, start.get(java.util.Calendar.YEAR),
+                start.get(java.util.Calendar.MONTH) + 1, start.get(java.util.Calendar.DAY_OF_MONTH))
+            bounds = JSONArray(listOf(start.timeInMillis / 1000, end.timeInMillis / 1000))
+        }
+        val answer = api.searchMessages(peer = peer, query = query.trim(), threadRoot = thread(old), date = date, dayBounds = bounds)
+        return TGMessage.list(answer)
+    }
+
+    // ---- selecting several messages
+
+    /** «Select»: chooses a message or lets it go; leaving none ends the selection. */
+    fun toggleSelected(id: Long) {
+        if (mutable.value.message(id)?.service != false) return
+        mutable.update { old ->
+            val chosen = old.selection.orEmpty()
+            old.copy(selection = (if (id in chosen) chosen - id else chosen + id).takeIf { it.isNotEmpty() })
+        }
+    }
+
+    fun selectAll() = mutable.update { old ->
+        old.copy(selection = old.messages.filter { !it.service }.map { it.id }.toSet().takeIf { it.isNotEmpty() })
+    }
+
+    fun clearSelection() = mutable.update { it.copy(selection = null) }
+
+    /** What «Copy text» copies of several messages: «who: text», a blank line between them (app.js). */
+    fun transcript(chosen: List<TGMessage>, chat: TGChat): String =
+        chosen.joinToString("\n\n") { it.sender.ifEmpty { chat.name } + ": " + it.body }
+
+    /** Deletes the chosen messages and ends the selection. */
+    suspend fun deleteSelected(everyone: Boolean): Boolean {
+        val old = mutable.value
+        val peer = old.peer ?: return false
+        val ids = old.selection?.sorted()?.takeIf { it.isNotEmpty() } ?: return false
+        val done = run(peer, old.account) {
+            api.deleteMany(peer = peer, ids = JSONArray(ids), everyone = everyone, account = old.account)
+        }
+        if (done && current(peer, old.account)) mutable.update { it.copy(selection = null) }
+        return done
+    }
+
+    /** «Save to Saved Messages», one message or several. */
+    suspend fun saveToSaved(ids: List<Long>): Boolean {
+        val old = mutable.value
+        val peer = old.peer ?: return false
+        if (ids.isEmpty()) return false
+        val result = answer(peer, old.account) {
+            if (ids.size == 1) api.saveToSaved(peer = peer, id = ids[0])
+            else api.forwardMany(peer = peer, ids = JSONArray(ids.sorted()), destination = "me", account = old.account)
+        }
+        if (result === FAILED) return false
+        store.showToast(store.t(if (queued(result)) "Accion guardada; se enviara al volver la conexion." else "Saved."))
+        store.play(TGHaptic.SUCCESS)
+        return true
+    }
+
+    // ---- pinned messages and going to a message
+
+    /** The chat's pinned messages again; what was known stays while offline (app.js loadPinned). */
+    suspend fun loadPinned() {
+        val old = mutable.value
+        val peer = old.peer ?: return
+        val list = runCatching { api.pinned(peer = peer, threadRoot = thread(old)) as? JSONArray }.getOrNull() ?: return
+        if (current(peer, old.account, place(old))) mutable.update { it.copy(pinned = TGMessage.list(list)) }
+    }
+
+    /** «Fijar» / «Desfijar» a message. */
+    suspend fun pin(id: Long, unpin: Boolean = false): Boolean {
+        val old = mutable.value
+        val peer = old.peer ?: return false
+        val result = answer(peer, old.account) { api.pinMessage(peer = peer, id = id, unpin = unpin) }
+        if (result === FAILED) return false
+        if (queued(result)) {
+            store.showToast(store.t("Accion guardada; se enviara al volver la conexion."))
+        } else if (current(peer, old.account)) {
+            // Shown at once; Telegram's list confirms it.
+            mutable.update { now ->
+                val rest = now.pinned.filter { it.id != id }
+                now.copy(pinned = if (unpin) rest else listOfNotNull(now.message(id) ?: now.pinned.firstOrNull { it.id == id }) + rest)
+            }
+            loadPinned()
+        }
+        store.play(TGHaptic.SUCCESS)
+        return true
+    }
+
+    /**
+     * Phase 3n: «Ir al mensaje» from another screen (the download history): once [peer]'s screen has opened
+     * it and its messages came, [id] is brought into view.
+     */
+    suspend fun jumpWhenOpen(peer: Long, id: Long) {
+        val ready = kotlinx.coroutines.withTimeoutOrNull(20_000) {
+            state.first { it.peer == peer && !it.loading && it.discussion == null && it.topic == null }
+        } ?: return
+        if (ready.peer == peer) jump(id)
+    }
+
+    /** Brings a message into view: the one loaded, or the messages around it (app.js jumpTo). */
+    suspend fun jump(id: Long) {
+        val old = mutable.value
+        val peer = old.peer ?: return
+        if (old.message(id) == null) {
+            val root = old.discussion?.root
+            val page = answer(peer, old.account) {
+                if (root != null) api.context(peer = peer, id = id, account = old.account, threadRoot = root)
+                else api.context(peer = peer, id = id, account = old.account, topicId = topicOf(old))
+            }
+            if (page === FAILED || !current(peer, old.account, place(old))) return
+            // A chat answers with the messages; a topic or a post's comments, with them and where the page before starts.
+            var around = TGMessage.list(page as? JSONArray ?: (page as? JSONObject)?.optJSONArray("messages"))
+            if (old.threadRoot != null) cursor = (page as? JSONObject)?.opt("next")?.takeIf { it != JSONObject.NULL }
+            // The post stays above its comments (app.js jumpTo).
+            old.message(root)?.let { post -> around = merge(listOf(post), around) }
+            if (around.none { it.id == id }) {
+                store.showToast(store.t("This message is no longer available in this chat."))
+                store.play(TGHaptic.ERROR)
+                return
+            }
+            wantsLatest = false
+            mutable.update { it.copy(messages = around, reachedStart = false, detached = true) }
+        }
+        mutable.update { it.copy(focus = id, focusRevision = it.focusRevision + 1) }
+    }
+
+    /** Back to the newest messages after going to an old one. */
+    suspend fun latest() {
+        val old = mutable.value
+        val peer = old.peer ?: return
+        if (!old.detached) return
+        old.discussion?.let { discussion ->
+            // A post's newest comments come with `comments`' answer again.
+            val answer = runCatching { api.comments(peer = discussion.source, id = discussion.post) as? JSONObject }.getOrNull() ?: return
+            if (!current(peer, old.account, place(old))) return
+            cursor = answer.opt("next")?.takeIf { it != JSONObject.NULL }
+            mutable.update {
+                it.copy(messages = merge(listOfNotNull(TGMessage.from(answer.opt("root"))), TGMessage.list(answer.optJSONArray("messages"))),
+                    reachedStart = !answer.optBoolean("more"), detached = false, focus = null, focusRevision = it.focusRevision + 1)
+            }
+            return
+        }
+        old.topic?.let { topic ->
+            // A topic's newest messages come with `forum_open`'s answer.
+            val answer = runCatching {
+                api.forumOpen(peer = peer, topicId = topic.id, account = old.account ?: Unset) as? JSONObject
+            }.getOrNull() ?: return
+            if (!current(peer, old.account, topic.id)) return
+            cursor = answer.opt("next")?.takeIf { it != JSONObject.NULL }
+            mutable.update {
+                it.copy(messages = TGMessage.list(answer.optJSONArray("messages")), reachedStart = !answer.optBoolean("more"),
+                    detached = false, focus = null, focusRevision = it.focusRevision + 1)
+            }
+            return
+        }
+        // The core answers with what it keeps (the messages around) and reads the newest again: its
+        // `history` then replaces everything. It sends none when those messages already end at the newest.
+        wantsLatest = true
+        if (runCatching { api.open(peer = peer) }.isFailure) {
+            if (current(peer, old.account)) wantsLatest = false
+            return
+        }
+        if (!current(peer, old.account)) return
+        mutable.update { it.copy(detached = false, focus = null, focusRevision = it.focusRevision + 1) }
+        // No `history` came: those messages already ended at the newest. A later one is the usual kind again.
+        scope.launch {
+            delay(6000)
+            if (current(peer, old.account)) wantsLatest = false
+        }
+    }
+
+    /** The forum said something changed: this topic's name and what it allows, again (app.js refreshOpenForum). */
+    suspend fun refreshTopic(forum: Long, changed: Long?) {
+        val old = mutable.value
+        val topic = old.topic ?: return
+        if (old.peer != forum || (changed != null && changed != topic.id)) return
+        val info = try {
+            api.forumTopicInfo(peer = forum, topicId = topic.id, account = old.account ?: Unset)
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            return
+        }
+        if (!current(forum, old.account, topic.id)) return
+        val fresh = TGForumTopic.from(info)
+        when {
+            fresh != null -> mutable.update { it.copy(topic = fresh, topicGone = false) }
+            // Telegram says it no longer exists.
+            info == null || info == JSONObject.NULL -> mutable.update { it.copy(topicGone = true) }
+        }
+    }
+
+    private fun replace(message: TGMessage) = mutable.update { old ->
+        old.copy(messages = old.messages.map { if (it.id == message.id) message else it })
+    }
+
+    // ---- the core's events
+
+    /** The conversation's events. True when the event was one of them (even for another chat). */
+    fun receive(event: TGEvent): Boolean {
+        val state = mutable.value
+        val data = event.data as? JSONObject
+        // Comments asked for: the channel's own events are not theirs (app.js: open.thread).
+        val mine = state.peer != null && !state.awaitingThread && (event.account == null || event.account == state.account) &&
+            data != null && data.optLong("peer") == state.peer
+        when (event.type) {
+            "history" -> if (mine) {
+                // A topic's messages, or a post's comments, never come this way: `history` is the chat's own.
+                if (state.threadRoot != null) return true
+                val fresh = TGMessage.list(data!!.optJSONArray("messages"))
+                if (wantsLatest) {
+                    // The newest messages, asked for after going to an old one: nothing of before stays.
+                    wantsLatest = false
+                    mutable.update {
+                        adoptTranslation(retranslate(it, fresh).copy(messages = fresh, detached = false, reachedStart = false,
+                            loading = false, focus = null, focusRevision = it.focusRevision + 1), data)
+                    }
+                    translatePending()
+                    return true
+                }
+                // Reading the messages around an old one: they stay until the newest are asked for.
+                if (state.detached) return true
+                // The latest messages again: the earlier pages already loaded stay before them (app.js).
+                val oldest = fresh.firstOrNull()?.id ?: Long.MAX_VALUE
+                mutable.update {
+                    adoptTranslation(retranslate(it, fresh).copy(messages = it.messages.filter { m -> m.id < oldest } + fresh,
+                        loading = false), data)
+                }
+                translatePending()
+            }
+            "message" -> if (mine) TGMessage.from(data!!.opt("message"))?.let { message ->
+                // In a topic, only what is written to it (app.js: message.topic_id === open.topic.id); in a
+                // post's comments, only what answers in them (message.thread_root === open.thread.root).
+                val belongs = when {
+                    state.topic != null -> message.topicId == state.topic.id
+                    state.discussion != null -> message.threadRoot == state.discussion.root
+                    else -> true
+                }
+                if (belongs) {
+                    mutable.update { it.copy(messages = merge(it.messages, listOf(message))) }
+                    translatePending()
+                }
+            }
+            "edit" -> if (mine) TGMessage.from(data!!.opt("message"))?.let { message ->
+                // What it says changed: its translation goes, and a new one is asked for (app.js EVENTS.edit).
+                mutable.update { retranslate(it, listOf(message)) }
+                replace(message)
+                translatePending()
+            }
+            // Phase 3l: the chat's automatic translation started, stopped or changed language (here or elsewhere).
+            "chat_translation" -> if (mine) {
+                val root = if (data!!.isNull("thread_root") || !data.has("thread_root")) null else data.optLong("thread_root")
+                if (state.topic != null || root != state.discussion?.root) return true
+                mutable.update { adoptTranslation(it, data, fresh = true) }
+                translatePending()
+            }
+            "delete" -> if (mine) {
+                val ids = data!!.optJSONArray("ids") ?: JSONArray()
+                val gone = (0 until ids.length()).map { ids.optLong(it) }.toSet()
+                mutable.update { old ->
+                    old.copy(messages = old.messages.filter { it.id !in gone },
+                        replyTo = old.replyTo?.takeIf { it !in gone }, editing = old.editing?.takeIf { it !in gone },
+                        selection = old.selection?.minus(gone)?.takeIf { it.isNotEmpty() },
+                        pinned = old.pinned.filter { it.id !in gone })
+                }
+            }
+            "read" -> if (mine) {
+                val top = data!!.optLong("max_id")
+                mutable.update { old -> old.copy(messages = old.messages.map { if (it.out && !it.read && it.id <= top) it.copy(read = true) else it }) }
+            }
+            "outbox" -> if (mine) mutable.update { it.copy(pending = TGPending.list(data, it.threadRoot)) }
+            "draft" -> if (mine) {
+                // Each topic keeps its own draft (app.js: peer + '/' + thread_root).
+                val root = if (data!!.isNull("thread_root") || !data.has("thread_root")) null else data.optLong("thread_root")
+                if (root != state.threadRoot) return true
+                val record = data!!.optJSONObject("record") ?: return true
+                val (files, quality) = filesOf(record)
+                val incoming = TGWindowDraft.from(record).copy(quality = quality.takeIf { files.isNotEmpty() })
+                if (synchronized(echoes) { echoes.remove(incoming) }) return true
+                val baselineFiles = draftFiles
+                val baselineQuality = draftQuality
+                mutable.update { old ->
+                    val clean = old.editing == null && old.uploading == 0 && old.composerText == old.draft &&
+                        old.replyTo == old.draftReply && old.composerEmoji == old.draftEmoji && old.composerFormats == old.draftFormats &&
+                        old.attachments.map { it.key } == baselineFiles && (baselineFiles.isEmpty() || old.photoQuality == baselineQuality)
+                    val saved = old.copy(draft = incoming.text, draftReply = incoming.reply, draftEmoji = incoming.emojis,
+                        draftFormats = incoming.formats)
+                    if (clean) saved.copy(attachments = files, photoQuality = quality, composerText = incoming.text,
+                        composerEmoji = incoming.emojis, composerFormats = incoming.formats, replyTo = incoming.reply,
+                        composerRevision = old.composerRevision + if (old.composerText != incoming.text) 1 else 0)
+                    else saved
+                }
+                draftFiles = files.map { it.key }
+                draftQuality = quality
+            }
+            // A post's comments say «Comments» and the channel's name instead.
+            "header" -> if (mine && state.discussion == null) mutable.update { it.copy(status = data!!.optString("status")) }
+            else -> return false
+        }
+        return true
+    }
+
+    companion object {
+        /** What [answer] gives when the core refused. */
+        private val FAILED = Any()
+
+        /** Two runs of messages in one, oldest first, one copy of each id (the newer copy wins). */
+        fun merge(first: List<TGMessage>, second: List<TGMessage>): List<TGMessage> {
+            val byId = LinkedHashMap<Long, TGMessage>()
+            for (message in first) byId[message.id] = message
+            for (message in second) byId[message.id] = message
+            return byId.values.sortedBy { it.id }
+        }
+    }
+}
