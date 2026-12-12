@@ -1,0 +1,1204 @@
+// 4.0 phase 3n: «Ajustes» (app.js settingsView) for both native designs: its sections and its search, what each
+// row shows and saves (Core.api_settings and api_appearance) and the sheets it opens: the default reaction,
+// checking notifications, both histories and the app's data. Telegram's notification settings (and each chat's)
+// are [TGNotifications], which the chat list and the profiles also open. Phase 3o: «Cuenta» and «Telegram
+// Premium» (TGSettingsAccount.kt) and «Dispositivos» (TGDevices.kt). Phase 3p: «Personalización» and «App logos»
+// (TGSettingsLook.kt). No Compose here: the JVM test runs it. As native/ios/App/TGSettings.swift.
+package org.tgas.nativeui
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** The sections of Settings (app.js SETTINGS_SECTIONS), in its order. */
+enum class TGSettingsTab(val key: String, val label: String) {
+    APPEARANCE("appearance", "Apariencia"),
+    CUSTOMIZATION("customization", "Customization"),
+    CHATS("chats", "Chats"),
+    NOTIFICATIONS("notifications", "Notifications"),
+    ACCOUNT("account", "Cuenta"),
+    PREMIUM("premium", "Telegram Premium"),
+    LOGOS("logos", "App logos"),
+    ADVANCED("advanced", "Funciones complejas"),
+    DATA("data", "App data"),
+}
+
+/** «Política de privacidad» of «Acerca de» (app.js opens the same page). */
+const val TG_PRIVACY_URL = "https://github.com/MiguelCKxd/TeleGraph/blob/main/PRIVACIDAD.md"
+
+/** One choice of a list: the value it saves and what it says. */
+data class TGSettingOption(val value: String, val label: String)
+
+/**
+ * A row of Settings. Its [key] says what it changes: `s:` a setting (api_settings), `l:` the appearance
+ * (api_appearance), `p:` «Composición de la interfaz», `f:` a complex feature, `a:` an action; phase 3o: `m:` my
+ * profile, `k:` the app lock, `g:` Telegram's privacy, `c:` an account and `alias:` its alias; phase 3p: `d:` the
+ * design, `n:` an option of the native designs, `e:` an effect, `b:` the backgrounds and `o:` the logo being chosen.
+ */
+sealed class TGSettingRow {
+    abstract val key: String
+    abstract val label: String
+    /** The muted text under it. */
+    open val note: String get() = ""
+    /** What it shows besides its label, which the search reads too. */
+    open val shown: String get() = ""
+
+    data class Toggle(override val key: String, override val label: String, val on: Boolean, override val note: String = "") : TGSettingRow()
+
+    data class Choice(override val key: String, override val label: String, val value: String, val options: List<TGSettingOption>,
+                      val numeric: Boolean = false, override val note: String = "") : TGSettingRow() {
+        override val shown: String get() = options.firstOrNull { it.value == value }?.label ?: value
+    }
+
+    /** A number with a slider up to [sliderMax] and typed up to [max]; above zero, at least [nonzeroMin]. */
+    data class Number(override val key: String, override val label: String, val value: Int, val min: Int, val max: Int,
+                      val sliderMax: Int = max, val nonzeroMin: Int = min) : TGSettingRow() {
+        override val shown: String get() = value.toString()
+    }
+
+    /** A colour (#rrggbb) or "" for the theme's own, [fallback] (a TGTheme colour: text, bg, strong, panel...). */
+    data class Colour(override val key: String, override val label: String, val value: String, val fallback: String) : TGSettingRow() {
+        override val shown: String get() = value
+    }
+
+    data class Field(override val key: String, override val label: String, val value: String, val placeholder: String,
+                     val limit: Int) : TGSettingRow() {
+        override val shown: String get() = value.ifEmpty { placeholder }
+    }
+
+    data class Button(override val key: String, override val label: String, val value: String = "", val danger: Boolean = false) : TGSettingRow() {
+        override val shown: String get() = value
+    }
+
+    data class Info(override val key: String, override val label: String, val value: String) : TGSettingRow() {
+        override val shown: String get() = value
+    }
+
+    data class Note(override val key: String, val text: String) : TGSettingRow() {
+        override val label: String get() = ""
+        override val shown: String get() = text
+    }
+
+    /** Phase 3o: a line that leads somewhere (an account, «Devices»), with what it shows on the right. */
+    data class Link(override val key: String, override val label: String, val value: String) : TGSettingRow() {
+        override val shown: String get() = value
+    }
+
+    /** Phase 3o: one of Telegram's colours (#rrggbb, up to three), or none for the default. */
+    data class Swatch(override val key: String, override val label: String, val colors: List<String>) : TGSettingRow()
+
+    /** Phase 3p: a picture of the core ([path] with [query]): the logo being chosen. */
+    data class Picture(override val key: String, override val label: String, val path: String, val query: Map<String, String>) : TGSettingRow()
+}
+
+/** A group of rows, maybe with a title (app.js section). */
+data class TGSettingSection(val title: String, val rows: List<TGSettingRow>)
+
+/** What the search found: a section of [tab] with the rows that matched. */
+data class TGSettingMatch(val tab: TGSettingsTab, val section: TGSettingSection)
+
+/** A line of «Comprobar notificaciones»: plain, muted or an error. */
+data class TGStatusLine(val text: String, val kind: String = "")
+
+/** An entry of the notification or download history. */
+data class TGHistoryRow(
+    val id: Long?,
+    val title: String,
+    val line: String,
+    val peer: Long? = null,
+    val messageId: Long? = null,
+    val available: Boolean = false,
+    val located: Boolean = false,
+    val saved: String = "",
+)
+
+/** The sheet over Settings. */
+sealed class TGSettingsSheet {
+    /** A list's choices (the language, the theme, the swipes...). */
+    data class Choose(val row: TGSettingRow.Choice) : TGSettingsSheet()
+
+    /** A text or a number typed in: the app's name, the list's title, a size. */
+    data class Prompt(val key: String, val title: String, val value: String, val placeholder: String, val limit: Int,
+                      val numeric: Boolean = false, val min: Int = 0, val max: Int = 0) : TGSettingsSheet()
+
+    data class Colour(val row: TGSettingRow.Colour) : TGSettingsSheet()
+
+    /** «Default reaction»: the standard ones and the custom emoji used lately. */
+    data class Reaction(val standard: List<String>, val custom: List<String>, val current: String) : TGSettingsSheet()
+
+    /** «Comprobar notificaciones»: its lines, null while it asks. */
+    data class Status(val lines: List<TGStatusLine>?) : TGSettingsSheet()
+
+    /** One of the histories ([kind]: notifications or downloads), maybe choosing entries to delete. */
+    data class History(val kind: String, val rows: List<TGHistoryRow>, val selecting: Boolean = false,
+                       val chosen: Set<Long> = emptySet()) : TGSettingsSheet()
+
+    /** «Delete by period» of a history. */
+    data class Period(val kind: String) : TGSettingsSheet()
+
+    /** «Ir a la descarga»: where a download of the history is now. */
+    data class Download(val row: TGHistoryRow) : TGSettingsSheet()
+
+    /** A question before something that cannot be undone. */
+    class Confirm(val text: String, val danger: Boolean, val action: suspend () -> Unit) : TGSettingsSheet()
+
+    /** Phase 3o: a list of choices (an account's, how long an emoji status lasts...); [name] tells them apart. */
+    class Actions(val name: String, val title: String, val items: List<TGSettingItem>) : TGSettingsSheet()
+
+    /** Phase 3o: turning the app lock on, changing its password or turning it off. */
+    data class Pin(val form: TGPinForm) : TGSettingsSheet()
+
+    /** Phase 3o: «Name color» or «Profile color». */
+    data class Palette(val palette: TGPalette) : TGSettingsSheet()
+
+    /** Phase 3o: «Nombres de chats para Siri». */
+    data class Siri(val chats: List<TGSiriChat>) : TGSettingsSheet()
+
+    /** Phase 3o: the custom emoji of «Emoji status». */
+    data object EmojiStatus : TGSettingsSheet()
+}
+
+/** A choice of a sheet: its text, red when it cannot be undone, ticked when chosen; [work] starts once the sheet has gone. */
+class TGSettingItem(val text: String, val danger: Boolean = false, val chosen: Boolean = false, val work: suspend () -> Unit)
+
+/** The complex features (app.js MOBILE_FEATURES): key, label and note. */
+private val FEATURES = listOf(
+    Triple("media_originals", "Original media in the viewer", "Show photos at the highest quality available from Telegram, without recompression. Previews stay small. Uses more data and memory."),
+    Triple("native_liquid_glass", "Native Liquid Glass", "Use native Apple glass controls on iOS 26 or later. Respects Reduce Transparency and Reduce Motion. Off by default."),
+    Triple("polls", "Encuestas y cuestionarios", "Crear, votar y consultar resultados."),
+    Triple("checklists", "Listas de tareas", "Crear y editar listas compartidas; requiere Premium para crearlas."),
+    Triple("contacts", "Compartir contactos", "Elegir los datos de contacto que se enviarán."),
+    Triple("articles", "Artículos", "Crear y abrir publicaciones largas."),
+    Triple("stars_gifts", "Estrellas y regalos", "Catálogo, regalos, reacciones de pago y enlaces oficiales de compra."),
+    Triple("links", "Enlaces, menciones y etiquetas", "Abrir enlaces de Telegram, perfiles y búsquedas de hashtags."),
+    Triple("stories", "Historias y publicaciones del perfil", "Consultar y publicar historias sólo al abrir su sección."),
+    Triple("chat_translation", "Traducción de chats", "Traducir el historial del chat seleccionado con Telegram Premium."),
+    Triple("call_history", "Registro de llamadas", "Consultar el historial de llamadas al abrir su pestaña."),
+    Triple("calls", "Calls and video", "Enable calls in Complex features. Microphone and camera start only when you call or answer."),
+    Triple("chat_list_activity", "Activity in the chat list", "Shows ● when a contact is online and ··· while someone is typing, between the chat name and its unread counter."),
+    Triple("contact_list_details", "Contact list details", "Shows profile photo, activity status and Premium emoji status in the contact list."),
+    Triple("keep_loaded", "Keep more loaded", "TeleGraph works like an installed messaging app: profile photos, recent messages, previews and contact details stay ready on this device and screens open from them at once. Only what is really new is asked again. Uses more storage and memory."),
+    Triple("preload_startup", "Prepare content at startup", "Once the chat list loads, profile photos, the latest messages of your first chats, their previews and emoji are prepared in the background. Uses more data and battery at startup."),
+)
+
+/** The settings that are on until turned off (tg_ascii.preferences DEFAULTS). */
+private val ON_BY_DEFAULT = setOf("notifications", "notify_preview", "notify_sound", "animated_emoji", "inline_media", "photo_previews",
+    "offline_copy", "bubbles")
+
+/** Off unless turned on (app.js FEATURES_OFF); the rest are on unless turned off. */
+private val FEATURES_OFF = setOf("keep_loaded", "preload_startup", "media_originals", "native_liquid_glass")
+
+/** «Composición de la interfaz» (presentation.py DEFAULTS), for what the appearance file leaves out. */
+private val PRESENTATION_DEFAULTS: Map<String, Any> = mapOf(
+    "controls" to "brackets", "navigation" to "menu", "header_alignment" to "left", "separators" to "dashed",
+    "separator_inset" to 0, "row_height" to 0, "avatar_size" to 0, "title_weight" to 700, "show_online" to true,
+    "private_sender_names" to true, "bubble_border" to true, "bubble_width" to 88, "list_title" to "",
+    "primary_action" to "menu", "text_decoration" to true, "message_font_size" to 0, "header_font_size" to 0,
+    "name_font_size" to 0, "preview_font_size" to 0, "metadata_font_size" to 0, "message_line_height" to 0,
+    "message_gap" to 0, "message_padding_x" to 0, "message_padding_y" to 0, "button_height" to 44, "preview_lines" to 1,
+    "bubble_alignment" to "direction", "list_avatars" to true, "list_times" to true, "list_badges" to true,
+)
+
+/** The words of a search, without case or accents (app.js searchText). */
+internal fun tgSearchWords(text: String): List<String> =
+    java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
+        .split(Regex("\\s+")).filter { it.isNotEmpty() }
+
+/** «Ajustes»: what it shows, its search and the sheet over it. [platform] is «Android» or «iOS». */
+class TGSettings(private val store: TGStore, private val platform: String = "Android") {
+    data class State(
+        /** The core's settings (settings_snapshot). */
+        val values: JSONObject = JSONObject(),
+        /** The appearance file (Core.appearance). */
+        val look: JSONObject = JSONObject(),
+        val languages: List<TGSettingOption> = emptyList(),
+        val cache: String = "",
+        val tab: TGSettingsTab = TGSettingsTab.APPEARANCE,
+        val query: String = "",
+        val sheet: TGSettingsSheet? = null,
+        val loaded: Boolean = false,
+        /** «Comprobar notificaciones» or a history is asking the core. */
+        val busy: Boolean = false,
+        /** Phase 3o: «My profile» (api_my_profile), once asked. */
+        val me: JSONObject? = null,
+        /** Phase 3o: «Telegram Premium» (api_premium_settings), once asked. */
+        val premium: JSONObject? = null,
+        /** Phase 3o: where Settings sends the screen («devices», or a page for the system); the screen clears it. */
+        val route: String? = null,
+        /** Phase 3p: App logos' catalogue (api_logo_catalogue), once asked, and the logo chosen before «Apply». */
+        val logos: TGLogoCatalogue? = null,
+        val logosFailed: Boolean = false,
+        val logoDraft: Map<String, String>? = null,
+        /** Phase 3p: the system's photo picker is up (the core raises it). */
+        val picking: Boolean = false,
+    )
+
+    private val mutable = MutableStateFlow(State())
+    val state: StateFlow<State> = mutable.asStateFlow()
+    internal val api get() = store.client.api
+    internal val account = store.state.value.account
+    internal val owner: Any get() = account ?: JSONObject.NULL
+    internal val t: (String) -> String = store::t
+    internal val shell: TGStore get() = store
+    internal val device: String get() = platform
+    /** Phase 3o: the tabs whose data is being asked for. */
+    internal val asking = mutableSetOf<TGSettingsTab>()
+
+    internal fun current(): Boolean = store.state.value.let { it.account == account && !it.locked }
+    internal fun update(change: (State) -> State) = mutable.update(change)
+
+    fun dismiss() = mutable.update { it.copy(sheet = null) }
+    internal fun show(sheet: TGSettingsSheet) = mutable.update { it.copy(sheet = sheet) }
+
+    /** Phase 3o: the screen went where [State.route] said. */
+    fun routed() = mutable.update { it.copy(route = null) }
+
+    /** One call to the core, or null once it has said what failed. */
+    internal suspend fun <T> call(work: suspend () -> T): Result<T>? {
+        if (!current()) return null
+        return try {
+            val result = work()
+            if (current()) Result.success(result) else null
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (current()) {
+                store.showToast((error as? TGClientError.Core)?.message ?: t("Error"))
+                store.play(TGHaptic.ERROR)
+            }
+            null
+        }
+    }
+
+    /** The settings, the appearance, the languages and the cache's size. */
+    suspend fun load(tab: TGSettingsTab? = null) {
+        if (tab != null) mutable.update { it.copy(tab = tab) }
+        val values = call { api.settings() as? JSONObject }?.getOrNull() ?: return
+        val look = call { api.appearance(account = account) as? JSONObject }?.getOrNull() ?: JSONObject()
+        mutable.update { it.copy(values = values, look = look, loaded = true) }
+        loadTab(mutable.value.tab)
+        val languages = runCatching { api.languages() as? JSONArray }.getOrNull()
+        if (languages != null && current()) {
+            mutable.update {
+                it.copy(languages = (0 until languages.length()).mapNotNull { index ->
+                    languages.optJSONArray(index)?.let { pair -> TGSettingOption(pair.optString(0), pair.optString(1)) }
+                })
+            }
+        }
+        refreshCache()
+    }
+
+    private suspend fun refreshCache() {
+        val size = runCatching { api.cacheSize() as? String }.getOrNull() ?: return
+        if (current()) mutable.update { it.copy(cache = size) }
+    }
+
+    fun select(tab: TGSettingsTab) {
+        mutable.update { it.copy(tab = tab, query = "") }
+        store.launch { loadTab(tab) }
+    }
+
+    fun search(query: String) {
+        mutable.update { it.copy(query = query) }
+        // Phase 3o: what «Cuenta» and «Telegram Premium» show comes from the core, so a search asks for it too.
+        val state = mutable.value
+        if (state.loaded && query.isNotEmpty() && (state.me == null || state.premium == null || state.logos == null)) {
+            store.launch {
+                loadTab(TGSettingsTab.ACCOUNT)
+                loadTab(TGSettingsTab.PREMIUM)
+                loadTab(TGSettingsTab.LOGOS)
+            }
+        }
+    }
+
+    // ---- what each section shows (settingsView's pages)
+
+    internal fun value(key: String): Any? = mutable.value.values.opt(key)?.takeIf { it != JSONObject.NULL }
+    internal fun bool(key: String, fallback: Boolean = false): Boolean = (value(key) as? Boolean) ?: fallback
+    private fun text(key: String): String = (value(key) as? String).orEmpty()
+    private fun number(key: String, fallback: Int): Int = (value(key) as? kotlin.Number)?.toInt()?.takeIf { it != 0 } ?: fallback
+    internal fun look(key: String): Any? = mutable.value.look.opt(key)?.takeIf { it != JSONObject.NULL }
+
+    private val presentation: JSONObject get() = mutable.value.look.optJSONObject("presentation") ?: JSONObject()
+    private fun shown(key: String): Any = presentation.opt(key)?.takeIf { it != JSONObject.NULL } ?: PRESENTATION_DEFAULTS.getValue(key)
+
+    private fun toggle(key: String, label: String, note: String = "") = TGSettingRow.Toggle("s:$key", t(label), bool(key, key in ON_BY_DEFAULT), note)
+
+    /** The sections of [tab]; while [searching], «Telegram Premium» lists its options without asking. */
+    fun sections(tab: TGSettingsTab, searching: Boolean = false): List<TGSettingSection> = when (tab) {
+        TGSettingsTab.APPEARANCE -> appearance()
+        TGSettingsTab.CUSTOMIZATION -> customizationSections()
+        TGSettingsTab.CHATS -> listOf(TGSettingSection("", chats()))
+        TGSettingsTab.NOTIFICATIONS -> listOf(TGSettingSection("", notifications()))
+        TGSettingsTab.ACCOUNT -> accountSections()
+        TGSettingsTab.PREMIUM -> premiumSections(searching)
+        TGSettingsTab.LOGOS -> logoSections()
+        TGSettingsTab.ADVANCED -> listOf(TGSettingSection("", advanced()))
+        TGSettingsTab.DATA -> data()
+    }
+
+    private fun appearance(): List<TGSettingSection> {
+        val fonts = mutableListOf("" to t("Default"), "courier" to "Courier", "sans" to "Sans", "serif" to "Serif", "system" to t("Sistema"),
+            "rounded" to "Rounded", "humanist" to "Trebuchet / Roboto", "classic" to "Palatino", "book" to "Georgia", "mono" to "Monospace")
+        val apple = listOf("sf" to "SF Pro", "sf_rounded" to "SF Pro Rounded", "sf_mono" to "SF Mono", "new_york" to "New York",
+            "sf_compact" to "SF Compact")
+        val android = listOf("condensed" to "Roboto Condensed", "light" to "Roboto Light", "medium" to "Roboto Medium",
+            "noto_serif" to "Noto Serif", "typewriter" to "Cutive Mono", "casual" to "Coming Soon", "handwriting" to "Dancing Script",
+            "smallcaps" to "Carrois Gothic SC")
+        fonts += if (platform == "iOS") apple else android
+        // A choice made on another device stays selected and named here.
+        val font = (look("font") as? String).orEmpty()
+        if (fonts.none { it.first == font }) (apple + android).firstOrNull { it.first == font }?.let { fonts += it }
+        val colour = { key: String, label: String, fallback: String -> TGSettingRow.Colour("s:$key", t(label), text(key), fallback) }
+        val main = TGSettingSection("", listOf(
+            TGSettingRow.Choice("s:language", t("Idioma"), text("language"), mutable.value.languages),
+            TGSettingRow.Field("s:app_display_name", t("Nombre visible de la app"), text("app_display_name"), "TeleGraph", 64),
+            TGSettingRow.Button("a:reset_name", t("Restablecer nombre")),
+            TGSettingRow.Choice("s:theme", t("Tema"), text("theme").ifEmpty { "dark" }, listOf(
+                TGSettingOption("dark", t("Oscuro")), TGSettingOption("light", t("Claro")), TGSettingOption("system", t("Sistema")))),
+            TGSettingRow.Number("s:font_size", t("Tamaño de letra"), number("font_size", 10), number("font_min", 8), number("font_max", 40)),
+            colour("text_color", "Text color", "text"),
+            colour("background_color", "Background color", "bg"),
+            colour("accent_color", "Accent color", "strong"),
+            colour("bubble_in_color", "Color de burbujas recibidas", "panel"),
+            colour("bubble_out_color", "Color de burbujas enviadas", "selected"),
+            TGSettingRow.Choice("l:font", t("Typeface"), font, fonts.map { TGSettingOption(it.first, it.second) }),
+            toggle("bubbles", "Burbujas"),
+            TGSettingRow.Choice("l:layout", t("View"), (look("layout") as? String) ?: "auto", listOf(
+                TGSettingOption("auto", t("Automatic")), TGSettingOption("single", t("Single view")), TGSettingOption("double", t("Double view")))),
+            TGSettingRow.Button("a:reset_panels", t("Reset panel sizes")),
+        ))
+        return listOf(main) + composition() + TGSettingSection("", listOf(
+            TGSettingRow.Button("a:reset:appearance", t("Restablecer ajustes de apariencia"))))
+    }
+
+    /** «Composición de la interfaz» (presentation.js settings), group by group. */
+    private fun composition(): List<TGSettingSection> {
+        val choose = { key: String, label: String, values: List<Pair<String, String>> ->
+            TGSettingRow.Choice("p:$key", t(label), shown(key).toString(), values.map { TGSettingOption(it.first, t(it.second)) })
+        }
+        val number = { key: String, label: String, min: Int, max: Int, nonzeroMin: Int ->
+            TGSettingRow.Number("p:$key", t(label), (shown(key) as? kotlin.Number)?.toInt() ?: 0, min, max, nonzeroMin = nonzeroMin)
+        }
+        val toggle = { key: String, label: String -> TGSettingRow.Toggle("p:$key", t(label), shown(key) != false) }
+        val colour = { key: String, label: String, fallback: String ->
+            TGSettingRow.Colour("p:$key", t(label), (presentation.opt(key) as? String).orEmpty(), fallback)
+        }
+        return listOf(
+            TGSettingSection(t("Composición de la interfaz") + " · " + t("Texto y legibilidad"), listOf(
+                TGSettingRow.Note("p:note_sizes", t("Cero hereda el tamaño general. Los tamaños independientes no cambian la fuente elegida.")),
+                number("message_font_size", "Tamaño de mensajes (px)", 0, 72, 8),
+                number("header_font_size", "Tamaño de cabecera (px)", 0, 72, 8),
+                number("name_font_size", "Tamaño de nombres (px)", 0, 64, 8),
+                number("preview_font_size", "Tamaño de previsualización (px)", 0, 48, 8),
+                number("metadata_font_size", "Tamaño de metadatos (px)", 0, 40, 8),
+                number("message_line_height", "Interlineado de mensajes (%)", 0, 240, 100),
+                number("title_weight", "Grosor de títulos", 400, 800, 400),
+            )),
+            TGSettingSection(t("Navegación y controles"), listOf(
+                choose("controls", "Estilo de controles", listOf("brackets" to "Entre corchetes", "plain" to "Sin corchetes", "icons" to "Iconos")),
+                choose("navigation", "Navegación", listOf("menu" to "Menú", "tabs" to "Pestañas inferiores")),
+                TGSettingRow.Field("p:list_title", t("Título de la lista de chats"), shown("list_title").toString(),
+                    text("app_display_name").ifEmpty { "TeleGraph" }, 80),
+                choose("primary_action", "Acción de cabecera", listOf("menu" to "Menú", "compose" to "Nuevo chat")),
+                choose("header_alignment", "Alineación de cabecera", listOf("left" to "Izquierda", "center" to "Centrada")),
+                number("button_height", "Altura mínima de botones (px)", 44, 80, 44),
+                toggle("show_online", "Mostrar estado en línea de la conexión"),
+                toggle("text_decoration", "Decoración de títulos y menús"),
+            )),
+            TGSettingSection(t("Lista de chats"), listOf(
+                number("row_height", "Altura mínima de chats (px)", 0, 160, 0),
+                number("avatar_size", "Tamaño de fotos en la lista (px)", 0, 96, 0),
+                number("preview_lines", "Líneas de previsualización", 1, 4, 1),
+                choose("separators", "Separadores de chats", listOf("dashed" to "Discontinuos", "solid" to "Continuos", "none" to "Ninguno")),
+                number("separator_inset", "Margen de separadores (px)", 0, 160, 0),
+                toggle("list_avatars", "Fotos en la lista de chats"),
+                toggle("list_times", "Horas en la lista de chats"),
+                toggle("list_badges", "Contadores en la lista de chats"),
+            )),
+            TGSettingSection(t("Mensajes y burbujas"), listOf(
+                choose("bubble_alignment", "Alineación de burbujas", listOf("direction" to "Según remitente", "start" to "Todas al inicio",
+                    "end" to "Todas al final", "center" to "Centradas")),
+                number("bubble_width", "Ancho máximo de burbujas (%)", 50, 100, 50),
+                number("message_gap", "Separación entre mensajes (px)", 0, 48, 0),
+                number("message_padding_x", "Relleno horizontal de mensajes (px)", 0, 40, 0),
+                number("message_padding_y", "Relleno vertical de mensajes (px)", 0, 32, 0),
+                toggle("private_sender_names", "Nombres de remitentes en chats privados"),
+                toggle("bubble_border", "Bordes de burbujas"),
+            )),
+            TGSettingSection(t("Colores de interfaz y mensajes"), listOf(
+                colour("title_color", "Color de títulos", "strong"),
+                colour("secondary_color", "Color secundario", "muted"),
+                colour("panel_color", "Color de paneles", "panel"),
+                colour("separator_color", "Color de separadores", "line"),
+                colour("badge_color", "Color de contadores", "text"),
+                colour("control_color", "Color de controles", "text"),
+                colour("incoming_text_color", "Texto de mensajes recibidos", "text"),
+                colour("outgoing_text_color", "Texto de mensajes enviados", "text"),
+                colour("incoming_metadata_color", "Metadatos de mensajes recibidos", "muted"),
+                colour("outgoing_metadata_color", "Metadatos de mensajes enviados", "muted"),
+                TGSettingRow.Note("p:note_bubbles", t("Los fondos de las burbujas se cambian con los colores de Apariencia.")),
+                TGSettingRow.Note("p:note_device", t("Cero mantiene el tamaño habitual. Estas opciones solo cambian el aspecto en este dispositivo.")),
+                TGSettingRow.Button("a:reset_presentation", t("Restablecer composición")),
+            )),
+        )
+    }
+
+    /** The swipe actions (mobile_controls.js swipeOptions). */
+    private fun swipes(): List<TGSettingOption> = listOf("menu" to "Menú del chat", "read" to "Marcar como leído o no leído",
+        "archive" to "Archivar o desarchivar", "mute" to "Silenciar", "pin" to "Fijar o desfijar", "folders" to "Add to folder",
+        "profile" to "Profile", "none" to "Sin acción").map { TGSettingOption(it.first, t(it.second)) }
+
+    private fun chats(): List<TGSettingRow> = listOf(
+        TGSettingRow.Button("a:default_reaction", t("Default reaction"), text("quick_reaction").ifEmpty { "👍" }),
+        toggle("bubbles", "Burbujas"),
+        toggle("ascii_text", "Mostrar el texto solo en ASCII"),
+        toggle("local_pins", "Unlimited local pins (device only)"),
+        toggle("show_seconds", "Mostrar segundos en la hora"),
+        toggle("animated_emoji", "Animated emoji"),
+        toggle("inline_media", "Show media previews inside chats"),
+        toggle("photo_previews", "Previsualizar las fotos"),
+        TGSettingRow.Choice("l:swipe_right", t("Al deslizar un chat hacia la derecha"), (look("swipe_right") as? String) ?: "read", swipes()),
+        TGSettingRow.Choice("l:swipe_left", t("Al deslizar un chat hacia la izquierda"), (look("swipe_left") as? String) ?: "menu", swipes()),
+        toggle("offline_copy", "Guardar una copia para usar sin conexion"),
+    )
+
+    private fun notifications(): List<TGSettingRow> = listOfNotNull(
+        toggle("notifications", "Notificaciones"),
+        toggle("notify_preview", "Preview"),
+        toggle("notify_sound", "Play a sound"),
+        toggle("notify_active", "Notify for the open chat"),
+        TGSettingRow.Button("a:check_notifications", t("Comprobar notificaciones")),
+        TGSettingRow.Button("a:notification_history", t("Historial de notificaciones")),
+        TGSettingRow.Choice("s:history_retention_days", t("Keep histories"),
+            ((value("history_retention_days") as? kotlin.Number)?.toInt() ?: 90).toString(),
+            listOf(1 to "1 day", 7 to "7 days", 30 to "30 days", 90 to "90 days", 365 to "1 year", 0 to "Unlimited")
+                .map { TGSettingOption(it.first.toString(), t(it.second)) }, numeric = true),
+        TGSettingRow.Button("a:telegram_notifications", t("Telegram settings (synchronized)")),
+        TGSettingRow.Toggle("l:keep_connected", t("Keep connected in the background"), look("keep_connected") == true,
+            if (platform == "Android") t("Android keeps TG-ASCII connected with a permanent notification, so new messages arrive with the app closed. Uses more battery.") else ""),
+    )
+
+    private fun advanced(): List<TGSettingRow> {
+        val enabled = mutable.value.values.optJSONObject("advanced_features") ?: JSONObject()
+        val on = { key: String -> if (key in FEATURES_OFF) enabled.opt(key) == true else enabled.opt(key) != false }
+        return FEATURES.filter { it.first != "native_liquid_glass" || platform == "iOS" }.map { (key, label, note) ->
+            TGSettingRow.Toggle("f:$key", t(label), on(key), t(note))
+        } + TGSettingRow.Toggle("l:watch_own", t("Watch with its own connection"), look("watch_own") == true,
+            t("The watch connects to Telegram by itself, with its own session approved by this app, and keeps working with the phone off. Off: the watch shows what this app receives."))
+    }
+
+    private fun data(): List<TGSettingSection> = listOf(
+        TGSettingSection("", listOfNotNull(
+            TGSettingRow.Info("a:cache", t("Caché"), mutable.value.cache),
+            TGSettingRow.Button("a:clear_cache", t("Borrar caché")),
+            TGSettingRow.Button("a:download_history", t("Historial de descargas")),
+            TGSettingRow.Button("a:reconnect", t("Reconnect")),
+            TGSettingRow.Button("a:restart", t("Restart the app")),
+            if (platform == "Android") TGSettingRow.Button("a:quit", t("Quit Tg-As"), danger = true) else null,
+            TGSettingRow.Button("a:reset:all", t("Restablecer todos los ajustes")),
+            TGSettingRow.Button("a:delete_all", t("Borrar todos los datos"), danger = true),
+        )),
+        TGSettingSection(t("Acerca de"), listOf(
+            TGSettingRow.Info("a:version", "TeleGraph", store.state.value.version + " · " + platform),
+            TGSettingRow.Button("a:privacy", t("Política de privacidad")),
+        )),
+    )
+
+    /** «Buscar en ajustes»: every row of every section with all the words, its section kept around it. */
+    fun matches(query: String = mutable.value.query): List<TGSettingMatch> {
+        val words = tgSearchWords(query)
+        if (words.isEmpty()) return emptyList()
+        return TGSettingsTab.entries.flatMap { tab ->
+            val tabLabel = t(tab.label)
+            sections(tab, searching = true).mapNotNull { section ->
+                val rows = section.rows.filter { row ->
+                    val haystack = tgSearchWords(listOf(tabLabel, section.title, row.label, row.note, row.shown).joinToString(" ")).joinToString(" ")
+                    words.all { it in haystack }
+                }
+                if (rows.isEmpty()) null else TGSettingMatch(tab, section.copy(rows = rows))
+            }
+        }
+    }
+
+    // ---- what a row does
+
+    /** A switch: the setting, the appearance, the composition or a complex feature, the other way round. */
+    suspend fun flip(row: TGSettingRow.Toggle) = set(row.key, !row.on)
+
+    /** Saves [value] where [key] says. */
+    suspend fun set(key: String, value: Any): Boolean {
+        val name = key.substringAfter(':')
+        return when (key.substringBefore(':')) {
+            "s" -> save(JSONObject().put(name, value))
+            "f" -> save(JSONObject().put("advanced_features", JSONObject().put(name, value)))
+            "l" -> saveLook(JSONObject().put(name, value))
+            "p" -> {
+                val merged = JSONObject(presentation.toString()).put(name, value)
+                saveLook(JSONObject().put("presentation", merged))
+            }
+            "m" -> saveProfile(name, value as? String ?: "")
+            "k" -> lockOption(name, value)
+            "g" -> privacy(name, value == true)
+            "alias" -> alias(name, value as? String ?: "")
+            else -> lookSet(key.substringBefore(':'), name, value)
+        }
+    }
+
+    /** Settings (api_settings); a new language brings its texts. */
+    suspend fun save(values: JSONObject): Boolean {
+        val before = text("language")
+        val result = call { api.settings(values = values) as? JSONObject }?.getOrNull() ?: return false
+        mutable.update { it.copy(values = result) }
+        if (values.has("language") && result.optString("language") != before) store.relocalize()
+        return true
+    }
+
+    /** The appearance (api_appearance); the native look follows it. */
+    suspend fun saveLook(values: JSONObject): Boolean {
+        val result = call { api.appearance(values = values, account = account) as? JSONObject }?.getOrNull() ?: return false
+        adopt(result)
+        return true
+    }
+
+    /** Phase 3p: the appearance an answer brought (a background, a logo's picture); the native look follows it. */
+    internal suspend fun adopt(look: Any?) {
+        if (look !is JSONObject) return
+        mutable.update { it.copy(look = look) }
+        store.windows.adopt(look)
+        store.refreshLook()
+    }
+
+    /** A row was tapped: its sheet, its form or its action. */
+    suspend fun tap(row: TGSettingRow) {
+        when (row) {
+            is TGSettingRow.Toggle -> flip(row)
+            is TGSettingRow.Choice -> show(TGSettingsSheet.Choose(row))
+            is TGSettingRow.Number -> show(TGSettingsSheet.Prompt(row.key, row.label, row.value.toString(), "", 4, numeric = true,
+                min = row.min, max = row.max))
+            is TGSettingRow.Colour -> show(TGSettingsSheet.Colour(row))
+            is TGSettingRow.Field -> show(TGSettingsSheet.Prompt(row.key, row.label, row.value, row.placeholder, row.limit))
+            is TGSettingRow.Button, is TGSettingRow.Link, is TGSettingRow.Swatch -> act(row.key)
+            is TGSettingRow.Info, is TGSettingRow.Note, is TGSettingRow.Picture -> {}
+        }
+    }
+
+    /** A list's choice. */
+    suspend fun choose(row: TGSettingRow.Choice, option: TGSettingOption) {
+        if (option.value == row.value) return
+        set(row.key, if (row.numeric) option.value.toInt() else option.value)
+    }
+
+    /**
+     * A number typed or slid: zero keeps the usual size where zero is allowed; otherwise it stays within
+     * [TGSettingRow.Number]'s bounds (numericSlider and presentation.js number()). False when it is not a number.
+     */
+    suspend fun number(row: TGSettingRow.Number, value: Int): Boolean {
+        val bounded = value.coerceIn(row.min, row.max).let { if (it != 0 && it < row.nonzeroMin) row.nonzeroMin else it }
+        return bounded == row.value || set(row.key, bounded)
+    }
+
+    /** «−» and «+» of «Clásico»: one more or one less; a size where zero is the usual one goes between zero and its least. */
+    suspend fun step(row: TGSettingRow.Number, delta: Int): Boolean {
+        val next = when {
+            row.min == 0 && delta > 0 && row.value == 0 -> maxOf(row.nonzeroMin, 1)
+            row.min == 0 && delta < 0 && row.value <= row.nonzeroMin -> 0
+            else -> row.value + delta
+        }
+        return number(row, next)
+    }
+
+    /** A prompt's «Guardar». */
+    suspend fun submit(prompt: TGSettingsSheet.Prompt, text: String): Boolean {
+        if (prompt.numeric) {
+            val value = text.trim().toIntOrNull() ?: run {
+                store.showToast(t("Error"))
+                store.play(TGHaptic.ERROR)
+                return false
+            }
+            val row = TGSettingRow.Number(prompt.key, prompt.title, prompt.value.toIntOrNull() ?: 0, prompt.min, prompt.max,
+                nonzeroMin = if (prompt.key.startsWith("p:") && prompt.min == 0) minimumOf(prompt.key) else prompt.min)
+            return number(row, value)
+        }
+        val value = text.trim().take(prompt.limit)
+        return value == prompt.value || set(prompt.key, value)
+    }
+
+    /** The least a size of the composition may be once it is not zero. */
+    private fun minimumOf(key: String): Int = composition().flatMap { it.rows }.filterIsInstance<TGSettingRow.Number>()
+        .firstOrNull { it.key == key }?.nonzeroMin ?: 0
+
+    /** A colour chosen, or "" back at the theme's. */
+    suspend fun colour(row: TGSettingRow.Colour, value: String): Boolean {
+        val chosen = value.trim().lowercase()
+        if (chosen.isNotEmpty() && !Regex("#[0-9a-f]{6}").matches(chosen)) return false
+        return chosen == row.value.lowercase() || set(row.key, chosen)
+    }
+
+    /** What a button does. */
+    suspend fun act(key: String) {
+        when (key) {
+            "a:reset_name" -> save(JSONObject().put("app_display_name", ""))
+            "a:reset_panels" -> saveLook(JSONObject().put("side_width", 0).put("windows", JSONArray()))
+            "a:reset_presentation" -> saveLook(JSONObject().put("presentation", JSONObject()))
+            "a:reset:appearance", "a:reset:customization", "a:reset:all" -> reset(key.substringAfterLast(':'))
+            "a:default_reaction" -> reactions()
+            "a:check_notifications" -> checkNotifications()
+            "a:notification_history" -> history("notifications")
+            "a:download_history" -> history("downloads")
+            "a:telegram_notifications" -> store.notifications.telegram()
+            "a:clear_cache" -> call { api.clearCache() as? String }?.getOrNull()?.let { freed ->
+                store.showToast(t("Liberado: {size}").replace("{size}", freed))
+                store.play(TGHaptic.SUCCESS)
+                refreshCache()
+            }
+            "a:reconnect" -> store.chats.reconnect()
+            "a:restart" -> if (call { api.restart() } != null) store.synchronize()
+            "a:quit" -> call { api.quit() }
+            "a:delete_all" -> show(TGSettingsSheet.Confirm(t("¿Borrar todos los datos? Se cerraran todas las sesiones de este dispositivo."),
+                danger = true) { call { api.deleteAll() } })
+            else -> if (!lookAct(key)) accountAct(key)
+        }
+    }
+
+    /** «Restablecer ajustes de apariencia» or «… todos los ajustes», after its question (app.js reset). */
+    private fun reset(scope: String) {
+        val question = t(if (scope == "all")
+            "Se restablecerán todos los ajustes de esta app en este dispositivo. Tus cuentas, sesiones, mensajes y bloqueo de seguridad se conservarán. Los ajustes guardados en Telegram no cambiarán."
+        else "Se restablecerán los ajustes de esta sección en este dispositivo. Tus cuentas, sesiones, mensajes y bloqueo de seguridad se conservarán. Los ajustes guardados en Telegram no cambiarán.")
+        show(TGSettingsSheet.Confirm(question, danger = true) {
+            val before = text("language")
+            val result = call { api.resetSettings(scope = scope, account = account) as? JSONObject }?.getOrNull() ?: return@Confirm
+            mutable.update {
+                it.copy(values = result.optJSONObject("settings") ?: it.values, look = result.optJSONObject("appearance") ?: it.look,
+                    logoDraft = null)
+            }
+            store.play(TGHaptic.SUCCESS)
+            store.refreshLook()
+            if (text("language") != before) store.relocalize()
+        })
+    }
+
+    // ---- «Default reaction» (chooseDefaultReaction)
+
+    private suspend fun reactions() {
+        val data = call { api.defaultReactionChoices() as? JSONObject }?.getOrNull() ?: return
+        fun list(name: String) = data.optJSONArray(name)?.let { items -> (0 until items.length()).map { items.optString(it) } }.orEmpty()
+        show(TGSettingsSheet.Reaction(list("standard"), list("custom"), data.optString("current")))
+    }
+
+    /** A reaction chosen: saved here and, when Telegram takes it, there too. */
+    suspend fun react(value: String) {
+        dismiss()
+        val result = call { api.setDefaultReaction(value = value, account = account) as? JSONObject }?.getOrNull() ?: return
+        mutable.update { it.copy(values = JSONObject(it.values.toString()).put("quick_reaction", result.optString("current"))) }
+        store.showToast(if (result.optBoolean("synced")) t("Saved.") else t("Saved.") + " · " + t("This device"))
+        store.play(TGHaptic.SUCCESS)
+    }
+
+    // ---- «Comprobar notificaciones» (checkNotificationStatus)
+
+    suspend fun checkNotifications() {
+        show(TGSettingsSheet.Status(null))
+        val status = try {
+            if (!current()) return
+            api.notificationStatus() as? JSONObject
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            null
+        }
+        if (!current() || mutable.value.sheet !is TGSettingsSheet.Status) return
+        show(TGSettingsSheet.Status(if (status == null) listOf(TGStatusLine(t("No se pudo consultar el estado. Vuelve a intentarlo."), "error"))
+            else statusLines(status)))
+    }
+
+    /** What the check says (checkNotificationStatus's text, its failure details and the permission). */
+    fun statusLines(status: JSONObject): List<TGStatusLine> {
+        val lines = mutableListOf<TGStatusLine>()
+        val registered = status.optInt("registered_accounts")
+        val connected = status.optInt("connected_accounts")
+        val state = status.optString("state")
+        val disabled = mutable.value.values.optBoolean("notifications", true).not() || state == "disabled"
+        val accepted = state == "registered" && registered > 0 && connected > 0 && registered >= connected
+        val failed = !disabled && state in setOf("retrying", "unavailable")
+        lines += TGStatusLine(when {
+            disabled -> t("Las notificaciones están desactivadas en esta app.")
+            accepted -> t("Telegram ha aceptado el registro de {count} cuenta(s).").replace("{count}", registered.toString())
+            state == "retrying" -> t("La activación de las notificaciones no se ha completado. La app volverá a intentarlo automáticamente.")
+            connected == 0 -> t("Conecta una cuenta para comprobar el registro de notificaciones.")
+            state == "unavailable" -> t("No se pudo completar la activación de las notificaciones.")
+            else -> t("Esperando a que se complete el registro de notificaciones.")
+        })
+        if (failed) {
+            lines += TGStatusLine(t("Cuentas registradas en Telegram: {registered}. Cuentas conectadas: {connected}.")
+                .replace("{registered}", registered.toString()).replace("{connected}", connected.toString()), "muted")
+            lines += failureDetails(status.optString("phase"), status.optString("error"), status.optString("provider"))
+        }
+        val warning = if (disabled || status.isNull("privacy_warning")) "" else status.optString("privacy_warning")
+        if (warning.isNotEmpty()) {
+            lines += TGStatusLine(t("Pendiente de confirmar la privacidad de los avisos. La app volverá a intentarlo; esto no anula los registros que Telegram ya ha aceptado."))
+            lines += failureDetails("privacy", warning, "", "muted")
+        }
+        val error = status.optString("error")
+        val permission = status.optString("permission").ifEmpty {
+            when (error) { "permission_denied" -> "denied"; "permission_not_requested" -> "not_requested"; else -> "unknown" }
+        }
+        lines += TGStatusLine(t(when (permission) {
+            "denied" -> "Permiso denegado. Activa las notificaciones en Ajustes del sistema."
+            "not_requested" -> "Todavía no se ha concedido permiso para las notificaciones."
+            "granted" -> "Permiso de notificaciones concedido por el sistema."
+            else -> "Permiso del sistema: sin comprobar."
+        }), if (permission == "denied") "error" else "muted")
+        if (status.optString("provider") == "APNs" && status.optBoolean("token_received")) {
+            lines += TGStatusLine(t(if (status.optBoolean("sandbox")) "Entorno de Apple: desarrollo." else "Entorno de Apple: distribución."), "muted")
+        }
+        if (accepted && !disabled && warning.isEmpty() && permission != "denied" && permission != "not_requested") {
+            lines += TGStatusLine(t("Si no aparecen avisos, revisa el permiso de notificaciones y los modos de concentración en Ajustes del sistema."), "muted")
+        }
+        return lines
+    }
+
+    /** The step that failed and why, from fixed codes only (notificationFailureDetails). */
+    private fun failureDetails(phase: String, error: String, provider: String, kind: String = "error"): List<TGStatusLine> {
+        val connection = "La conexión falló durante la solicitud."
+        val app = "La app no pudo preparar o procesar la solicitud."
+        val telegram = "Telegram devolvió un error al procesar la solicitud."
+        val token = "Telegram rechazó el identificador de notificaciones del dispositivo."
+        val missing = "Falta la configuración del proveedor de notificaciones de esta app en Telegram."
+        val session = "Telegram no pudo validar la sesión de esta cuenta."
+        val flood = "Telegram ha limitado temporalmente estas solicitudes."
+        val causes = mapOf(
+            "permission_denied" to "El sistema no ha autorizado los avisos.",
+            "permission_not_requested" to "Falta solicitar el permiso de notificaciones.",
+            "permission_query_failed" to "No se pudo consultar el permiso de notificaciones del sistema.",
+            "privacy_registration" to "Telegram no confirmó los ajustes de privacidad de los avisos.",
+            "registration_rejected" to "Telegram no confirmó el registro de este dispositivo.",
+            "registration_error" to "La activación falló por un error no identificado.",
+            "TimeoutError" to "No se recibió a tiempo una respuesta a la solicitud.",
+            "ConnectionError" to connection, "ConnectionResetError" to connection, "ConnectionAbortedError" to connection,
+            "BrokenPipeError" to connection, "OSError" to connection,
+            "TypeError" to app, "ValueError" to app, "RuntimeError" to app,
+            "RPCError" to telegram, "BadRequestError" to telegram, "ServerError" to telegram, "RpcCallFailError" to telegram,
+            "TokenInvalidError" to token, "TokenEmptyError" to token, "TokenTypeInvalidError" to token, "TokenWasInvalidatedError" to token,
+            "TOKEN_EMPTY" to token, "TOKEN_INVALID" to token, "TOKEN_TYPE_INVALID" to token, "TOKEN_WAS_INVALIDATED" to token,
+            "AppPushApiKeyMissingError" to missing, "APP_PUSH_APIKEY_MISSING" to missing,
+            "AuthKeyUnregisteredError" to session, "AuthKeyInvalidError" to session, "AuthKeyDuplicatedError" to session,
+            "SessionRevokedError" to session, "SessionExpiredError" to session,
+            "FloodWaitError" to flood, "FloodPremiumWaitError" to flood,
+        )
+        val apple = Regex("APNs_-?\\d{1,10}").matches(error)
+        val code = if (apple || error in causes) error else null
+        val phases = mapOf(
+            "permission" to "Paso: permiso de notificaciones del sistema.",
+            "native" to if (provider == "APNs") "Paso: registro del dispositivo con Apple." else "Paso: registro del dispositivo con el sistema.",
+            "privacy" to "Paso: privacidad de los avisos en Telegram.",
+            "telegram" to "Paso: registro con Telegram.",
+        )
+        val fallback = when {
+            code?.startsWith("permission_") == true -> "permission"
+            code == "privacy_registration" -> "privacy"
+            apple -> "native"
+            code != null -> "telegram"
+            else -> null
+        }
+        val step = if (phase in phases) phase else fallback
+        return listOfNotNull(
+            TGStatusLine(t(phases[step] ?: "Paso: activación de las notificaciones.")),
+            TGStatusLine(t(when {
+                apple -> "Apple no pudo registrar el dispositivo para recibir avisos."
+                code != null -> causes.getValue(code)
+                else -> "No hay un código de error disponible para esta comprobación."
+            }), kind),
+            code?.let { TGStatusLine(t("Código: {code}.").replace("{code}", it), "muted") },
+        )
+    }
+
+    // ---- both histories (historySheet, 3.5.1)
+
+    /** The notification or the download history. */
+    suspend fun history(kind: String) {
+        mutable.update { it.copy(busy = true) }
+        val rows = try {
+            call { if (kind == "downloads") api.downloadHistory(account = account) else api.notificationHistory(account = account) }
+                ?.getOrNull() as? JSONArray
+        } finally {
+            mutable.update { it.copy(busy = false) }
+        }
+        rows ?: return
+        show(TGSettingsSheet.History(kind, historyRows(kind, rows)))
+    }
+
+    /** The rows as the sheet shows them: what happened, where from and when; or the file, its state, size and date. */
+    fun historyRows(kind: String, rows: JSONArray): List<TGHistoryRow> {
+        val language = tgLocale(store.state.value.language)
+        val format = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT, language)
+        val date = { stamp: Double -> format.format(java.util.Date((stamp * 1000).toLong())) }
+        return (0 until rows.length()).mapNotNull { index ->
+            val row = rows.optJSONObject(index) ?: return@mapNotNull null
+            val id = if (row.isNull("id") || !row.has("id")) null else row.optLong("id")
+            if (kind == "downloads") {
+                val state = mapOf("ready" to "Descarga completada", "failed" to "Descarga fallida", "cancelled" to "Descarga cancelada")
+                val total = row.optLong("total")
+                TGHistoryRow(id, row.optString("name").ifEmpty { t("File") },
+                    listOf(state[row.optString("state")]?.let(t) ?: row.optString("state"), if (total > 0) TGDownload.size(total) else "",
+                        date(row.optDouble("stamp"))).filter { it.isNotEmpty() }.joinToString(" · "),
+                    peer = row.optLong("peer"), messageId = row.optLong("message_id"), available = row.optBoolean("available"),
+                    located = row.optBoolean("located"), saved = if (row.isNull("saved")) "" else row.optString("saved"))
+            } else {
+                val phases = mapOf("received" to "Received", "duplicate" to "Duplicate suppressed", "suppressed" to "Not shown",
+                    "in_app" to "Shown in app", "submitted" to "Submitted to system", "failed" to "Delivery failed")
+                val phase = row.optString("phase")
+                TGHistoryRow(id, (phases[phase]?.let(t) ?: phase) + " · " + row.optString("source"),
+                    listOf(date(row.optDouble("stamp")), row.optString("content")).filter { it.isNotEmpty() }.joinToString(" · "))
+            }
+        }
+    }
+
+    /** «Select» / «Cancel»: choosing entries to delete together. */
+    fun selecting(on: Boolean) = (mutable.value.sheet as? TGSettingsSheet.History)?.let { show(it.copy(selecting = on, chosen = emptySet())) }
+
+    fun choose(id: Long) = (mutable.value.sheet as? TGSettingsSheet.History)?.let {
+        show(it.copy(chosen = if (id in it.chosen) it.chosen - id else it.chosen + id))
+    }
+
+    /** Deletes [ids] (one entry or the chosen ones) and shows the history again. */
+    suspend fun delete(kind: String, ids: Collection<Long>) {
+        if (ids.isEmpty()) return
+        val list = JSONArray(ids.toList())
+        call { if (kind == "downloads") api.downloadHistoryDelete(rows = list, account = account) else api.notificationHistoryDelete(ids = list, account = account) }
+            ?: return
+        history(kind)
+    }
+
+    /**
+     * «Delete» of «Delete by period»: first its question. [from] and [to] are days (yyyy-MM-dd) of the device;
+     * false when one of them is not a day.
+     */
+    fun askDeletePeriod(kind: String, period: String, from: String = "", to: String = ""): Boolean {
+        val range = if (period == "range") dayRange(from, to) ?: return false else null
+        show(TGSettingsSheet.Confirm(t("Delete the entries of this period? Saved files are kept."), danger = true) {
+            deletePeriod(kind, period, range)
+        })
+        return true
+    }
+
+    /** Two whole days of the device (both included, either order): from the first's midnight to the instant before
+     *  the midnight after the last. Null when one is not a day; an empty one is today. */
+    fun dayRange(from: String, to: String): Pair<Double, Double>? {
+        val format = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).apply { isLenient = false }
+        val today = format.format(java.util.Date())
+        val days = listOf(from, to).map { text ->
+            runCatching { format.parse(text.trim().ifEmpty { today }) }.getOrNull() ?: return null
+        }.sorted()
+        val after = java.util.Calendar.getInstance().apply {
+            time = days[1]
+            add(java.util.Calendar.DAY_OF_MONTH, 1)
+        }
+        return days[0].time / 1000.0 to after.timeInMillis / 1000.0 - 0.001
+    }
+
+    /** «Delete by period»: a preset, or [range] (seconds) for «Between two dates». */
+    suspend fun deletePeriod(kind: String, period: String, range: Pair<Double, Double>? = null) {
+        val chosen: Any = if (range != null) Unset else period
+        val start: Any = range?.first ?: Unset
+        val end: Any = range?.second ?: Unset
+        call {
+            if (kind == "downloads") api.downloadHistoryDeleteRange(account = account, period = chosen, start = start, end = end)
+            else api.notificationHistoryDeleteRange(account = account, period = chosen, start = start, end = end)
+        } ?: return
+        history(kind)
+    }
+
+    /** «Clear history», after its question. */
+    fun askClear(kind: String) = show(TGSettingsSheet.Confirm(t("Delete the whole history?"), danger = true) {
+        call { if (kind == "downloads") api.downloadHistoryClear(account = account) else api.notificationHistoryClear(account = account) }
+            ?: return@Confirm
+        history(kind)
+    })
+
+    fun askPeriod(kind: String) = show(TGSettingsSheet.Period(kind))
+
+    /** «Ir a la descarga» (goToDownload): its choices. */
+    fun goToDownload(row: TGHistoryRow) = show(TGSettingsSheet.Download(row))
+
+    /** «Abrir la app Archivos» / «Abrir la copia guardada»: false when the copy is gone. */
+    suspend fun locate(row: TGHistoryRow): Boolean {
+        val id = row.id ?: return false
+        val opened = runCatching { (api.downloadHistoryLocate(row = id, account = account) as? JSONObject)?.optBoolean("opened") }.getOrNull() == true
+        if (!opened && current()) store.showToast(t("La copia guardada ya no está disponible."))
+        return opened
+    }
+
+    /** «Ir a la descarga»'s choices that apply to [row], in goToDownload's order. */
+    fun downloadChoices(row: TGHistoryRow): List<Pair<String, String>> = listOfNotNull(
+        if (row.located) "locate" to t(when {
+            row.saved == "save_gallery" -> if (platform == "iOS") "Abrir Fotos" else "Abrir en la galería"
+            else -> if (platform == "iOS") "Abrir la app Archivos" else "Abrir la copia guardada"
+        }) else null,
+        if (row.available) "manage" to t("Gestionar en Descargas") else null,
+        "message" to t("Ir al mensaje"),
+        if (!row.available) "again" to t("Descargar de nuevo") else null,
+    )
+
+    /**
+     * One of [downloadChoices]. «Ir al mensaje» answers the chat to open (the caller opens its screen and
+     * [TGConversation.jumpWhenOpen] brings the message into view); the rest happen here.
+     */
+    suspend fun download(row: TGHistoryRow, choice: String): TGChat? {
+        dismiss()
+        val peer = row.peer ?: return null
+        when (choice) {
+            "locate" -> locate(row)
+            "manage" -> store.downloads.show()
+            "again" -> {
+                val id = row.messageId ?: return null
+                call {
+                    if (row.title.isNotEmpty() && row.title != t("File")) api.downloadStart(peer = peer, id = id, account = account, name = row.title)
+                    else api.downloadStart(peer = peer, id = id, account = account)
+                } ?: return null
+                store.downloads.show()
+            }
+            "message" -> return store.chats.state.value.chat(peer) ?: TGChat(peer, "…")
+        }
+        return null
+    }
+}
+
+/** A ringtone saved in the account (api_ringtones). */
+data class TGRingtone(val id: String, val title: String)
+
+/** Telegram's notification settings of a kind of chat or of one chat (notification_settings.read_settings). */
+data class TGNotifySettings(
+    val showPreviews: Boolean = true,
+    val silent: Boolean = false,
+    val storiesMuted: Boolean = false,
+    val storiesHideSender: Boolean = false,
+    /** Seconds since 1970; null when not muted, 2147483647 for ever. */
+    val muteUntil: Long? = null,
+    val sound: String? = null,
+    val storiesSound: String? = null,
+) {
+    companion object {
+        const val FOREVER = 2147483647L
+
+        fun from(value: Any?): TGNotifySettings {
+            val item = value as? JSONObject ?: JSONObject()
+            fun flag(key: String, fallback: Boolean) = if (item.isNull(key)) fallback else item.optBoolean(key, fallback)
+            fun name(key: String) = if (item.isNull(key) || !item.has(key)) null else item.optString(key)
+            return TGNotifySettings(flag("show_previews", true), flag("silent", false), flag("stories_muted", false),
+                flag("stories_hide_sender", false), if (item.isNull("mute_until") || !item.has("mute_until")) null else item.optLong("mute_until"),
+                name("sound"), name("stories_sound"))
+        }
+    }
+}
+
+/** Telegram's reaction notifications (notification_settings.read_reactions). */
+data class TGReactionNotify(val messages: String, val stories: String, val pollVotes: String, val showPreviews: Boolean, val sound: String?) {
+    companion object {
+        fun from(value: Any?): TGReactionNotify {
+            val item = value as? JSONObject ?: JSONObject()
+            return TGReactionNotify(item.optString("messages", "off"), item.optString("stories", "off"), item.optString("poll_votes", "off"),
+                item.optBoolean("show_previews", true), if (item.isNull("sound") || !item.has("sound")) null else item.optString("sound"))
+        }
+    }
+}
+
+/** The sheet of Telegram's notification settings. */
+sealed class TGNotifySheet {
+    /** «Telegram settings (synchronized)»: private chats, groups, channels, exceptions, reactions and reset. */
+    data object Menu : TGNotifySheet()
+
+    data class Exceptions(val chats: List<Pair<Long, String>>) : TGNotifySheet()
+
+    /** A kind of chat ([target] private, groups or channels) or one chat (its id). */
+    data class Form(val title: String, val target: Any, val current: TGNotifySettings, val ringtones: List<TGRingtone>) : TGNotifySheet()
+
+    data class Reactions(val current: TGReactionNotify, val contacts: Boolean, val ringtones: List<TGRingtone>) : TGNotifySheet()
+
+    class Confirm(val text: String, val action: suspend () -> Unit) : TGNotifySheet()
+}
+
+/**
+ * Telegram's notification settings (app.js telegramNotifications, notificationForm, reactionNotifications and
+ * chatNotifications): Settings opens them, and each chat's from its menu and its profile.
+ */
+class TGNotifications(private val store: TGStore) {
+    data class State(val sheet: TGNotifySheet? = null, val account: String? = null)
+
+    private val mutable = MutableStateFlow(State())
+    val state: StateFlow<State> = mutable.asStateFlow()
+    private val api get() = store.client.api
+    private val t: (String) -> String = store::t
+    private var busy = false
+
+    private fun current(account: String?) = store.state.value.let { it.account == account && !it.locked }
+
+    fun dismiss() = mutable.update { it.copy(sheet = null) }
+    private fun show(sheet: TGNotifySheet, account: String?) = mutable.update { State(sheet, account) }
+
+    /** The account the sheet belongs to went: it goes too. */
+    fun follow() {
+        if (!current(mutable.value.account)) dismiss()
+    }
+
+    private suspend fun <T> call(account: String?, work: suspend () -> T): T? {
+        if (!current(account)) return null
+        return try {
+            work().takeIf { current(account) }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (current(account)) {
+                store.showToast((error as? TGClientError.Core)?.message ?: t("Error"))
+                store.play(TGHaptic.ERROR)
+            }
+            null
+        }
+    }
+
+    private suspend fun ringtones(): List<TGRingtone> {
+        val items = runCatching { api.ringtones() as? JSONArray }.getOrNull() ?: return emptyList()
+        return (0 until items.length()).mapNotNull { index ->
+            items.optJSONObject(index)?.let { TGRingtone(it.optString("id"), it.optString("title")) }
+        }
+    }
+
+    /** «Telegram settings (synchronized)». */
+    fun telegram() = show(TGNotifySheet.Menu, store.state.value.account)
+
+    /** Private chats, groups or channels. */
+    suspend fun kind(target: String, title: String) {
+        val account = store.state.value.account
+        val all = call(account) { api.notifyPreferences() as? JSONObject } ?: return
+        val sounds = ringtones()
+        if (current(account)) show(TGNotifySheet.Form(title, target, TGNotifySettings.from(all.opt(target)), sounds), account)
+    }
+
+    /** «Notifications» of one chat (chatNotifications). */
+    suspend fun chat(peer: Long, name: String) {
+        val account = store.state.value.account
+        val settings = call(account) { api.notifyPreferences(peer = peer) } ?: return
+        val sounds = ringtones()
+        if (current(account)) show(TGNotifySheet.Form(name, peer, TGNotifySettings.from(settings), sounds), account)
+    }
+
+    /** «Exceptions»: the chats with their own settings. */
+    suspend fun exceptions() {
+        val account = store.state.value.account
+        val items = call(account) { api.notifyExceptions() as? JSONArray } ?: return
+        val chats = (0 until items.length()).mapNotNull { index -> items.optJSONObject(index)?.let { it.optLong("id") to it.optString("name") } }
+        if (chats.isEmpty()) store.showToast(t("Sin resultados.")) else show(TGNotifySheet.Exceptions(chats), account)
+    }
+
+    /** «Reactions» and «Contact joined Telegram». */
+    suspend fun reactions() {
+        val account = store.state.value.account
+        val data = call(account) { api.notifyReactionsAndContacts() as? JSONObject } ?: return
+        val sounds = ringtones()
+        if (current(account)) show(TGNotifySheet.Reactions(TGReactionNotify.from(data.opt("reactions")),
+            data.optBoolean("contacts_joining"), sounds), account)
+    }
+
+    /** «Reset all notifications», after its question. */
+    fun askReset() {
+        val account = store.state.value.account
+        show(TGNotifySheet.Confirm(t("Reset every notification setting, exceptions included, to Telegram’s defaults?")) {
+            if (call(account) { api.notifyReset(account = account) } != null) {
+                store.showToast(t("Saved."))
+                store.play(TGHaptic.SUCCESS)
+            }
+        }, account)
+    }
+
+    /** The choices of «Mute until»: the current state first, then the durations, «Forever» and «Date». */
+    fun muteChoices(current: TGNotifySettings, now: Long = System.currentTimeMillis() / 1000): List<TGSettingOption> {
+        val until = current.muteUntil
+        val keep = when {
+            until != null && until >= TGNotifySettings.FOREVER -> t("Forever")
+            until != null && until > now -> java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT,
+                tgLocale(store.state.value.language)).format(java.util.Date(until * 1000))
+            else -> t("Settings")
+        }
+        return listOf(TGSettingOption("keep", keep), TGSettingOption("0", t("Activar sonido")), TGSettingOption("3600", t("For 1 hour")),
+            TGSettingOption("86400", t("For 1 day")), TGSettingOption("604800", t("For 7 days")),
+            TGSettingOption("forever", t("Forever")), TGSettingOption("date", t("Date")))
+    }
+
+    /** A sound's choices: as it is now, the default, off and the account's ringtones (notificationSound). */
+    fun soundChoices(current: String?, ringtones: List<TGRingtone>): List<TGSettingOption> {
+        val named = ringtones.firstOrNull { it.id == current }
+        val now = named?.let { "♪ " + it.title } ?: when (current) {
+            "none" -> t("Off"); "default" -> t("Default"); "custom" -> t("Custom"); else -> t("Settings")
+        }
+        return listOfNotNull(
+            TGSettingOption("", now),
+            if (current != "default") TGSettingOption("default", t("Default")) else null,
+            if (current != "none") TGSettingOption("none", t("Off")) else null,
+        ) + ringtones.filter { it.id != current }.map { TGSettingOption(it.id, "♪ " + it.title) }
+    }
+
+    /**
+     * «Guardar» of a form: only what changed; [mute] is a choice of [muteChoices] ([date] for «Date», in seconds).
+     * False (the form stays) when the date is not in the future or Telegram refused it.
+     */
+    suspend fun save(form: TGNotifySheet.Form, flags: Map<String, Boolean>, sound: String, storiesSound: String, mute: String,
+                     date: Long? = null, now: Long = System.currentTimeMillis() / 1000): Boolean {
+        if (busy) return false
+        val account = mutable.value.account
+        val before = mapOf("show_previews" to form.current.showPreviews, "silent" to form.current.silent,
+            "stories_muted" to form.current.storiesMuted, "stories_hide_sender" to form.current.storiesHideSender)
+        val changes = JSONObject()
+        flags.forEach { (key, on) -> if (before[key] != null && before[key] != on) changes.put(key, on) }
+        if (sound.isNotEmpty()) changes.put("sound", sound)
+        if (storiesSound.isNotEmpty()) changes.put("stories_sound", storiesSound)
+        when (mute) {
+            "keep" -> {}
+            "forever" -> changes.put("mute_until", TGNotifySettings.FOREVER)
+            "date" -> {
+                if (date == null || date <= now || date > TGNotifySettings.FOREVER) {
+                    store.showToast(t("Invalid date"))
+                    store.play(TGHaptic.ERROR)
+                    return false
+                }
+                changes.put("mute_until", date)
+            }
+            else -> {
+                val seconds = mute.toLongOrNull() ?: 0
+                changes.put("mute_until", if (seconds > 0) now + seconds else 0)
+            }
+        }
+        if (changes.length() == 0) return true
+        busy = true
+        try {
+            call(account) { api.saveNotifyPreferences(target = form.target, changes = changes, account = account) } ?: return false
+            store.play(TGHaptic.SUCCESS)
+            if (form.target is Long && changes.has("mute_until")) store.chats.refresh()
+            return true
+        } finally {
+            busy = false
+        }
+    }
+
+    /** «Guardar» of «Reactions»: the reactions that changed, then «Contact joined Telegram» if it changed. */
+    suspend fun saveReactions(form: TGNotifySheet.Reactions, scopes: Map<String, String>, preview: Boolean, sound: String,
+                              contacts: Boolean): Boolean {
+        if (busy) return false
+        val account = mutable.value.account
+        val before = mapOf("messages" to form.current.messages, "stories" to form.current.stories, "poll_votes" to form.current.pollVotes)
+        val changes = JSONObject()
+        scopes.forEach { (key, value) -> if (before[key] != null && before[key] != value) changes.put(key, value) }
+        if (preview != form.current.showPreviews) changes.put("show_previews", preview)
+        if (sound.isNotEmpty()) changes.put("sound", sound)
+        busy = true
+        try {
+            if (changes.length() > 0 && call(account) { api.saveNotifyReactions(changes = changes, account = account) } == null) return false
+            if (contacts != form.contacts && call(account) { api.saveNotifyContacts(enabled = contacts, account = account) } == null) return false
+            store.play(TGHaptic.SUCCESS)
+            return true
+        } finally {
+            busy = false
+        }
+    }
+}

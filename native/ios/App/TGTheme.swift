@@ -1,0 +1,378 @@
+// 4.0 alfa: TeleGraph's look in SwiftUI: the palette and text style of `native_look` (the same values
+// the watches use), with the ASCII green on black when nothing was chosen, and the rest of the web
+// interface's Personalization (native_ui.interface_look): lines, corners, background, swipe actions
+// and «Composición de la interfaz».
+import SwiftUI
+import UIKit
+
+/// «Composición de la interfaz» (presentation.py / web/presentation.js): what the web interface lets
+/// each device change in its bars, lists and controls. Zero sizes and absent colours keep the default.
+public struct TGPresentation: Equatable, Sendable {
+    /// brackets «[ Text ]», plain «Text» or icons.
+    public var controls = "brackets"
+    /// The list's header action: the menu «≡», or «✎» for a new chat beside «⋯».
+    public var primaryAction = "menu"
+    public var listTitle = ""
+    public var headerAlignment = "left"
+    public var showOnline = true
+    /// «+-- Title --+», «> item» and «## Section»; off, the plain words.
+    public var textDecoration = true
+    /// dashed, solid or none.
+    public var separators = "dashed"
+    public var separatorInset: CGFloat = 0
+    public var rowHeight: CGFloat = 0
+    public var avatarSize: CGFloat = 0
+    public var previewLines = 1
+    public var listAvatars = true, listTimes = true, listBadges = true
+    public var titleColor: Color?, secondaryColor: Color?, panelColor: Color?
+    public var separatorColor: Color?, badgeColor: Color?, controlColor: Color?
+    public var headerFontSize: CGFloat = 0, nameFontSize: CGFloat = 0
+    public var previewFontSize: CGFloat = 0, metadataFontSize: CGFloat = 0
+    public var titleWeight = 700
+    public var buttonHeight: CGFloat = 44
+
+    public init() {}
+
+    init(_ value: JSONValue?) {
+        guard let value else { return }
+        func string(_ key: String, _ fallback: String) -> String { value[key]?.string ?? fallback }
+        func number(_ key: String) -> CGFloat { CGFloat(value[key]?.double ?? 0) }
+        func flag(_ key: String) -> Bool { value[key]?.bool ?? true }
+        func color(_ key: String) -> Color? { value[key]?.string.flatMap { $0.count == 7 ? Color(hex: $0) : nil } }
+        controls = string("controls", controls)
+        primaryAction = string("primary_action", primaryAction)
+        listTitle = string("list_title", "")
+        headerAlignment = string("header_alignment", headerAlignment)
+        showOnline = flag("show_online")
+        textDecoration = flag("text_decoration")
+        separators = string("separators", separators)
+        separatorInset = number("separator_inset")
+        rowHeight = number("row_height")
+        avatarSize = number("avatar_size")
+        previewLines = min(max(Int(value["preview_lines"]?.double ?? 1), 1), 4)
+        listAvatars = flag("list_avatars")
+        listTimes = flag("list_times")
+        listBadges = flag("list_badges")
+        titleColor = color("title_color")
+        secondaryColor = color("secondary_color")
+        panelColor = color("panel_color")
+        separatorColor = color("separator_color")
+        badgeColor = color("badge_color")
+        controlColor = color("control_color")
+        headerFontSize = number("header_font_size")
+        nameFontSize = number("name_font_size")
+        previewFontSize = number("preview_font_size")
+        metadataFontSize = number("metadata_font_size")
+        titleWeight = Int(value["title_weight"]?.double ?? 700)
+        buttonHeight = max(CGFloat(value["button_height"]?.double ?? 44), 44)
+    }
+}
+
+@available(iOS 17.0, *)
+public struct TGTheme: Equatable, Sendable {
+    public var background = Color(hex: "#08100c"), panel = Color(hex: "#0e1b13")
+    public var text = Color(hex: "#8cf5a6"), muted = Color(hex: "#80a98c"), strong = Color(hex: "#bdffcd")
+    public var dark = true
+    public var name = "TeleGraph"
+    public var scale: CGFloat = 1
+    public var bold = false, italic = false
+    public var font = ""
+    public var reduceMotion = false
+    // The rest of the web interface's look (native_ui.interface_look).
+    public var line = Color(hex: "#294d34"), selected = Color(hex: "#1d3928"), danger = Color(hex: "#ff8f8f")
+    /// «Button corners», «Menu corners» and «Bubble corners» in px; zero keeps TeleGraph's square corners.
+    public var buttonRadius: CGFloat = 0, menuRadius: CGFloat = 0, bubbleRadius: CGFloat = 0
+    /// The background picture chosen on this device (/background) and how much the palette veils it.
+    public var picture = ""
+    public var dim = 55
+    /// What swiping a chat right and left does (none, menu, read, archive, pin, mute, profile, folders).
+    public var swipeRight = "read", swipeLeft = "menu"
+    /// «Typing and online in the chat list» (advanced features).
+    public var listActivity = true
+    /// /logo's parameters (variant, colour, theme) for the app's logo.
+    public var brandLogo: [String: String] = [:]
+    public var presentation = TGPresentation()
+    /// Personalization › Effects (core.effects_json): message text, buttons, panels.
+    public var effects = TGEffects()
+    /// «Burbujas»: messages in bubbles (with «Bubble corners»), or the web's plain lines.
+    public var bubbles = false
+    /// «Color de burbujas recibidas / enviadas», or nil for the design's own.
+    public var bubbleIn: Color?, bubbleOut: Color?
+    /// Phase 4b: how much the text size where the theme is read enlarges the body's 17 pt (nil: the system's), so
+    /// a view that limits Dynamic Type, as the bars do, limits the sizes given in em too.
+    public var textFactor: CGFloat?
+    private var bubbleInHex = "", bubbleOutHex = ""
+    /// The options only the native designs offer (native_ui.NATIVE_OPTIONS).
+    public var translucent = false, haptics = true, motion = "normal", floatingButton = true
+    /// The chosen design («Diseños», designs.py): "classic" (TeleGraph's terminal look) or "modern".
+    public var design = "classic"
+    public var modern: Bool { design == "modern" }
+
+    /// The text over a chosen bubble colour: black or white by its luminance, as app.js's --bubble-*-ink.
+    public func bubbleInk(out: Bool) -> Color? {
+        let hex = out ? bubbleOutHex : bubbleInHex
+        guard hex.count == 7, let number = Int(hex.dropFirst(), radix: 16) else { return nil }
+        func linear(_ value: Int) -> Double {
+            let c = Double(value) / 255
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * linear(number >> 16 & 0xFF) + 0.7152 * linear(number >> 8 & 0xFF) + 0.0722 * linear(number & 0xFF)
+        return luminance > 0.179 ? .black : .white
+    }
+
+    public init() {}
+
+    init(_ look: JSONValue) {
+        if let value = look["bg"]?.string { background = Color(hex: value) }
+        if let value = look["panel"]?.string { panel = Color(hex: value) }
+        if let value = look["text"]?.string { text = Color(hex: value) }
+        if let value = look["muted"]?.string { muted = Color(hex: value) }
+        if let value = look["strong"]?.string { strong = Color(hex: value) }
+        if let value = look["line"]?.string { line = Color(hex: value) }
+        if let value = look["selected"]?.string { selected = Color(hex: value) }
+        if let value = look["danger"]?.string { danger = Color(hex: value) }
+        dark = look["bg"]?.string.map { Color.luminance(hex: $0) < 0.5 } ?? true
+        name = look["name"]?.string ?? name
+        scale = CGFloat(look["scale"]?.double ?? 1)
+        bold = look["bold"]?.bool ?? false
+        italic = look["italic"]?.bool ?? false
+        font = look["font"]?.string ?? ""
+        reduceMotion = look["reduce_animations"]?.bool ?? false
+        buttonRadius = CGFloat(look["button_radius"]?.double ?? 0)
+        menuRadius = CGFloat(look["menu_radius"]?.double ?? 0)
+        bubbleRadius = CGFloat(look["bubble_radius"]?.double ?? 0)
+        picture = look["background"]?.string ?? ""
+        dim = Int(look["dim"]?.double ?? 55)
+        swipeRight = look["swipe_right"]?.string ?? "read"
+        swipeLeft = look["swipe_left"]?.string ?? "menu"
+        listActivity = look["list_activity"]?.bool ?? true
+        for key in ["variant", "color", "theme"] {
+            if let value = look["brand_logo"]?[key]?.string { brandLogo[key] = value }
+        }
+        presentation = TGPresentation(look["presentation"])
+        design = look["design"]?.string ?? "classic"
+        effects = TGEffects(look["effects"])
+        bubbles = look["bubbles"]?.bool ?? false
+        bubbleInHex = look["bubble_in"]?.string ?? ""
+        bubbleOutHex = look["bubble_out"]?.string ?? ""
+        bubbleIn = bubbleInHex.count == 7 ? Color(hex: bubbleInHex) : nil
+        bubbleOut = bubbleOutHex.count == 7 ? Color(hex: bubbleOutHex) : nil
+        translucent = look["native"]?["material"]?.string == "translucent"
+        haptics = look["native"]?["haptics"]?.bool ?? true
+        motion = look["native"]?["motion"]?.string ?? "normal"
+        floatingButton = look["native"]?["floating_button"]?.bool ?? true
+    }
+
+    // The presentation colours over the palette, as presentation.css does.
+    public var title: Color { presentation.titleColor ?? strong }
+    public var secondary: Color { presentation.secondaryColor ?? muted }
+    public var bar: Color { presentation.panelColor ?? panel }
+    public var separator: Color { presentation.separatorColor ?? line }
+    public var badge: Color { presentation.badgeColor ?? text }
+    public var control: Color { presentation.controlColor ?? text }
+    public var controlStrong: Color { presentation.controlColor ?? strong }
+    public var decorated: Bool { presentation.textDecoration }
+
+    /// The body's growth at each text size, from the system's own metrics.
+    static let textFactors: [DynamicTypeSize: CGFloat] = Dictionary(uniqueKeysWithValues: DynamicTypeSize.allCases.map { size in
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
+        return (size, UIFontMetrics(forTextStyle: .body).scaledValue(for: 170, compatibleWith: traits) / 170)
+    })
+
+    /// `value` points of text grown as the body grows.
+    private func scaled(_ value: CGFloat) -> CGFloat {
+        textFactor.map { value * $0 } ?? UIFontMetrics(forTextStyle: .body).scaledValue(for: value)
+    }
+
+    /// One «em» of the interface's text (the web's --size), for sizes the web gives in em; it follows
+    /// the system's text size too.
+    public var em: CGFloat { scaled(17 * scale) }
+
+    /// The app's typeface at a size of the system's text styles, so Dynamic Type still applies.
+    public func font(_ style: Font.TextStyle, bold strong: Bool = false) -> Font {
+        let (design, weight) = face(strong)
+        var result = Font.system(style, design: design).weight(weight)
+        if font == "handwriting" { result = result.italic() }
+        return result
+    }
+
+    /// The app's typeface at `value` em (the web's font-size: .8em and friends), or at `px` when a
+    /// size of «Composición de la interfaz» sets it.
+    public func ems(_ value: CGFloat, bold strong: Bool = false, px: CGFloat = 0, weight custom: Int? = nil) -> Font {
+        var (design, weight) = face(strong)
+        if let custom { weight = Self.weight(custom) }
+        let size = px > 0 ? scaled(px) : em * value
+        var result = Font.system(size: size, weight: weight, design: design)
+        if font == "handwriting" { result = result.italic() }
+        return result
+    }
+
+    /// «Title weight» for names and titles.
+    public var titleFont: Font { ems(1, px: presentation.headerFontSize, weight: presentation.titleWeight) }
+
+    private func face(_ strong: Bool) -> (Font.Design, Font.Weight) {
+        let heavy = strong
+        switch font {
+        case "sans", "system", "sf", "sf_compact", "humanist", "smallcaps": return (.default, heavy ? .bold : .regular)
+        case "rounded", "sf_rounded", "casual": return (.rounded, heavy ? .bold : .regular)
+        case "serif", "classic", "book", "new_york", "noto_serif", "handwriting": return (.serif, heavy ? .bold : .regular)
+        case "light": return (.default, heavy ? .semibold : .light)
+        case "medium": return (.default, heavy ? .heavy : .medium)
+        default: return (.monospaced, heavy ? .bold : .regular)  // "", courier, mono, typewriter: the ASCII look
+        }
+    }
+
+    static func weight(_ value: Int) -> Font.Weight {
+        switch value {
+        case ..<200: .ultraLight
+        case ..<300: .thin
+        case ..<400: .light
+        case ..<500: .regular
+        case ..<600: .medium
+        case ..<700: .semibold
+        case ..<800: .bold
+        case ..<900: .heavy
+        default: .black
+        }
+    }
+
+    /// Springs for movement at the chosen speed, or none when «Disable all animations» is on.
+    public var spring: Animation? {
+        if reduceMotion { return nil }
+        switch motion {
+        case "fast": return .spring(response: 0.24, dampingFraction: 0.9)
+        case "gentle": return .spring(response: 0.6, dampingFraction: 0.78)
+        default: return .spring(response: 0.38, dampingFraction: 0.86)
+        }
+    }
+
+    /// Bars, menus and sheets: the palette's colour, or the system's translucent material.
+    public func fill(_ color: Color) -> AnyShapeStyle {
+        translucent ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(color)
+    }
+}
+
+/// Personalization › Effects, as web/app.js applySettings turns them into CSS: sizes in px (zero is
+/// off) and colours (nil follows the theme: the background for text, the line for controls).
+public struct TGEffects: Equatable, Sendable {
+    public var bold = false, italic = false, strike = false, uppercase = false
+    public var underline: CGFloat = 0, textShadow: CGFloat = 0, textBorder: CGFloat = 0
+    public var buttonBorder: CGFloat = 0, buttonShadow: CGFloat = 0, menuBorder: CGFloat = 0, menuShadow: CGFloat = 0
+    public var underlineColor: Color?, textShadowColor: Color?, textBorderColor: Color?
+    public var buttonBorderColor: Color?, buttonShadowColor: Color?, menuBorderColor: Color?, menuShadowColor: Color?
+
+    public init() {}
+
+    init(_ value: JSONValue?) {
+        guard let value else { return }
+        func size(_ key: String) -> CGFloat { CGFloat(value[key]?.double ?? 0) }
+        func color(_ key: String) -> Color? { value[key + "_color"]?.string.flatMap { $0.count == 7 ? Color(hex: $0) : nil } }
+        bold = value["text_bold"]?.bool ?? false
+        italic = value["text_italic"]?.bool ?? false
+        strike = value["text_strike"]?.bool ?? false
+        uppercase = value["text_uppercase"]?.bool ?? false
+        underline = size("text_underline"); underlineColor = color("text_underline")
+        textShadow = size("text_shadow"); textShadowColor = color("text_shadow")
+        textBorder = size("text_border"); textBorderColor = color("text_border")
+        buttonBorder = size("button_border"); buttonBorderColor = color("button_border")
+        buttonShadow = size("button_shadow"); buttonShadowColor = color("button_shadow")
+        menuBorder = size("menu_border"); menuBorderColor = color("menu_border")
+        menuShadow = size("menu_shadow"); menuShadowColor = color("menu_shadow")
+    }
+}
+
+@available(iOS 17.0, *)
+extension View {
+    /// «Message text» effects on a message's text: bold, italic, strikethrough, capitals, underline,
+    /// shadow and outline, in both designs.
+    func tgMessageText(_ theme: TGTheme) -> some View {
+        let effects = theme.effects
+        return self
+            .bold(effects.bold).italic(effects.italic)
+            .strikethrough(effects.strike)
+            .underline(effects.underline > 0, color: effects.underlineColor)
+            .textCase(effects.uppercase ? .uppercase : nil)
+            .shadow(color: effects.textShadow > 0 ? (effects.textShadowColor ?? theme.background) : .clear,
+                    radius: effects.textShadow / 2, x: 1, y: 1)
+            .shadow(color: effects.textBorder > 0 ? (effects.textBorderColor ?? theme.background) : .clear,
+                    radius: effects.textBorder / 4)
+    }
+
+    /// Buttons' «Border» and «Shadow» effects around `shape`.
+    func tgButtonEffects<S: InsettableShape>(_ theme: TGTheme, _ shape: S) -> some View {
+        let effects = theme.effects
+        return self
+            .overlay(shape.strokeBorder(effects.buttonBorderColor ?? theme.line, lineWidth: effects.buttonBorder)
+                .opacity(effects.buttonBorder > 0 ? 1 : 0))
+            .shadow(color: effects.buttonShadow > 0 ? (effects.buttonShadowColor ?? theme.line) : .clear,
+                    radius: effects.buttonShadow / 2)
+    }
+
+    /// Panels' («Panels and controls») «Border» and «Shadow» effects around `shape`: sheets, menus,
+    /// the search field.
+    func tgPanelEffects<S: InsettableShape>(_ theme: TGTheme, _ shape: S) -> some View {
+        let effects = theme.effects
+        return self
+            .overlay(shape.strokeBorder(effects.menuBorderColor ?? theme.line, lineWidth: effects.menuBorder)
+                .opacity(effects.menuBorder > 0 ? 1 : 0))
+            .shadow(color: effects.menuShadow > 0 ? (effects.menuShadowColor ?? theme.line) : .clear,
+                    radius: effects.menuShadow / 2)
+    }
+}
+
+/// The designs that come with the app (designs.py BUILTIN): what the native menus offer. «Web» makes
+/// the app shell swap the window back to the web interface.
+public struct TGDesign: Identifiable, Sendable {
+    public let id: String
+    public let name: String  // a key of the interface's texts
+    public static let builtin = [TGDesign(id: "web", name: "Web"), TGDesign(id: "classic", name: "Clásico"),
+                                 TGDesign(id: "modern", name: "Moderno")]
+}
+
+extension Color {
+    init(hex: String) {
+        let value = UInt64(hex.drop { $0 == "#" }, radix: 16) ?? 0
+        self.init(red: Double((value >> 16) & 0xFF) / 255, green: Double((value >> 8) & 0xFF) / 255,
+                  blue: Double(value & 0xFF) / 255)
+    }
+
+    static func luminance(hex: String) -> Double {
+        let value = UInt64(hex.drop { $0 == "#" }, radix: 16) ?? 0
+        let red = Double((value >> 16) & 0xFF), green = Double((value >> 8) & 0xFF), blue = Double(value & 0xFF)
+        return (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255
+    }
+}
+
+/// Keep compact labels in standard sizes and let them wrap at accessibility sizes.
+@available(iOS 17.0, *)
+private struct TGReadableLines: ViewModifier {
+    let count: Int
+    @Environment(\.dynamicTypeSize) private var size
+
+    func body(content: Content) -> some View {
+        content.lineLimit(size.isAccessibilitySize ? nil : count)
+    }
+}
+
+@available(iOS 17.0, *)
+extension View {
+    func tgReadableLines(_ count: Int = 1) -> some View { modifier(TGReadableLines(count: count)) }
+}
+
+@available(iOS 17.0, *)
+private struct ThemeKey: EnvironmentKey {
+    static let defaultValue = TGTheme()
+}
+
+@available(iOS 17.0, *)
+extension EnvironmentValues {
+    public var tgTheme: TGTheme {
+        get {
+            var theme = self[ThemeKey.self]
+            theme.reduceMotion = theme.reduceMotion || accessibilityReduceMotion
+            theme.textFactor = TGTheme.textFactors[dynamicTypeSize]
+            return theme
+        }
+        set { self[ThemeKey.self] = newValue }
+    }
+}

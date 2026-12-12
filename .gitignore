@@ -10,3 +10,4 @@ dist/
 src/tg_ascii_mobile/__pycache__/
 .briefcase/
 google-services.json
+.kotlin/

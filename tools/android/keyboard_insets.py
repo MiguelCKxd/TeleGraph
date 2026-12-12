@@ -3,6 +3,7 @@ import re
 
 
 def main_activity(source):
+    source = status_bar_tag(source)
     marker = '// TeleGraph: the root viewport excludes the keyboard exactly once.'
     if marker in source:
         return source
@@ -21,6 +22,16 @@ def main_activity(source):
                     contentLp.setMargins(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom);
                     v.setLayoutParams(contentLp);
                 }''', 1)
+
+
+def status_bar_tag(source):
+    """Tags the view the template paints behind the status bar (Android 15+), so the 4.0 native
+    interface (TGRoot.kt) can paint it in its palette and give it back when the web returns."""
+    tag = 'statusBarBackground.setTag("tg-status-bar");'
+    anchor = 'statusBarBackground.setBackgroundColor(getColor(R.color.colorPrimaryDark));'
+    if tag in source or source.count(anchor) != 1:
+        return source
+    return source.replace(anchor, anchor + '\n        ' + tag, 1)
 
 
 def manifest(source):

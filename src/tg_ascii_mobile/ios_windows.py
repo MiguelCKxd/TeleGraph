@@ -2,7 +2,7 @@
 
 Toga drives the main window through one scene. Chat windows are extra scenes
 (UIApplication.requestSceneSessionActivation, like WhatsApp for iPad), each
-with a WKWebView showing the local page in its window mode. Toga's app
+with its own SwiftUI store or a WKWebView in window mode, following the design. Toga's app
 delegate always answers with its own scene delegate, so its scene
 configuration method is replaced by one that sends chat scenes (and any extra
 app window the user opens from the system) here. iOS restores these windows
@@ -13,7 +13,7 @@ from urllib.parse import quote
 ACTIVITY = 'org.tgas.chat'
 _windows = {}      # scene pointer -> (window, web view, peer, activity)
 _installed = False
-_glass_windows = {}  # native SwiftUI hosts, detached with their scene
+_glass_windows = {}  # glass overlays on web scenes, detached with their scene
 
 
 def install(app):
@@ -40,6 +40,7 @@ def install(app):
     NSUserActivity = ObjCClass('NSUserActivity')
     core = app.core
     pending = {}
+    replacing = {}
     session_file = core.root / 'mobile' / 'ios-chat-scenes.json'
     saved_sessions = read_json(session_file, {})
 
@@ -49,10 +50,10 @@ def install(app):
         except OSError as exc:
             print('chat scene state:', exc)
 
-    def activated(activity):
+    def activated(activity, opened=True):
         peer = peer_of(activity)
         for callback in pending.pop((account_of(activity), peer), []):
-            callback(True)
+            callback(opened)
 
     def page_url(peer, account):
         base = f'http://127.0.0.1:{core.port}/?t={core.token}&platform=iOS&top=0&bottom=0'
@@ -62,9 +63,69 @@ def install(app):
         url = NSURL.URLWithString(page_url(peer, account_of(activity)))
         web.loadRequest_(NSURLRequest.requestWithURL_(url))
 
-    def reload_pages():
-        for _, web, peer, activity in _windows.values():
+    def detach_glass(key):
+        glass = _glass_windows.pop(key, None)
+        if glass is not None:
+            try:
+                glass.detach()
+            except Exception as exc:
+                print('native glass detach:', type(exc).__name__)
+
+    def configure(window, peer, activity):
+        scene = window.windowScene
+        key = scene.ptr.value
+        account = account_of(activity)
+        detach_glass(key)
+        if peer is not None and account and core.native_interface_enabled():
+            try:
+                host = ObjCClass('TGNativeRoot').chatControllerWithPort_token_peer_account_(
+                    core.port, core.token, int(peer), account)
+            except Exception as exc:
+                print('native chat scene:', type(exc).__name__)
+                host = None
+            if host is None:
+                activated(activity, False)
+                application.requestSceneSessionDestruction_options_errorHandler_(scene.session, None, None)
+                return False
+            window.rootViewController = host
+            web = None
+        else:
+            controller = UIViewController.alloc().init()
+            web = WKWebView.alloc().initWithFrame_configuration_(window.bounds, inline_configuration())
+            web.setOpaque_(False)
+            web.backgroundColor = UIColor.colorWithRed_green_blue_alpha_(8 / 255, 16 / 255, 12 / 255, 1.0)
+            web.scrollView.bounces = False
+            pinch = web.scrollView.pinchGestureRecognizer
+            if pinch is not None:
+                pinch.enabled = False
+            controller.view = web
+            window.rootViewController = controller
+            from .ios_liquid_glass import attach
+            _glass_windows[key] = attach(web)
             load_page(web, peer, activity)
+        _windows[key] = (window, web, peer, activity)
+        return True
+
+    def finish_controller(window, callback):
+        bridge = ObjCClass('TGNativeRoot')
+        bridge.finishChatController_completion_(window.rootViewController, Block(lambda: callback(), None))
+
+    def refresh_windows(port_changed=False):
+        for window, web, peer, activity in list(_windows.values()):
+            native = peer is not None and bool(account_of(activity)) and core.native_interface_enabled()
+            if web is None and (not native or port_changed):
+                key = window.windowScene.ptr.value
+                if key in replacing:
+                    continue
+                replacing[key] = window
+                def replace(key=key, window=window, peer=peer, activity=activity):
+                    if replacing.pop(key, None) is window and key in _windows:
+                        configure(window, peer, activity)
+                finish_controller(window, replace)
+            elif native and web is not None:
+                configure(window, peer, activity)
+            elif port_changed:
+                load_page(web, peer, activity)
 
     def chat_activity(session=None, options=None):
         candidates = []
@@ -123,21 +184,10 @@ def install(app):
             activity = chat_activity(session, options)
             peer = peer_of(activity) if activity is not None else None
             window = UIWindow.alloc().initWithWindowScene_(scene)
-            controller = UIViewController.alloc().init()
-            web = WKWebView.alloc().initWithFrame_configuration_(window.bounds, inline_configuration())
-            color = UIColor.colorWithRed_green_blue_alpha_(8 / 255, 16 / 255, 12 / 255, 1.0)
-            web.setOpaque_(False)
-            web.backgroundColor = color
-            web.scrollView.bounces = False
-            pinch = web.scrollView.pinchGestureRecognizer
-            if pinch is not None:
-                pinch.enabled = False
-            controller.view = web
-            window.rootViewController = controller
             self.window = window
+            if not configure(window, peer, activity):
+                return
             window.makeKeyAndVisible()
-            from .ios_liquid_glass import attach
-            _glass_windows[scene.ptr.value] = attach(web)
             if activity is not None:
                 scene.title = str(activity.title or '')
                 session.userInfo = activity.userInfo
@@ -147,13 +197,20 @@ def install(app):
                 if peer is not None and saved_sessions.get(key) != saved:
                     saved_sessions[key] = saved
                     save_sessions()
-            load_page(web, peer, activity)
-            _windows[scene.ptr.value] = (window, web, peer, activity)
             if activity is not None:
                 activated(activity)
 
         @objc_method
+        def sceneWillEnterForeground_(self, scene) -> None:
+            app.chat_window_visibility(f'ios:{scene.ptr.value}', True)
+
+        @objc_method
+        def sceneDidEnterBackground_(self, scene) -> None:
+            app.chat_window_visibility(f'ios:{scene.ptr.value}', False)
+
+        @objc_method
         def sceneDidBecomeActive_(self, scene) -> None:
+            app.chat_window_visibility(f'ios:{scene.ptr.value}', True)
             entry = _windows.get(scene.ptr.value)
             if entry and entry[3] is not None:
                 activated(entry[3])
@@ -165,14 +222,15 @@ def install(app):
 
         @objc_method
         def sceneDidDisconnect_(self, scene) -> None:
+            app.chat_window_visibility(f'ios:{scene.ptr.value}', False)
             entry = _windows.pop(scene.ptr.value, None)
-            glass = _glass_windows.pop(scene.ptr.value, None)
-            if glass is not None:
-                try:
-                    glass.detach()
-                except Exception as exc:
-                    print("native glass detach:", type(exc).__name__)
-            if entry and entry[2] is not None and account_of(entry[3]) == core.account:
+            replacing.pop(scene.ptr.value, None)
+            if entry and entry[1] is None:
+                finish_controller(entry[0], lambda: None)
+            detach_glass(scene.ptr.value)
+            # SwiftUI releases its owned conversation on disappear. The web scene also closes here
+            # because UIKit can discard it before WKWebView dispatches pagehide.
+            if entry and entry[1] is not None and entry[2] is not None and account_of(entry[3]) == core.account:
                 import asyncio
                 asyncio.run_coroutine_threadsafe(core.api_close(entry[2], window=True), core.loop)
 
@@ -203,6 +261,9 @@ def install(app):
 
     def open_window(peer, name, account, done):
         def run():
+            if core.account != account or core.locked:
+                done(False)
+                return
             key = (account, int(peer))
             if key in pending:
                 pending[key].append(done)
@@ -229,7 +290,7 @@ def install(app):
                     activity.userInfo = {'peer': str(int(peer)), 'name': str(name), 'account': account}
                 error_handler = Block(lambda error: app.on_ui_thread(failed), None, objc_id)
                 application.requestSceneSessionActivation_userActivity_options_errorHandler_(session, activity, None, error_handler)
-                if session is not None and session.scene is not None and session.scene.activationState in (0, 1):
+                if session is not None and session.scene is not None and session.scene.activationState in (0, 1) and session.scene.ptr.value in _windows:
                     # A visible scene may be foreground-inactive in tiled mode.
                     activated(activity)
                 else:
@@ -240,5 +301,5 @@ def install(app):
                 failed()
         app.on_ui_thread(run)
     core.native_window = open_window
-    app.reload_ios_chat_windows = reload_pages
+    app.reload_ios_chat_windows = refresh_windows
     _installed = True

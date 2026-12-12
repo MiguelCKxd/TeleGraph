@@ -2,7 +2,13 @@ import UIKit
 import Network
 import DeviceDiscoveryUI
 
+private struct SharedContactCard: Decodable {
+    let title: String
+    let rows: [String]
+}
+
 private struct SharedChat: Decodable {
+    var contact_card: SharedContactCard? = nil
     let id: Int64
     let topic_id: Int64?
     var news_id: Int64? = nil
@@ -177,8 +183,9 @@ final class Television: UITableViewController {
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         if let chat {
-            guard chat.news_id == nil, let token = chat.export_token else { return 1 + chat.messages.count }
-            return 2 + chat.messages.count + (notices[token] == nil ? 0 : 1)
+            let rows = (chat.contact_card == nil ? 1 : 2) + chat.messages.count
+            guard chat.news_id == nil, let token = chat.export_token else { return rows }
+            return rows + 1 + (notices[token] == nil ? 0 : 1)
         }
         return showingNews ? 1 + max(1, displayed.count) : 2 + displayed.count
     }
@@ -189,9 +196,11 @@ final class Television: UITableViewController {
         if let chat {
             if indexPath.row == 0 {
                 text.text = showingNews ? "Volver a Noticias" : "Volver a los chats"
-            } else if indexPath.row <= chat.messages.count {
-                text.text = chat.messages[indexPath.row - 1]
-            } else if indexPath.row == chat.messages.count + 1 {
+            } else if let card = chat.contact_card, indexPath.row == 1 {
+                text.text = card.title
+            } else if indexPath.row < (chat.contact_card == nil ? 1 : 2) + chat.messages.count {
+                text.text = chat.messages[indexPath.row - (chat.contact_card == nil ? 1 : 2)]
+            } else if indexPath.row == (chat.contact_card == nil ? 1 : 2) + chat.messages.count {
                 text.text = "Exportar chat completo en el iPhone"
             } else {
                 text.text = "Nuevo mensaje · Responder"
@@ -224,16 +233,23 @@ final class Television: UITableViewController {
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         if indexPath.row > 0, let chat {
-            if indexPath.row > chat.messages.count {
+            let first = chat.contact_card == nil ? 1 : 2
+            if indexPath.row >= first + chat.messages.count {
                 guard chat.news_id == nil, let token = chat.export_token else { return }
-                if indexPath.row == chat.messages.count + 1 {
+                if indexPath.row == first + chat.messages.count {
                     requestAction(.export, chat: token, grant: token)
                 } else if let notice = notices[token] {
                     compose(chat: chat, notice: notice)
                 }
                 return
             }
-            let reader = UIAlertController(title: chat.title, message: chat.messages[indexPath.row - 1], preferredStyle: .alert)
+            let message: String
+            if let card = chat.contact_card, indexPath.row == 1 {
+                message = card.rows.joined(separator: "\n")
+            } else {
+                message = chat.messages[indexPath.row - first]
+            }
+            let reader = UIAlertController(title: chat.title, message: message, preferredStyle: .alert)
             reader.addAction(UIAlertAction(title: "Volver", style: .default))
             present(reader, animated: true)
             return

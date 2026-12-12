@@ -48,8 +48,13 @@ class WatchNews:
                     self.ad_time = time.monotonic() + max(0, policy.get('start_delay') or 0)
                     self.ad_delay = max(0, policy.get('between_delay') or 0)
                     self.first = False
+                from .store_restrictions import restriction
                 for row in page['rows']:
                     key = (row['peer'], row['id'])
+                    # App Store build: no posts that Telegram restricts on iOS.
+                    if restriction(row) is not None:
+                        continue
+                    row.pop('restrictions', None)
                     if key not in self.seen:
                         self.seen.add(key)
                         self.pending.append({**row, 'text': row['text'][:220]})

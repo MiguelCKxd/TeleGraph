@@ -1,0 +1,687 @@
+// 4.0: the native interface's state, fed by the core's `state` snapshot and its /events stream,
+// as app.js does with `adopt()` and `EVENTS`. Screens read it; only the store calls the core.
+import Foundation
+import SwiftUI
+
+@available(iOS 17.0, *)
+public struct TGAccount: Identifiable, Hashable, Sendable {
+    public let key: String
+    public let label: String
+    public let alias: String
+    public let userID: Int64?
+    public let current: Bool
+    public let failure: String
+    public var id: String { key }
+    public var title: String { alias.isEmpty ? (label.isEmpty ? "…" : label) : alias }
+
+    init(_ value: JSONValue) {
+        key = value["key"]?.string ?? ""
+        label = value["label"]?.string ?? ""
+        alias = value["alias"]?.string ?? ""
+        userID = value["user_id"]?.int
+        current = value["current"]?.bool ?? false
+        failure = value["failure"]?.string ?? ""
+    }
+}
+
+@available(iOS 17.0, *)
+public struct TGLockInfo: Hashable, Sendable {
+    public var enabled = false, biometric = false, biometricAvailable = false
+    /// Seconds in the background before it locks (Core.LOCK_DELAYS).
+    public var delay = 0
+
+    init(_ value: JSONValue?) {
+        enabled = value?["enabled"]?.bool ?? false
+        biometric = value?["biometric"]?.bool ?? false
+        biometricAvailable = value?["biometric_available"]?.bool ?? false
+        delay = value?["delay"]?.int.map { Int($0) } ?? 0
+    }
+
+    init() {}
+}
+
+/// The sign-in steps of the core (`Core.stage`).
+public enum TGStage: String, Sendable {
+    case loading, phone, code, password, qr, signup, chooseAccount = "choose_account", ready, error
+}
+
+@available(iOS 17.0, *)
+@MainActor
+public final class TGStore: ObservableObject {
+    public let client: TGClient
+
+    @Published public private(set) var stage: TGStage = .loading
+    @Published public private(set) var locked = false
+    @Published public private(set) var lock = TGLockInfo()
+    @Published public private(set) var accounts: [TGAccount] = []
+    @Published public private(set) var account: String?
+    @Published public private(set) var connection = ""
+    @Published public private(set) var coreError = ""
+    @Published public private(set) var settings: JSONValue = [:]
+    /// «Show media in the chat» and «Photo previews»: pictures in the conversation, or placeholders.
+    public var inlineMedia: Bool { settings["inline_media"]?.bool != false && settings["photo_previews"]?.bool != false }
+    /// Phase 3i: «Texto ASCII» draws messages without their formatting.
+    public var asciiText: Bool { settings["ascii_text"]?.bool == true }
+    /// Phase 3i: Settings › Advanced features › links: addresses, @usernames and #hashtags as links.
+    public var textLinks: Bool { settings["advanced_features"]?["links"]?.bool != false }
+    /// Phase 3q: Settings › Advanced features › stories: «Historias» in the chat list's menu.
+    public var storiesOn: Bool { settings["advanced_features"]?["stories"]?.bool != false }
+    @Published public private(set) var rtl = false
+    /// The app's language (an app code such as es or zh-Hans), for dates the platform formats.
+    @Published public private(set) var language = "" {
+        // Phase 3w: the weekdays of the lists in the app's language, not the device's (app.js: state.language).
+        didSet { TGChatTime.locale = language.isEmpty ? .current : Locale(identifier: language) }
+    }
+    @Published public private(set) var version = ""
+    @Published public private(set) var theme = TGTheme()
+    @Published public private(set) var qr: [[Bool]]?
+    @Published public private(set) var started = false
+    /// A step that is waiting for the core (sign-in, unlock, account choice).
+    @Published public var busy = false
+    /// The last failure of an action of this interface, shown under the form.
+    @Published public var failure: String?
+    @Published public var toast: String?
+    /// Phase 3n: bumped when the texts change language, so the screens draw again.
+    @Published public private(set) var texts = 0
+    /// Bumped on every account, stage or lock change: answers that arrive later are dropped.
+    public private(set) var revision = 0
+
+    private var strings: [String: String] = [:]
+    private var events: Task<Void, Never>?
+
+    /// The chat list (phase 2a): follows the account and the lock of this store.
+    public private(set) lazy var chats = TGChatList(store: self)
+    private(set) lazy var windows = TGWindows(store: self)
+    /// The open chat (phase 2b): follows the account and the lock as the list does.
+    public private(set) lazy var conversation = TGConversation(store: self)
+    /// The downloads (phase 3a): follow the account and the lock as the list does.
+    public private(set) lazy var downloads = TGDownloads(store: self)
+    /// The contacts and the forms that add people or create chats (phase 3b).
+    public private(set) lazy var contacts = TGContacts(store: self)
+    /// Choosing the chat that receives forwarded messages or contact cards (phase 3c).
+    public private(set) lazy var sharing = TGSharing(store: self)
+    /// Phase 3e: groups with topics and the list of their topics.
+    public private(set) lazy var forums = TGForums(store: self)
+    /// Phase 3k: a secret chat's key and timer, and exporting a chat.
+    public private(set) lazy var secrets = TGSecrets(store: self)
+    public private(set) lazy var exports = TGExports(store: self)
+    /// Phase 3l: each chat's background and «Fondo del chat».
+    public private(set) lazy var wallpapers = TGWallpapers(store: self)
+    /// Phase 3n: Telegram's notification settings, of every chat and of one.
+    public private(set) lazy var notifications = TGNotifications(store: self)
+    /// Phase 3s: the call on now, a group's voice chat, and their sheets.
+    public private(set) lazy var calls = TGCalls(store: self)
+    /// Phase 3w: the notice of a new message while the app is open, with its reply.
+    public private(set) lazy var notices = TGNotices(store: self)
+
+    public init(client: TGClient) {
+        self.client = client
+    }
+
+    /// A text of the app's catalogues, by its key (the same keys as the web interface).
+    public func t(_ key: String) -> String { strings[key] ?? key }
+
+    /// Phase 3w: another app comes to the front (a link, the browser): the core does not lock the app
+    /// meanwhile, as app.js keepUnlocked does for its pickers and viewers.
+    public func expectExternal(_ seconds: Double = 120) {
+        Task { _ = try? await client.expectExternal(seconds: .number(seconds)) }
+    }
+
+    public func start() {
+        guard events == nil else { return }
+        events = Task { [weak self] in
+            guard let stream = self?.client.events() else { return }
+            for await event in stream {
+                guard let self else { return }
+                await self.receive(event)
+            }
+        }
+        Task { await synchronize(first: true) }
+    }
+
+    public func stop() {
+        events?.cancel()
+        events = nil
+        windows.reset()
+        conversation.close()
+        chats.clear()
+        notices.clear()
+    }
+
+    /// The whole state again: at start, after a reconnection and when the lock opens.
+    public func synchronize(first: Bool = false) async {
+        for attempt in 0..<(first ? 50 : 3) {
+            do {
+                let snapshot = try await client.state(locale: .string(Locale.preferredLanguages.first ?? ""))
+                adopt(snapshot)
+                wallpapers.update(snapshot["appearance"])
+                windows.follow(snapshot["appearance"], reconnect: !first)
+                if strings.isEmpty || first { await loadStrings() }
+                await loadLook()
+                started = true
+                chats.follow()
+                conversation.follow()
+                secrets.follow()
+                exports.follow()
+                wallpapers.follow()
+                notifications.follow()
+                calls.follow()
+                downloads.update(snapshot["downloads"])
+                return
+            } catch {
+                if attempt > 0 { try? await Task.sleep(nanoseconds: 200_000_000) }
+            }
+        }
+        started = true
+    }
+
+    private func loadStrings() async {
+        if let values = try? await client.strings(keys: .array(TGStore.keys.map { .string($0) }), includeWeb: true).object {
+            strings = values.compactMapValues(\.string)
+        }
+    }
+
+    private func loadLook() async {
+        if let look = try? await client.nativeLook() {
+            theme = TGTheme(look)
+            TGHaptics.enabled = theme.haptics
+        }
+    }
+
+    private func adopt(_ snapshot: JSONValue) {
+        let newStage = TGStage(rawValue: snapshot["stage"]?.string ?? "") ?? .error
+        let newLocked = snapshot["locked"]?.bool ?? false
+        let newAccount = snapshot["account"]?.string
+        if newStage != stage || newLocked != locked || newAccount != account { revision += 1 }
+        if newLocked || newAccount != account { notices.clear() }
+        stage = newStage
+        locked = newLocked
+        account = newAccount
+        lock = TGLockInfo(snapshot["lock"])
+        connection = snapshot["connection"]?.string ?? ""
+        coreError = snapshot["error"]?.string ?? ""
+        accounts = snapshot["accounts"]?.array?.map(TGAccount.init) ?? []
+        settings = snapshot["settings"] ?? [:]
+        rtl = snapshot["rtl"]?.bool ?? false
+        language = snapshot["language"]?.string ?? ""
+        version = snapshot["version"]?.string ?? ""
+        if stage != .qr { qr = nil }
+    }
+
+    private func receive(_ event: TGEvent) async {
+        windows.receive(event)
+        switch event.type {
+        case "stage":
+            adopt(event.data)
+            windows.follow(event.data["appearance"])
+            failure = nil
+            chats.follow()
+            conversation.follow()
+            downloads.follow()
+            contacts.follow()
+            sharing.follow()
+            forums.follow()
+            secrets.follow()
+            exports.follow()
+            wallpapers.follow()
+            notifications.follow()
+            calls.follow()
+        case "lock":
+            let value = event.data.bool ?? true
+            guard value != locked else { return }
+            revision += 1
+            locked = value
+            windows.follow()
+            if value {
+                qr = nil; toast = nil; notices.clear(); conversation.close(); chats.clear(); downloads.follow(); contacts.follow(); sharing.follow(); forums.follow()
+                secrets.follow(); exports.follow(); wallpapers.follow(); notifications.follow(); calls.follow()
+            } else {
+                await synchronize()
+            }
+        case "accounts":
+            accounts = event.data.array?.map(TGAccount.init) ?? []
+        case "settings":
+            settings = event.data
+            chats.follow()
+            conversation.follow()
+            await loadLook()
+        case "appearance":
+            // Phase 3l: the account's chat backgrounds come with it.
+            if event.account == nil || event.account == account, event.data.object != nil { wallpapers.update(event.data) }
+            await loadLook()
+        case "connection":
+            connection = event.data.string ?? ""
+        case "qr":
+            qr = event.data["matrix"]?.array?.map { row in row.array?.map { $0.bool ?? false } ?? [] }
+        case "toast":
+            toast = event.data["text"]?.string
+        case "status":
+            if let text = event.data["text"]?.string, !text.isEmpty { toast = text }
+        case "message_notice":
+            notices.receive(event.data)
+        case "notice_revoked":
+            notices.revoked(event.data.array?.compactMap(\.string) ?? [])
+        case "reconnected":
+            await synchronize()
+        case "downloads":
+            downloads.update(event.data)
+        case "companion_export_request":
+            let received = revision
+            Task { await exports.companion(event, revision: received) }
+        case "chat_export":
+            // How an export goes (phase 3k): only the active account's.
+            if event.account == nil || event.account == account { exports.update(event.data) }
+        case "forum_topics":
+            // A forum's topics changed (created, renamed, closed…): its list and the open topic again.
+            guard let peer = event.data["peer"]?.int else { return }
+            let topic = event.data["topic_id"]?.int
+            forums.changed(peer, topic: topic)
+            // Not in the events' own turn: the core is asked about the topic.
+            Task { await conversation.refreshTopic(in: peer, topic) }
+        default:
+            if calls.receive(event) { return }
+            if !conversation.receive(event) { chats.receive(event) }
+        }
+    }
+
+    /// What a failed call says to the person, as on Android: the core's message, «Conectando...» while the local
+    /// server reconnects, otherwise [fallback] in the app's language. Nil when it was cancelled (its screen went away
+    /// or a newer request replaced it): that is not a failure to report.
+    public func failureText(_ error: Error, or fallback: String = "Error") -> String? {
+        if error is CancellationError || Task.isCancelled { return nil }
+        switch error as? TGClientError {
+        case .core(let message)?: return message.isEmpty ? t(fallback) : message
+        case .reconnecting?: return t("Conectando...")
+        default: return t(fallback)
+        }
+    }
+
+    // MARK: actions
+
+    /// Runs one step against the core: busy while it lasts, its error under the form, a tap of
+    /// the haptic engine when it fails. The answer is dropped if the account changed meanwhile.
+    @discardableResult
+    public func perform(_ work: @escaping () async throws -> JSONValue) async -> JSONValue? {
+        let started = revision
+        busy = true
+        failure = nil
+        defer { busy = false }
+        do {
+            let result = try await work()
+            return revision == started || stage != .ready ? result : nil
+        } catch {
+            guard let text = failureText(error) else { return nil }
+            if revision == started || stage != .ready {
+                failure = text
+                TGHaptics.error()
+            }
+            return nil
+        }
+    }
+
+    public func submitPhone(_ phone: String) async { await perform { try await self.client.loginPhone(phone: .string(phone)) } }
+    public func submitCode(_ code: String) async { await perform { try await self.client.loginCode(code: .string(code)) } }
+    public func submitPassword(_ password: String) async {
+        await perform { try await self.client.loginPassword(password: .string(password)) }
+    }
+    public func startQR() async {
+        qr = nil
+        if await perform({ try await self.client.loginQr() }) != nil { stage = .qr }
+    }
+    public func cancelQR() async {
+        _ = try? await client.loginQrCancel()
+        stage = .phone
+    }
+    public func signupHelp() async { await perform { try await self.client.loginSignupHelp() } }
+    public func signupBack() async { await perform { try await self.client.loginBack() } }
+    public func retry() async { await perform { try await self.client.retry() } }
+    public func select(_ account: TGAccount) async { await perform { try await self.client.accountSelect(key: .string(account.key)) } }
+    public func choose(_ account: TGAccount, ask: Bool) async {
+        if await perform({ try await self.client.chooseAccount(key: .string(account.key), ask: .bool(ask)) }) != nil {
+            stage = .loading
+        }
+    }
+    public func unlock(pin: String) async {
+        if await perform({ try await self.client.unlock(pin: .string(pin)) }) != nil {
+            TGHaptics.success()
+            locked = false
+            await synchronize()
+        }
+    }
+    public func unlockWithDevice() async {
+        if await perform({ try await self.client.unlockBiometric() }) != nil {
+            TGHaptics.success()
+            locked = false
+            await synchronize()
+        }
+    }
+
+    /// «Ajustes» from a native design: the web interface shows its Settings (everything of 3.5.1 and
+    /// Personalization, which applies to every design) and leads back here.
+    public func openSettings(_ tab: String? = nil) async {
+        await perform { try await self.client.designSettings(tab: tab.map { .string($0) }) }
+    }
+
+    /// Phase 3n: the native look again, after Settings saved the appearance (api_appearance sends no event).
+    func refreshLook() async { await loadLook() }
+
+    /// Phase 3p: the other native design, chosen in Settings, opens `reopen`'s screen again (if it comes soon).
+    var reopen: TGReopen?
+
+    /// The screen to open again in `design`, once.
+    func reopened(_ design: String) -> TGRoute? {
+        guard let found = reopen else { return nil }
+        reopen = nil
+        return found.design == design && found.until > Date() ? found.route : nil
+    }
+
+    /// Phase 3o: the lock as Settings changed it (lock_set, lock_options and lock_remove send no event).
+    func adopt(lock value: JSONValue) {
+        guard value.object != nil else { return }
+        lock = TGLockInfo(value)
+    }
+
+    /// Phase 3o: the accounts as an alias or a new order left them (they send no event).
+    func adopt(accounts value: JSONValue) {
+        guard let list = value.array else { return }
+        accounts = list.map(TGAccount.init)
+    }
+
+    /// Phase 3n: the texts in the language Settings just chose; the screens draw again with them.
+    func relocalize() async {
+        await loadStrings()
+        if let snapshot = try? await client.state(locale: .string(Locale.preferredLanguages.first ?? "")) {
+            language = snapshot["language"]?.string ?? language
+            rtl = snapshot["rtl"]?.bool ?? rtl
+        }
+        texts += 1
+    }
+
+    /// «Diseños»: web, classic or modern. Web makes app.py's hook swap the window back to the web
+    /// interface; classic and modern arrive as a new look through the appearance event.
+    public func setDesign(_ id: String) async {
+        await perform { try await self.client.design(design: .string(id)) }
+    }
+
+    /// The catalogue keys the native screens use. Kept beside `t()` so a test can check them.
+    static let keys = [
+        "Iniciar sesion", "Numero de telefono", "Continuar", "Entrar con codigo QR", "New account",
+        "Include + and your country calling code. Example: +1 202 555 0123", "Codigo de Telegram",
+        "Te hemos enviado el codigo a Telegram o por SMS.", "Contraseña de verificacion en dos pasos",
+        "Create your account in the official Telegram app for iPhone or Android, then return here to sign in.",
+        "Open", "Sign in again", "Escanea este codigo desde Telegram en otro dispositivo: Ajustes > Dispositivos > Vincular dispositivo.",
+        "Volver", "Reintentar", "Error", "Cuentas", "Unlock your messages", "PIN o contraseña", "Unlock",
+        "Use device authentication", "Choose account", "Choose account at startup when several are saved", "Conectando...",
+        // phase 2a: the chat list
+        "Buscar", "Todos los chats", "Archivados", "No hay chats.", "Cargando...", "Search in Telegram", "Sin resultados.",
+        "Draft", "Tu", "Tú", "En linea", "Menú del chat", "Marcar como leído o no leído", "Archivar o desarchivar",
+        "Fijar o desfijar", "Add to folder", "Profile", "Diseños", "Web", "Clásico", "Moderno", "Ajustes", "Marcar como leido", "Marcar como no leido", "Fijar", "Desfijar", "Silenciar", "Activar sonido",
+        "Archivar", "Desarchivar", "For 1 hour", "For 8 hours", "For 1 day", "For 7 days", "Forever", "Nuevo chat",
+        "Introduce un @usuario o telefono internacional.", "Saved Messages", "More options", "Reconnect", "Online", "Chats",
+        "Cancelar", "Cerrar", "Move pin up", "Move pin down", "Typing…", "Accion guardada; se enviara al volver la conexion.",
+        "Abrir chat", "Mensajes", "Listo", "Editar", "Preview",
+        // Phase 2b: the open chat.
+        "Responder", "Copy text", "Copiado.", "Eliminar", "Eliminar para todos", "Editando mensaje", "Respondiendo a", "editado", "reenviado", "Escribe un mensaje", "Enviar", "Mensaje", "No hay mensajes en este chat.", "Foto", "Vídeo",
+        // Phase 2: the profile and shared media.
+        "Copy", "Actualizar", "Unirse", "Leave", "Block", "Unblock", "Confirm", "Deleted account", "Contact", "User",
+        "Bot", "Group", "Channel", "Type", "Nombre de usuario", "Telefono internacional", "Birthday", "Joined Telegram", "Saved in your contacts", "First retained message", "Te tiene en sus contactos", "No te tiene en sus contactos", "Members",
+        "Administrators", "Groups in common", "Biografia", "Description", "Status", "Link", "Note (only you can see it)",
+        "Verified", "Scam", "Fake", "Shared media", "Media type", "Photos and videos", "Files", "Audio", "Voice messages",
+        "Links", "All", "Photos", "Videos",
+        // Phase 3a: the viewer, downloads and files.
+        "Descargas", "En cola", "Descargando…", "Pausando…", "Pausada", "Descarga completada", "Descarga fallida",
+        "Cancelando…", "Descarga cancelada", "Abriendo…", "Guardando…", "Preparando para compartir…",
+        "Este archivo está protegido o la cuenta ya no está disponible.",
+        "La descarga se interrumpió por falta de respuesta. Puedes reintentarla.",
+        "La descarga se interrumpió. Comprueba la conexión y vuelve a intentarlo.",
+        "No hay espacio suficiente para guardar el archivo.", "El archivo ya no está disponible.",
+        "No se pudo completar la descarga. Puedes reintentarla.",
+        "No se pudo abrir el archivo. Puedes guardarlo o compartirlo.",
+        "Telegram ha limitado temporalmente las descargas. Espera antes de volver a intentarlo.", "Pausar",
+        "Reanudar", "Reintentar desde el principio", "Save", "Share", "Quitar", "Eliminar archivo",
+        "No hay descargas.", "No se pudo consultar la descarga. Vuelve a intentarlo.",
+        "No se pudo iniciar la descarga. Comprueba la conexión y vuelve a intentarlo.",
+        "No se pudo completar esta acción. Vuelve a intentarlo.", "Guardado en la galería.", "Archivo guardado.",
+        "¿Eliminar el archivo descargado? No se puede deshacer.", "Guardar en archivos", "Guardar en galería",
+        "Puedes cerrar este panel. Las descargas continuarán mientras la app esté activa.", "Close", "File",
+        "Progreso de descarga", "Más", "Voice message", "Media unavailable.", "Open in system player",
+        "Play", "Connect to go to the message.",
+        "Previous page", "Next page",
+        // Phase 3b: contacts and new groups and channels.
+        "Contactos", "Search contacts", "Add contact", "Add by username", "Nuevo grupo", "Open chat", "Contact card",
+        "Select", "Edit contact", "Delete contact", "Selected", "Select all", "Desmarcar todos",
+        "Nuevo grupo con seleccionados", "Actions", "First name", "Last name", "Phone number", "Saved.",
+        "Choose a person, not a channel or group.", "Selecciona participantes en la lista.", "Nombre del grupo:",
+        "Grupo creado; algunos usuarios no pudieron ser invitados.", "New channel", "Title", "Organizar el grupo por temas",
+        "Create",
+        // Phase 3c: forwarding, selecting and pinning messages, and sharing contacts.
+        "Reenviar", "Reenviar a...", "Forward message", "Save to Saved Messages", "Pinned messages", "Go to message",
+        "This message is no longer available in this chat.", "Open link", "Copy link", "Share contact", "Contact shared.",
+        "Enviado.", "Elegir tema", "Buscar temas", "Cargar más", "Delete for me", "Delete for everyone",
+        "Delete this message for everyone?", "Delete this message for you?", "Bajar",
+        // Phase 3d: attachments and voice messages.
+        "Adjuntar", "Gallery", "Camera", "Archivo de audio", "Archivo", "Enviando...", "Photo quality", "SD · Standard",
+        "HD · High quality", "Original as file", "Preparing the microphone…", "Recording…", "Saving…", "Stop",
+        "Record again", "Delete",
+        // Phase 3e: groups with topics.
+        "Buscar temas", "Crear tema", "Nombre del tema", "Tema cerrado", "Oculto", "Abrir tema", "Cambiar nombre",
+        "Cerrar tema", "Reabrir tema", "Mostrar tema", "Ocultar tema", "Eliminar tema", "Eliminar tema y todos sus mensajes",
+        "No puedes enviar mensajes a este tema", "This topic is no longer available.",
+        // Phase 3f: polls, checklists, articles, contact cards and messages for later.
+        "Poll", "Checklist", "Article", "Question", "Quiz", "Answer", "Correct answer", "Add answer", "Remove last answer",
+        "Quiz explanation", "Anonymous votes", "Multiple answers", "Participants can add answers", "Allow changing the vote",
+        "Shuffle answer order", "Hide results until the poll closes", "Only eligible subscribers can vote",
+        "Allowed country codes, comma-separated (optional)", "Close after this many seconds (optional)", "Tasks",
+        "One task per line", "Format", "Right to left", "Do not turn addresses into links", "Text", "Bold", "Italic",
+        "Send without sound", "Schedule message", "Scheduled messages", "No scheduled messages.", "Send now", "Vote",
+        "Retract vote", "Close poll", "Attachment", "Read article",
+        // Phase 3g: the message's menu and the outbox.
+        "Select text", "Translation", "Summarize with Telegram AI", "Transcribe audio", "Open", "Save", "Share",
+        "Denunciar mensaje", "Denuncia enviada a Telegram.", "Comentario", "Reactions", "Editado el", "Read time",
+        "No enviado", "Pendiente de envio", "Guardar", "Copy", "Sin resultados.", "Cargando...",
+        "Transcription pending. Open this action again later.",
+        // Phase 3h: stickers and custom emoji.
+        "Custom emoji", "Stickers", "Search packs, keywords or an emoji", "More", "Search results", "Recent", "Favorites",
+        "Search failed.", "Some emoji require Telegram Premium.", "View pack", "Save pack", "Pack saved",
+        "Telegram archived older packs to make room for this pack.", "Pack unavailable.",
+        // Phase 3i: formatting, links and searching the chat.
+        "Formatting", "Underline", "Strikethrough", "Spoiler", "Monospace", "Link", "Quote", "Collapsed quote",
+        "Clear formatting", "Select the text to format first.", "Use an https://, http:// or tg:// link.",
+        "Buscar en el chat", "Buscar", "Date", "Hoy", "Ayer", "Error",
+        // Phase 3j: a bot's buttons, a post's comments, and clearing, leaving or deleting a chat.
+        "Comments", "Leave a comment", "Debate vinculado", "Clear history", "Delete chat",
+        // Phase 3k: secret chats and exporting a chat.
+        "Iniciar chat secreto", "Iniciando chat secreto...", "Clave de cifrado y autodestrucción", "Cifrado de extremo a extremo",
+        "Si estos 5 emojis y la cuadrícula coinciden con los del teléfono de {name}, el cifrado de extremo a extremo está garantizado.",
+        "tu contacto", "Unavailable", "Temporizador de autodestrucción (TTL)", "Desactivado", "Rotar clave ahora (PFS)",
+        "Rotación de clave solicitada (PFS).", "Enviar aviso de captura de pantalla", "Enviado.", "Cerrar chat secreto",
+        "Exportar chat", "En los chats públicos solo se exportan tus mensajes.", "Formato", "Incluir archivos multimedia",
+        "Tamaño máximo por archivo (MiB)", "Mensajes", "Archivos", "Omitidos", "Cancelado", "No disponible", "Compartir",
+        "Guardar como…", "Descartar", "Cerrar", "No se pudo abrir el archivo. Puedes guardarlo o compartirlo.",
+        "Este archivo está protegido o la cuenta ya no está disponible.", "Reintentar desde el principio", "Reintentar",
+        "Chat background", "Automatic translation (Premium)", "Show original", "Preview and edit", "Image",
+        "Color / gradient", "Telegram backgrounds", "Use the interface background", "Restore default", "Only on this device",
+        "Also in Telegram", "On all my devices (Telegram)", "Save to my Telegram backgrounds", "Also for {name}", "No backgrounds available", "Color", "Rotation",
+        "Intensity", "Motion", "Blur", "Apply to", "Apply",
+        "Restricted", "Removed", "Administrator permissions", "Apply member permissions", "Remove restrictions",
+        "Remove member", "Ban member", "Unban member", "Administrator", "Administrator title", "Duration", "Edit title",
+        "Change photo", "Remove photo", "Change username", "Auto-delete messages", "Off", "1 day", "1 week", "1 month",
+        "Permissions", "Slow mode", "Add members", "Invite link", "Manage linked chats", "Link discussion group",
+        "Open linked group", "Unlink discussion group",
+        "Linking makes the discussion history visible to new members. A basic group must be upgraded first.",
+        "Link this discussion group and make its history visible?", "Activar temas", "Desactivar temas",
+        "Volver a mostrar todos los mensajes juntos",
+        "Organizar este grupo por temas. Un grupo básico se convertirá en supergrupo.", "Owner", "Member",
+        // Phase 3n: «Ajustes» and Telegram's notification settings.
+        "This section opens in the Web design.",
+        "Apariencia", "Customization", "Notifications", "Cuenta", "Telegram Premium", "App logos", "Funciones complejas",
+        "App data", "Original media in the viewer",
+        "Show photos at the highest quality available from Telegram, without recompression. Previews stay small. Uses more data and memory.",
+        "Native Liquid Glass",
+        "Use native Apple glass controls on iOS 26 or later. Respects Reduce Transparency and Reduce Motion. Off by default.",
+        "Encuestas y cuestionarios", "Crear, votar y consultar resultados.", "Listas de tareas",
+        "Crear y editar listas compartidas; requiere Premium para crearlas.", "Compartir contactos",
+        "Elegir los datos de contacto que se enviarán.", "Artículos", "Crear y abrir publicaciones largas.",
+        "Estrellas y regalos", "Catálogo, regalos, reacciones de pago y enlaces oficiales de compra.",
+        "Enlaces, menciones y etiquetas", "Abrir enlaces de Telegram, perfiles y búsquedas de hashtags.",
+        "Historias y publicaciones del perfil", "Consultar y publicar historias sólo al abrir su sección.",
+        "Traducción de chats", "Traducir el historial del chat seleccionado con Telegram Premium.", "Registro de llamadas",
+        "Consultar el historial de llamadas al abrir su pestaña.", "Calls and video",
+        "Enable calls in Complex features. Microphone and camera start only when you call or answer.",
+        "Activity in the chat list",
+        "Shows ● when a contact is online and ··· while someone is typing, between the chat name and its unread counter.",
+        "Contact list details", "Shows profile photo, activity status and Premium emoji status in the contact list.",
+        "Keep more loaded",
+        "TeleGraph works like an installed messaging app: profile photos, recent messages, previews and contact details stay ready on this device and screens open from them at once. Only what is really new is asked again. Uses more storage and memory.",
+        "Prepare content at startup",
+        "Once the chat list loads, profile photos, the latest messages of your first chats, their previews and emoji are prepared in the background. Uses more data and battery at startup.",
+        "Corners", "Backgrounds", "Disable all animations", "Usar más diálogos del sistema", "My profile", "Username",
+        "Bio", "Añadir cuenta", "Cerrar sesion", "Emoji status", "Name color", "Profile color", "Privacy",
+        "Hide read time", "Only contacts and Premium users can message me", "Archive and mute new chats from non-contacts",
+        "Custom reactions", "Show folder tags (Premium)",
+        "La interfaz de todas las versiones de TeleGraph, dibujada como una página web.", "Default", "Sistema", "Idioma",
+        "Nombre visible de la app", "Restablecer nombre", "Tema", "Oscuro", "Claro", "Tamaño de letra", "Text color",
+        "Background color", "Accent color", "Color de burbujas recibidas", "Color de burbujas enviadas", "Typeface",
+        "Burbujas", "View", "Automatic", "Single view", "Double view", "Reset panel sizes",
+        "Restablecer ajustes de apariencia", "Composición de la interfaz", "Texto y legibilidad",
+        "Cero hereda el tamaño general. Los tamaños independientes no cambian la fuente elegida.",
+        "Tamaño de mensajes (px)", "Tamaño de cabecera (px)", "Tamaño de nombres (px)", "Tamaño de previsualización (px)",
+        "Tamaño de metadatos (px)", "Interlineado de mensajes (%)", "Grosor de títulos", "Navegación y controles",
+        "Estilo de controles", "Entre corchetes", "Sin corchetes", "Iconos", "Navegación", "Menú", "Pestañas inferiores",
+        "Título de la lista de chats", "Acción de cabecera", "Alineación de cabecera", "Izquierda", "Centrada",
+        "Altura mínima de botones (px)", "Mostrar estado en línea de la conexión", "Decoración de títulos y menús",
+        "Lista de chats", "Altura mínima de chats (px)", "Tamaño de fotos en la lista (px)", "Líneas de previsualización",
+        "Separadores de chats", "Discontinuos", "Continuos", "Ninguno", "Margen de separadores (px)",
+        "Fotos en la lista de chats", "Horas en la lista de chats", "Contadores en la lista de chats",
+        "Mensajes y burbujas", "Alineación de burbujas", "Según remitente", "Todas al inicio", "Todas al final",
+        "Centradas", "Ancho máximo de burbujas (%)", "Separación entre mensajes (px)",
+        "Relleno horizontal de mensajes (px)", "Relleno vertical de mensajes (px)",
+        "Nombres de remitentes en chats privados", "Bordes de burbujas", "Colores de interfaz y mensajes",
+        "Color de títulos", "Color secundario", "Color de paneles", "Color de separadores", "Color de contadores",
+        "Color de controles", "Texto de mensajes recibidos", "Texto de mensajes enviados",
+        "Metadatos de mensajes recibidos", "Metadatos de mensajes enviados",
+        "Los fondos de las burbujas se cambian con los colores de Apariencia.",
+        "Cero mantiene el tamaño habitual. Estas opciones solo cambian el aspecto en este dispositivo.",
+        "Restablecer composición", "Sin acción", "Default reaction", "Mostrar el texto solo en ASCII",
+        "Unlimited local pins (device only)", "Mostrar segundos en la hora", "Animated emoji",
+        "Show media previews inside chats", "Previsualizar las fotos", "Al deslizar un chat hacia la derecha",
+        "Al deslizar un chat hacia la izquierda", "Guardar una copia para usar sin conexion", "Notificaciones",
+        "Play a sound", "Notify for the open chat", "Comprobar notificaciones", "Historial de notificaciones",
+        "Keep histories", "7 days", "30 days", "90 days", "1 year", "Unlimited", "Telegram settings (synchronized)",
+        "Keep connected in the background",
+        "Android keeps TG-ASCII connected with a permanent notification, so new messages arrive with the app closed. Uses more battery.",
+        "Watch with its own connection",
+        "The watch connects to Telegram by itself, with its own session approved by this app, and keeps working with the phone off. Off: the watch shows what this app receives.",
+        "Caché", "Borrar caché", "Historial de descargas", "Restart the app", "Quit Tg-As",
+        "Restablecer todos los ajustes", "Borrar todos los datos", "Acerca de", "Política de privacidad",
+        "Liberado: {size}", "¿Borrar todos los datos? Se cerraran todas las sesiones de este dispositivo.",
+        "Se restablecerán todos los ajustes de esta app en este dispositivo. Tus cuentas, sesiones, mensajes y bloqueo de seguridad se conservarán. Los ajustes guardados en Telegram no cambiarán.",
+        "Se restablecerán los ajustes de esta sección en este dispositivo. Tus cuentas, sesiones, mensajes y bloqueo de seguridad se conservarán. Los ajustes guardados en Telegram no cambiarán.",
+        "This device", "No se pudo consultar el estado. Vuelve a intentarlo.",
+        "Las notificaciones están desactivadas en esta app.", "Telegram ha aceptado el registro de {count} cuenta(s).",
+        "La activación de las notificaciones no se ha completado. La app volverá a intentarlo automáticamente.",
+        "Conecta una cuenta para comprobar el registro de notificaciones.",
+        "No se pudo completar la activación de las notificaciones.",
+        "Esperando a que se complete el registro de notificaciones.",
+        "Cuentas registradas en Telegram: {registered}. Cuentas conectadas: {connected}.",
+        "Pendiente de confirmar la privacidad de los avisos. La app volverá a intentarlo; esto no anula los registros que Telegram ya ha aceptado.",
+        "Permiso denegado. Activa las notificaciones en Ajustes del sistema.",
+        "Todavía no se ha concedido permiso para las notificaciones.",
+        "Permiso de notificaciones concedido por el sistema.", "Permiso del sistema: sin comprobar.",
+        "Entorno de Apple: desarrollo.", "Entorno de Apple: distribución.",
+        "Si no aparecen avisos, revisa el permiso de notificaciones y los modos de concentración en Ajustes del sistema.",
+        "La conexión falló durante la solicitud.", "La app no pudo preparar o procesar la solicitud.",
+        "Telegram devolvió un error al procesar la solicitud.",
+        "Telegram rechazó el identificador de notificaciones del dispositivo.",
+        "Falta la configuración del proveedor de notificaciones de esta app en Telegram.",
+        "Telegram no pudo validar la sesión de esta cuenta.", "Telegram ha limitado temporalmente estas solicitudes.",
+        "El sistema no ha autorizado los avisos.", "Falta solicitar el permiso de notificaciones.",
+        "No se pudo consultar el permiso de notificaciones del sistema.",
+        "Telegram no confirmó los ajustes de privacidad de los avisos.",
+        "Telegram no confirmó el registro de este dispositivo.", "La activación falló por un error no identificado.",
+        "No se recibió a tiempo una respuesta a la solicitud.", "Paso: permiso de notificaciones del sistema.",
+        "Paso: registro del dispositivo con Apple.", "Paso: registro del dispositivo con el sistema.",
+        "Paso: privacidad de los avisos en Telegram.", "Paso: registro con Telegram.",
+        "Paso: activación de las notificaciones.", "Apple no pudo registrar el dispositivo para recibir avisos.",
+        "No hay un código de error disponible para esta comprobación.", "Código: {code}.", "Received",
+        "Duplicate suppressed", "Not shown", "Shown in app", "Submitted to system", "Delivery failed",
+        "Delete the entries of this period? Saved files are kept.", "Delete the whole history?",
+        "La copia guardada ya no está disponible.", "Abrir Fotos", "Abrir en la galería", "Abrir la app Archivos",
+        "Abrir la copia guardada", "Gestionar en Descargas", "Ir al mensaje", "Descargar de nuevo",
+        "Reset every notification setting, exceptions included, to Telegram’s defaults?", "Settings", "Custom",
+        "Invalid date", "Buscar en ajustes", "Restablecer",
+        "Esta comprobación consulta el registro. No envía una notificación de prueba.", "Cancel", "Delete selected",
+        "Delete by period…", "No hay notificaciones recientes.", "Ir a la descarga", "Last hour", "Last 24 hours",
+        "Last 7 days", "Last 4 weeks", "All time", "Between two dates", "Delete by period", "From", "To", "Private chats",
+        "Groups", "Channels", "Exceptions", "Reset all notifications", "Mute until", "Silent", "Mute stories",
+        "Hide sender", "Sound", "Stories", "Contacts only", "Everyone", "Messages", "Polls", "Contact joined Telegram",
+        // Phase 3o: «Dispositivos», the login QR code and Siri's chats
+        "Devices", "Other sessions", "No other sessions.", "Accept calls", "Accept secret chats", "End session",
+        "End all other sessions", "End inactive sessions after", "Scan QR code", "From a photo",
+        "Scan the login QR code shown on another device to sign it in with this account.",
+        "Sign in the device showing this code with {account}? Only scan codes from your own devices.",
+        "This is not a Telegram login code.", "Device signed in.", "Nombres de chats para Siri",
+        "Siri podrá usar los nombres de los chats que selecciones en esta cuenta.",
+        // Phase 3q: «Historias».
+        "Close friends", "edited", "New", "Seen", "Hidden stories", "Your stories", "1 story", "{count} stories", "1 new",
+        "{count} new", "just now", "{count} min ago", "{count} h ago", "Stories hidden.", "Stories shown again.",
+        "Hide stories from {name}? You can see them again under Hidden stories.", "Reaction removed.",
+        "Reaction sent.", "Reply sent.", "{views} views · {reactions} reactions · {forwards} shares",
+        "{count} views", "Kept on your profile.", "Removed from your profile.", "Delete this story for everyone?",
+        "Story deleted.", "Report sent. Thank you.", "Story published.", "Publish story", "No hidden stories.",
+        "No active stories.", "Show stories", "Hide stories", "Report", "Send", "Add a comment for Telegram",
+        "Caption", "Visible for 24 hours. Telegram applies your account’s posting limits.", "Audience",
+        "Nobody has seen this story yet.", "Viewers", "Remove from profile", "Keep on profile", "Delete story",
+        "Next", "Previous", "Pause", "React", "Reply privately…", "Story shared.",
+        // Phase 3r: «Noticias».
+        "Noticias", "Añadidos", "Para ti", "Noticias requiere Telegram Premium.",
+        "Noticias no está disponible en esta cuenta.", "Esta versión no admite Noticias de Telegram.",
+        "Abrir publicación", "No hay publicaciones.", "Patrocinado", "Recomendado", "Información del patrocinador",
+        "Mostrar en Apple TV", "¿Mostrar esta publicación en Apple TV?", "Publicación compartida con Apple TV.",
+        "No se pudieron cargar las noticias.", "Abrir enlace externo",
+        // Phase 3u: profile and chat-list tools.
+        "Subir", "Unirse / salir", "Diseño del perfil",
+        "Permitir avisos y respuestas para este chat mientras ambos dispositivos estén abiertos",
+        "Compartir con Apple TV", "Búsquedas recientes", "Borrar búsquedas recientes", "Chats frecuentes",
+        "Secciones", "Botones", "Densidad", "Compacta", "Normal", "Amplia", "Alineación", "Al inicio",
+        "Ancho de la tarjeta (px)", "Tamaño del avatar (px)", "Grosor del borde (px)", "Avatar circular",
+        "Fondo de cabecera", "Texto de cabecera", "Acento del avatar", "Borde de cabecera",
+        "Restaurar ficha predeterminada", "Call", "Video call", "No folders yet. Create one in Folders.",
+        "Downloading…", "Could not open the file.", "Saved to Downloads/TG-ASCII.", "Profile photo",
+        "No photo.", "Editar mi perfil", "Informacion", "Personal channel", "Suggest a birthday",
+        "Suggest a photo", "Set a photo for this contact", "Remove the photo you set", "Photo removed.",
+        "Joined", "Gift", "Story", "No results.",
+        "Suggest this photo to {name}? They decide whether to use it.",
+        "Set this photo for {name}? Only you will see it.", "Suggest", "Photo suggested.", "Photo saved.",
+        "Birthday suggested.", "Desconectar Apple TV",
+        // Phase 3s: «Llamadas».
+        "Calls", "All", "Missed", "Conference call", "Group call", "Outgoing call", "Incoming call",
+        "Calling…", "Ringing…", "Connecting…", "Connected", "Answer", "Answer with video", "Decline", "Hang up",
+        "Picture in Picture", "Picture in Picture is unavailable.", "Mute microphone", "Unmute microphone", "Start camera",
+        "Stop camera", "Share screen", "Stop sharing screen", "Raise hand", "Lower hand", "Add members",
+        "End call for everyone", "Participants", "Record call", "You", "Invited", "No active call", "Start now",
+        "Remind me", "Disable reminder", "Join call", "Show", "View screen", "Volume (%)", "Send invitation again",
+        "Search contacts", "Perdida", "This invitation is no longer available.", "More", "Save", "Profile",
+        // Phase 3w: the notice of a new message and the rest of phase 3's parity (before the windows' block, which ends
+        // the three catalogues).
+        "Reply", "Sin conexion", "Accept", "End call for everyone?",
+        // Phase 3t: chat windows.
+        "Open chat in new window", "Windows", "Dock to the side", "Float", "Minimize", "Close chat",
+        "Resize", "Close a window before opening another.", "Todos los temas", "Copiar", "The active account changed.",
+        // Phase 3v: Telegram AI.
+        "Telegram AI", "Proofread", "Add emojis", "Use in draft", "Draft changed. The result was not applied.",
+        // Phase 4b: accessibility.
+        "Move to next corner",
+    ]
+}
+
+/// Taps of the haptic engine, quiet when the person turned animations off.
+@MainActor
+enum TGHaptics {
+    /// Personalization › «Vibración» (native designs).
+    nonisolated(unsafe) static var enabled = true
+    /// Not for a cancelled task: what it was doing no longer matters to anyone.
+    static func error() { if enabled, !Task.isCancelled { UINotificationFeedbackGenerator().notificationOccurred(.error) } }
+    static func success() { if enabled { UINotificationFeedbackGenerator().notificationOccurred(.success) } }
+    static func tap() { if enabled { UIImpactFeedbackGenerator(style: .light).impactOccurred() } }
+}

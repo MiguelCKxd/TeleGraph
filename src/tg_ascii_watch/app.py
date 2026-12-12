@@ -33,6 +33,7 @@ ANDROID_FAMILIES = {'condensed': 'sans-serif-condensed', 'light': 'sans-serif-li
                     'handwriting': 'cursive', 'noto_serif': 'serif'}
 QUICK = ('👍', '❤', '😂', 'OK', '¿?')
 KEEP = 120  # messages kept on the watch screen, earlier pages included (bounded memory)
+VOICE = 'wear'  # 3.6: the watch's voice recording (capture key in the core)
 # Round screens: keep everything inside the circle.
 SIDE, TOP = 32, 30
 BUTTON_INSET = 5  # characters taken by a button's own side padding
@@ -138,7 +139,7 @@ class TgAsciiWatch(toga.App):
         self.load_wear_look()
         self.core.subscribers.add(Events(self))
         self.stage, self.chats, self.open_peer, self.messages, self.screen = 'loading', [], None, [], None
-        self.active_account = self.topic = self.forum_chat = None
+        self.active_account = self.topic = self.forum_chat = self.voice = None
         self.navigation = 0
         self.chat_ready = False
         self.main_window = toga.MainWindow(title=self.formal_name)
@@ -270,6 +271,11 @@ class TgAsciiWatch(toga.App):
         self.navigation += 1
         self.active_account = self.open_peer = self.topic = self.forum_chat = None
         self.chats, self.messages, self.translations, self.chat_draft = [], [], {}, ''
+        self.pending_open = None
+        if getattr(self, 'voice', None) is not None:
+            # Locked while recording: the microphone stops and nothing is sent.
+            self.voice = None
+            asyncio.run_coroutine_threadsafe(self.core.cancel_current_voice(), self.core.loop)
         field = self.text_input(password=True)
         self.page(self.label(tr('Unlock'), 13, STRONG), field,
                   self.button(tr('Unlock'), lambda: self.run('unlock', pin=field.value or '')))
@@ -301,6 +307,9 @@ class TgAsciiWatch(toga.App):
                 return
             changed = data['stage'] != self.stage or data.get('account') != self.active_account
             if changed:
+                if getattr(self, 'voice', None) is not None:
+                    self.voice = None  # another account or stage: the recording is dropped
+                    self.run('voice_cancel', capture=VOICE)
                 self.news_page_data = {}
                 self.navigation += 1
                 self.open_peer = self.topic = self.forum_chat = None
@@ -311,8 +320,6 @@ class TgAsciiWatch(toga.App):
                 self.route(data.get('error', ''))
         elif kind == 'qr' and self.stage == 'qr':
             self.show_qr(data['url'])
-        elif kind == 'chat_export' and self.screen == 'export' and getattr(self, 'export_screen', None):
-            self.export_screen.update(data)
         elif kind == 'chats':
             self.update_chat_list(data)
         elif kind == 'chat':
@@ -366,14 +373,29 @@ class TgAsciiWatch(toga.App):
             self.show_note(error or tr('Error'), retry=True)
         else:
             self.show_note(tr('Conectando...'))
+            if self.stage == 'loading' and self.active_account:
+                self.show_kept_chats()
+
+    def show_kept_chats(self):
+        """3.6: while Telegram connects, the chats kept on the watch (the offline copy) at once."""
+        navigation = self.navigation
+
+        def kept(chats):
+            if navigation == self.navigation and self.stage == 'loading' and chats and self.screen is None:
+                self.chats = chats
+                self.show_chats()
+        self.run('chats', done=kept)
 
     def got_chats(self, chats):
         if self.screen == 'chats':
             self.update_chat_list(chats)
-            return
-        self.chats = chats
-        if self.screen not in ('chat', 'topics', 'logos', 'news', 'news_source', 'stories', 'story'):
-            self.show_chats()
+        else:
+            self.chats = chats
+            if self.screen not in ('chat', 'topics', 'logos', 'news', 'news_source', 'stories', 'story'):
+                self.show_chats()
+        pending, self.pending_open = getattr(self, 'pending_open', None), None
+        if pending and self.stage == 'ready':
+            self.open_list_chat(*pending)
 
     # -- layout helpers --------------------------------------------------------------
     def page(self, *children, scroll=True):
@@ -529,6 +551,11 @@ class TgAsciiWatch(toga.App):
             self.show_chats()
 
     def open_list_chat(self, account, ident):
+        if self.stage != 'ready':
+            # Still connecting: the chat opens as soon as the account is ready.
+            self.pending_open = (account, ident)
+            self.toast(tr('Conectando...'))
+            return
         if self.screen == 'chats' and self.active_account == account:
             chat = next((item for item in self.chats if item['id'] == ident), None)
             if chat is not None:
@@ -536,7 +563,7 @@ class TgAsciiWatch(toga.App):
 
     def show_chats(self):
         self.screen = 'chats'
-        offline = self.core.connection in ('offline', 'reconnecting')
+        offline = self.core.connection in ('offline', 'reconnecting') or self.stage != 'ready'
         children = [self.logo_row(),
                     self.label(self.display_name + ('  ○' if offline else ''), 13, STRONG, True, text_align='center'),
                     self.button(tr('Noticias'), self.open_news),
@@ -1051,19 +1078,18 @@ class TgAsciiWatch(toga.App):
                          topic_id=topic_id, account=self.active_account)
         is_secret = getattr(self, 'open_kind', None) == 'secret'
         children = [self.button('< ' + self.open_name[:22], self.close_chat, color=STRONG)]
-        if not is_secret:
-            def export_chat():
-                from .chat_export import ExportScreen
-                self.export_screen = ExportScreen(self, tr)
-                self.export_screen.open()
-            children.append(self.button(tr('Exportar chat'), export_chat))
         chat = next((c for c in self.chats if c['id'] == self.open_peer), {})
+        if getattr(self, 'open_kind', None) in ('user', 'secret') and not chat.get('self'):
+            children.append(self.button(tr('Contact card'), self.show_contact_card))
         if chat.get('has_link') and not self.topic:
             children.append(self.button(tr('Linked discussion / channel'), lambda: self.open_linked(chat)))
         if chat.get('pinned') and not is_secret:
             for direction, label in [(-1, 'Move pin up'), (1, 'Move pin down')]:
                 children.append(self.button(tr(label), lambda step=direction: self.run(
                     'move_pin', peer=self.open_peer, direction=step, account=self.core.account)))
+        if (not is_secret and self.chat_ready and self.core.native_voice is not None
+                and (not self.topic or self.topic.get('can_send'))):
+            children.append(self.button('🎤 ' + tr('Voice message'), self.start_voice, size=10))
         if is_secret:
             children.append(self.button('🔒 ' + tr('Clave de cifrado y autodestrucción'), self.show_secret_info, color=MUTED, size=10))
         elif getattr(self, 'open_kind', None) == 'user':
@@ -1216,6 +1242,20 @@ class TgAsciiWatch(toga.App):
         self.toast(tr('Starting secret chat...'))
         self.run('secret_start', done=lambda chat: self.open_chat(chat) if chat and chat.get('id') else None, peer=self.open_peer)
 
+    def show_contact_card(self):
+        from tg_ascii.contact_facts import display_rows
+        peer, navigation = self.open_peer, self.navigation
+        self.screen = 'contact_card'
+        def draw(facts):
+            if self.screen != 'contact_card' or self.open_peer != peer or self.navigation != navigation:
+                return
+            rows = [self.button('< ' + self.open_name[:20], lambda: self.show_chat(scroll_to_latest=False), color=STRONG)]
+            for label, value in display_rows(facts):
+                rows += [self.label(label, 10, MUTED), self.label(value, 12, STRONG)]
+            self.page(*rows)
+        draw({})
+        self.run('contact_facts', done=draw, account=self.active_account, peer=peer)
+
     def show_secret_info(self):
         if self.open_peer is None:
             return
@@ -1249,6 +1289,93 @@ class TgAsciiWatch(toga.App):
 
         self.run('secret_info', done=render_info, peer=peer)
 
+    # -- voice messages (3.6) --------------------------------------------------------------
+    def start_voice(self):
+        """Record a voice message for the open chat; it is sent with «Enviar»."""
+        self.navigation += 1
+        voice = self.voice = {'navigation': self.navigation, 'peer': self.open_peer, 'topic': self.topic,
+                              'account': self.active_account, 'recording': False, 'seconds': None}
+        self.screen = 'voice'
+        self.draw_voice()
+
+        async def start():
+            try:
+                await self.call('voice_start', capture=VOICE, account=voice['account'])
+            except Exception as exc:
+                if self.voice is voice:
+                    self.voice_failed(exc)
+                return
+            if self.voice is not voice or self.screen != 'voice':
+                await self.call('voice_cancel', capture=VOICE)
+                return
+            voice['recording'] = True
+            self.draw_voice()
+            while self.voice is voice and voice['recording'] and self.screen == 'voice':
+                await asyncio.sleep(1)
+                try:
+                    level = await self.call('voice_level', capture=VOICE)
+                except Exception:
+                    continue
+                if self.voice is voice and voice['seconds'] is not None:
+                    voice['seconds'].text = f"{int(level.get('seconds') or 0) // 60}:{int(level.get('seconds') or 0) % 60:02d}"
+        self.loop.create_task(start())
+
+    def draw_voice(self):
+        voice = self.voice
+        rows = [self.label('🎤 ' + tr('Voice message'), 13, STRONG, True, text_align='center')]
+        if voice['recording']:
+            voice['seconds'] = self.label('0:00', 15, FG, True, text_align='center')
+            rows += [self.label(tr('Recording…'), 10, MUTED, text_align='center'), voice['seconds'],
+                     self.button(tr('Enviar'), self.send_voice, color=STRONG)]
+        else:
+            voice['seconds'] = None
+            rows.append(self.label(tr('Cargando...'), 10, MUTED, text_align='center'))
+        rows.append(self.button(tr('Cancelar'), self.cancel_voice, color=MUTED))
+        self.page(*rows)
+
+    def send_voice(self):
+        voice = self.voice
+        if not voice or not voice['recording']:
+            return
+        voice['recording'] = False
+        self.page(self.label(tr('Saving…'), 11, MUTED, text_align='center'))
+        topic_id = voice['topic']['id'] if voice['topic'] else None
+
+        async def send():
+            try:
+                recorded = await self.call('voice_stop', capture=VOICE)
+                await self.call('send_voice', peer=voice['peer'], key=recorded['key'], duration=recorded['duration'],
+                                preview=recorded.get('preview'), thread_root=topic_id, topic_id=topic_id,
+                                account=voice['account'])
+            except Exception as exc:
+                if self.voice is voice:
+                    self.voice_failed(exc)
+                return
+            if self.voice is voice:
+                self.voice = None
+                self.toast(tr('Enviado.'))
+                self.back_from_voice(voice)
+        self.loop.create_task(send())
+
+    def cancel_voice(self):
+        voice, self.voice = getattr(self, 'voice', None), None
+        if voice is None:
+            return
+        self.run('voice_cancel', capture=VOICE)
+        self.back_from_voice(voice)
+
+    def voice_failed(self, exc):
+        from tg_ascii.auth import error_message
+        voice, self.voice = self.voice, None
+        self.run('voice_cancel', capture=VOICE)
+        self.toast(error_message(exc))
+        self.back_from_voice(voice)
+
+    def back_from_voice(self, voice):
+        """Back to the chat the recording was for, unless the watch has moved on."""
+        if self.screen == 'voice' and self.open_peer == voice['peer'] and self.active_account == voice['account']:
+            self.show_chat(scroll_to_latest=True)
+
     def close_chat(self):
         self.navigation += 1
         if self.topic and self.forum_chat:
@@ -1272,6 +1399,8 @@ class TgAsciiWatch(toga.App):
             from tg_ascii_mobile.app import TgAsciiMobile
             TgAsciiMobile.install_icon_switcher(self, activity)
             TgAsciiMobile.install_android_opener(self, activity)
+            from tg_ascii_mobile import voice_native
+            voice_native.install_android(self, activity)  # 3.6: voice messages from the watch
             from tg_ascii_mobile.notify_native import install_wear_notifications
             install_wear_notifications(self, activity)
             self.install_back(activity)
@@ -1311,8 +1440,10 @@ class TgAsciiWatch(toga.App):
         class Back(dynamic_proxy(OnBackInvokedCallback)):
             def onBackInvoked(self):
                 def go_back():
-                    if app.screen in ('secret_info', 'export'):
+                    if app.screen in ('secret_info', 'contact_card'):
                         app.show_chat(scroll_to_latest=False)
+                    elif app.screen == 'voice':
+                        app.cancel_voice()
                     elif app.screen in ('chat', 'topics'):
                         app.close_chat()
                     elif app.screen == 'news_source':

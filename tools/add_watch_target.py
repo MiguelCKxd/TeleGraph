@@ -91,7 +91,8 @@ def copy_python():
     ignore_bytecode = shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo')
     shutil.copytree(PYTHON_SOURCE, target / 'app', ignore=ignore_bytecode)
     shutil.copy2(ROOT / 'src/tg_ascii_mobile/watch_news.py', target / 'app/tgwatch/watch_news.py')
-    for module in ('watch_stories.py', 'story_actions.py'):
+    # store_restrictions: Telegram's iOS restrictions, active only with the App Store marker below.
+    for module in ('watch_stories.py', 'story_actions.py', 'opus_mux.py', 'store_restrictions.py'):  # opus_mux: 3.6 voice messages
         shutil.copy2(ROOT / 'src/tg_ascii_mobile' / module, target / 'app/tgwatch' / module)
     for module in ('message_translation.py', 'pin_order.py'):
         shutil.copy2(ROOT / 'src' / 'tg_ascii' / module, target / 'app' / 'tgwatch' / module)
@@ -99,6 +100,9 @@ def copy_python():
     # patch_ids.py has already selected the Apple client's identity for this build.
     iphone_app = XCODE / 'TGASCII' / 'app'
     shutil.copy2(iphone_app / 'tg_ascii' / '_app_credentials.py', target / 'app' / '_app_credentials.py')
+    # The App Store build's marker (patch_ids.py, TELEGRAPH_STORE=appstore): the watch's own client filters too.
+    if (iphone_app / 'tg_ascii_mobile' / '_store.py').is_file():
+        shutil.copy2(iphone_app / 'tg_ascii_mobile' / '_store.py', target / 'app' / 'tgwatch' / '_store.py')
     packages = XCODE / 'TGASCII' / 'app_packages.iphoneos'
     for name in PACKAGES:
         shutil.copytree(packages / name, target / 'app_packages' / name, ignore=ignore_bytecode)
@@ -117,7 +121,7 @@ def copy_forum_core(shared, watch_shared):
     watch_shared.mkdir()
     (watch_shared / '__init__.py').touch()
     modules = ('forum_topics', 'peer_tools', 'community_management', 'profile_details', 'sticker_search',
-               'capability_cache', 'transfers', 'news_feed')
+               'capability_cache', 'transfers', 'news_feed', 'contact_facts', 'takeout_slot')
     keys = set()
     for name in modules:
         source = shared / (name + '.py')
@@ -274,6 +278,7 @@ def main(version, build, team=os.environ.get('TELEGRAPH_APPLE_TEAM', ''), bundle
         '\t\t\t\tHEADER_SEARCH_PATHS = "\\"$(BUILT_PRODUCTS_DIR)/Python.framework/Headers\\"";\n'
         '\t\t\t\tINFOPLIST_KEY_CFBundleDisplayName = "TeleGraph";\n'
         '\t\t\t\tINFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";\n'
+        '\t\t\t\tINFOPLIST_KEY_NSMicrophoneUsageDescription = "TeleGraph uses the microphone to record voice messages.";\n'
         f'\t\t\t\tINFOPLIST_KEY_WKCompanionAppBundleIdentifier = {bundle};\n'
         f'\t\t\t\tINFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp = {"YES" if PYTHON else "NO"};\n'
         '\t\t\t\tLD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");\n'

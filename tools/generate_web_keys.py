@@ -16,8 +16,13 @@ def index_text():
     block = script[start:script.index('];', start)]
     explicit = re.findall(r"'([^']*)'", block)
     literals = re.findall(r"\bt\('((?:[^'\\]|\\.)*)'", script)
-    mobile_keys = runpy.run_path(str(MOBILE / 'strings.py'))['MOBILE']
+    mobile = runpy.run_path(str(MOBILE / 'strings.py'))
+    mobile_keys = mobile['MOBILE']
     keys = dict.fromkeys([*explicit, *mobile_keys, *(re.sub(r"\\(.)", r"\1", key) for key in literals)])
+    for key in (*mobile['NATIVE_PROFILE_LIST_KEYS'], *mobile['NATIVE_WINDOW_KEYS'], *mobile['NATIVE_COMPOSE_AI_KEYS'],
+                *mobile['NATIVE_ACCESSIBILITY_KEYS']):
+        keys.pop(key, None)
+        keys[key] = None
     return json.dumps(list(keys), ensure_ascii=False, separators=(',', ':')) + '\n'
 
 

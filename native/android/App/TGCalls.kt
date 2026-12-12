@@ -1,0 +1,773 @@
+// 4.0 phase 3s: «Llamadas», as app.js: the call history (callsView), the call on now and its controls
+// (drawNativeCall), a group's or channel's voice chat (groupCallSheet, drawGroupCall) with its participants, and a
+// conference invitation (conferenceInvitation). The core keeps the call itself (the system's audio and its call
+// service stay as they were); this follows its snapshots (`native_call`, `group_call` events) and asks for its
+// pictures while there is video. No Compose here: the JVM test runs it; TGCallsViews.kt draws it in both designs.
+// As native/ios/App/TGCalls.swift.
+package org.tgas.nativeui
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import org.json.JSONArray
+import org.json.JSONObject
+
+private fun JSONObject.callText(key: String): String = if (isNull(key)) "" else optString(key)
+private fun JSONObject.callLong(key: String): Long? = (opt(key) as? Number)?.toLong()
+
+/** A call that is on: a private one (`native_call`) or a group's (`group_call`), as app.js keeps them. */
+data class TGCall(
+    val token: String,
+    val state: String,
+    val peer: Long,
+    val name: String = "",
+    val video: Boolean = false,
+    val remoteVideo: Boolean = false,
+    val screen: Boolean = false,
+    val muted: Boolean = false,
+    val emojis: String = "",
+    val canPip: Boolean = false,
+    val canShareScreen: Boolean = false,
+    /** A group call's own: a conference, whether you may manage it, and whether you only watch it. */
+    val conference: Boolean = false,
+    val canManage: Boolean = false,
+    val viewOnly: Boolean = false,
+) {
+    val active: Boolean get() = state == "active"
+
+    companion object {
+        /** app.js CALL_STATUS: what the state says. */
+        val STATUSES = mapOf("incoming" to "Incoming call", "preparing" to "Calling…", "ringing" to "Ringing…",
+            "connecting" to "Connecting…", "active" to "Connected")
+
+        /** A call that is on; null for none (no token, idle or over), as receiveCall. */
+        fun from(value: Any?): TGCall? {
+            val item = value as? JSONObject ?: return null
+            val token = item.callText("token")
+            val state = item.callText("state")
+            if (token.isEmpty() || state.isEmpty() || state == "idle" || state == "ended") return null
+            return TGCall(
+                token = token, state = state, peer = item.callLong("peer") ?: 0L, name = item.callText("name"),
+                video = item.optBoolean("video"), remoteVideo = item.optBoolean("remote_video"),
+                screen = item.optBoolean("screen"), muted = item.optBoolean("muted"), emojis = item.callText("emojis"),
+                canPip = item.optBoolean("can_pip"), canShareScreen = item.optBoolean("can_share_screen"),
+                conference = item.optBoolean("conference"), canManage = item.optBoolean("can_manage"),
+                viewOnly = item.optBoolean("view_only"),
+            )
+        }
+    }
+}
+
+/** Someone in a group call, or invited to it (group_call_details). */
+data class TGCallPerson(
+    val id: Long,
+    val name: String = "",
+    val isSelf: Boolean = false,
+    val invitation: Boolean = false,
+    val raisedHand: Boolean = false,
+    val video: Boolean = false,
+    val screen: Boolean = false,
+    val muted: Boolean = false,
+    val canSetVolume: Boolean = false,
+    val volume: Int = 100,
+) {
+    companion object {
+        fun from(item: JSONObject?): TGCallPerson? {
+            val id = item?.callLong("id") ?: return null
+            return TGCallPerson(
+                id = id, name = item.callText("name"), isSelf = item.optBoolean("is_self"),
+                invitation = item.optBoolean("invitation"), raisedHand = item.optBoolean("raised_hand"),
+                video = item.optBoolean("video"), screen = item.optBoolean("screen"), muted = item.optBoolean("muted"),
+                canSetVolume = item.optBoolean("can_set_volume"),
+                volume = (item.callLong("volume") ?: 100L).toInt().coerceIn(0, 200),
+            )
+        }
+    }
+}
+
+/** A group call's participants and settings (group_call_details). */
+data class TGGroupCallDetails(val people: List<TGCallPerson> = emptyList(), val title: String = "", val recording: Boolean = false) {
+    val joined: Int get() = people.count { !it.invitation }
+
+    companion object {
+        fun from(value: JSONObject?): TGGroupCallDetails {
+            val items = value?.optJSONArray("items")
+            val control = value?.optJSONObject("control")
+            return TGGroupCallDetails(
+                people = (0 until (items?.length() ?: 0)).mapNotNull { TGCallPerson.from(items?.optJSONObject(it)) },
+                title = control?.callText("title") ?: "",
+                recording = control?.optBoolean("recording") ?: false,
+            )
+        }
+    }
+}
+
+/** Whether a group or channel has a voice chat now, and what you may do there (group_call_info). */
+data class TGGroupCallInfo(
+    val callId: Long? = null,
+    val active: Boolean = false,
+    val admin: Boolean = false,
+    val subscribed: Boolean = false,
+    val rtmp: Boolean = false,
+    /** Seconds since 1970 of a scheduled start. */
+    val scheduled: Double? = null,
+    val title: String = "",
+    val participants: Int = 0,
+) {
+    companion object {
+        fun from(value: JSONObject?): TGGroupCallInfo {
+            if (value == null) return TGGroupCallInfo()
+            return TGGroupCallInfo(
+                callId = value.callLong("call_id"), active = value.optBoolean("active"), admin = value.optBoolean("admin"),
+                subscribed = value.optBoolean("subscribed"), rtmp = value.optBoolean("rtmp"),
+                scheduled = (value.opt("scheduled") as? Number)?.toDouble(), title = value.callText("title"),
+                participants = (value.callLong("participants_count") ?: 0L).toInt(),
+            )
+        }
+    }
+}
+
+/** A conference invitation: whether it can still be joined (conference_invitation). */
+data class TGConferenceInfo(
+    val joinable: Boolean = false,
+    val state: String = "",
+    val title: String = "",
+    val count: Int = 0,
+    val participants: List<String> = emptyList(),
+) {
+    companion object {
+        fun from(value: JSONObject?): TGConferenceInfo {
+            if (value == null) return TGConferenceInfo()
+            val names = value.optJSONArray("participants")
+            return TGConferenceInfo(
+                joinable = value.optBoolean("joinable"), state = value.callText("state"), title = value.callText("title"),
+                count = (value.callLong("count") ?: 0L).toInt(),
+                participants = (0 until (names?.length() ?: 0)).mapNotNull { names?.opt(it) as? String },
+            )
+        }
+    }
+}
+
+/** One call of the history (calls). */
+data class TGCallRecord(
+    val peer: Long,
+    val message: Long,
+    val name: String = "",
+    val date: Double = 0.0,
+    val outgoing: Boolean = false,
+    val video: Boolean = false,
+    val missed: Boolean = false,
+    val conference: Boolean = false,
+    val duration: Int? = null,
+    val outcome: String = "",
+) {
+    val id: String get() = "$peer:$message"
+
+    companion object {
+        fun from(item: JSONObject?): TGCallRecord? {
+            val peer = item?.callLong("peer") ?: return null
+            val message = item.callLong("id") ?: return null
+            return TGCallRecord(
+                peer = peer, message = message, name = item.callText("name"), date = item.optDouble("date", 0.0),
+                outgoing = item.optBoolean("outgoing"), video = item.optBoolean("video"), missed = item.optBoolean("missed"),
+                conference = item.optBoolean("conference"), duration = item.callLong("duration")?.toInt(),
+                outcome = item.callText("outcome_label"),
+            )
+        }
+    }
+}
+
+/** A contact to invite into a group call. */
+data class TGCallContact(val id: Long, val name: String, val username: String)
+
+/** The sheets of the calls, over any screen. */
+sealed class TGCallSheet {
+    /** A group's or channel's voice chat: join it, start it, its reminder, end it (groupCallSheet). */
+    data class Group(val chat: TGChat, val info: TGGroupCallInfo) : TGCallSheet()
+    /** Someone in the call (groupParticipantMenu). */
+    data class Person(val person: TGCallPerson) : TGCallSheet()
+    /** «Volume (%)» of someone in the call. */
+    data class Volume(val person: TGCallPerson) : TGCallSheet()
+    /** «Add members»: the contacts to invite. */
+    data class Invite(val people: List<TGCallContact>) : TGCallSheet()
+    /** A conference invitation (conferenceInvitation). */
+    data class Conference(val peer: Long, val message: Long, val info: TGConferenceInfo) : TGCallSheet()
+}
+
+/** The pictures of the calls: the other person's (or the shown participant's), your camera's, and a group call's
+ *  cameras in Telegram's order. JPEG or PNG bytes; the views decode them. Kept apart from [TGCalls.State], as they
+ *  change several times a second. */
+class TGCallFrames(val remote: ByteArray? = null, val local: ByteArray? = null, val tiles: List<Pair<String, ByteArray>> = emptyList())
+
+/** «m:ss» or «h:mm:ss» (app.js clockTime). */
+fun tgClockTime(seconds: Int): String {
+    val value = seconds.coerceAtLeast(0)
+    val (hours, minutes, rest) = Triple(value / 3600, value / 60 % 60, value % 60)
+    return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, rest) else "%d:%02d".format(minutes, rest)
+}
+
+/** A picture the core sends as base64 (the platform's own decoder needs a newer Android than the app's). */
+internal fun tgBase64(text: String): ByteArray? {
+    val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    val out = java.io.ByteArrayOutputStream(text.length * 3 / 4)
+    var buffer = 0
+    var bits = 0
+    for (char in text) {
+        if (char == '=' || char.isWhitespace()) continue
+        val value = alphabet.indexOf(char).takeIf { it >= 0 } ?: return null
+        buffer = (buffer shl 6) or value
+        bits += 6
+        if (bits >= 8) {
+            bits -= 8
+            out.write((buffer shr bits) and 0xFF)
+        }
+    }
+    return out.toByteArray().takeIf { it.isNotEmpty() }
+}
+
+/** The calls of the account: the one on now, a group's, their pictures and their sheets. */
+class TGCalls(private val store: TGStore) {
+    data class State(
+        /** Calls can be made from this device (call_state `available`), and group calls (group_call_state). */
+        val available: Boolean = false,
+        val groupAvailable: Boolean = false,
+        val call: TGCall? = null,
+        val group: TGCall? = null,
+        val details: TGGroupCallDetails? = null,
+        /** «Minimize»: the group call goes into a bubble. */
+        val minimised: Boolean = false,
+        val sheet: TGCallSheet? = null,
+        val question: TGSettingsSheet.Confirm? = null,
+    )
+
+    private val mutable = MutableStateFlow(State())
+    val state: StateFlow<State> = mutable.asStateFlow()
+    private val pictures = MutableStateFlow(TGCallFrames())
+    val frames: StateFlow<TGCallFrames> = pictures.asStateFlow()
+    private val api get() = store.client.api
+    private val t: (String) -> String = store::t
+    private var owner: String? = null
+    private var callFrames: Job? = null
+    private var groupFrames: Job? = null
+    private var refresher: Job? = null
+
+    private val account: String? get() = store.state.value.account
+    private fun current(account: String?) = store.state.value.let { it.account == account && !it.locked && it.stage == TGStage.READY }
+
+    /** Calls in Settings > Advanced features. */
+    val featureOn: Boolean get() = "calls" !in store.state.value.featuresOff
+    /** «Calls» in the list's menu (call_history). */
+    val historyOn: Boolean get() = "call_history" !in store.state.value.featuresOff
+
+    /** «Call» and «Video call» in a chat's menu: someone else, not a secret chat (chatTools `dial`). */
+    fun dials(chat: TGChat): Boolean = state.value.available && featureOn && chat.kind == "user" && !chat.isSelf
+    /** «Group call» in a group's or channel's menu (chatTools `community`). */
+    fun gathers(chat: TGChat): Boolean =
+        state.value.groupAvailable && featureOn && (chat.kind == "group" || chat.kind == "channel")
+
+    // ---- following the account
+
+    /** The stage, the lock or the account changed: what belonged to another goes, and the core is asked again. */
+    fun follow() {
+        val shell = store.state.value
+        val now = if (shell.stage == TGStage.READY && !shell.locked) shell.account else null
+        if (now != owner || now == null) clear()
+        owner = now
+        if (now != null) store.launch { refresh() }
+    }
+
+    private fun clear() {
+        callFrames?.cancel()
+        groupFrames?.cancel()
+        refresher?.cancel()
+        mutable.value = State()
+        pictures.value = TGCallFrames()
+    }
+
+    /** refreshCallState: whether calls work here, and the calls on now. */
+    suspend fun refresh() {
+        val account = account
+        val state = quietly { api.callState() as? JSONObject } ?: return
+        if (!current(account)) return
+        mutable.update { it.copy(available = state.optBoolean("available")) }
+        receiveCall(state.opt("call"))
+        val group = quietly { api.groupCallState() as? JSONObject } ?: return
+        if (!current(account)) return
+        mutable.update { it.copy(groupAvailable = group.optBoolean("available")) }
+        receiveGroup(group.opt("call"))
+    }
+
+    /** The core's events about calls; false for the others. */
+    fun receive(event: TGEvent): Boolean {
+        val mine = owner != null && !store.state.value.locked && (event.account == null || event.account == owner)
+        when (event.type) {
+            "native_call" -> if (mine) receiveCall(event.data)
+            "group_call" -> if (mine) receiveGroup(event.data)
+            else -> return false
+        }
+        return true
+    }
+
+    // ---- a private call
+
+    fun receiveCall(snapshot: Any?) {
+        val was = mutable.value.call
+        val now = TGCall.from(snapshot)
+        mutable.update { it.copy(call = now) }
+        if (was != null && now == null) (snapshot as? JSONObject)?.callText("error")?.takeIf { it.isNotEmpty() }?.let(store::showToast)
+        if (now?.token != was?.token || now?.active != was?.active || now?.video != was?.video || now?.remoteVideo != was?.remoteVideo) {
+            watchFrames()
+        }
+    }
+
+    /** «Call» or «Video call» to someone. */
+    suspend fun start(peer: Long, video: Boolean) {
+        val account = account
+        try {
+            val result = api.callAction(action = "start", peer = peer, video = video)
+            if (current(account)) receiveCall(result)
+        } catch (error: Exception) {
+            fail(error, account)
+        }
+    }
+
+    /** The call's buttons (nativeCallAction): accept, end, mute, camera, screen. */
+    suspend fun act(action: String, video: Boolean? = null, value: Boolean? = null) {
+        val account = account
+        val before = mutable.value.call ?: return
+        try {
+            val result = api.callAction(action = action, token = before.token, video = video ?: Unset, value = value ?: Unset)
+            if (current(account) && mutable.value.call?.token == before.token) receiveCall(result)
+        } catch (error: Exception) {
+            fail(error, account)
+        }
+    }
+
+    /** «Picture in Picture» (callPipButton): the system's floating window, when there is one. */
+    suspend fun pip(group: Boolean) {
+        val token = (if (group) mutable.value.group else mutable.value.call)?.token ?: return
+        val account = account
+        try {
+            val opened = api.callPip(token = token, group = group)
+            if (current(account) && opened == false) store.showToast(t("Picture in Picture is unavailable."))
+        } catch (error: Exception) {
+            fail(error, account)
+        }
+    }
+
+    private fun watchFrames() {
+        callFrames?.cancel()
+        pictures.update { TGCallFrames(tiles = it.tiles) }
+        val now = mutable.value.call ?: return
+        if (!now.active || !(now.video || now.remoteVideo)) return
+        callFrames = store.launchJob {
+            while (true) {
+                if (mutable.value.call?.token != now.token || store.state.value.locked) return@launchJob
+                val value = quietly { api.callFrames(token = now.token) as? JSONObject }
+                if (value != null && mutable.value.call?.token == now.token && !store.state.value.locked) {
+                    pictures.update { TGCallFrames(image(value.opt("remote")) ?: it.remote, image(value.opt("local")) ?: it.local, it.tiles) }
+                }
+                delay(160)
+            }
+        }
+    }
+
+    private fun image(value: Any?): ByteArray? = (value as? String)?.takeIf { it.isNotEmpty() }?.let(::tgBase64)
+
+    // ---- a group call
+
+    fun receiveGroup(snapshot: Any?) {
+        val was = mutable.value.group
+        val now = TGCall.from(snapshot)
+        mutable.update {
+            it.copy(group = now, details = if (now == null || now.token != was?.token) null else it.details,
+                minimised = if (now == null) false else it.minimised)
+        }
+        if (was != null && now == null) (snapshot as? JSONObject)?.callText("error")?.takeIf { it.isNotEmpty() }?.let(store::showToast)
+        if (now?.token != was?.token || now?.active != was?.active) followGroup()
+        else if (now?.video != was?.video || now?.remoteVideo != was?.remoteVideo) watchGroupFrames()
+    }
+
+    /** groupCallAction: joining one (a placeholder shows until the core answers), or the call's buttons. True when
+     *  the core did it. */
+    suspend fun groupAct(action: String, peer: Long? = null, video: Boolean = false, value: Any? = Unset, user: Long? = null,
+                         message: Long? = null): Boolean {
+        val account = account
+        val before = mutable.value.group
+        if (action in JOINS && peer != null) {
+            mutable.update { it.copy(group = TGCall(token = "", state = "preparing", peer = peer), minimised = false) }
+        }
+        return try {
+            val result = api.groupCallAction(action = action, peer = peer ?: Unset, token = before?.token ?: Unset,
+                video = if (video) true else Unset, value = value, user = user ?: Unset, message = message ?: Unset)
+            if (!current(account)) return false
+            receiveGroup(result)
+            true
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (current(account) && mutable.value.group?.token?.isEmpty() == true) mutable.update { it.copy(group = null) }
+            fail(error, account)
+            false
+        }
+    }
+
+    /** The «Cancelar» of a call still joining does nothing until the core answers; «Hang up» leaves. */
+    suspend fun leave() {
+        val now = mutable.value.group ?: return
+        if (now.token.isEmpty()) return
+        // Refused (the call had already ended elsewhere): what the core has now, so a call that is gone does not
+        // stay on screen, and one still on is not hidden.
+        if (!groupAct("leave")) refresh()
+    }
+
+    fun minimise(value: Boolean) = mutable.update { it.copy(minimised = value) }
+
+    private fun followGroup() {
+        refresher?.cancel()
+        watchGroupFrames()
+        val now = mutable.value.group ?: return
+        if (!now.active) return
+        refresher = store.launchJob {
+            while (true) {
+                refreshDetails()
+                delay(4000)
+                if (mutable.value.group?.token != now.token) return@launchJob
+            }
+        }
+    }
+
+    /** refreshGroupDetails: who is in the call, and its settings. */
+    suspend fun refreshDetails() {
+        val now = mutable.value.group ?: return
+        if (!now.active || now.token.isEmpty()) return
+        val account = account
+        val value = quietly { api.groupCallDetails(token = now.token) as? JSONObject } ?: return
+        if (!current(account) || mutable.value.group?.token != now.token) return
+        val fresh = TGGroupCallDetails.from(value)
+        val hadVideo = mutable.value.details?.people?.any { it.video || it.screen } ?: false
+        mutable.update { it.copy(details = fresh) }
+        if (fresh.people.any { it.video || it.screen } != hadVideo) watchGroupFrames()
+    }
+
+    private fun watchGroupFrames() {
+        groupFrames?.cancel()
+        val now = mutable.value.group
+        val cameras = mutable.value.details?.people?.any { it.video || it.screen } ?: false
+        if (now == null || !now.active || !(now.video || now.remoteVideo || cameras)) {
+            if (mutable.value.group?.active != true) pictures.update { TGCallFrames(it.remote, it.local) }
+            return
+        }
+        groupFrames = store.launchJob {
+            while (true) {
+                if (mutable.value.group?.token != now.token || store.state.value.locked) return@launchJob
+                val value = quietly { api.groupCallFrames(token = now.token) as? JSONObject }
+                if (value != null && mutable.value.group?.token == now.token && !store.state.value.locked) {
+                    val order = value.optJSONArray("tiles")
+                    val shots = value.optJSONObject("cameras")
+                    pictures.update { old ->
+                        val kept = old.tiles.toMap()
+                        val tiles = if (order == null) old.tiles else (0 until order.length()).mapNotNull { index ->
+                            val ssrc = order.opt(index) as? String ?: return@mapNotNull null
+                            (image(shots?.opt(ssrc)) ?: kept[ssrc])?.let { ssrc to it }
+                        }
+                        TGCallFrames(image(value.opt("remote")) ?: old.remote, image(value.opt("local")) ?: old.local, tiles)
+                    }
+                }
+                delay(200)
+            }
+        }
+    }
+
+    /** «Group call» of a chat's menu: its voice chat's sheet, or the call itself when you are in it. */
+    suspend fun openGroup(chat: TGChat) {
+        mutable.value.group?.let { now ->
+            if (now.token.isNotEmpty() && now.peer == chat.id) {
+                minimise(false)
+                return
+            }
+        }
+        val account = account
+        try {
+            val info = TGGroupCallInfo.from(api.groupCallInfo(peer = chat.id) as? JSONObject)
+            if (current(account)) show(TGCallSheet.Group(chat, info))
+        } catch (error: Exception) {
+            fail(error, account)
+        }
+    }
+
+    /** The sheet's choices, in groupCallSheet's order. */
+    fun groupChoices(chat: TGChat, info: TGGroupCallInfo): List<TGSettingItem> {
+        val items = mutableListOf<TGSettingItem>()
+        if (info.active && info.scheduled != null) {
+            if (info.admin) {
+                items += TGSettingItem(t("Start now")) { manage(chat, info, "start", null) }
+                items += TGSettingItem(t("Cancelar"), danger = true) { manage(chat, info, "cancel", null) }
+            } else {
+                items += TGSettingItem(t(if (info.subscribed) "Disable reminder" else "Remind me")) {
+                    manage(chat, info, "subscribe", !info.subscribed)
+                }
+            }
+        } else if (info.active && !info.rtmp) {
+            items += TGSettingItem(t("Join call")) { groupAct("join", peer = chat.id) }
+            items += TGSettingItem(t("Video call")) { groupAct("join", peer = chat.id, video = true) }
+        } else if (!info.active && info.admin) {
+            items += TGSettingItem(t("Start now")) { groupAct("create", peer = chat.id) }
+        }
+        if (info.active && info.admin && info.scheduled == null) {
+            items += TGSettingItem(t("End call for everyone"), danger = true) { askEnd(chat, info) }
+        }
+        return items
+    }
+
+    /** The sheet's title: the call's name (groupCallSheet's first line). */
+    fun groupTitle(chat: TGChat, info: TGGroupCallInfo): String = info.title.ifEmpty { chat.name }
+
+    /** Under it: its participants, «No active call» or when it is scheduled. */
+    fun groupNote(info: TGGroupCallInfo): String {
+        val lines = mutableListOf<String>()
+        if (info.active) lines += t("Participants") + ": ${info.participants}"
+        else if (!info.admin) lines += t("No active call")
+        info.scheduled?.let { seconds ->
+            val format = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT,
+                tgLocale(store.state.value.language))
+            lines += format.format(java.util.Date((seconds * 1000).toLong()))
+        }
+        return lines.joinToString(" · ")
+    }
+
+    private suspend fun manage(chat: TGChat, info: TGGroupCallInfo, action: String, value: Boolean?) {
+        val id = info.callId ?: return
+        val account = account
+        try {
+            api.groupCallManage(peer = chat.id, callId = id, action = action, value = value ?: Unset)
+            if (current(account)) store.showToast(t("Saved."))
+        } catch (error: Exception) {
+            fail(error, account)
+        }
+    }
+
+    private fun askEnd(chat: TGChat, info: TGGroupCallInfo) = mutable.update {
+        it.copy(question = TGSettingsSheet.Confirm(t("End call for everyone?"), true) { manage(chat, info, "end", null) })
+    }
+
+    /** «End call for everyone» from inside the call. */
+    fun askEndAll() = mutable.update {
+        it.copy(question = TGSettingsSheet.Confirm(t("End call for everyone?"), true) { groupAct("end_all") })
+    }
+
+    /** «Raise hand» or «Lower hand» for yourself. */
+    suspend fun raiseHand(up: Boolean) {
+        if (groupAct("raise_hand", value = up)) refreshDetails()
+    }
+
+    /** groupParticipantMenu's choices; [profile] opens someone's profile. */
+    fun personChoices(person: TGCallPerson, profile: (TGChat) -> Unit): List<TGSettingItem> {
+        val now = mutable.value.group ?: return emptyList()
+        val items = mutableListOf<TGSettingItem>()
+        if (person.video) items += TGSettingItem(t("Show")) { groupAct("view", user = person.id) }
+        if (person.screen) items += TGSettingItem(t("View screen")) { groupAct("view", value = true, user = person.id) }
+        if (person.canSetVolume && !person.isSelf && !person.invitation) {
+            items += TGSettingItem(t("Volume (%)")) { show(TGCallSheet.Volume(person)) }
+        }
+        if (now.canManage && !person.isSelf && !person.invitation) {
+            items += TGSettingItem(t(if (person.muted) "Unmute microphone" else "Mute microphone")) {
+                if (groupAct("mute_participant", value = !person.muted, user = person.id)) refreshDetails()
+            }
+        }
+        if (now.canManage && person.raisedHand && !person.isSelf) {
+            items += TGSettingItem(t("Lower hand")) {
+                if (groupAct("mute_participant", value = false, user = person.id)) refreshDetails()
+            }
+        }
+        if (person.invitation) items += TGSettingItem(t("Send invitation again")) { groupAct("invite", user = person.id) }
+        items += TGSettingItem(t("Profile")) {
+            profile(store.chats.state.value.chat(person.id)
+                ?: TGChat(id = person.id, name = person.name.ifEmpty { person.id.toString() }, kind = "user"))
+        }
+        return items
+    }
+
+    /** «Volume (%)» saved for someone (0 to 200). */
+    suspend fun setVolume(person: TGCallPerson, value: Int) {
+        if (groupAct("participant_volume", value = value.coerceIn(0, 200), user = person.id)) refreshDetails()
+    }
+
+    /** «Add members»: the contacts, to pick one. */
+    suspend fun askInvite() {
+        val account = account
+        try {
+            val value = api.contacts()
+            if (!current(account)) return
+            val items = value as? JSONArray ?: (value as? JSONObject)?.optJSONArray("items") ?: JSONArray()
+            val people = (0 until items.length()).mapNotNull { index ->
+                val item = items.optJSONObject(index) ?: return@mapNotNull null
+                val id = item.callLong("id") ?: return@mapNotNull null
+                TGCallContact(id, item.callText("name").ifEmpty { id.toString() }, item.callText("username"))
+            }
+            show(TGCallSheet.Invite(people))
+        } catch (error: Exception) {
+            fail(error, account)
+        }
+    }
+
+    suspend fun invite(person: TGCallContact) {
+        if (groupAct("invite", user = person.id)) {
+            store.showToast(t("Invited") + ": " + person.name)
+            refreshDetails()
+        }
+    }
+
+    // ---- a conference invitation
+
+    /** A conference invitation of a chat, or of the history: join it while it can be. */
+    suspend fun openConference(peer: Long, message: Long) {
+        val account = account
+        try {
+            val info = TGConferenceInfo.from(api.conferenceInvitation(peer = peer, message = message) as? JSONObject)
+            if (current(account)) show(TGCallSheet.Conference(peer, message, info))
+        } catch (error: Exception) {
+            fail(error, account)
+        }
+    }
+
+    /** The invitation's title: the call's own, or «Conference call». */
+    fun conferenceTitle(info: TGConferenceInfo): String =
+        if (info.joinable && info.title.isNotEmpty()) info.title else t("Conference call")
+
+    /** Under it: who is in it, or why it cannot be joined. */
+    fun conferenceNote(info: TGConferenceInfo): String {
+        if (!info.joinable) return t(if (info.state == "missed") "Perdida" else "This invitation is no longer available.")
+        return t("Participants") + ": ${info.count}" +
+            (if (info.participants.isEmpty()) "" else " (" + info.participants.joinToString(", ") + ")")
+    }
+
+    fun conferenceChoices(peer: Long, message: Long, info: TGConferenceInfo): List<TGSettingItem> {
+        if (!info.joinable) return emptyList()
+        return listOf(
+            TGSettingItem(t("Join call")) { groupAct("invitation", peer = peer, message = message) },
+            TGSettingItem(t("Video call")) { groupAct("invitation", peer = peer, video = true, message = message) },
+        )
+    }
+
+    // ---- the sheets
+
+    fun show(sheet: TGCallSheet) = mutable.update { it.copy(sheet = sheet) }
+
+    fun dismiss() = mutable.update { it.copy(sheet = null) }
+
+    fun answered() = mutable.update { it.copy(question = null) }
+
+    private suspend fun <T> quietly(work: suspend () -> T): T? = try {
+        work()
+    } catch (error: Exception) {
+        if (error is CancellationException) throw error
+        null
+    }
+
+    private fun fail(error: Exception, account: String?) {
+        if (error is CancellationException) throw error
+        if (!current(account)) return
+        store.showToast(when (error) {
+            is TGClientError.Core -> error.message
+            is TGClientError.Reconnecting -> t("Conectando...")
+            else -> null
+        } ?: t("Error"))
+        store.play(TGHaptic.ERROR)
+    }
+
+    /** The state in words, under the name (app.js CALL_STATUS). */
+    fun status(now: TGCall, group: Boolean): String = t(TGCall.STATUSES[now.state] ?: if (group) "Group call" else "Call")
+
+    /** Who is called: the chat's name, as the list knows it. */
+    fun name(now: TGCall): String = now.name.ifEmpty { store.chats.state.value.chat(now.peer)?.name ?: now.peer.toString() }
+
+    companion object {
+        /** The actions that join a call: a placeholder shows until the core answers. */
+        val JOINS = setOf("join", "create", "conference", "invitation")
+    }
+}
+
+/** The history of calls (callsView): every call or only the missed ones, in pages. */
+class TGCallHistory(private val store: TGStore) {
+    data class State(
+        val missed: Boolean = false,
+        val items: List<TGCallRecord> = emptyList(),
+        val loading: Boolean = false,
+        val more: Boolean = false,
+        val tried: Boolean = false,
+        val status: String = "",
+    )
+
+    private val mutable = MutableStateFlow(State())
+    val state: StateFlow<State> = mutable.asStateFlow()
+    private val account = store.state.value.account
+    private val t: (String) -> String = store::t
+    private var next: Any? = null
+    private var serial = 0
+
+    private fun current(): Boolean = store.state.value.let { it.account == account && !it.locked }
+
+    suspend fun appear() {
+        if (!mutable.value.tried) load()
+    }
+
+    /** «All» or «Missed»: that list from its newest call. */
+    suspend fun choose(missed: Boolean) {
+        if (missed == mutable.value.missed || !current()) return
+        next = null
+        mutable.value = State(missed = missed)
+        load()
+    }
+
+    /** The first page, or with [page] the next one («More»). */
+    suspend fun load(page: Boolean = false) {
+        val before = mutable.value
+        if (!current() || before.loading || (page && !before.more)) return
+        val asked = ++serial
+        mutable.update { it.copy(tried = true, loading = true, status = "") }
+        try {
+            val value = store.client.api.calls(offset = if (page && next != null) next else Unset, missed = before.missed) as? JSONObject
+                ?: JSONObject()
+            if (!current() || asked != serial) return
+            val rows = value.optJSONArray("items")
+            val seen = LinkedHashMap<String, TGCallRecord>()
+            if (page) mutable.value.items.forEach { seen[it.id] = it }
+            (0 until (rows?.length() ?: 0)).mapNotNull { TGCallRecord.from(rows?.optJSONObject(it)) }.forEach { seen[it.id] = it }
+            next = value.opt("next")?.takeIf { it != JSONObject.NULL }
+            mutable.update { it.copy(items = seen.values.toList(), more = value.optBoolean("more"), loading = false) }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (!current() || asked != serial) return
+            val text = when (error) {
+                is TGClientError.Core -> error.message
+                is TGClientError.Reconnecting -> t("Conectando...")
+                else -> null
+            } ?: t("Error")
+            mutable.update { it.copy(loading = false, items = if (page) it.items else emptyList(), status = text) }
+        }
+    }
+
+    /** When it was, short, in the app's language (app.js toLocaleString with short date and time). */
+    fun date(record: TGCallRecord): String {
+        if (record.date <= 0) return ""
+        val format = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT,
+            tgLocale(store.state.value.language))
+        return format.format(java.util.Date((record.date * 1000).toLong()))
+    }
+
+    /** «Outgoing call · Video call · Missed · 1:23». */
+    fun detail(record: TGCallRecord): String = listOf(
+        t(if (record.outgoing) "Outgoing call" else "Incoming call"),
+        t(if (record.conference) "Conference call" else if (record.video) "Video call" else "Call"),
+        record.outcome.ifEmpty { if (record.missed) t("Missed") else "" },
+        record.duration?.let { if (it > 0) tgClockTime(it) else "" } ?: "",
+    ).filter { it.isNotEmpty() }.joinToString(" · ")
+
+    /** The chat a call opens: the list's, or one made from the call. */
+    fun chat(record: TGCallRecord): TGChat = store.chats.state.value.chat(record.peer)
+        ?: TGChat(id = record.peer, name = record.name.ifEmpty { record.peer.toString() }, kind = "user")
+}
