@@ -55,6 +55,19 @@ public struct TGDraftEmoji: Hashable, Sendable {
     public var alt: String
     public var at: Int
 
+    /// Received messages carry ordered [document, fallback] pairs, as in app.js richText.
+    static func placed(_ value: JSONValue?, in text: String) -> [TGDraftEmoji] {
+        let source = text as NSString
+        var start = 0
+        return value?.array?.compactMap { pair in
+            guard let id = pair[0]?.string, Int64(id) != nil, let alt = pair[1]?.string, !alt.isEmpty else { return nil }
+            let match = source.range(of: alt, options: .literal, range: NSRange(location: start, length: source.length - start))
+            guard match.location != NSNotFound else { return nil }
+            start = NSMaxRange(match)
+            return TGDraftEmoji(id: id, alt: alt, at: match.location)
+        } ?? []
+    }
+
     /// Where they are once `old` became `new` (app.js updateDraftEmoji): those before the change
     /// stay, those after it move with it, those it touched are gone.
     static func follow(_ list: [TGDraftEmoji], from old: String, to new: String) -> [TGDraftEmoji] {
@@ -382,7 +395,9 @@ struct TGStickerSheet: View {
     }
 
     private func use(_ doc: TGStickerDoc) {
-        picker.stop()
+        let close = choosing || theme.closePicker
+        if close { picker.stop() }
+        let choose: (@escaping () -> Void) -> Void = close ? then : { $0() }
         let conversation = conversation
         if let pick {
             guard let id = doc.docID, !doc.standard else { return }
@@ -391,11 +406,11 @@ struct TGStickerSheet: View {
             guard let id = doc.docID, !doc.standard else { return }
             then { Task { await conversation.react(reactTo, id) } }
         } else if doc.standard || doc.docID == nil {
-            then { conversation.insertEmoji(doc.emoji) }
+            choose { conversation.insertEmoji(doc.emoji, focus: close) }
         } else if picker.custom {
-            then { conversation.insertEmoji(doc.emoji, id: doc.docID) }
+            choose { conversation.insertEmoji(doc.emoji, id: doc.docID, focus: close) }
         } else if let id = doc.docID {
-            then { Task { await conversation.sendSticker(id) } }
+            choose { Task { await conversation.sendSticker(id) } }
         }
     }
 
@@ -573,10 +588,12 @@ struct TGPackSheet: View {
     private func use(_ doc: TGStickerDoc) {
         guard let id = doc.docID else { return }
         let conversation = conversation
+        let close = theme.closePicker
+        let choose: (@escaping () -> Void) -> Void = close ? then : { $0() }
         if emoji {
-            then { conversation.insertEmoji(doc.emoji, id: id) }
+            choose { conversation.insertEmoji(doc.emoji, id: id, focus: close) }
         } else {
-            then { Task { await conversation.sendSticker(id) } }
+            choose { Task { await conversation.sendSticker(id) } }
         }
     }
 

@@ -92,6 +92,11 @@ import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Calendar
 import java.util.TimeZone
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.unit.em
 
 /** What a chat's texts show and where a tap on their links goes; each chat screen has its own. */
 internal class TGTextLinks(val formats: Boolean, val links: Boolean, val spoiler: String, val follow: ((TGTextLink) -> Unit)?)
@@ -130,11 +135,13 @@ internal fun TGTextLinksProvider(store: TGStore, openChat: (TGChat) -> Unit, con
  */
 @Composable
 internal fun TGRichText(theme: TGTheme, text: String, formats: List<TGFormat>, style: TextStyle, modifier: Modifier = Modifier,
-                        linkColor: Color? = null) {
+                        linkColor: Color? = null, store: TGStore? = null, emoji: List<TGDraftEmoji> = emptyList(),
+                        client: TGClient? = store?.client) {
     val context = LocalTGTextLinks.current
     val shown = if (context.formats) formats else emptyList()
     val blocks = remember(text, shown, context.links) { TGRichText.blocks(text, shown, context.links) }
-    if (blocks.isEmpty() || (blocks.size == 1 && blocks[0].plain && blocks[0].start == 0 && blocks[0].end == text.length)) {
+    val custom = if (context.formats && client != null && store != null) emoji else emptyList()
+    if (blocks.isEmpty() || (custom.isEmpty() && blocks.size == 1 && blocks[0].plain && blocks[0].start == 0 && blocks[0].end == text.length)) {
         TGMessageText(theme, text, style, modifier)
         return
     }
@@ -153,7 +160,12 @@ internal fun TGRichText(theme: TGTheme, text: String, formats: List<TGFormat>, s
     CompositionLocalProvider(LocalViewConfiguration provides exact) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         blocks.forEachIndexed { index, block ->
-            val words = tgAnnotated(theme, text, block, ink, tint, revealed, { revealed = true }, context.follow)
+            val words = tgAnnotated(theme, text, block, ink, tint, revealed, { revealed = true }, context.follow, custom)
+            val inline = if (store == null || client == null) emptyMap() else custom.associate { item ->
+                item.id to InlineTextContent(Placeholder(1.15.em, 1.15.em, PlaceholderVerticalAlign.TextCenter)) { fallback ->
+                    TGStickerImage(store, item.id, fallback, 48.dp, client = client)
+                }
+            }
             // Phase 4b: hidden words are only drawn transparent, so TalkBack read them; it says «[Spoiler]» and can show them.
             val said = if (revealed || block.runs.none { it.spoiler }) Modifier else {
                 val spoken = block.runs.joinToString("") { if (it.spoiler) "[${context.spoiler}]" else text.substring(it.start, it.end) }
@@ -162,14 +174,14 @@ internal fun TGRichText(theme: TGTheme, text: String, formats: List<TGFormat>, s
                     customActions = listOf(CustomAccessibilityAction(context.spoiler) { revealed = true; true })
                 }
             }
-            if (!block.quote) TGEffectText(theme, words, style, said)
+            if (!block.quote) TGEffectText(theme, words, style, said, inlineContent = inline)
             else {
                 val open = !block.collapsed || opened[index] == true
                 Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(ink.copy(alpha = 0.07f))
                     .drawBehind { drawRect(ink.copy(alpha = 0.55f), size = Size(3.dp.toPx(), size.height)) }
                     .then(if (block.collapsed) Modifier.clickable(role = Role.Button) { opened[index] = !open } else Modifier)
                     .padding(start = 9.dp, end = 6.dp, top = 3.dp, bottom = 3.dp)) {
-                    TGEffectText(theme, words, style, said, maxLines = if (open) Int.MAX_VALUE else 3)
+                    TGEffectText(theme, words, style, said, maxLines = if (open) Int.MAX_VALUE else 3, inlineContent = inline)
                 }
             }
         }
@@ -179,7 +191,17 @@ internal fun TGRichText(theme: TGTheme, text: String, formats: List<TGFormat>, s
 
 /** A block's runs as Compose draws them: links and hidden spoilers take taps. */
 private fun tgAnnotated(theme: TGTheme, text: String, block: TGTextBlock, ink: Color, tint: Color, revealed: Boolean,
-                        reveal: () -> Unit, follow: ((TGTextLink) -> Unit)?): AnnotatedString = buildAnnotatedString {
+                        reveal: () -> Unit, follow: ((TGTextLink) -> Unit)?, emoji: List<TGDraftEmoji>): AnnotatedString = buildAnnotatedString {
+    fun AnnotatedString.Builder.appendRun(run: TGTextRun) {
+        var offset = run.start
+        for (item in emoji) {
+            if (item.at < offset || item.at + item.alt.length > run.end) continue
+            append(theme.messageText(text.substring(offset, item.at)))
+            appendInlineContent(item.id, item.alt)
+            offset = item.at + item.alt.length
+        }
+        append(theme.messageText(text.substring(offset, run.end)))
+    }
     for (run in block.runs) {
         val piece = theme.messageText(text.substring(run.start, run.end))
         val link = run.link
@@ -195,7 +217,7 @@ private fun tgAnnotated(theme: TGTheme, text: String, block: TGTextBlock, ink: C
             link != null && follow != null -> withLink(LinkAnnotation.Clickable(link.target, TextLinkStyles(span)) { follow(link) }) {
                 append(piece)
             }
-            else -> withStyle(span) { append(piece) }
+            else -> withStyle(span) { appendRun(run) }
         }
     }
 }

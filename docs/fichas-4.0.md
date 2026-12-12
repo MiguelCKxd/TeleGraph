@@ -74,7 +74,7 @@ Las pantallas nuevas se apilan, se cierran deslizando y conservan su posición. 
 
 ### Apple TV
 
-Los textos de la 3.3.0 de tvOS siguen siendo válidos: descripción, palabras clave y texto promocional. La app de Apple TV no cambia en la 4.0, más allá del número de versión. Solo se añade:
+Los textos de la 3.3.0 de tvOS siguen siendo válidos: descripción, palabras clave y texto promocional. La app de Apple TV de la 4.0 es la de TestFlight 3.5.0 (3), con la tarjeta de contacto que se comparte desde el diseño Web del iPhone. Solo se añade:
 
 **Novedades (Apple TV):** Compatible con TeleGraph 4.0 en el iPhone: comparte con el televisor los chats que elijas, uses el diseño que uses.
 

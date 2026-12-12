@@ -692,6 +692,8 @@ private struct TGCallHistoryView: View {
     @StateObject private var history: TGCallHistory
     @Environment(\.tgTheme) private var theme
     @Environment(\.dismiss) private var dismiss
+    /// 4.0.1: a bottom tab's root has no «<».
+    @Environment(\.tgTabRoot) private var tabRoot
     @Environment(\.tgNavigate) private var navigate
 
     init(store: TGStore, modern: Bool) {
@@ -727,7 +729,7 @@ private struct TGCallHistoryView: View {
             TGBackdrop(store: store)
             VStack(spacing: 0) {
                 TGBar {
-                    TGSymbolButton("<", label: store.t("Volver")) { dismiss() }
+                    if !tabRoot { TGSymbolButton("<", label: store.t("Volver")) { dismiss() } }
                     TGBarTitle(store.t("Calls"))
                 }
                 HStack(spacing: theme.emLength(0.2)) {
@@ -832,7 +834,7 @@ private struct TGCallHistoryView: View {
         .refreshable { await history.load() }
         .navigationTitle(store.t("Calls"))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(theme.fill(theme.bar), for: .navigationBar)
+        .tgBarBackground(theme)
     }
 
     private func modernRow(_ record: TGCallRecord) -> some View {

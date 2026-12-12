@@ -710,7 +710,8 @@ private fun TGClassicCallHistory(store: TGStore, history: TGCallHistory, state: 
         TGBackdrop(store)
         Column(Modifier.fillMaxSize()) {
             TGBar {
-                TGSymbolButton("<", store.t("Volver"), close)
+                // 4.0.1: a bottom tab's base has no way back.
+                if (!LocalTGTabRoot.current) TGSymbolButton("<", store.t("Volver"), close)
                 TGBarTitle(store.t("Calls"))
             }
             TGTabs(store, HISTORY_TABS, { (it == "missed") == state.missed }) { store.launch { history.choose(it == "missed") } }
@@ -762,7 +763,9 @@ private fun TGModernCallHistory(store: TGStore, history: TGCallHistory, state: T
         Column(Modifier.fillMaxSize().background(theme.background)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).background(theme.fill(theme.bar)).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
+                // 4.0.1: a bottom tab's base has no way back.
+                if (!LocalTGTabRoot.current) IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
+                else androidx.compose.foundation.layout.Spacer(Modifier.padding(start = 12.dp))
                 Text(store.t("Calls"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), maxLines = tgReadableLines(),
                     modifier = Modifier.tgHeading().weight(1f))
             }

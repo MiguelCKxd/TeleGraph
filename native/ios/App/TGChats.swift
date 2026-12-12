@@ -95,13 +95,26 @@ public struct TGFolder: Identifiable, Hashable, Sendable {
     public let title: String
     public let chats: Set<Int64>
     public var pins: [Int64]
+    /// 4.0.1: the folder's tag colour, 0-6 (Telegram's peer colours), or nil when it has none.
+    public var color: Int? = nil
+
+    /// 4.0.1: the tag colours (red, orange, violet, green, cyan, blue, pink), as Telegram draws folder tags.
+    public static let tagColors: [UInt32] = [0xE15052, 0xE0802B, 0xA05FF3, 0x27A910, 0x27ACCE, 0x3391D4, 0xDD4371]
+
+    /// The tag's short name: the title without its emoji, cut to a few letters.
+    public var tag: String {
+        let name = title.unicodeScalars.filter { !$0.properties.isEmojiPresentation && $0.value != 0xFE0F }
+        let text = String(String.UnicodeScalarView(name)).trimmingCharacters(in: .whitespaces)
+        return text.count > 12 ? String(text.prefix(11)) + "…" : text
+    }
 
     static func list(_ value: JSONValue?) -> [TGFolder] {
         value?.array?.compactMap { item in
             guard let id = item["id"]?.int else { return nil }
             return TGFolder(id: id, title: item["title"]?.string ?? "",
                             chats: Set(item["chats"]?.array?.compactMap(\.int) ?? []),
-                            pins: item["pins"]?.array?.compactMap(\.int) ?? [])
+                            pins: item["pins"]?.array?.compactMap(\.int) ?? [],
+                            color: item["color"]?.int.map(Int.init).flatMap { (0..<7).contains($0) ? $0 : nil })
         } ?? []
     }
 }
@@ -152,6 +165,8 @@ public final class TGChatList: ObservableObject {
     @Published public var folder: Int64?
     /// Peer → until when someone is typing there.
     @Published public private(set) var typing: [Int64: Date] = [:]
+    /// 4.0.1: peer → what is being done there (chat_activity.py's codes: typing, voice, photo…).
+    @Published public private(set) var actions: [Int64: String] = [:]
     @Published public private(set) var query = ""
     /// Telegram's answer for `query` (2 letters or more), nil while it is on its way.
     @Published public private(set) var global: TGSearchResults?
@@ -205,6 +220,7 @@ public final class TGChatList: ObservableObject {
         folders = []
         folder = nil
         typing = [:]
+        actions = [:]
         query = ""
         global = nil
         searching = false
@@ -273,6 +289,8 @@ public final class TGChatList: ObservableObject {
             if active {
                 let until = Date().addingTimeInterval(6)
                 typing[peer] = until
+                let action = event.data["action"]?.string ?? actions[peer] ?? "typing"
+                if actions[peer] != action { actions[peer] = action }
                 Task { [weak self] in
                     try? await Task.sleep(nanoseconds: 6_000_000_000)
                     if let self, let deadline = self.typing[peer], deadline <= Date() { self.typing[peer] = nil }
@@ -307,7 +325,38 @@ public final class TGChatList: ObservableObject {
         return needle.isEmpty ? source : source.filter { $0.name.lowercased().contains(needle) }
     }
 
+    /// 4.0.1: the chats with something unread and the sound on, for the «Chats» tab.
+    public var unreadChats: Int { chats.lazy.filter { $0.hasUnread && !$0.muted }.count }
+
     public func isTyping(_ peer: Int64) -> Bool { (typing[peer] ?? .distantPast) > Date() }
+
+    /// 4.0.1: what someone is doing in `peer` right now, as the list says it («escribiendo…»), or nil.
+    public func activity(_ peer: Int64, _ t: (String) -> String) -> String? {
+        guard isTyping(peer) else { return nil }
+        return t(TGChatList.activityKey(actions[peer] ?? "typing"))
+    }
+
+    /// 4.0.1: the folders `peer` is in, as Telegram's folder tags show them: not the folder open, three at most.
+    public func tags(_ peer: Int64) -> [TGFolder] {
+        Array(folders.lazy.filter { $0.id != self.folder && $0.chats.contains(peer) && !$0.tag.isEmpty }.prefix(3))
+    }
+
+    /// The translation key of a chat_activity.py code.
+    public static func activityKey(_ action: String) -> String {
+        switch action {
+        case "voice": return "recording a voice message…"
+        case "round": return "recording a video message…"
+        case "video": return "sending a video…"
+        case "photo": return "sending a photo…"
+        case "file": return "sending a file…"
+        case "sticker": return "choosing a sticker…"
+        case "game": return "playing a game…"
+        case "location": return "sending a location…"
+        case "contact": return "choosing a contact…"
+        case "media": return "sending media…"
+        default: return "typing…"
+        }
+    }
 
     public func chat(_ peer: Int64) -> TGChat? {
         chats.first { $0.id == peer } ?? archived?.first { $0.id == peer }

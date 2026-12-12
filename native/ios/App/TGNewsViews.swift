@@ -22,6 +22,8 @@ private struct TGNewsFeed: View {
     @StateObject private var news: TGNews
     @Environment(\.tgTheme) private var theme
     @Environment(\.dismiss) private var dismiss
+    /// 4.0.1: a bottom tab's root has no «<».
+    @Environment(\.tgTabRoot) private var tabRoot
     @Environment(\.tgNavigate) private var navigate
     /// The posts' sponsor details opened («Información del patrocinador»).
     @State private var details = Set<String>()
@@ -59,7 +61,7 @@ private struct TGNewsFeed: View {
             TGBackdrop(store: store)
             VStack(spacing: 0) {
                 TGBar {
-                    TGSymbolButton("<", label: store.t("Volver")) { dismiss() }
+                    if !tabRoot { TGSymbolButton("<", label: store.t("Volver")) { dismiss() } }
                     TGBarTitle(store.t("Noticias"))
                     TGSymbolButton("↻", label: store.t("Actualizar")) { Task { await news.refresh() } }
                 }
@@ -238,7 +240,7 @@ private struct TGNewsFeed: View {
         .background(theme.background.ignoresSafeArea())
         .navigationTitle(store.t("Noticias"))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(theme.fill(theme.bar), for: .navigationBar)
+        .tgBarBackground(theme)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { Task { await news.refresh() } } label: {

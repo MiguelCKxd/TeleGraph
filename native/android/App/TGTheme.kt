@@ -160,6 +160,11 @@ data class TGTheme(
     val bubbleOut: Color? = null,
     // The native designs' own options (native_ui.NATIVE_OPTIONS).
     val translucent: Boolean = false,
+    val closePicker: Boolean = true,
+    /** 4.0.1: the folders under each chat, the bottom tabs and Modern's transparent bars. */
+    val folderTags: Boolean = false,
+    val tabBar: Boolean = true,
+    val transparent: Boolean = false,
     val haptics: Boolean = true,
     /** normal, fast or gentle. */
     val motion: String = "normal",
@@ -257,6 +262,10 @@ data class TGTheme(
                 bubbleIn = (look["bubble_in"] as? String)?.takeIf { it.length == 7 }?.let(::hex),
                 bubbleOut = (look["bubble_out"] as? String)?.takeIf { it.length == 7 }?.let(::hex),
                 translucent = lookup(look["native"], "material") == "translucent",
+                closePicker = lookup(look["native"], "close_picker") as? Boolean ?: true,
+                folderTags = lookup(look["native"], "folder_tags") as? Boolean ?: false,
+                tabBar = lookup(look["native"], "tab_bar") as? Boolean ?: true,
+                transparent = lookup(look["native"], "transparent") as? Boolean ?: false,
                 haptics = lookup(look["native"], "haptics") as? Boolean ?: true,
                 motion = lookup(look["native"], "motion") as? String ?: "normal",
                 floatingButton = lookup(look["native"], "floating_button") as? Boolean ?: true,
@@ -346,18 +355,19 @@ fun TGMessageText(theme: TGTheme, text: String, style: TextStyle, modifier: Modi
  *  text» effects; at most [maxLines] lines (a collapsed quote). */
 @Composable
 fun TGEffectText(theme: TGTheme, text: androidx.compose.ui.text.AnnotatedString, style: TextStyle, modifier: Modifier = Modifier,
-                 maxLines: Int = Int.MAX_VALUE) {
+                 maxLines: Int = Int.MAX_VALUE,
+                 inlineContent: Map<String, androidx.compose.foundation.text.InlineTextContent> = emptyMap()) {
     val styled = theme.messageStyle(style)
     val thickness = theme.effects.underline
     val overflow = if (maxLines == Int.MAX_VALUE) androidx.compose.ui.text.style.TextOverflow.Clip
         else androidx.compose.ui.text.style.TextOverflow.Ellipsis
     if (thickness <= 0) {
-        androidx.compose.material3.Text(text, style = styled, modifier = modifier, maxLines = maxLines, overflow = overflow)
+        androidx.compose.material3.Text(text, style = styled, modifier = modifier, maxLines = maxLines, inlineContent = inlineContent, overflow = overflow)
         return
     }
     val colour = theme.effects.underlineColor ?: styled.color.takeIf { it != Color.Unspecified } ?: theme.text
     var layout by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
-    androidx.compose.material3.Text(text, style = styled, onTextLayout = { layout = it }, maxLines = maxLines, overflow = overflow,
+    androidx.compose.material3.Text(text, style = styled, onTextLayout = { layout = it }, maxLines = maxLines, inlineContent = inlineContent, overflow = overflow,
         modifier = modifier.drawBehind {
             val result = layout ?: return@drawBehind
             val stroke = thickness.dp.toPx()

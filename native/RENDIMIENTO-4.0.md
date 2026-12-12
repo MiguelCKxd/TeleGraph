@@ -11,6 +11,7 @@ Medido el 11 de diciembre de 2026 sobre `desarrollo-4.0`, con la vista previa de
 python3 tools/native_perf.py android startup --serial emulator-5554
 python3 tools/native_perf.py android scroll --serial emulator-5554
 python3 tools/native_perf.py android memory --serial emulator-5554
+python3 tools/native_perf.py android typing --serial emulator-5554 --keys 60
 python3 tools/native_perf.py ios startup --device <UDID>
 python3 tools/native_perf.py ios frames --device <UDID> --seconds 20
 python3 tools/native_perf.py ios memory --device <UDID>
@@ -82,6 +83,24 @@ Los dos dispositivos van a 60 Hz, así que el margen para 120 Hz se calcula con 
 
 - **Qué hace en ese tiempo:** el perfilador lo atribuye a SwiftUI, al construir la conversación. La lista de mensajes es una `LazyVStack` que empieza abajo (`defaultScrollAnchor(.bottom)` y `scrollTo("bottom")`), así que SwiftUI mide las filas hasta el final.
 - **Qué falta:** medirlo en un iPhone antes de cambiar nada. Si se confirma, la salida es una lista que empiece por el mensaje más nuevo sin medir las anteriores. Es un cambio delicado para la accesibilidad, porque cambia el orden de lectura de VoiceOver.
+
+## Escribir (4.0.1)
+
+Con la 4.0.0, cada tecla en la barra de escribir publicaba el texto entero como estado. Con ello se redibujaba la conversación completa, no solo el campo.
+
+**Cambio de la 4.0.1:**
+- El texto vive en un búfer propio (`typedText` en iOS, `typed` en Android).
+- La pantalla solo se entera cuando cambia algo que dibuja: el campo pasa de vacío a escrito o al revés, cambian los formatos o cambian los emojis.
+- El borrador se guarda a los 800 ms sin teclear.
+
+**Medida en Android:** `android typing`, 60 teclas en un chat abierto, tres tandas. Es el tiempo mediano del hilo de la interfaz por fotograma (p50):
+
+| | 4.0.0 | 4.0.1 |
+|---|---|---|
+| Clásico | 4,4 / 3,4 / 3,4 ms | 2,7 / 2,2 / 2,1 ms |
+| Moderno | 4,0 / 3,4 / 3,2 ms | 3,2 / 3,2 / 2,3 ms |
+
+**iOS:** el simulador no tiene una medida equivalente por tecla. El cambio es el mismo, y no hay prueba en un iPhone.
 
 ## Memoria
 

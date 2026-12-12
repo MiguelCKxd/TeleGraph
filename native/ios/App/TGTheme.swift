@@ -103,6 +103,11 @@ public struct TGTheme: Equatable, Sendable {
     public var textFactor: CGFloat?
     private var bubbleInHex = "", bubbleOutHex = ""
     /// The options only the native designs offer (native_ui.NATIVE_OPTIONS).
+    public var closePicker = true
+    /// 4.0.1: the folders under each chat, the bottom tabs and Modern's transparent bars.
+    public var folderTags = false, tabBar = true, transparent = false
+    /// 4.0.1: Moderno's «Modo transparente»: its bars become floating islands of glass over the content.
+    public var glassBars: Bool { modern && transparent }
     public var translucent = false, haptics = true, motion = "normal", floatingButton = true
     /// The chosen design («Diseños», designs.py): "classic" (TeleGraph's terminal look) or "modern".
     public var design = "classic"
@@ -158,6 +163,10 @@ public struct TGTheme: Equatable, Sendable {
         bubbleIn = bubbleInHex.count == 7 ? Color(hex: bubbleInHex) : nil
         bubbleOut = bubbleOutHex.count == 7 ? Color(hex: bubbleOutHex) : nil
         translucent = look["native"]?["material"]?.string == "translucent"
+        closePicker = look["native"]?["close_picker"]?.bool ?? true
+        folderTags = look["native"]?["folder_tags"]?.bool ?? false
+        tabBar = look["native"]?["tab_bar"]?.bool ?? true
+        transparent = look["native"]?["transparent"]?.bool ?? false
         haptics = look["native"]?["haptics"]?.bool ?? true
         motion = look["native"]?["motion"]?.string ?? "normal"
         floatingButton = look["native"]?["floating_button"]?.bool ?? true

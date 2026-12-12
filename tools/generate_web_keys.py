@@ -20,7 +20,8 @@ def index_text():
     mobile_keys = mobile['MOBILE']
     keys = dict.fromkeys([*explicit, *mobile_keys, *(re.sub(r"\\(.)", r"\1", key) for key in literals)])
     for key in (*mobile['NATIVE_PROFILE_LIST_KEYS'], *mobile['NATIVE_WINDOW_KEYS'], *mobile['NATIVE_COMPOSE_AI_KEYS'],
-                *mobile['NATIVE_ACCESSIBILITY_KEYS']):
+                *mobile['NATIVE_CHAT_KEYS'], *mobile['NATIVE_ACCESSIBILITY_KEYS'],
+                *mobile['NATIVE_LIST_KEYS']):
         keys.pop(key, None)
         keys[key] = None
     return json.dumps(list(keys), ensure_ascii=False, separators=(',', ':')) + '\n'

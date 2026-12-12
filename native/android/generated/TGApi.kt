@@ -526,8 +526,8 @@ class TGApi(private val client: TGClient) {
         client.call("download_status", params("account" to account))
     suspend fun draft(peer: Any?, account: Any?, text: Any?, formats: Any? = Unset, custom: Any? = Unset, reply: Any? = Unset, files: Any? = Unset, threadRoot: Any? = Unset, windowPeer: Any? = Unset, photoQuality: Any? = Unset): Any? =
         client.call("draft", params("peer" to peer, "account" to account, "text" to text, "formats" to formats, "custom" to custom, "reply" to reply, "files" to files, "thread_root" to threadRoot, "window_peer" to windowPeer, "photo_quality" to photoQuality))
-    suspend fun edit(peer: Any?, id: Any?, text: Any?): Any? =
-        client.call("edit", params("peer" to peer, "id" to id, "text" to text))
+    suspend fun edit(peer: Any?, id: Any?, text: Any?, custom: Any? = Unset): Any? =
+        client.call("edit", params("peer" to peer, "id" to id, "text" to text, "custom" to custom))
     /**
      * The page opens a picker/viewer of the system: do not lock for that.
      */

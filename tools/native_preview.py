@@ -729,10 +729,11 @@ class PreviewCore:
         self.extra = []
         self.next_user = 600
         self.next_community = 400
+        # 4.0.1: Telegram's folder tag colours (0-6, or None): the tags of the chat list.
         self.folders = [{'id': 2, 'title': 'Personal', 'chats': [900, 201, 202, 203, 205, 206], 'pins': [201],
-                         'emojis': [], 'still': False},
-                        {'id': 3, 'title': 'Trabajo', 'chats': [-1001000000301, 204, 207, 208], 'pins': [],
-                         'emojis': [], 'still': False}]
+                         'emojis': [], 'still': False, 'color': 5},
+                        {'id': 3, 'title': 'Trabajo', 'chats': [-1001000000301, 201, 204, 207, 208], 'pins': [],
+                         'emojis': [], 'still': False, 'color': 1}]
         # Phase 3o: Settings › Cuenta (my profile, the app lock, Siri) and Telegram Premium, and the devices.
         self.pin = '1234'
         self.lock_state = {'enabled': True, 'biometric': False, 'delay': 0, 'biometric_available': True}
@@ -3226,7 +3227,11 @@ class PreviewCore:
             return {'key': key}
         if name == 'edit':
             message = self.message(peer, int(params.get('id')))
-            message.update(text=str(params.get('text') or ''), edited=True, edited_at=int(time.time()))
+            text = str(params.get('text') or '')
+            custom = _custom_spans(params.get('custom'), text)
+            message['caption' if message.get('visual') else 'text'] = text
+            message.update(edited=True, edited_at=int(time.time()), custom_spans=custom,
+                           custom_emojis=[[doc, alt] for _, _, doc, alt in custom])
             self.later(.3, lambda: self.emit('edit', {'peer': peer, 'message': copy.deepcopy(message)}))
             return True
         if name == 'delete':
@@ -3923,8 +3928,25 @@ class PreviewCore:
         elif word in ('look', 'look0'):
             self.custom_look = word == 'look'
             self.emit('appearance', self.appearance_record())
-        elif word == 'typing':
-            self.emit('typing', {'peer': 201, 'status': 'typing'})
+        elif word == 'typing' or word.startswith('typing '):
+            # 4.0.1: «typing voice» (photo, round, file…) says what Ana is doing, as chat_activity.py's codes.
+            action = word.split(' ', 1)[1] if ' ' in word else 'typing'
+            self.emit('typing', {'peer': 201, 'status': 'typing', 'action': action})
+        elif word == 'activity':
+            # «Activity in the chat list» (advanced features, off by default): what the lists say of each chat.
+            features = dict(self.prefs.get('advanced_features') or {})
+            features['chat_list_activity'] = not features.get('chat_list_activity')
+            self.prefs['advanced_features'] = features
+            self.emit('appearance', self.appearance_record())
+        elif word in ('tags', 'tabs', 'transparent'):
+            # 4.0.1: the native options of points 4-6 switched on and off, as Personalization does.
+            key = {'tags': 'folder_tags', 'tabs': 'tab_bar', 'transparent': 'transparent'}[word]
+            from tg_ascii_mobile.native_ui import native_options
+            look = self.look_values
+            options = native_options(look.get('native'))
+            options[key] = not options[key]
+            look['native'] = options
+            self.emit('appearance', self.appearance_record())
         elif word in ('incoming', 'incoming_video') and self.phone_call is None:  # phase 3s: Bruno calls
             self.serial += 1
             self.phone_call = self.call_snapshot('c%d' % self.serial, 'incoming', 202, video=word == 'incoming_video')

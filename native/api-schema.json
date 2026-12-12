@@ -1594,6 +1594,11 @@
     {
      "name": "text",
      "required": true
+    },
+    {
+     "default": [],
+     "name": "custom",
+     "required": false
     }
    ],
    "summary": "",

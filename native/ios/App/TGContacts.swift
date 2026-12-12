@@ -275,6 +275,8 @@ struct TGContactsScreen: View {
     @ObservedObject var contacts: TGContacts
     @Environment(\.tgTheme) private var theme
     @Environment(\.dismiss) private var dismiss
+    /// 4.0.1: a bottom tab's root has no «<».
+    @Environment(\.tgTabRoot) private var tabRoot
     @Environment(\.tgNavigate) private var navigate
     @State private var adding = false
     @State private var menu: TGContact?
@@ -297,7 +299,7 @@ struct TGContactsScreen: View {
             TGBackdrop(store: store)
             VStack(spacing: 0) {
                 TGBar {
-                    TGSymbolButton("<", label: store.t("Volver")) { dismiss() }
+                    if !tabRoot { TGSymbolButton("<", label: store.t("Volver")) { dismiss() } }
                     TGBarTitle(store.t("Contactos"))
                     TGConnectionStatus(store: store) { Task { await chats.reconnect() } }
                     TGSymbolButton("+", label: store.t("Actions")) { adding = true }
@@ -489,6 +491,7 @@ struct TGModernContactsScreen: View {
     @ObservedObject var contacts: TGContacts
     @Environment(\.tgTheme) private var theme
     @Environment(\.tgNavigate) private var navigate
+    @Environment(\.tgHero) private var hero
     @State private var deleting: TGContact?
 
     init(store: TGStore, chats: TGChatList) {
@@ -520,7 +523,7 @@ struct TGModernContactsScreen: View {
         .searchable(text: $contacts.query, placement: .navigationBarDrawer(displayMode: .always), prompt: store.t("Search contacts"))
         .navigationTitle(store.t("Contactos"))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(theme.fill(theme.bar), for: .navigationBar)
+        .tgBarBackground(theme)
         .toolbar { toolbar }
         .safeAreaInset(edge: .bottom) {
             if let chosen = contacts.selection { selectionBar(chosen) }
@@ -568,6 +571,7 @@ struct TGModernContactsScreen: View {
                         .transition(.scale.combined(with: .opacity))
                 }
                 TGModernChatAvatar(store: store, chat: chats.chat(contact.id) ?? contact.chat, size: 42)
+                    .tgHeroSource(hero, contact.id)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(contact.name).font(theme.font(.body, bold: true)).foregroundStyle(theme.title).lineLimit(1)
                     if !contact.detail.isEmpty {
@@ -583,7 +587,7 @@ struct TGModernContactsScreen: View {
         .listRowSeparatorTint(theme.line)
         .contextMenu {
             Button { navigate(.chat(chats.chat(contact.id) ?? contact.chat)) } label: { Label(store.t("Open chat"), systemImage: "bubble.left") }
-            Button { navigate(.profile(chats.chat(contact.id) ?? contact.chat)) } label: {
+            Button { hero?.mark(contact.id); navigate(.profile(chats.chat(contact.id) ?? contact.chat)) } label: {
                 Label(store.t("Contact card"), systemImage: "person.crop.circle")
             }
             Button { contacts.toggle(contact.id) } label: { Label(store.t("Select"), systemImage: "checkmark.circle") }
