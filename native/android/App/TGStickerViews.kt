@@ -73,7 +73,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 /** The pictures of stickers and custom emoji already shown (a grid asks for many). */
-private val stickerCache = LruCache<String, ImageBitmap>(160)
+internal val stickerCache = LruCache<String, ImageBitmap>(160)
 
 /** A sticker's or custom emoji's picture (/sticker, the still one); its emoji while it comes or if it cannot. */
 @Composable
@@ -199,23 +199,27 @@ internal fun TGStickerSheet(
         picker.stop()
         then {}
     }
+    var cursor by remember(tool) { mutableStateOf(tool.at) }
+    val choose: (() -> Unit) -> Unit = if (only || theme.closePicker) then else { work -> work() }
     val use: (TGStickerDoc) -> Unit = { doc ->
-        picker.stop()
+        if (only || theme.closePicker) picker.stop()
         val id = doc.docId
         val reactTo = tool.reactTo
         when {
             pick != null -> if (id != null && !doc.standard) then { pick(id) }
             reactTo != null -> if (id != null && !doc.standard) then { run { store.conversation.react(reactTo, id) } }
-            doc.standard || id == null -> then { store.conversation.insertEmoji(doc.emoji, at = tool.at) }
-            state.custom -> then { store.conversation.insertEmoji(doc.emoji, id, tool.at) }
-            else -> then { run { store.conversation.sendSticker(id) } }
+            doc.standard || id == null || state.custom -> choose {
+                store.conversation.insertEmoji(doc.emoji, id.takeUnless { doc.standard }, cursor)
+                cursor = store.conversation.state.value.composerCaret?.second
+            }
+            else -> choose { run { store.conversation.sendSticker(id) } }
         }
     }
     val hold: ((TGStickerDoc) -> Unit)? = if (only) null else { doc ->
         doc.docId?.let { id ->
             picker.stop()
             val custom = state.custom
-            then { store.conversation.showTool(TGMessageTool.Pack(id, custom, tool.at)) }
+            then { store.conversation.showTool(TGMessageTool.Pack(id, custom, cursor)) }
         }
     }
     val search: (String) -> Unit = { value ->
@@ -336,10 +340,14 @@ internal fun TGPackSheet(
     val side = if (emoji) 44.dp else 72.dp
     val installed = info?.installed == true
     val close: () -> Unit = { then {} }
+    var cursor by remember(tool) { mutableStateOf(tool.at) }
+    val choose: (() -> Unit) -> Unit = if (theme.closePicker) then else { work -> work() }
     val use: (TGStickerDoc) -> Unit = { doc ->
         doc.docId?.let { id ->
-            if (emoji) then { store.conversation.insertEmoji(doc.emoji, id, tool.at) }
-            else then { run { store.conversation.sendSticker(id) } }
+            if (emoji) choose {
+                store.conversation.insertEmoji(doc.emoji, id, cursor)
+                cursor = store.conversation.state.value.composerCaret?.second
+            } else choose { run { store.conversation.sendSticker(id) } }
         }
     }
     val save: () -> Unit = save@{

@@ -232,13 +232,24 @@ struct TGAttachmentThumbnail: View {
     let radius: CGFloat
     @Environment(\.tgTheme) private var theme
 
+    @State private var editing = false
+
     var body: some View {
-        AsyncImage(url: store.client.resource("staged", ["key": attachment.key])) { phase in
-            if let image = phase.image { image.resizable().scaledToFill() } else { theme.line }
+        Button { editing = true } label: {
+            AsyncImage(url: store.client.resource("staged", ["key": attachment.key])) { phase in
+                if let image = phase.image { image.resizable().scaledToFill() } else { theme.line }
+            }
+            .frame(width: side, height: side)
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay(alignment: .bottomTrailing) {
+                Image(systemName: "pencil").font(.caption.bold()).padding(3).foregroundStyle(.white)
+                    .background(.black.opacity(0.7), in: Circle())
+            }
+            .frame(minWidth: 44, minHeight: 44)
         }
-        .frame(width: side, height: side)
-        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .accessibilityHidden(true)
+        .buttonStyle(.plain)
+        .accessibilityLabel(store.t("Preview and edit") + ": " + attachment.name)
+        .fullScreenCover(isPresented: $editing) { TGPhotoEditor(store: store, photo: attachment) }
     }
 }
 

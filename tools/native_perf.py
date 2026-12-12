@@ -7,6 +7,7 @@ are not in it.
     tools/native_perf.py android startup [--runs 5]       cold starts (am start -W: TotalTime)
     tools/native_perf.py android scroll [--swipes 12]     flings on the screen shown now (gfxinfo)
     tools/native_perf.py android memory                   dumpsys meminfo (PSS)
+    tools/native_perf.py android typing [--keys 60]       4.0.1: keys into the composer shown and focused now
     tools/native_perf.py ios startup --device UDID [--runs 5]
     tools/native_perf.py ios frames --device UDID [--seconds 20]   scroll by hand meanwhile
     tools/native_perf.py ios memory --device UDID         footprint of the running preview
@@ -146,6 +147,21 @@ class Android:
         found.update(self.threads(frames))
         return found
 
+    def typing(self, keys):
+        """4.0.1: one key at a time into the composer that is focused now (open a chat and tap its field
+        first), about as fast as a quick typist, and the UI thread's time for the frames it caused."""
+        letters = 'holaquetalestoesunapruebadeescrituraenelcompositor'
+        self.shell('dumpsys', 'gfxinfo', PACKAGE, 'reset')
+        frames, started = {}, time.time()
+        for index in range(keys):
+            self.shell('input', 'text', letters[index % len(letters)])
+            if index % 5 == 4:
+                self.framestats(frames)
+        self.framestats(frames)
+        found = {'keys': keys, 'seconds': f'{time.time() - started:.1f}'}
+        found.update(self.threads(frames))
+        return found
+
     def memory(self):
         out = self.shell('dumpsys', 'meminfo', PACKAGE)
         found = {}
@@ -241,17 +257,18 @@ class IOS:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('platform', choices=('android', 'ios'))
-    parser.add_argument('measure', choices=('startup', 'scroll', 'frames', 'memory'))
+    parser.add_argument('measure', choices=('startup', 'scroll', 'frames', 'memory', 'typing'))
     parser.add_argument('--device', help='simulator UDID (iOS)')
     parser.add_argument('--serial', help='adb serial (Android)')
     parser.add_argument('--runs', type=int, default=5)
     parser.add_argument('--swipes', type=int, default=12)
     parser.add_argument('--seconds', type=int, default=20)
+    parser.add_argument('--keys', type=int, default=60)
     args = parser.parse_args(argv)
     if args.platform == 'android':
         target = Android(args.serial)
         result = {'startup': lambda: target.startup(args.runs), 'scroll': lambda: target.scroll(args.swipes),
-                  'memory': target.memory}.get(args.measure)
+                  'memory': target.memory, 'typing': lambda: target.typing(args.keys)}.get(args.measure)
     else:
         if not args.device:
             parser.error('iOS needs --device UDID')

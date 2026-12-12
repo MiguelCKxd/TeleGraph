@@ -429,7 +429,8 @@ struct TGModernHomeView: View {
     private var floating: Bool { theme.floatingButton && router.atList && chats.query.isEmpty && chats.selection.isEmpty }
 
     var body: some View {
-        TGHomeStacks(store: store, router: router, modern: true) {
+        TGHomeStacks(store: store, router: router, modern: true, tabs: TGTab.shown(store, theme), unread: chats.unreadChats,
+                     barHidden: !chats.selection.isEmpty) {
             TGModernChatListView(store: store, chats: chats, archive: false, path: router.listPath, compose: { composing = true })
         } destination: { route in
             switch route {
@@ -518,6 +519,7 @@ struct TGModernChatListView: View {
     @Binding var path: [TGRoute]
     var compose: () -> Void = {}
     @Environment(\.tgTheme) private var theme
+    @Environment(\.tgHero) private var hero
     @State private var editing: EditMode = .inactive
     @State private var muting: TGChat?
     /// The chat whose actions a «Menú del chat» swipe opened (the context menu's actions in a dialog).
@@ -583,7 +585,7 @@ struct TGModernChatListView: View {
         .animation(theme.spring, value: rows.map(\.id))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
-        .toolbarBackground(theme.fill(theme.bar), for: .navigationBar)
+        .tgBarBackground(theme)
         .tint(theme.controlStrong)
         .searchable(text: Binding(get: { query }, set: search), isPresented: $searchPresented,
                     placement: .navigationBarDrawer(displayMode: .automatic), prompt: store.t("Buscar"))
@@ -633,7 +635,8 @@ struct TGModernChatListView: View {
                 if !chats.selection.isEmpty {
                     Image(systemName: chats.selection.contains(chat.id) ? "checkmark.circle.fill" : "circle")
                 }
-                TGModernChatRow(store: store, chat: chat, typing: chats.isTyping(chat.id))
+                TGModernChatRow(store: store, chat: chat, typing: chats.isTyping(chat.id), doing: chats.activity(chat.id, store.t),
+                                tags: theme.folderTags ? chats.tags(chat.id) : [])
             }
         }
         .accessibilityAddTraits(chats.selection.contains(chat.id) ? .isSelected : [])
@@ -688,7 +691,7 @@ struct TGModernChatListView: View {
                     Label(store.t("Add to folder"), systemImage: "folder.badge.plus")
                 }
             case "profile":
-                Button { TGHaptics.tap(); path.append(.profile(chat)) } label: {
+                Button { TGHaptics.tap(); hero?.mark(chat.id); path.append(.profile(chat)) } label: {
                     Label(store.t("Profile"), systemImage: "person.crop.circle.fill")
                 }
                 .tint(theme.strong)
@@ -879,7 +882,11 @@ struct TGModernChatListView: View {
                     if !theme.floatingButton && theme.presentation.primaryAction != "compose" {
                         Button { compose() } label: { Label(store.t("Nuevo chat"), systemImage: "square.and.pencil") }
                     }
-                    Button { path.append(.contacts) } label: { Label(store.t("Contactos"), systemImage: "person.crop.circle") }
+                    // 4.0.1: what the bottom tabs already open leaves the menu.
+                    let tabs = TGTab.shown(store, theme)
+                    if !tabs.contains(.contacts) {
+                        Button { path.append(.contacts) } label: { Label(store.t("Contactos"), systemImage: "person.crop.circle") }
+                    }
                     Button { store.contacts.form = .community(channel: false) } label: {
                         Label(store.t("Nuevo grupo"), systemImage: "person.3")
                     }
@@ -888,11 +895,13 @@ struct TGModernChatListView: View {
                     }
                     Button { path.append(.archive) } label: { Label(store.t("Archivados"), systemImage: "archivebox") }
                     Button { store.windows.listing = true } label: { Label(store.t("Windows"), systemImage: "macwindow.on.rectangle") }
-                    Button { path.append(.news) } label: { Label(store.t("Noticias"), systemImage: "newspaper") }
-                    if store.calls.historyOn {
+                    if !tabs.contains(.news) {
+                        Button { path.append(.news) } label: { Label(store.t("Noticias"), systemImage: "newspaper") }
+                    }
+                    if store.calls.historyOn && !tabs.contains(.calls) {
                         Button { path.append(.calls) } label: { Label(store.t("Calls"), systemImage: "phone") }
                     }
-                    if store.storiesOn {
+                    if store.storiesOn && !tabs.contains(.stories) {
                         Button { path.append(.stories) } label: { Label(store.t("Stories"), systemImage: "circle.dashed") }
                     }
                     Button { store.downloads.show() } label: { Label(store.t("Descargas"), systemImage: "arrow.down.circle") }
@@ -906,7 +915,9 @@ struct TGModernChatListView: View {
                         Button { toggleEditing() } label: { Label(store.t("Editar"), systemImage: "arrow.up.arrow.down") }
                     }
                     Divider()
-                    Button { path.append(.settings(nil)) } label: { Label(store.t("Ajustes"), systemImage: "gearshape") }
+                    if !tabs.contains(.settings) {
+                        Button { path.append(.settings(nil)) } label: { Label(store.t("Ajustes"), systemImage: "gearshape") }
+                    }
                     Menu {
                         Picker(store.t("Diseños"), selection: Binding(get: { theme.design },
                                                                       set: { id in Task { await store.setDesign(id) } })) {
@@ -939,8 +950,13 @@ struct TGModernChatRow: View {
     @ObservedObject var store: TGStore
     let chat: TGChat
     let typing: Bool
+    /// 4.0.1: what someone is doing there («escribiendo…», «grabando un audio…»), said instead of the last message.
+    var doing: String? = nil
+    /// 4.0.1: «Etiquetas de carpetas»: the folders the chat is in.
+    var tags: [TGFolder] = []
     var compact = false
     @Environment(\.tgTheme) private var theme
+    @Environment(\.tgHero) private var hero
 
     // «Composición de la interfaz»: photos, times and counters on or off, photo size, preview lines,
     // the sizes of names, previews and metadata, «Title weight», «Row height» and its colours.
@@ -951,7 +967,9 @@ struct TGModernChatRow: View {
     var body: some View {
         HStack(spacing: 12) {
             if look.listAvatars {
-                TGModernChatAvatar(store: store, chat: chat, size: look.avatarSize > 0 ? look.avatarSize : compact ? 40 : 54)
+                TGModernChatAvatar(store: store, chat: chat, size: look.avatarSize > 0 ? look.avatarSize : compact ? 40 : 54,
+                                   online: theme.listActivity && chat.online)
+                    .tgHeroSource(hero, chat.id)
             }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 4) {
@@ -982,6 +1000,7 @@ struct TGModernChatRow: View {
                         preview.lineLimit(typeSize.isAccessibilitySize ? nil : look.previewLines).frame(maxWidth: .infinity, alignment: .leading)
                         if look.listBadges { badges }
                     }
+                    if !tags.isEmpty { TGFolderTags(tags: tags, modern: true) }
                 }
             }
         }
@@ -1007,8 +1026,9 @@ struct TGModernChatRow: View {
     @ViewBuilder
     private var preview: some View {
         // «Typing and online in the chat list» (advanced features) decides whether typing shows.
+        // 4.0.1: what is being done (recording a voice message, sending a photo…), not only «Typing…».
         if typing && theme.listActivity {
-            Text(store.t("Typing…")).font(previewFont).foregroundStyle(theme.strong)
+            Text(doing ?? store.t("Typing…")).font(previewFont).foregroundStyle(theme.strong)
                 .transition(.opacity)
         } else if !chat.draft.isEmpty {
             (Text(store.t("Draft") + ": ").foregroundStyle(theme.danger) + Text(chat.draft).foregroundStyle(theme.secondary))
@@ -1024,8 +1044,9 @@ struct TGModernChatRow: View {
     private var tick: some View {
         switch chat.status {
         // Phase 4b: a screen reader hears what went wrong, not marks; sent and read go unsaid, as in the chat.
-        case "read": Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(theme.strong).accessibilityHidden(true)
-        case "sent": Image(systemName: "checkmark").font(.caption2.bold()).foregroundStyle(theme.muted).accessibilityHidden(true)
+        // 4.0.1: one tick sent, two read (it was a tick in a circle), as in Clásico and Telegram.
+        case "read": TGModernTicks(read: true).frame(width: 17, height: 12).foregroundStyle(theme.strong).accessibilityHidden(true)
+        case "sent": TGModernTicks(read: false).frame(width: 13, height: 12).foregroundStyle(theme.muted).accessibilityHidden(true)
         case "pending":
             Image(systemName: "clock").font(.caption2).foregroundStyle(theme.muted).accessibilityLabel(store.t("Pendiente de envio"))
         case "failed":
@@ -1057,6 +1078,8 @@ struct TGModernChatAvatar: View {
     @ObservedObject var store: TGStore
     let chat: TGChat
     var size: CGFloat = 54
+    /// 4.0.1: the online dot on the photo, as Telegram's list.
+    var online = false
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
@@ -1076,6 +1099,7 @@ struct TGModernChatAvatar: View {
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
+        .overlay(alignment: .bottomTrailing) { if online && !chat.isSelf { TGOnlineDot(size: size, ring: theme.background) } }
         .accessibilityHidden(true)
     }
 }
@@ -1262,5 +1286,33 @@ struct TGModernChatActions: View {
                 Task { await chats.disconnectTV(request) }
             } label: { Label(store.t("Desconectar Apple TV"), systemImage: "xmark.circle") }
         }
+    }
+}
+
+/// 4.0.1: Moderno's ticks, one for sent and two for read: the «check» and «done all» of Material that
+/// the Android design draws, so both systems show the same marks.
+@available(iOS 17.0, *)
+struct TGModernTicks: Shape {
+    let read: Bool
+
+    func path(in rect: CGRect) -> Path {
+        // Material's 24-unit drawings, cut to the ticks' own box and stretched into `rect`.
+        let box = read ? CGRect(x: 0.4, y: 5.6, width: 23.3, height: 13.4) : CGRect(x: 3.4, y: 5.6, width: 17.6, height: 13.4)
+        let scale = min(rect.width / box.width, rect.height / box.height)
+        let dx = rect.midX - box.midX * scale, dy = rect.midY - box.midY * scale
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: dx + x * scale, y: dy + y * scale) }
+        var path = Path()
+        if read {
+            path.addLines([p(18, 7), p(16.59, 5.59), p(10.25, 11.93), p(11.66, 13.34)])
+            path.closeSubpath()
+            path.addLines([p(22.24, 5.59), p(11.66, 16.17), p(7.48, 12), p(6.07, 13.41), p(11.66, 19), p(23.66, 7)])
+            path.closeSubpath()
+            path.addLines([p(0.41, 13.41), p(6, 19), p(7.41, 17.59), p(1.83, 12)])
+            path.closeSubpath()
+        } else {
+            path.addLines([p(9, 16.17), p(4.83, 12), p(3.41, 13.41), p(9, 19), p(21, 7), p(19.59, 5.59)])
+            path.closeSubpath()
+        }
+        return path
     }
 }

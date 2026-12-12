@@ -19,7 +19,8 @@ NATIVE_APP = ('TGStore.swift', 'TGTheme.swift', 'TGRootView.swift', 'TGLoginView
               'TGSettingsAccount.swift', 'TGSettingsAccountViews.swift', 'TGDevices.swift', 'TGSettingsLook.swift',
               'TGStories.swift', 'TGStoriesViews.swift', 'TGNews.swift', 'TGNewsViews.swift',
               'TGProfileExtras.swift', 'TGProfileAppearance.swift', 'TGCalls.swift', 'TGCallsViews.swift',
-              'TGWindows.swift', 'TGWindowsViews.swift', 'TGNotices.swift', 'TGWide.swift')
+              'TGWindows.swift', 'TGWindowsViews.swift', 'TGNotices.swift', 'TGWide.swift',
+              'TGInlineEmoji.swift', 'TGPhotoEditor.swift')
 
 
 def configure_glass(xcode):

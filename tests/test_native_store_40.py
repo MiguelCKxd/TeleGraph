@@ -316,49 +316,7 @@ fun main(args: Array<String>): Unit = runBlocking {
     report.put("delete_many", JSONObject().put("ok", erased).put("selection", store.conversation.state.value.selection == null)
         .put("gone", talk { s -> s.message(pair[0]) == null }.messages.size == back.messages.size - 1)
         .put("all", all == back.messages.count { !it.service }))
-    // phase 3d: files attached to a message (the core's picker, kept in the draft, sent with a caption)
-    // and a voice message recorded by the core
-    val attached = store.conversation.pick("gallery")
-    val one = talk { it.attachments.size == 1 && it.uploading == 0 }
-    report.put("attached", JSONObject().put("ok", attached).put("name", one.attachments.first().name)
-        .put("photo", one.attachments.first().isPhoto).put("quality", one.photoQuality).put("can", one.canSubmit))
-    store.conversation.pick("any")  // «Archivo»: photos go untouched
-    val two = talk { it.attachments.size == 2 && it.uploading == 0 }
-    report.put("as_file", JSONObject().put("names", JSONArray(two.attachments.map { it.name })).put("quality", two.photoQuality)
-        .put("room", two.attachmentRoom))
-    store.conversation.setPhotoQuality("hd")
-    store.conversation.close()  // left at once: what was attached still becomes the draft
-    store.conversation.open(201L)
-    val restored = talk { !it.loading && it.attachments.size == 2 }
-    report.put("draft_files", JSONObject().put("names", JSONArray(restored.attachments.map { it.name })).put("quality", restored.photoQuality))
-    store.conversation.removeAttachment(restored.attachments.last().key)
-    report.put("removed", JSONArray(store.conversation.state.value.attachments.map { it.name }))
-    store.conversation.edited("Con pie")
-    val went = store.conversation.submit()
-    val carrying = talk { s -> s.pending.any { it.files } }
-    report.put("sending_files", JSONObject().put("ok", went).put("text", carrying.pending.first { it.files }.text)
-        .put("left", carrying.attachments.size).put("composer", carrying.composerText))
-    val photo = talk { s -> s.messages.lastOrNull()?.kind == "image" && s.pending.isEmpty() }.messages.last()
-    report.put("sent_files", JSONObject().put("caption", photo.caption).put("out", photo.out).put("visual", photo.visual))
-    val recorder = TGVoiceRecorder(store, this, 201L, store.state.value.account, null)
-    recorder.start()
-    val heard = withTimeout(10_000) { recorder.state.first { it.seconds > 0 } }
-    report.put("voice", JSONObject().put("phase", heard.phase.name).put("level", heard.level > 0))
-    val early = recorder.stop(send = false)
-    report.put("voice_stopped", JSONObject().put("sent", early).put("phase", recorder.state.value.phase.name)
-        .put("clock", recorder.state.value.clock.startsWith("0:")))
-    val spokenSent = recorder.send()
-    val spoken = talk { s -> s.messages.lastOrNull()?.voice == true }.messages.last()
-    report.put("voice_sent", JSONObject().put("ok", spokenSent).put("kind", spoken.kind).put("duration", (spoken.duration ?: 0) >= 1))
-    val dropped = TGVoiceRecorder(store, this, 201L, store.state.value.account, null)
-    dropped.start()
-    dropped.cancel()  // closing the sheet: the core lets the microphone go
-    delay(500)
-    val next = TGVoiceRecorder(store, this, 201L, store.state.value.account, null)
-    next.start()
-    report.put("voice_again", next.state.value.phase.name)
-    next.cancel()
-    delay(300)
+    attachments(store, report)
     forums(store, report, forum)
     compose(store, report)
     menu(store, report)
@@ -605,6 +563,64 @@ suspend fun menu(store: TGStore, report: JSONObject) {
     store.conversation.close()
 }
 
+suspend fun attachments(store: TGStore, report: JSONObject) = kotlinx.coroutines.coroutineScope {
+    suspend fun talk(what: (TGConversationState) -> Boolean) = withTimeout(10_000) { store.conversation.state.first(what) }
+    // phase 3d: files attached to a message (the core's picker, kept in the draft, sent with a caption)
+    // and a voice message recorded by the core
+    val attached = store.conversation.pick("gallery")
+    val one = talk { it.attachments.size == 1 && it.uploading == 0 }
+    report.put("attached", JSONObject().put("ok", attached).put("name", one.attachments.first().name)
+        .put("photo", one.attachments.first().isPhoto).put("quality", one.photoQuality).put("can", one.canSubmit))
+    store.conversation.pick("any")  // «Archivo»: photos go untouched
+    val two = talk { it.attachments.size == 2 && it.uploading == 0 }
+    report.put("as_file", JSONObject().put("names", JSONArray(two.attachments.map { it.name })).put("quality", two.photoQuality)
+        .put("room", two.attachmentRoom))
+    // A replacement survives close/reopen and does not displace the other attachment.
+    val replacement = java.io.File.createTempFile("photo", ".png")
+    try {
+        replacement.writeBytes(byteArrayOf(1, 2, 3))
+        val before = two.attachments.first()
+        check(store.conversation.replacePhoto(before, replacement))
+        val after = store.conversation.state.value
+        check(after.attachments.first().key != before.key && after.attachments.first().size == 3L)
+        check(after.attachments.last() == two.attachments.last() && after.photoQuality == two.photoQuality)
+        check(!store.conversation.replacePhoto(before, replacement))
+    } finally { replacement.delete() }
+    store.conversation.setPhotoQuality("hd")
+    store.conversation.close()  // left at once: what was attached still becomes the draft
+    store.conversation.open(201L)
+    val restored = talk { !it.loading && it.attachments.size == 2 }
+    report.put("draft_files", JSONObject().put("names", JSONArray(restored.attachments.map { it.name })).put("quality", restored.photoQuality))
+    store.conversation.removeAttachment(restored.attachments.last().key)
+    report.put("removed", JSONArray(store.conversation.state.value.attachments.map { it.name }))
+    store.conversation.edited("Con pie")
+    val went = store.conversation.submit()
+    val carrying = talk { s -> s.pending.any { it.files } }
+    report.put("sending_files", JSONObject().put("ok", went).put("text", carrying.pending.first { it.files }.text)
+        .put("left", carrying.attachments.size).put("composer", carrying.composerText))
+    val photo = talk { s -> s.messages.lastOrNull()?.kind == "image" && s.pending.isEmpty() }.messages.last()
+    report.put("sent_files", JSONObject().put("caption", photo.caption).put("out", photo.out).put("visual", photo.visual))
+    val recorder = TGVoiceRecorder(store, this, 201L, store.state.value.account, null)
+    recorder.start()
+    val heard = withTimeout(10_000) { recorder.state.first { it.seconds > 0 } }
+    report.put("voice", JSONObject().put("phase", heard.phase.name).put("level", heard.level > 0))
+    val early = recorder.stop(send = false)
+    report.put("voice_stopped", JSONObject().put("sent", early).put("phase", recorder.state.value.phase.name)
+        .put("clock", recorder.state.value.clock.startsWith("0:")))
+    val spokenSent = recorder.send()
+    val spoken = talk { s -> s.messages.lastOrNull()?.voice == true }.messages.last()
+    report.put("voice_sent", JSONObject().put("ok", spokenSent).put("kind", spoken.kind).put("duration", (spoken.duration ?: 0) >= 1))
+    val dropped = TGVoiceRecorder(store, this, 201L, store.state.value.account, null)
+    dropped.start()
+    dropped.cancel()  // closing the sheet: the core lets the microphone go
+    delay(500)
+    val next = TGVoiceRecorder(store, this, 201L, store.state.value.account, null)
+    next.start()
+    report.put("voice_again", next.state.value.phase.name)
+    next.cancel()
+    delay(300)
+}
+
 /** Phase 3h: the sticker and custom emoji picker (its tabs, packs and search with «More»), a sticker sent,
  *  custom emoji in the composer, its draft and the message, «View pack» and «Save pack», and the custom
  *  emoji reactions. */
@@ -615,6 +631,17 @@ suspend fun stickers(store: TGStore, report: JSONObject) = kotlinx.coroutines.co
         withTimeout(10_000) { picker.state.first(what) }
     fun name(choice: TGStickerChoice) = (choice as? TGStickerChoice.Pack)?.pack?.title ?: choice::class.simpleName
     // The pure parts: the emoji follow the text, in UTF-16 here and in code points for the core.
+    // Core.message_json uses empty media_kind and a boolean forwarded for ordinary messages.
+    val plain = JSONObject().put("id", 401).put("out", true).put("text", "😀a😀").put("kind", "").put("forwarded", false)
+    val pair = JSONArray().put(JSONArray().put("8502").put("😀"))
+    val exact = JSONArray().put(JSONArray().put(2).put(3).put("8502").put("😀"))
+    val own = TGMessage.from(plain.put("custom_emojis", pair).put("custom_spans", exact))!!
+    check(own.editable && own.kind == null && own.emoji.single().at == 3)
+    check(!own.copy(out = false).editable && !own.copy(service = true).editable)
+    check(!TGMessage.from(plain.put("forwarded", true))!!.editable)
+    val caption = TGMessage.from(plain.put("visual", true).put("kind", "image").put("caption", "😀😀")
+        .put("forwarded", false).put("custom_spans", JSONArray()).put("custom_emojis", pair.put(pair.get(0))))!!
+    check(caption.editable && caption.emoji.map { it.at } == listOf(0, 2))
     val smile = TGDraftEmoji("8501", "😀", 1)
     report.put("draft_emoji", JSONObject()
         .put("typed_before", TGDraftEmoji.follow(listOf(smile), "a😀b", "xa😀b").single().at)
@@ -679,6 +706,7 @@ suspend fun stickers(store: TGStore, report: JSONObject) = kotlinx.coroutines.co
     report.put("emoji_draft", JSONArray(back.composerEmoji.map { it.id + "@" + it.at }))
     val written = store.conversation.submit()
     talk { s -> s.messages.lastOrNull()?.let { it.out && it.body == "👍Hola 😀!" } == true }
+    check(store.conversation.state.value.messages.last().emoji.single() == TGDraftEmoji("8501", "😀", 7))
     report.put("emoji_sent", JSONObject().put("ok", written).put("left", store.conversation.state.value.composerEmoji.size))
     // «View pack» of Ana's sticker: not saved; saving it archives an older pack. A document without a pack fails.
     val ana = store.conversation.state.value.messages.first { it.kind == "sticker" && it.stickerId == "8201" }
@@ -2588,7 +2616,8 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
         # Phase 3p: «Personalización»: the designs and their options, logos, corners, backgrounds, effects, reset
         look = report['customization']
         self.assertEqual(look['rows'], [
-            'd:design', 'd:note', 'n:material', 'n:motion', 'n:haptics', 'n:floating_button', 'n:note', 'a:logos',
+            'd:design', 'd:note', 'n:material', 'n:motion', 'n:haptics', 'n:floating_button', 'n:close_picker',
+            'n:folder_tags', 'n:tab_bar', 'n:transparent', 'n:note', 'a:logos',
             'l:native_dialogs', 's:reduce_animations', 's:bubble_radius', 's:button_radius', 's:menu_radius',
             'a:wallpaper_all', 'b:follow', 'a:background_image', 'l:background_sync', 'b:note',
             'e:text_bold', 'e:text_italic', 'e:text_strike', 'e:text_uppercase', 'e:text_underline', 'e:text_underline_color',

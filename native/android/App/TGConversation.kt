@@ -157,6 +157,7 @@ data class TGMessage(
     val stickerId: String? = null,
     /** Phase 3i: the formatting of [body] (bold, links, quotes…), in UTF-16. */
     val formats: List<TGFormat> = emptyList(),
+    val emoji: List<TGDraftEmoji> = emptyList(),
     /** Phase 3j: the discussion it answers in (a post's comments), a channel post's comments (0: none yet;
      *  null: it has no discussion) and a bot's buttons under it, row by row. */
     val threadRoot: Long? = null,
@@ -165,6 +166,9 @@ data class TGMessage(
 ) {
     /** What a bubble says: the text, or the caption and a label for the media. */
     val body: String get() = if (visual) caption.orEmpty() else text
+
+    val editable: Boolean get() = out && !service && forwarded == null && body.isNotEmpty() &&
+        (kind == null || kind == "webpage" || (visual && kind != "sticker" && !round))
 
     /** The media's label in the bubble while thumbnails do not come yet ([Foto], [Video]…), or null. */
     val mediaLabel: String? get() = when {
@@ -187,7 +191,7 @@ data class TGMessage(
                 color = if (item.isNull("color") || !item.has("color")) null else item.optInt("color"),
                 text = text("text"),
                 caption = if (item.isNull("caption")) null else item.optString("caption"),
-                kind = if (item.isNull("kind")) null else item.optString("kind"),
+                kind = text("kind").takeIf { it.isNotEmpty() },
                 visual = item.optBoolean("visual"),
                 width = item.optInt("w"),
                 height = item.optInt("h"),
@@ -204,7 +208,7 @@ data class TGMessage(
                 replyTo = long("reply_to"),
                 topicId = long("topic_id"),
                 service = item.optBoolean("service"),
-                forwarded = if (item.isNull("forwarded")) null else item.optString("forwarded").takeIf { it.isNotEmpty() },
+                forwarded = text("forwarded").takeUnless { it.isEmpty() || item.opt("forwarded") == false },
                 edited = item.optBoolean("edited"),
                 editedAt = if (item.isNull("edited_at") || !item.has("edited_at")) null else item.optDouble("edited_at").toLong(),
                 round = item.optBoolean("round"),
@@ -218,6 +222,10 @@ data class TGMessage(
                 stickerId = item.opt("sticker_id")?.takeIf { it != JSONObject.NULL }?.let { if (it is Number) it.toLong().toString() else it.toString() }
                     ?.takeIf { it.isNotEmpty() },
                 formats = TGFormat.list(item.opt("formats")),
+                emoji = text(if (item.optBoolean("visual")) "caption" else "text").let { body ->
+                    item.optJSONArray("custom_spans")?.takeIf { it.length() > 0 }?.let { TGDraftEmoji.list(it, body) }
+                        ?: TGDraftEmoji.placed(item.optJSONArray("custom_emojis"), body)
+                },
                 threadRoot = long("thread_root"),
                 comments = if (item.isNull("comments") || !item.has("comments")) null else item.optInt("comments"),
                 keyboard = TGBotKey.rows(item.opt("keyboard")),
@@ -461,6 +469,12 @@ data class TGConversationState(
     /** The composer has something to send: text or files, and none of them still on its way. */
     val canSubmit: Boolean get() = uploading == 0 && (composerText.isNotBlank() || (editing == null && attachments.isNotEmpty()))
 
+    fun visibleEmoji(text: String): List<TGDraftEmoji> {
+        if (editing == null) return composerEmoji
+        val original = message(editing) ?: return emptyList()
+        return TGDraftEmoji.follow(original.emoji, original.body, text)
+    }
+
     fun message(id: Long?): TGMessage? = if (id == null) null else messages.firstOrNull { it.id == id }
 
     /** The chosen messages, oldest first. */
@@ -501,6 +515,17 @@ class TGConversation(
     private var loading: Job? = null
     private var typingSent = 0L
     private var draftJob: Job? = null
+    /** 4.0.1: the composer's text while it is being typed, newer than the state's. Each key made a new state
+     *  and every message on screen was drawn again; the state takes it at the pause (the draft), when what
+     *  the screen shows from it changes (something to send or not, emoji, formatting), or before it is read. */
+    private var typed: String? = null
+
+    /** The text being typed goes into the state (see [typed]). */
+    private fun settle() {
+        val text = typed ?: return
+        typed = null
+        mutable.update { if (it.composerText == text) it else it.copy(composerText = text) }
+    }
     /** Drafts and sends reach the core one at a time, in order: a draft still on its way is never
      *  saved after the message went (it would come back into the composer and stay as the draft). */
     private val writes = Mutex()
@@ -684,6 +709,7 @@ class TGConversation(
 
     /** Leaves the chat: the composer's text stays as its draft. */
     fun close() {
+        settle()
         val old = mutable.value
         val peer = old.peer ?: return
         composeSession++
@@ -776,6 +802,7 @@ class TGConversation(
     // ---- the composer
 
     internal fun composeInput(chat: TGChat): TGComposeInput? {
+        settle()
         val old = mutable.value
         val owner = old.account ?: return null
         val shell = store.state.value
@@ -819,6 +846,7 @@ class TGConversation(
 
     internal fun applyComposeAI(input: TGComposeInput, result: TGComposeResult) {
         if (!composeCurrent(input)) return
+        settle()
         val old = mutable.value
         if (old.composerText != input.text || old.composerEmoji != input.emoji || old.composerFormats != input.formats) {
             store.showToast(store.t("Draft changed. The result was not applied."))
@@ -830,8 +858,9 @@ class TGConversation(
     /** The text changed: «typing…» for the other side (at most every 5 s) and the draft after a pause. */
     fun edited(text: String) {
         val old = mutable.value
-        if (old.peer == null || text == old.composerText) return
-        changed(text, if (old.editing == null) TGDraftEmoji.follow(old.composerEmoji, old.composerText, text) else old.composerEmoji)
+        val shown = typed ?: old.composerText
+        if (old.peer == null || text == shown) return
+        changed(text, if (old.editing == null) TGDraftEmoji.follow(old.composerEmoji, shown, text) else old.composerEmoji)
     }
 
     /** The composer now holds [text], with [emoji] in it ([revision]: its text is replaced, the cursor at [caret]).
@@ -840,7 +869,13 @@ class TGConversation(
         val old = mutable.value
         val peer = old.peer ?: return
         val formats = if (old.editing == null) TGDraftFormat.follow(old.composerFormats, text) else old.composerFormats
-        mutable.update {
+        val shown = typed ?: old.composerText
+        typed = null
+        if (!revision && emoji == old.composerEmoji && formats == old.composerFormats && formats.isEmpty() &&
+            text.isBlank() == shown.isBlank()) {
+            // Nothing the screen draws changes: the state follows at the pause (see [typed]).
+            typed = text
+        } else mutable.update {
             if (!revision) it.copy(composerText = text, composerEmoji = emoji, composerFormats = formats)
             else it.copy(composerText = text, composerEmoji = emoji, composerFormats = formats, composerRevision = it.composerRevision + 1,
                 composerFocus = it.composerFocus + 1, composerCaret = caret?.let { at -> it.composerRevision + 1 to at })
@@ -854,11 +889,13 @@ class TGConversation(
         draftJob?.cancel()
         draftJob = scope.launch {
             delay(800)
+            settle()
             saveDraft()
         }
     }
 
     private suspend fun saveDraft() = writes.withLock {
+        settle()
         val old = mutable.value
         val peer = old.peer ?: return@withLock
         val account = old.account ?: return@withLock
@@ -941,6 +978,30 @@ class TGConversation(
         if (keys.isNotEmpty()) scope.launch { runCatching { api.discardFiles(keys = JSONArray(keys)) } }
     }
 
+    /** Stage first. A failure, removed photo or changed chat never replaces another draft's file. */
+    suspend fun replacePhoto(original: TGAttachment, file: java.io.File): Boolean {
+        val old = mutable.value
+        val peer = old.peer ?: return false
+        val session = composeSession
+        if (store.state.value.locked || original !in old.attachments || old.editing != null) return false
+        mutable.update { it.copy(uploading = it.uploading + 1) }
+        val answer = try {
+            store.client.upload(file, original.name.substringBeforeLast('.') + ".png") as? JSONObject
+        } finally {
+            if (session == composeSession) mutable.update { it.copy(uploading = (it.uploading - 1).coerceAtLeast(0)) }
+        }
+        val photo = TGAttachment.list(JSONArray().put(answer?.optJSONObject("result"))).firstOrNull() ?: return false
+        if (!current(peer, old.account) || session != composeSession || store.state.value.locked ||
+            original !in mutable.value.attachments) {
+            discard(listOf(photo.key))
+            return false
+        }
+        mutable.update { now -> now.copy(attachments = now.attachments.map { if (it == original) photo else it }) }
+        saveDraftSoon()
+        discard(listOf(original.key))
+        return true
+    }
+
     /** «x» on an attachment: it leaves the message and the core forgets the file. */
     fun removeAttachment(key: String) {
         if (mutable.value.attachments.none { it.key == key }) return
@@ -963,6 +1024,7 @@ class TGConversation(
 
     /** Edit a message of mine: the composer takes its text. */
     fun startEditing(id: Long) {
+        settle()
         val message = mutable.value.message(id) ?: return
         mutable.update {
             it.copy(editing = id, replyTo = null, composerText = message.body, composerRevision = it.composerRevision + 1)
@@ -970,6 +1032,7 @@ class TGConversation(
     }
 
     fun cancelEditing() = mutable.update {
+        typed = null
         it.copy(editing = null, replyTo = it.draftReply, composerText = it.draft, composerEmoji = it.draftEmoji,
             composerFormats = it.draftFormats, composerRevision = it.composerRevision + 1)
     }
@@ -979,13 +1042,14 @@ class TGConversation(
      * without sound; [schedule] («YYYY-MM-DDTHH:MM», local time) sends it then (app.js sendOptions).
      */
     suspend fun submit(silent: Boolean = false, schedule: String? = null): Boolean {
+        settle()
         val old = mutable.value
         val peer = old.peer ?: return false
         if (old.uploading > 0) return false
         val text = old.composerText.trimEnd()
         val editing = old.editing
         val emoji = old.composerEmoji
-        val custom = TGDraftEmoji.spans(emoji, text)
+        val custom = TGDraftEmoji.spans(old.visibleEmoji(text), text)
         val formatting = old.composerFormats
         val formats = TGDraftFormat.spans(formatting, text)
         // Files go with a new message only; its text is their caption (and may be empty).
@@ -1008,7 +1072,7 @@ class TGConversation(
         }
         val done = writes.withLock {
             if (editing != null) {
-                run(peer, old.account) { api.edit(peer = peer, id = editing, text = text) }
+                run(peer, old.account) { api.edit(peer = peer, id = editing, text = text, custom = custom) }
             } else {
                 val thread = thread(old)
                 val topic = topicOf(old)
@@ -1470,6 +1534,7 @@ class TGConversation(
      * message, which keeps plain text). The cursor goes after it and the composer takes the focus.
      */
     fun insertEmoji(alt: String, id: String? = null, at: Int? = null) {
+        settle()
         val old = mutable.value
         if (old.peer == null || alt.isEmpty() || (id != null && old.editing != null)) return
         val text = old.composerText
@@ -1513,6 +1578,7 @@ class TGConversation(
      * (after the link's sheet); the format bar moves the cursor itself.
      */
     fun format(style: String, start: Int, end: Int, argument: String = "", caret: Boolean = true): Boolean {
+        settle()
         val old = mutable.value
         if (old.peer == null || old.editing != null) return false
         val text = old.composerText
@@ -1846,6 +1912,7 @@ class TGConversation(
                 if (synchronized(echoes) { echoes.remove(incoming) }) return true
                 val baselineFiles = draftFiles
                 val baselineQuality = draftQuality
+                settle()
                 mutable.update { old ->
                     val clean = old.editing == null && old.uploading == 0 && old.composerText == old.draft &&
                         old.replyTo == old.draftReply && old.composerEmoji == old.draftEmoji && old.composerFormats == old.draftFormats &&

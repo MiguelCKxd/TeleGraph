@@ -7,6 +7,63 @@
 // - on one stack (a phone), the same routes go one over another, as before.
 import SwiftUI
 
+/// 4.0.1: the bottom tabs («Pestañas inferiores», a native option): the chats and the screens the list's menu
+/// opened, each the root of its own stack. Stories and calls only when their settings keep them.
+enum TGTab: String, CaseIterable, Hashable, Sendable {
+    case chats, contacts, calls, stories, news, settings
+
+    /// The screen at the tab's root (nil: the chat list).
+    var route: TGRoute? {
+        switch self {
+        case .chats: nil
+        case .contacts: .contacts
+        case .calls: .calls
+        case .stories: .stories
+        case .news: .news
+        case .settings: .settings(nil)
+        }
+    }
+
+    /// The tab's name, a key the list's menu already translated.
+    var label: String {
+        switch self {
+        case .chats: "Chats"
+        case .contacts: "Contactos"
+        case .calls: "Calls"
+        case .stories: "Stories"
+        case .news: "Noticias"
+        case .settings: "Ajustes"
+        }
+    }
+
+    /// Modern's symbol (filled when chosen).
+    var symbol: String {
+        switch self {
+        case .chats: "bubble.left.and.bubble.right"
+        case .contacts: "person.crop.circle"
+        case .calls: "phone"
+        case .stories: "circle.dashed"
+        case .news: "newspaper"
+        case .settings: "gearshape"
+        }
+    }
+
+    /// The tabs `store` offers, in Telegram's order with Settings last; none when the option is off.
+    @available(iOS 17.0, *) @MainActor
+    static func shown(_ store: TGStore, _ theme: TGTheme) -> [TGTab] {
+        guard theme.tabBar else { return [] }
+        return [.chats, .contacts] + (store.calls.historyOn ? [.calls] : []) + (store.storiesOn ? [.stories] : [])
+            + [.news, .settings]
+    }
+}
+
+extension EnvironmentValues {
+    /// 4.0.1: the screen is a bottom tab's root: Clásico leaves out its «<».
+    @Entry var tgTabRoot = false
+    /// 4.0.1: where Moderno's contact card zooms from (none in Clásico, side by side or without animations).
+    @Entry var tgHero: TGHero? = nil
+}
+
 /// Where the home's screens go: one stack (`path`), or the list's (`side`) and the conversation's (`main`).
 @available(iOS 17.0, *)
 @MainActor
@@ -15,6 +72,9 @@ final class TGHomeRouter: ObservableObject {
     @Published var side: [TGRoute] = []
     @Published var main: [TGRoute] = [] { didSet { relayoutSoon() } }
     @Published private(set) var wide = false
+    /// 4.0.1: the bottom tab chosen, and the tabs on offer (none: the list's menu, as in 4.0).
+    @Published var tab: TGTab = .chats
+    var tabs: [TGTab] = [] { didSet { if !tabs.contains(tab) { tab = .chats } } }
     private var canBeWide = false, coversAll = false, pending = false
 
     /// What opens beside the list (render(): chat, profile, shared); the rest are lists and stay on its side.
@@ -26,7 +86,16 @@ final class TGHomeRouter: ObservableObject {
     }
 
     /// The list is on screen with nothing over it: the floating button's place.
-    var atList: Bool { wide ? side.isEmpty : path.isEmpty }
+    var atList: Bool { tab == .chats && atRoot }
+
+    /// A tab's root is on screen with nothing over it: the tab bar's place.
+    var atRoot: Bool { wide ? side.isEmpty : path.isEmpty }
+
+    /// A tab touched: its root (touched again: back to it, as Telegram).
+    func choose(_ next: TGTab) {
+        if wide { side = [] } else { path = [] }
+        tab = next
+    }
 
     /// A screen pushed from the list, or `fromMain` from the conversation's side (a chat that a mention opens
     /// goes over the chat, not in its place).
@@ -39,12 +108,16 @@ final class TGHomeRouter: ObservableObject {
 
     /// In place of what was on screen (a tapped notice, a design that opens Settings again).
     func show(_ route: TGRoute) {
+        // 4.0.1: a tab's own screen is that tab; anything else opens over the chats.
+        if let shown = tabs.first(where: { $0.route == route }) { choose(shown); return }
+        if tab != .chats { choose(.chats) }
         guard wide else { if path.last != route { path = [route] }; return }
         if Self.beside(route) { if main.last != route { main = [route] } } else { side = [route] }
     }
 
     /// A chat from a window, «Nuevo chat» or a form: over the list, or beside it.
     func open(_ chat: TGChat) {
+        if tab != .chats && !wide && path.isEmpty { tab = .chats }
         guard wide else { if path.last != .chat(chat) { path.append(.chat(chat)) }; return }
         if main.last != .chat(chat) { main = [.chat(chat)] }
     }
@@ -55,7 +128,7 @@ final class TGHomeRouter: ObservableObject {
         main.removeAll { $0.peer == peer }
     }
 
-    func reset() { path = []; side = []; main = [] }
+    func reset() { path = []; side = []; main = []; tab = .chats }
 
     /// The list's own pushes (`path.append` in the list views): sorted to its side or beside it.
     var listPath: Binding<[TGRoute]> {
@@ -117,19 +190,66 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
     @ObservedObject var router: TGHomeRouter
     @ObservedObject var windows: TGWindows
     let modern: Bool
+    /// 4.0.1: the bottom tabs (none: no bar), the unread chats on «Chats» and whether the list hides the bar
+    /// (a search or a selection under way).
+    var tabs: [TGTab] = []
+    var unread = 0
+    var barHidden = false
     @ViewBuilder let list: () -> List
     @ViewBuilder let destination: (TGRoute) -> Destination
     @ViewBuilder let floating: () -> Floating
+    @Environment(\.tgTheme) private var theme
+    @State private var keyboard = false
+    /// 4.0.1: the chat whose card was opened from a row marked with `tgHeroSource`.
+    @State private var heroFrom: Int64?
+    @Namespace private var heroSpace
 
-    init(store: TGStore, router: TGHomeRouter, modern: Bool, @ViewBuilder list: @escaping () -> List,
+    init(store: TGStore, router: TGHomeRouter, modern: Bool, tabs: [TGTab] = [], unread: Int = 0, barHidden: Bool = false,
+         @ViewBuilder list: @escaping () -> List,
          @ViewBuilder destination: @escaping (TGRoute) -> Destination, @ViewBuilder floating: @escaping () -> Floating) {
         self.store = store
         self.router = router
         windows = store.windows
         self.modern = modern
+        self.tabs = tabs
+        self.unread = unread
+        self.barHidden = barHidden
         self.list = list
         self.destination = destination
         self.floating = floating
+    }
+
+    /// The tab's root: the list, or the screen the tab names (pushed screens still come from `destination`).
+    @ViewBuilder private var root: some View {
+        if let route = router.tab.route, tabs.contains(router.tab) {
+            destination(route).environment(\.tgTabRoot, true).id(router.tab)
+        } else {
+            list()
+        }
+    }
+
+    /// Moderno, one column and with animations: the card zooms from the row that opened it.
+    private var hero: TGHero? {
+        guard modern, !router.wide, !theme.reduceMotion else { return nil }
+        return TGHero(space: heroSpace) { heroFrom = $0 }
+    }
+
+    @ViewBuilder private func screen(_ route: TGRoute) -> some View {
+        if case .profile(let chat) = route, let hero, heroFrom == chat.id {
+            destination(route).tgZoom(chat.id, in: hero.space, true)
+        } else {
+            destination(route)
+        }
+    }
+
+    /// Over a tab's root, without the keyboard up: Telegram's bar goes with the first push.
+    private var showsBar: Bool { tabs.count > 1 && router.atRoot && !barHidden && !keyboard }
+
+    @ViewBuilder private var bar: some View {
+        if showsBar {
+            TGTabBar(store: store, tabs: tabs, chosen: router.tab, unread: unread, modern: modern) { router.choose($0) }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
     }
 
     /// render(): WIDE() and listCoversAll(). A window of its own (a scene with one chat) is never wide.
@@ -141,10 +261,11 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
             if router.wide {
                 TGWideSplit(store: store, windows: windows, modern: modern) {
                     NavigationStack(path: $router.side) {
-                        list().navigationDestination(for: TGRoute.self, destination: destination)
+                        root.navigationDestination(for: TGRoute.self, destination: destination)
                     }
                     .environment(\.tgNavigate) { router.go($0) }
                     .overlay { floating() }
+                    .safeAreaInset(edge: .bottom, spacing: 0) { bar }
                 } main: {
                     NavigationStack(path: $router.main) {
                         TGWidePlaceholder(store: store, modern: modern)
@@ -155,15 +276,162 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
                 .transition(.opacity)
             } else {
                 NavigationStack(path: $router.path) {
-                    list().navigationDestination(for: TGRoute.self, destination: destination)
+                    root.navigationDestination(for: TGRoute.self, destination: screen)
                 }
+                .environment(\.tgHero, hero)
                 .environment(\.tgNavigate) { router.go($0) }
                 .overlay { floating() }
+                .safeAreaInset(edge: .bottom, spacing: 0) { bar }
                 .transition(.opacity)
             }
         }
         .onChange(of: canBeWide, initial: true) { _, wide in router.update(wide: wide, coversAll: coversAll) }
         .onChange(of: coversAll) { _, covers in router.update(wide: canBeWide, coversAll: covers) }
+        .onChange(of: tabs, initial: true) { _, tabs in router.tabs = tabs }
+        .animation(theme.spring, value: showsBar)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboard = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboard = false }
+    }
+}
+
+/// 4.0.1: Moderno's contact card opens from where it is touched: the row (its photo) marks itself before it opens
+/// the card, which zooms out of it (iOS 18) and back into it when it closes.
+struct TGHero {
+    let space: Namespace.ID
+    let mark: (Int64) -> Void
+}
+
+@available(iOS 17.0, *)
+extension View {
+    /// The photo or row a contact card may zoom from.
+    @ViewBuilder
+    func tgHeroSource(_ hero: TGHero?, _ id: Int64) -> some View {
+        if let hero { tgZoomSource(id, in: hero.space, true) } else { self }
+    }
+}
+
+/// 4.0.1: the bottom tabs. Moderno: a floating bar of Liquid Glass (a material before iOS 26), as Telegram's on
+/// iOS 26, with the chosen tab on a lighter pill. Clásico: a terminal line, «[Chats]  Contactos  Ajustes».
+@available(iOS 17.0, *)
+struct TGTabBar: View {
+    @ObservedObject var store: TGStore
+    let tabs: [TGTab]
+    let chosen: TGTab
+    let unread: Int
+    let modern: Bool
+    let choose: (TGTab) -> Void
+    @Environment(\.tgTheme) private var theme
+    @Namespace private var pill
+
+    var body: some View {
+        if modern { modernBar } else { classicBar }
+    }
+
+    private func count(_ tab: TGTab) -> String? {
+        guard tab == .chats, unread > 0 else { return nil }
+        return unread > 99 ? "99+" : String(unread)
+    }
+
+    private func tap(_ tab: TGTab) {
+        TGHaptics.tap()
+        withAnimation(theme.spring) { choose(tab) }
+    }
+
+    private var modernBar: some View {
+        HStack(spacing: 0) {
+            ForEach(tabs, id: \.self) { tab in
+                let selected = tab == chosen
+                Button { tap(tab) } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: selected ? tab.symbol + ".fill" : tab.symbol)
+                            .font(.system(size: 19, weight: .medium))
+                            .frame(height: 24)
+                            .overlay(alignment: .topTrailing) {
+                                if let count = count(tab) {
+                                    Text(count).font(.system(size: 11, weight: .bold)).foregroundStyle(theme.background)
+                                        .padding(.horizontal, 5).frame(minWidth: 17, minHeight: 17)
+                                        .background(theme.modernBadge, in: Capsule())
+                                        .offset(x: 12, y: -6)
+                                }
+                            }
+                        Text(store.t(tab.label)).font(.system(size: 10, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                    .foregroundStyle(selected ? theme.strong : theme.text)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .background {
+                        if selected {
+                            Capsule().fill(theme.text.opacity(0.1)).matchedGeometryEffect(id: "pill", in: pill)
+                        }
+                    }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(store.t(tab.label))
+                .accessibilityValue(count(tab) ?? "")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .tgGlass(theme, in: Capsule())
+        .padding(.horizontal, tabs.count > 4 ? 12 : 24)
+        .padding(.bottom, 2)
+    }
+
+    private var classicBar: some View {
+        HStack(spacing: 0) {
+            ForEach(tabs, id: \.self) { tab in
+                let selected = tab == chosen
+                let name = store.t(tab.label) + (count(tab).map { "(\($0))" } ?? "")
+                Button { tap(tab) } label: {
+                    Text(selected ? "[" + name + "]" : name)
+                        .font(theme.ems(0.85, bold: selected))
+                        .foregroundStyle(selected ? theme.strong : theme.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(store.t(tab.label))
+                .accessibilityValue(count(tab) ?? "")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, theme.emLength(0.3))
+        .background(theme.translucent ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(theme.background))
+        .overlay(alignment: .top) { Rectangle().fill(theme.line).frame(height: 1) }
+    }
+}
+
+@available(iOS 17.0, *)
+extension View {
+    /// The navigation bar of Moderno's screens: the palette's colour or the material; with «Modo transparente» none
+    /// on iOS 26, where its title and buttons float as islands of Liquid Glass (the material before it).
+    @ViewBuilder
+    func tgBarBackground(_ theme: TGTheme) -> some View {
+        if theme.glassBars {
+            if #available(iOS 26.0, *) { toolbarBackground(.hidden, for: .navigationBar) }
+            else { toolbarBackground(.ultraThinMaterial, for: .navigationBar) }
+        } else {
+            toolbarBackground(theme.fill(theme.bar), for: .navigationBar)
+        }
+    }
+
+    /// A field or bar of Moderno: on `fill`, or an island of glass with «Modo transparente».
+    @ViewBuilder
+    func tgIsland<S: Shape>(_ theme: TGTheme, fill: AnyShapeStyle, in shape: S) -> some View {
+        if theme.glassBars { tgGlass(theme, in: shape) } else { background(fill, in: shape) }
+    }
+
+    /// 4.0.1: Liquid Glass on iOS 26 (it follows Reduce Transparency itself), the system's material before it.
+    @ViewBuilder
+    func tgGlass<S: Shape>(_ theme: TGTheme, in shape: S) -> some View {
+        if #available(iOS 26.0, *) {
+            glassEffect(.regular.interactive(), in: shape)
+        } else {
+            background(.regularMaterial, in: shape)
+                .overlay(shape.stroke(theme.line.opacity(0.4), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+        }
     }
 }
 

@@ -670,8 +670,16 @@ public final class TGStore: ObservableObject {
         "Resize", "Close a window before opening another.", "Todos los temas", "Copiar", "The active account changed.",
         // Phase 3v: Telegram AI.
         "Telegram AI", "Proofread", "Add emojis", "Use in draft", "Draft changed. The result was not applied.",
+        // 4.0.1: native chat and photo editor.
+        "Close picker after choosing an emoji or sticker",
+        "Free crop", "Rotate", "Pencil", "Undo", "Red", "Blue", "Green",
+        "Choose Text, then click the image to place it. Undo removes the last edit.",
         // Phase 4b: accessibility.
         "Move to next corner",
+        // 4.0.1: strings.NATIVE_LIST_KEYS.
+        "typing…", "recording a voice message…", "recording a video message…", "sending a video…", "sending a photo…",
+        "sending a file…", "choosing a sticker…", "playing a game…", "sending a location…", "choosing a contact…",
+        "sending media…", "Folder tags in the chat list", "Bottom tabs", "Transparent mode (Modern)",
     ]
 }
 

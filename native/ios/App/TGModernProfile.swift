@@ -475,7 +475,7 @@ struct TGModernSharedScreen: View {
         .background(theme.background.ignoresSafeArea())
         .navigationTitle(store.t("Shared media"))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(theme.fill(theme.bar), for: .navigationBar)
+        .tgBarBackground(theme)
         .task { if model.items == nil { await model.select(model.kind) } }
         .fullScreenCover(item: $viewer) { request in
             TGViewer(store: store, request: request, modern: true) { tgPresentViewer($viewer, nil) }.environment(\.tgTheme, theme)

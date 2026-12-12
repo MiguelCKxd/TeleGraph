@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -102,9 +103,15 @@ private fun TGAttachmentThumbnail(store: TGStore, attachment: TGAttachment, side
     val picture by produceState(mediaCache.get(url), url) {
         if (value == null) value = fetchImage(url)?.also { mediaCache.put(url, it) }
     }
-    Box(Modifier.size(side).clip(shape).background(theme.line).clearAndSetSemantics {}) {
-        picture?.let { Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize()) }
+    var editing by remember(attachment.key) { mutableStateOf(false) }
+    IconButton({ editing = true }) {
+        Box(Modifier.size(side).clip(shape).background(theme.line)) {
+            picture?.let { Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize()) }
+            Icon(Icons.Filled.Edit, store.t("Preview and edit") + ": " + attachment.name, tint = theme.background,
+                modifier = Modifier.align(Alignment.BottomEnd).size(17.dp).background(theme.strong, RoundedCornerShape(8.dp)).padding(2.dp))
+        }
     }
+    if (editing) TGPhotoEditor(store, attachment) { editing = false }
 }
 
 /** `#attachments` in «Clásico»: «name · size [x]» for each file, «Enviando...» while one is on its way,
