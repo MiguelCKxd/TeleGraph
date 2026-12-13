@@ -69,6 +69,7 @@ data class TGVoiceState(
     val level: Double = 0.0,
     /** Why it stopped: shown in the sheet. */
     val problem: String? = null,
+    val preview: String? = null,
 ) {
     /** «0:07». */
     val clock: String get() = Math.round(seconds).coerceAtLeast(0).let { "${it / 60}:" + (it % 60).toString().padStart(2, '0') }
@@ -96,13 +97,13 @@ class TGVoiceRecorder(
 
     /** Asks the core for the microphone and follows the clock and the level four times a second. */
     suspend fun start() {
-        mutable.value = TGVoiceState()
-        recorded = null
+        val base = recorded?.third ?: 0.0
+        mutable.value = TGVoiceState(seconds = base)
         try {
             api.voiceStart(capture = capture, account = account)
         } catch (error: Exception) {
             if (error is kotlinx.coroutines.CancellationException) throw error
-            if (!finished) mutable.update { it.copy(problem = message(error)) }
+            if (!finished) restored(message(error))
             return
         }
         if (finished) {
@@ -117,10 +118,22 @@ class TGVoiceRecorder(
                 if (mutable.value.phase != TGVoicePhase.RECORDING) return@launch
                 val info = runCatching { api.voiceLevel(capture = capture) as? JSONObject }.getOrNull() ?: continue
                 if (info.optBoolean("recording") && mutable.value.phase == TGVoicePhase.RECORDING) {
-                    mutable.update { it.copy(seconds = info.optDouble("seconds", it.seconds), level = info.optDouble("level", 0.0).coerceIn(0.0, 1.0)) }
+                    mutable.update { it.copy(seconds = base + info.optDouble("seconds", 0.0), level = info.optDouble("level", 0.0).coerceIn(0.0, 1.0)) }
                 }
             }
         }
+    }
+
+    private fun restored(error: String? = null) {
+        val take = recorded
+        mutable.value = if (take == null) TGVoiceState(problem = error)
+            else TGVoiceState(phase = TGVoicePhase.RECORDED, seconds = take.third, preview = take.first, problem = error)
+    }
+
+    suspend fun resume() {
+        if (finished || mutable.value.phase != TGVoicePhase.RECORDED) return
+        capture = UUID.randomUUID().toString()
+        start()
     }
 
     /** Stops recording; with [send], the message goes at once. True when it went. */
@@ -129,15 +142,19 @@ class TGVoiceRecorder(
         meter?.cancel()
         mutable.update { it.copy(phase = TGVoicePhase.SAVING) }
         try {
-            val result = api.voiceStop(capture = capture) as? JSONObject
+            val previous = recorded
+            val result = api.voiceStop(capture = capture, previous = previous?.first ?: Unset) as? JSONObject
             val key = result?.optString("key").orEmpty()
             if (key.isEmpty()) throw TGClientError.Core(store.t("Error"))
             val duration = result!!.optDouble("duration", mutable.value.seconds)
             recorded = Triple(key, if (result.isNull("preview")) null else result.optString("preview").takeIf { it.isNotEmpty() }, duration)
-            mutable.update { it.copy(seconds = duration, level = 0.0) }
+            if (previous != null) store.launch {
+                runCatching { api.discardFiles(JSONArray(listOfNotNull(previous.first, previous.second).distinct())) }
+            }
+            mutable.update { it.copy(seconds = duration, level = 0.0, preview = key) }
         } catch (error: Exception) {
             if (error is kotlinx.coroutines.CancellationException) throw error
-            mutable.update { it.copy(phase = TGVoicePhase.PREPARING, problem = if (finished) it.problem else message(error)) }
+            if (!finished) restored(message(error))
             return false
         }
         if (finished) {

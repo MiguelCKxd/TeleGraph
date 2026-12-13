@@ -51,7 +51,7 @@ public struct TGForumTopic: Identifiable, Hashable, Sendable {
         pinned = flag("pinned")
         unread = Int(value?["unread_count"]?.int ?? 0)
         iconColor = value?["icon_color"]?.int.map { Int($0) }
-        iconEmoji = value?["icon_emoji_id"]?.int.map(String.init) ?? value?["icon_emoji_id"]?.string
+        iconEmoji = value?["icon_document"]?.string ?? value?["icon_emoji_id"]?.string ?? value?["icon_emoji_id"]?.int.map(String.init)
         canSend = value?["can_send"]?.bool ?? true
         canEdit = flag("can_edit")
         canHide = flag("can_hide")
@@ -346,8 +346,9 @@ struct TGShareSheet: View {
             Button { remember(); Task { await sharing.choose(chat) } } label: {
                 HStack(spacing: theme.emLength(0.6)) {
                     if theme.presentation.listAvatars { TGChatAvatar(store: store, chat: chat, size: theme.emLength(2)) }
-                    (Text(theme.decorated && !theme.presentation.listAvatars ? "> " : "").foregroundStyle(theme.muted)
-                     + Text(name(chat)).foregroundStyle(theme.control))
+                    TGInlineLabel(store: store, text: name(chat), emoji: chat.nameEmoji, status: chat.emojiStatus,
+                                  prefix: Text(theme.decorated && !theme.presentation.listAvatars ? "> " : "").foregroundStyle(theme.muted))
+                        .foregroundStyle(theme.control)
                         .font(theme.ems(1)).lineLimit(1)
                     Spacer(minLength: 0)
                     if chat.forum { Text("#").font(theme.ems(0.9)).foregroundStyle(theme.muted) }
@@ -368,7 +369,10 @@ struct TGShareSheet: View {
         if let topics = sharing.topics {
             if topics.isEmpty { TGEmpty(text: store.t("Sin resultados.")).frame(minHeight: 100) }
             ForEach(topics) { topic in
-                TGSheetItem(topic.title) { Task { await sharing.choose(topic) } }.disabled(sharing.busy)
+                HStack {
+                    if topic.iconEmoji != nil { TGTopicIcon(store: store, topic: topic, size: 26, square: true) }
+                    TGSheetItem(topic.title) { Task { await sharing.choose(topic) } }.disabled(sharing.busy)
+                }
             }
             if sharing.moreTopics { TGSheetItem(store.t("Cargar más")) { Task { await sharing.loadTopics() } }.disabled(sharing.busy) }
         } else {
@@ -422,12 +426,12 @@ struct TGShareSheet: View {
         .preferredColorScheme(theme.dark ? .dark : .light)
     }
 
-    private func modernRow<Lead: View>(_ text: String, disclosure: Bool = false, @ViewBuilder lead: () -> Lead,
+    private func modernRow<Lead: View>(_ text: String, chat: TGChat? = nil, disclosure: Bool = false, @ViewBuilder lead: () -> Lead,
                                        action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
                 lead()
-                Text(text).font(theme.font(.body)).foregroundStyle(theme.title).lineLimit(1)
+                TGInlineLabel(store: store, text: text, emoji: chat?.nameEmoji ?? [], status: chat?.emojiStatus).font(theme.font(.body)).foregroundStyle(theme.title).lineLimit(1)
                 Spacer(minLength: 0)
                 if disclosure { Image(systemName: "chevron.forward").font(.footnote).foregroundStyle(theme.secondary) }
             }
@@ -448,7 +452,7 @@ struct TGShareSheet: View {
                 .frame(maxWidth: .infinity, minHeight: 100)
         }
         ForEach(rows) { chat in
-            modernRow(name(chat), disclosure: chat.forum) {
+            modernRow(name(chat), chat: chat, disclosure: chat.forum) {
                 TGModernChatAvatar(store: store, chat: chat, size: 38)
             } action: { remember(); Task { await sharing.choose(chat) } }
         }
@@ -463,7 +467,7 @@ struct TGShareSheet: View {
             }
             ForEach(topics) { topic in
                 modernRow(topic.title) {
-                    Image(systemName: "number").foregroundStyle(theme.secondary).frame(width: 38, height: 38)
+                    TGTopicIcon(store: store, topic: topic, size: 38)
                 } action: { Task { await sharing.choose(topic) } }
             }
             if sharing.moreTopics {

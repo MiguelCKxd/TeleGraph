@@ -145,8 +145,16 @@ private fun renderPhoto(source: Bitmap, edits: List<Edit>): Bitmap {
     return target
 }
 
+/** A photo staged over the composer: the edit replaces it in its place. */
 @Composable
-internal fun TGPhotoEditor(store: TGStore, photo: TGAttachment, close: () -> Unit) {
+internal fun TGPhotoEditor(store: TGStore, photo: TGAttachment, close: () -> Unit) =
+    TGPhotoEditor(store, store.client.resource("/staged", mapOf("key" to photo.key)), close) {
+        store.conversation.replacePhoto(photo, it)
+    }
+
+/** 4.0.2: any picture at [source] (a photo already sent, opened in the viewer); [apply] decides where the edit goes. */
+@Composable
+internal fun TGPhotoEditor(store: TGStore, source: String, close: () -> Unit, apply: suspend (File) -> Boolean) {
     val theme = LocalTGTheme.current
     val cache = LocalContext.current.cacheDir
     val scope = rememberCoroutineScope()
@@ -159,10 +167,9 @@ internal fun TGPhotoEditor(store: TGStore, photo: TGAttachment, close: () -> Uni
     var text by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(photo.key) {
+    LaunchedEffect(source) {
         try {
-            val url = store.client.resource("/staged", mapOf("key" to photo.key))
-            val data = withContext(Dispatchers.IO) { URL(url).openStream().use { it.readBytes() } }
+            val data = withContext(Dispatchers.IO) { URL(source).openStream().use { it.readBytes() } }
             bytes = data
             base = withContext(Dispatchers.Default) { decodePhoto(data, 1280) }
         } catch (e: Exception) {
@@ -187,7 +194,7 @@ internal fun TGPhotoEditor(store: TGStore, photo: TGAttachment, close: () -> Uni
                         val image = renderPhoto(decodePhoto(data, 4096), steps)
                         file.outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
                     }
-                    if (store.conversation.replacePhoto(photo, file)) close() else failed = true
+                    if (apply(file)) close() else failed = true
                 } finally { file.delete() }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e

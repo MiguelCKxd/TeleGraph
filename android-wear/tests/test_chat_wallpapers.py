@@ -193,3 +193,69 @@ class PatternSafetyTests(IsolatedAsyncioTestCase):
             plain = '<svg width="10" height="10"><path d="M0 0L5 5"/></svg>'
             web_pattern(self.pattern(folder, plain, 'utf-8'), Path(folder) / 'out.svg', settings)
             self.assertIn('M0 0L5 5', (Path(folder) / 'out.svg').read_text())
+
+
+class GalleryPreviewTests(ChatWallpaperTests):
+    """4.1: «Fondos de Telegram» with a small picture of each one, and the dark ones of Telegram's themes."""
+
+    async def test_dark_backgrounds_of_the_chat_themes_join_the_gallery_once(self):
+        light = types.WallPaperNoFile(7, settings=types.WallPaperSettings(background_color=0xffffff))
+        night = types.WallPaperNoFile(8, settings=types.WallPaperSettings(background_color=0x101820))
+        theme = SimpleNamespace(settings=[
+            types.ThemeSettings(types.BaseThemeClassic(), 0, wallpaper=light),
+            types.ThemeSettings(types.BaseThemeNight(), 0, wallpaper=night),
+            types.ThemeSettings(types.BaseThemeTinted(), 0, wallpaper=night),
+        ])
+
+        async def answer(request):
+            if isinstance(request, functions.account.GetChatThemesRequest):
+                return SimpleNamespace(themes=[theme])
+            return SimpleNamespace(wallpapers=[light])
+        self.client.side_effect = answer
+        rows = await self.core.call('wallpaper_gallery', {'account': 'first'})
+        self.assertEqual([(row['id'], row['dark']) for row in rows], [('7', False), ('8-d0', True)])
+        self.assertEqual(rows[1]['colors'], ['#101820'])
+        result = await self.apply(source='gallery', catalog_id='8-d0', options={})
+        self.assertEqual(result['chat_wallpapers']['all']['catalog_id'], '8-d0')
+
+    async def test_a_gallery_without_themes_still_lists_its_backgrounds(self):
+        async def answer(request):
+            if isinstance(request, functions.account.GetChatThemesRequest):
+                raise errors.RPCError(None, 'THEMES_UNAVAILABLE', 400)
+            return SimpleNamespace(wallpapers=[types.WallPaperNoFile(9, settings=types.WallPaperSettings(background_color=1))])
+        self.client.side_effect = answer
+        rows = await self.core.api_wallpaper_gallery('first')
+        self.assertEqual([row['id'] for row in rows], ['9'])
+
+    async def test_each_background_gets_a_small_picture_drawn_once(self):
+        fill = types.WallPaperNoFile(5, settings=types.WallPaperSettings(background_color=0x336699,
+                                                                         second_background_color=0x996633))
+        doc = SimpleNamespace(mime_type='application/x-tgwallpattern', size=256)
+        pattern = types.WallPaper(6, 1, 'dots', doc, pattern=True,
+                                  settings=types.WallPaperSettings(background_color=0x223344, intensity=-40))
+        photo = types.WallPaper(4, 1, 'sea', SimpleNamespace(mime_type='image/jpeg', size=999), pattern=False,
+                                settings=types.WallPaperSettings())
+        self.client.return_value = SimpleNamespace(wallpapers=[fill, pattern, photo])
+
+        async def thumb(document, path, thumbnail=False):
+            self.assertTrue(thumbnail)
+            if document is photo.document:
+                raise ValueError('No preview')
+            target = Path(path).with_suffix('.png')
+            Image.new('RGBA', (40, 40), (0, 0, 0, 0)).save(target)
+            return target
+        self.backend.download_media = AsyncMock(side_effect=thumb)
+        await self.core.api_wallpaper_gallery('first')
+        name = await self.core.call('wallpaper_preview', {'account': 'first', 'id': '5'})
+        drawn = self.core.chat_wallpaper_file('first', name, preview=True)
+        with Image.open(drawn) as picture:
+            self.assertEqual(picture.size, (180, 320))
+        self.assertEqual(name, await self.core.api_wallpaper_preview('first', '5'))
+        self.assertFalse(self.backend.download_media.called)
+        dark = await self.core.api_wallpaper_preview('first', '6')
+        with Image.open(self.core.chat_wallpaper_file('first', dark, preview=True)) as picture:
+            # Negative intensity: away from the pattern the colours go under black, at that strength (40 %).
+            self.assertLess(sum(picture.getpixel((90, 160))), (0x22 + 0x33 + 0x44) * 0.7)
+        self.assertIsNone(await self.core.api_wallpaper_preview('first', '4'))
+        with self.assertRaises(ValueError):
+            await self.core.api_wallpaper_preview('first', '404')

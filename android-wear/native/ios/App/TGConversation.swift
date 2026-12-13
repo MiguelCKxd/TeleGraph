@@ -77,11 +77,33 @@ public struct TGPoll: Hashable, Sendable {
     }
 }
 
+/// Only display previews supplied by Telegram, and open them through the same URL filter as text links.
+struct TGLinkPreview: Hashable, Sendable {
+    let url: URL
+    let site, title, summary: String
+    let photo: Bool
+
+    init?(_ value: JSONValue?) {
+        guard let value, let address = TGTextLink.browserURL(value["url"]?.string ?? ""),
+              let url = URL(string: address) else { return nil }
+        self.url = url
+        let label = value["site"]?.string ?? ""
+        site = label.isEmpty ? url.host ?? address : label
+        title = value["title"]?.string ?? ""
+        summary = value["description"]?.string ?? ""
+        photo = value["photo"]?.bool ?? false
+    }
+}
+
 public struct TGMessage: Identifiable, Hashable, Sendable {
     public var id: Int64
     public var sender = ""
     public var senderID: Int64?
     public var color: Int?
+    public var peerStyle = TGPeerStyle()
+    public var replyStyle = TGPeerStyle()
+    public var replySender: String?
+    var webpage: TGLinkPreview?
     public var text = ""
     public var caption: String?
     public var kind: String?
@@ -151,6 +173,11 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
         sender = value["sender"]?.string ?? ""
         senderID = value["sender_id"]?.int
         color = value["color"]?.int.map { Int($0) }
+        peerStyle = TGPeerStyle(value["peer_style"])
+        if peerStyle.isEmpty { peerStyle = TGPeerStyle(color: color) }
+        replyStyle = TGPeerStyle(value["reply_style"])
+        replySender = value["reply_sender"]?.string
+        webpage = TGLinkPreview(value["webpage"])
         text = value["text"]?.string ?? ""
         caption = value["caption"]?.string
         kind = value["kind"]?.string.flatMap { $0.isEmpty ? nil : $0 }
@@ -194,6 +221,14 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
     }
 
     static func list(_ value: JSONValue?) -> [TGMessage] { value?.array?.compactMap { TGMessage($0) } ?? [] }
+
+    /// A private incoming message or a channel post may carry the style on the peer alone.
+    func authorStyle(in chat: TGChat) -> TGPeerStyle {
+        if !peerStyle.isEmpty { return peerStyle }
+        if let color { return TGPeerStyle(color: color) }
+        if senderID == chat.id || (!out && senderID == nil && chat.kind != "group") { return chat.peerStyle }
+        return TGPeerStyle()
+    }
 
     /// Who wrote it: «Tú» for mine, the sender, or the chat's name in a private chat.
     @available(iOS 17.0, *)
@@ -390,6 +425,9 @@ public final class TGConversation: ObservableObject {
     /// No earlier messages to ask for.
     @Published public private(set) var reachedStart = false
     @Published public private(set) var pending: [TGPending] = []
+    /// 4.0.2: messages that left the outbox because Telegram took them, still drawn until Telegram's copy
+    /// arrives, so the chat swaps one for the other instead of shrinking and growing again (a bounce on send).
+    private var lingering: [String] = []
     /// The header's line under the name («online», «last seen…», «3 members»).
     @Published public private(set) var status = ""
     /// The draft as the core keeps it: the composer starts from it.
@@ -422,7 +460,8 @@ public final class TGConversation: ObservableObject {
     /// Changes when something put in the composer from a sheet wants the keyboard back.
     @Published public private(set) var composerFocus = 0
     /// The reactions offered in the message menu.
-    @Published public private(set) var reactionChoices = ["👍", "❤️", "😂", "😮", "😢", "🙏"]
+    @Published public private(set) var reactionChoices = ["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥"]
+    private(set) var doubleTapReaction = "👍"
     /// The messages chosen with «Select»; nil while not selecting (app.js state.selection).
     @Published public private(set) var selection: Set<Int64>?
     /// The chat's pinned messages, the latest first (app.js loadPinned).
@@ -535,6 +574,8 @@ public final class TGConversation: ObservableObject {
 
     private func reset() {
         composeSession = UUID()
+        reactionChoices = ["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥"]
+        doubleTapReaction = "👍"
         peer = nil
         account = nil
         topic = nil
@@ -546,6 +587,7 @@ public final class TGConversation: ObservableObject {
         loadingOlder = false
         reachedStart = false
         pending = []
+        lingering = []
         status = ""
         draft = ""
         draftReply = nil
@@ -645,9 +687,10 @@ public final class TGConversation: ObservableObject {
             composerFormats = draftFormats
             composerRevision += 1
             adoptFiles(answer["draft"])
-            if let choices = try? await api.defaultReactionChoices()["standard"]?.array?.compactMap(\.string),
-               !choices.isEmpty, current(peer, account) {
-                reactionChoices = Array(choices.filter { !$0.isEmpty }.prefix(6))
+            if let choices = try? await api.defaultReactionChoices(), current(peer, account) {
+                let values = (choices["quick"] ?? choices["standard"])?.array?.compactMap(\.string) ?? []
+                if !values.isEmpty { reactionChoices = Array(values.prefix(7)) }
+                doubleTapReaction = choices["current"]?.string ?? "👍"
             }
             await loadPinned()
         }
@@ -971,6 +1014,27 @@ public final class TGConversation: ObservableObject {
         return true
     }
 
+    /// 4.0.2: one's own photo message gets the edited picture in place of its own; its caption stays (Telegram's
+    /// edit of one's own photo).
+    public func replaceMedia(_ message: TGMessage, file: URL) async -> Bool {
+        guard let peer, !store.locked, message.out else { return false }
+        let account = self.account
+        guard let answer = try? await api.upload(file, name: "photo.png"), let key = answer["result"]?["key"]?.string else {
+            store.toast = store.t("Error")
+            TGHaptics.error()
+            return false
+        }
+        guard current(peer, account), !store.locked else {
+            _ = try? await api.discardFiles(keys: [.string(key)])
+            return false
+        }
+        let done = await run(peer, account) {
+            try await self.api.edit(peer: Self.number(peer), id: Self.number(message.id), media: .string(key))
+        }
+        if !done { _ = try? await api.discardFiles(keys: [.string(key)]) }
+        return done
+    }
+
     /// Replace only the staged photo that was edited. Keep its place even in a full album.
     func replacePhoto(_ original: TGAttachment, file: URL) async -> Bool {
         guard let peer, !store.locked, attachments.contains(original), editing == nil else { return false }
@@ -1137,10 +1201,10 @@ public final class TGConversation: ObservableObject {
     @discardableResult
     public func react(_ id: Int64, _ value: String) async -> Bool {
         guard let peer, var message = message(id) else { return false }
-        let mine = message.reactions.first(where: \.chosen)
+        let mine = message.reactions.first { $0.chosen && $0.value == value }
         var list = message.reactions.map { reaction -> TGReaction in
             var copy = reaction
-            if copy.chosen { copy.count -= 1; copy.chosen = false }
+            if copy.chosen && (mine == nil || copy.value == value) { copy.count -= 1; copy.chosen = false }
             return copy
         }
         if mine?.value != value {
@@ -1156,7 +1220,7 @@ public final class TGConversation: ObservableObject {
         TGHaptics.tap()
         let account = self.account
         return await run(peer, account) {
-            try await self.api.react(peer: Self.number(peer), id: Self.number(id), value: .string(mine?.value == value ? "" : value))
+            try await self.api.react(peer: Self.number(peer), id: Self.number(id), value: .string(value))
         }
     }
 
@@ -1541,6 +1605,12 @@ public final class TGConversation: ObservableObject {
         return false
     }
 
+    func quickReactions(_ message: TGMessage) async -> [String]? {
+        guard let peer, let account, let data = try? await api.reactions(peer: Self.number(peer), id: Self.number(message.id)),
+              current(peer, account) else { return nil }
+        return data["quick"]?.array?.compactMap(\.string)
+    }
+
     /// «Reactions»: every reaction this chat allows, and the custom emoji ones used lately (app.js reactionPicker).
     public func showReactions(_ message: TGMessage) async {
         guard let peer else { return }
@@ -1561,9 +1631,23 @@ public final class TGConversation: ObservableObject {
         return formatter.string(from: Date(timeIntervalSince1970: seconds))
     }
 
-    /// «Editado el 10 dic 2026, 12:30», for an edited message.
+    private func menuDate(_ seconds: Double) -> String {
+        let date = Date(timeIntervalSince1970: seconds)
+        let formatter = DateFormatter()
+        formatter.locale = TGJoined.locale(store.language)
+        formatter.timeStyle = .short
+        let time = formatter.string(from: date)
+        if Calendar.current.isDateInToday(date) { return time }
+        formatter.timeStyle = .none
+        formatter.dateStyle = .medium
+        return time + " · " + formatter.string(from: date)
+    }
+
     public func editedLine(_ message: TGMessage) -> String? {
-        message.editedAt.map { store.t("Editado el") + " " + longDate($0) }
+        message.editedAt.map { seconds in
+            let today = Calendar.current.isDateInToday(Date(timeIntervalSince1970: seconds))
+            return store.t(today ? "Edited today at" : "Edited at") + " " + menuDate(seconds)
+        }
     }
 
     /// Whether Telegram can tell when a message was read (mobile_controls.js showMessageDates): a recent
@@ -1585,10 +1669,13 @@ public final class TGConversation: ObservableObject {
         let details: JSONValue?
         if quiet { details = try? await work() } else { details = await answer(peer, account, work) }
         guard let details, current(peer, account) else { return nil }
-        let prefix = "✓✓ " + store.t("Read time") + " · "
+        let prefix = "✓✓ " + store.t("Read at") + " "
+        let today = "✓✓ " + store.t("Read today at") + " "
+        if let clock = details["today"]?.string, !clock.isEmpty { return today + clock }
         if let read = details["read"]?.string, !read.isEmpty { return prefix + read }
         if let readers = details["readers"]?.array, let first = readers.first?["date"]?.double {
-            return prefix + longDate(first) + " (\(readers.count))"
+            let sameDay = Calendar.current.isDateInToday(Date(timeIntervalSince1970: first))
+            return (sameDay ? today : prefix) + menuDate(first) + " (\(readers.count))"
         }
         return nil
     }
@@ -1918,12 +2005,30 @@ public final class TGConversation: ObservableObject {
         if let index = messages.firstIndex(where: { $0.id == message.id }) { messages[index] = message }
     }
 
+    // Refresh only the style fields. Replacing the whole history would disturb the reading position.
+    func applyPeerPalette(_ palette: TGPeerPalette) {
+        func updated(_ rows: [TGMessage]) -> [TGMessage]? {
+            var result = rows, changed = false
+            for (index, row) in rows.enumerated() {
+                let author = palette.apply(row.peerStyle), reply = palette.apply(row.replyStyle)
+                if author != row.peerStyle || reply != row.replyStyle {
+                    result[index].peerStyle = author
+                    result[index].replyStyle = reply
+                    changed = true
+                }
+            }
+            return changed ? result : nil
+        }
+        if let newRows = updated(messages) { messages = newRows }
+        if let newPins = updated(pinned) { pinned = newPins }
+    }
+
     // MARK: the core's events
 
     /// The conversation's events. True when the event was one of them (even for another chat).
     @discardableResult
     func receive(_ event: TGEvent) -> Bool {
-        guard ["history", "message", "edit", "delete", "read", "outbox", "draft", "header", "chat_translation"].contains(event.type)
+        guard ["history", "message", "edit", "delete", "read", "outbox", "draft", "header", "chat_translation", "reply_styles"].contains(event.type)
         else { return false }
         // Comments asked for: the channel's own events are not theirs (app.js: open.thread).
         guard let peer, !awaitingThread, event.account == nil || event.account == account, event.data["peer"]?.int == peer else { return true }
@@ -1959,6 +2064,11 @@ public final class TGConversation: ObservableObject {
             if let message = TGMessage(data["message"]) {
                 let belongs = topic.map { message.topicID == $0.id } ?? discussion.map { message.threadRoot == $0.root } ?? true
                 if belongs {
+                    // The sent copy takes the place of its outbox line in the same update.
+                    if message.out, !lingering.isEmpty {
+                        let key = lingering.removeFirst()
+                        pending.removeAll { $0.key == key }
+                    }
                     messages = Self.merge(messages, [message])
                     translatePending()
                 }
@@ -1969,6 +2079,22 @@ public final class TGConversation: ObservableObject {
                 replace(message)
                 translatePending()
             }
+        case "reply_styles":
+            // A batched lookup of originals outside this page. IDs refer to the quoted messages.
+            var originals: [Int64: (TGPeerStyle, String?)] = [:]
+            for item in data["replies"]?.array ?? [] {
+                guard let id = item["id"]?.int else { continue }
+                originals[id] = (store.peerPalette.apply(TGPeerStyle(item["reply_style"])), item["reply_sender"]?.string)
+            }
+            var updated = messages, changed = false
+            for (index, message) in messages.enumerated() {
+                guard let reply = message.replyTo, let (style, name) = originals[reply],
+                      style != message.replyStyle || name != message.replySender else { continue }
+                updated[index].replyStyle = style
+                updated[index].replySender = name
+                changed = true
+            }
+            if changed { messages = updated }
         case "chat_translation":
             // Phase 3l: the chat's (or the post's comments') translation, from here or another of its windows.
             let root = data["thread_root"].flatMap { $0.isNull ? nil : $0.int }
@@ -1977,21 +2103,30 @@ public final class TGConversation: ObservableObject {
             translatePending()
         case "delete":
             let gone = Set(data["ids"]?.array?.compactMap(\.int) ?? [])
-            messages.removeAll { gone.contains($0.id) }
+            // An unloaded original may only be present via reply_styles. Forget its author too.
+            func retained(_ row: TGMessage) -> TGMessage? {
+                if gone.contains(row.id) { return nil }
+                guard let original = row.replyTo, gone.contains(original) else { return row }
+                var updated = row
+                updated.replySender = nil
+                updated.replyStyle = TGPeerStyle()
+                return updated
+            }
+            messages = messages.compactMap(retained)
             if let replyTo, gone.contains(replyTo) { self.replyTo = nil }
             if let editing, gone.contains(editing) { self.editing = nil }
             if let selection {
                 let left = selection.subtracting(gone)
                 self.selection = left.isEmpty ? nil : left
             }
-            pinned.removeAll { gone.contains($0.id) }
+            pinned = pinned.compactMap(retained)
         case "read":
             let top = data["max_id"]?.int ?? 0
             for index in messages.indices where messages[index].out && !messages[index].read && messages[index].id <= top {
                 messages[index].read = true
             }
         case "outbox":
-            pending = TGPending.list(data, thread: threadRoot)
+            adoptOutbox(TGPending.list(data, thread: threadRoot))
         case "draft":
             // Each topic keeps its own draft (app.js: peer + '/' + thread_root).
             guard data["thread_root"]?.int == threadRoot else { return true }
@@ -2028,6 +2163,29 @@ public final class TGConversation: ObservableObject {
     }
 
     /// Two runs of messages in one, oldest first, one copy of each id (the newer copy wins).
+    /// 4.0.2: the outbox as the core sends it, except what was being sent and is now gone: Telegram took it and
+    /// its copy is on the way, so its line stays (a second and a half at most) until that copy replaces it.
+    private func adoptOutbox(_ next: [TGPending]) {
+        let kept = Set(next.map(\.key))
+        let delivered = pending.filter { $0.state == "sending" && !kept.contains($0.key) }.map(\.key)
+        guard !delivered.isEmpty else {
+            pending = next
+            return
+        }
+        lingering.append(contentsOf: delivered)
+        let known = Set(pending.map(\.key))
+        pending = pending.compactMap { old in next.first { $0.key == old.key } ?? (delivered.contains(old.key) ? old : nil) }
+            + next.filter { !known.contains($0.key) }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let self else { return }
+            let late = Set(delivered).intersection(self.lingering)
+            guard !late.isEmpty else { return }
+            self.lingering.removeAll { late.contains($0) }
+            self.pending.removeAll { late.contains($0.key) }
+        }
+    }
+
     static func merge(_ first: [TGMessage], _ second: [TGMessage]) -> [TGMessage] {
         var byID: [Int64: TGMessage] = [:]
         for message in first { byID[message.id] = message }

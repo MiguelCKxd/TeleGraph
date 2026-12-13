@@ -778,7 +778,7 @@ struct TGModernChatListView: View {
             withAnimation(theme.spring) { chats.folder = id }
         } label: {
             VStack(spacing: 5) {
-                Text(title)
+                TGInlineLabel(store: store, text: title, emoji: chats.folders.first { $0.id == id }?.emoji ?? [])
                     .font(theme.font(.subheadline, bold: on))
                     .foregroundStyle(on ? theme.title : theme.secondary)
                 ZStack {
@@ -978,10 +978,10 @@ struct TGModernChatRow: View {
                             .font(.caption2).foregroundStyle(theme.secondary)
                             .accessibilityLabel(store.t(chat.kind == "group" ? "Group" : "Channel"))
                     }
-                    Text(chat.isSelf ? store.t("Saved Messages") : chat.name)
+                    TGInlineLabel(store: store, text: chat.isSelf ? store.t("Saved Messages") : chat.name, emoji: chat.nameEmoji, status: chat.emojiStatus)
                         .font(look.nameFontSize > 0 ? theme.ems(1, px: look.nameFontSize) : theme.font(.body))
                         .fontWeight(TGTheme.weight(look.titleWeight))
-                        .foregroundStyle(theme.title).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .foregroundStyle(chat.isSelf ? theme.title : store.peerPalette.apply(chat.peerStyle).nameColor(dark: theme.dark) ?? theme.title).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                     // Phase 4b: the muted and pinned marks go unsaid, as in Clásico: the row's actions say it.
                     if chat.muted {
                         Image(systemName: "speaker.slash.fill").font(.caption2).foregroundStyle(theme.secondary)
@@ -1031,11 +1031,12 @@ struct TGModernChatRow: View {
             Text(doing ?? store.t("Typing…")).font(previewFont).foregroundStyle(theme.strong)
                 .transition(.opacity)
         } else if !chat.draft.isEmpty {
-            (Text(store.t("Draft") + ": ").foregroundStyle(theme.danger) + Text(chat.draft).foregroundStyle(theme.secondary))
+            TGInlineLabel(store: store, text: chat.draft, emoji: chat.draftEmoji, prefix: Text(store.t("Draft") + ": ").foregroundStyle(theme.danger)).foregroundStyle(theme.secondary)
                 .font(previewFont)
         } else {
-            (Text(chat.out && !chat.preview.isEmpty ? store.t("Tu") + ": " : "").foregroundStyle(theme.text)
-                + Text(chat.preview).foregroundStyle(theme.secondary))
+            TGInlineLabel(store: store, text: chat.preview, emoji: chat.previewEmoji,
+                          prefix: Text(chat.out && !chat.preview.isEmpty ? store.t("Tu") + ": " : "").foregroundStyle(theme.text))
+                .foregroundStyle(theme.secondary)
                 .font(previewFont)
         }
     }
@@ -1099,8 +1100,13 @@ struct TGModernChatAvatar: View {
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
-        .overlay(alignment: .bottomTrailing) { if online && !chat.isSelf { TGOnlineDot(size: size, ring: theme.background) } }
         .accessibilityHidden(true)
+        .overlay(alignment: .bottomTrailing) {
+            if online && !chat.isSelf {
+                TGOnlineDot(size: size, ring: theme.background)
+                    .accessibilityLabel(store.t("Online"))
+            }
+        }
     }
 }
 
@@ -1115,9 +1121,9 @@ struct TGModernChatPeek: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 TGModernChatAvatar(store: store, chat: chat, size: 44)
-                Text(chat.isSelf ? store.t("Saved Messages") : chat.name).font(theme.font(.headline, bold: true)).foregroundStyle(theme.strong)
+                TGInlineLabel(store: store, text: chat.isSelf ? store.t("Saved Messages") : chat.name, emoji: chat.nameEmoji, status: chat.emojiStatus).font(theme.font(.headline, bold: true)).foregroundStyle(chat.isSelf ? theme.strong : store.peerPalette.apply(chat.peerStyle).nameColor(dark: theme.dark) ?? theme.strong)
             }
-            TGModernBubble(text: chat.preview, out: chat.out, date: chat.date)
+            TGModernBubble(text: chat.preview, out: chat.out, date: chat.date, store: store, emoji: chat.previewEmoji)
         }
         .padding(18)
         .frame(width: 320, alignment: .leading)
@@ -1133,12 +1139,19 @@ struct TGModernBubble: View {
     let date: Double?
     @Environment(\.tgTheme) private var theme
 
+    var store: TGStore?
+    var emoji: [TGDraftEmoji] = []
+    @ViewBuilder private var words: some View {
+        if let store { TGInlineLabel(store: store, text: text, emoji: emoji) }
+        else { Text(text) }
+    }
+
     var body: some View {
         // «Burbujas» on: bubbles with «Bubble corners»; off: the plain lines of the web, as in Clásico.
         if !text.isEmpty {
             let filled = theme.bubbles && out
             HStack(alignment: .bottom, spacing: 8) {
-                Text(text).font(theme.font(.body)).foregroundStyle(filled ? theme.background : theme.text).tgMessageText(theme)
+                words.font(theme.font(.body)).foregroundStyle(filled ? theme.background : theme.text).tgMessageText(theme)
                 Text(TGChatTime.clock(date)).font(theme.font(.caption2)).foregroundStyle(filled ? theme.background.opacity(0.7) : theme.muted)
             }
             .padding(.horizontal, 12).padding(.vertical, 8)

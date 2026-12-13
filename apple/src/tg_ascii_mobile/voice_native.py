@@ -237,3 +237,53 @@ def install_ios(app):
             return 0.0
 
     app.core.native_voice = {'start': start, 'stop': stop, 'level': level, 'cancel': stop}
+
+
+def append_aac(previous, segment):
+    """Older Android recorders produce AAC. Copy their access units into one MP4 audio track."""
+    from java import jclass
+    extractor = jclass('android.media.MediaExtractor')
+    info = jclass('android.media.MediaCodec$BufferInfo')()
+    buffer = jclass('java.nio.ByteBuffer').allocateDirect(65536)
+    target = segment.with_suffix('.merged.m4a')
+    muxer = jclass('android.media.MediaMuxer')(str(target), 0)
+    try:
+        try:
+            offset = 0
+            track = None
+            for source in (previous, segment):
+                reader = extractor()
+                try:
+                    reader.setDataSource(str(source))
+                    fmt = reader.getTrackFormat(0)
+                    if (fmt.getString('mime') != 'audio/mp4a-latm' or fmt.getInteger('sample-rate') != 48000
+                            or fmt.getInteger('channel-count') != 1):
+                        raise ValueError('incompatible recording')
+                    if track is None:
+                        track = muxer.addTrack(fmt)
+                        muxer.start()
+                    reader.selectTrack(0)
+                    first = reader.getSampleTime()
+                    if first < 0:
+                        raise ValueError('empty recording')
+                    while True:
+                        buffer.clear()
+                        size = reader.readSampleData(buffer, 0)
+                        if size < 0:
+                            break
+                        stamp = offset + reader.getSampleTime() - first
+                        info.set(0, size, stamp, reader.getSampleFlags() & 1)
+                        muxer.writeSampleData(track, buffer, info)
+                        if not reader.advance():
+                            break
+                    offset = stamp + round(1024 * 1000000 / 48000)
+                finally:
+                    reader.release()
+            muxer.stop()
+        finally:
+            muxer.release()
+        target.chmod(0o600)
+        target.replace(segment)
+        return offset / 1000000
+    finally:
+        target.unlink(missing_ok=True)

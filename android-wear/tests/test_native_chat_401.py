@@ -25,3 +25,39 @@ class ChatEdit(IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await Core.api_edit(core, 201, 7, 'changed', custom=[[0, 1, '8502', '😀']])
         self.assertEqual(core.backend.edit_existing.call_count, 2)
+
+
+class PhotoReplaced(IsolatedAsyncioTestCase):
+    """4.0.2: one's own photo edited again replaces the picture in its message."""
+
+    def core(self, folder, queued=False):
+        from pathlib import Path
+        staged = Path(folder) / 'k-photo.png'
+        staged.write_bytes(b'png')
+        core = SimpleNamespace(backend=Mock(), outgoing_format=Core.outgoing_format,
+                               _action=AsyncMock(return_value={'queued': queued}),
+                               staged=lambda key: Path(folder) / key)
+        core.backend.checked_message = AsyncMock(return_value=SimpleNamespace(raw_text='La terraza'))
+        return core, staged
+
+    async def test_the_caption_stays_and_the_staged_file_goes(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            core, staged = self.core(folder)
+            await Core.api_edit(core, 201, 7, media='k-photo.png')
+            core.backend.edit_existing.assert_called_with(201, 7, 'La terraza', file=str(staged))
+            self.assertFalse(staged.exists())
+
+    async def test_an_edit_kept_for_later_keeps_its_file(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            core, staged = self.core(folder, queued=True)
+            await Core.api_edit(core, 201, 7, 'Nuevo pie', media='k-photo.png')
+            core.backend.edit_existing.assert_called_with(201, 7, 'Nuevo pie', file=str(staged))
+            core.backend.checked_message.assert_not_called()
+            self.assertTrue(staged.exists())
+
+    async def test_nothing_to_change_is_refused(self):
+        core = SimpleNamespace(backend=Mock(), _action=AsyncMock())
+        with self.assertRaises(ValueError):
+            await Core.api_edit(core, 201, 7)

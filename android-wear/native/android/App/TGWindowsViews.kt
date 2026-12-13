@@ -187,7 +187,7 @@ private fun TGWindowPane(store: TGStore, item: TGWindow, modern: Boolean, wide: 
             val drag = if (draggable) Modifier.windowDrag(model, item, width, height, false) else Modifier
             if (modern) TGModernChatAvatar(store, item.chat, 24.dp) else TGChatAvatar(store, item.chat, 24.dp)
             if (item.topic != null) WindowTool(store, "‹", "Todos los temas", modern) { store.launch { model.topics(peer) } }
-            Text(item.topic?.title ?: item.chat.name, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong),
+            TGInlineLabel(store, item.topic?.title ?: item.chat.name, item.chat.nameEmoji, if (item.topic == null) item.chat.emojiStatus else null, account = item.account, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).then(drag)
                     .heightIn(min = 40.dp).padding(horizontal = 8.dp, vertical = 7.dp))
             if (draggable) WindowTool(store, if (item.minimized) "▢" else "−", if (item.minimized) "Open chat" else "Minimize", modern) {
@@ -217,7 +217,7 @@ private fun TGWindowPane(store: TGStore, item: TGWindow, modern: Boolean, wide: 
                     Row(Modifier.fillMaxWidth().clickable(enabled = !item.busy, role = Role.Button) {
                         store.launch { model.topic(peer, topic) }
                     }.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        TGTopicIcon(topic, 28.dp)
+                        TGTopicIcon(store, topic, 28.dp)
                         Text(topic.title, style = theme.style(TGTextStyle.BODY))
                     }
                 }
@@ -231,8 +231,9 @@ private fun TGWindowPane(store: TGStore, item: TGWindow, modern: Boolean, wide: 
                 }
                 item.draft.reply?.let { id ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        val quoted = item.messages.find { it.id == id }?.quote()?.take(90) ?: id.toString()
-                        Text(store.t("Responder") + " · " + quoted, style = theme.small(0.9f, theme.muted),
+                        val target = item.messages.find { it.id == id }
+                        val quoted = target?.quote()?.take(90) ?: id.toString()
+                        TGInlineLabel(store, store.t("Responder") + " · " + quoted, target?.emoji.orEmpty(), account = item.account, style = theme.small(0.9f, theme.muted),
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 8.dp))
                         WindowTool(store, "×", "Cancelar", modern) { model.reply(peer, null) }
                     }

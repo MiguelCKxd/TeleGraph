@@ -398,7 +398,8 @@ fun TGModernHome(store: TGStore, state: TGState) {
         // 4.0.1: the bottom tabs: over the base of a tab, without a search or the keyboard up.
         val atRoot = if (nowWide) layers.none { !it.route.beside } else layers.isEmpty()
         val showsBar = tabs.size > 1 && atRoot && !searching && !keyboard
-        val barHeight = tgTabBarHeight(modern = true)
+        var measuredBar by remember { mutableStateOf(0.dp) }
+        val barHeight = tgTabBarSpace(modern = true, measuredBar)
         // With the transparent mode the chats scroll under the floating bar (their last padding keeps the last row
         // clear of it); the other bases end above it.
         val under = theme.transparent && shownTab == TGTab.Chats
@@ -420,7 +421,7 @@ fun TGModernHome(store: TGStore, state: TGState) {
         }
         val bar: @Composable () -> Unit = {
             CompositionLocalProvider(LocalTGGlassBackdrop provides (if (under) glassBackdrop else null)) {
-                TGTabBarHost(store, showsBar, tabs, shownTab, unread, modern = true) { tab = it }
+                TGTabBarHost(store, showsBar, tabs, shownTab, unread, modern = true, onHeight = { measuredBar = it }) { tab = it }
             }
         }
         val fab = shownTab == TGTab.Chats && !searching
@@ -611,7 +612,8 @@ fun TGModernChatListScreen(
                     Tab(selected = on, onClick = { scope.launch { pager.animateScrollToPage(index) } },
                         selectedContentColor = theme.controlStrong, unselectedContentColor = theme.secondary,
                         text = {
-                            Text(if (id == null) store.t("Todos los chats") else chats.folders.first { it.id == id }.title,
+                            val folder = chats.folders.firstOrNull { it.id == id }
+                            TGInlineLabel(store, folder?.title ?: store.t("Todos los chats"), folder?.emoji.orEmpty(),
                                 style = theme.style(TGTextStyle.SUBHEADLINE, bold = on, color = if (on) theme.controlStrong else theme.secondary))
                         })
                 }
@@ -970,7 +972,7 @@ private fun TGModernChatRows(
                             }
                             items(found.messages.size, key = { "m-$it" }) { index ->
                                 val item = found.messages[index]
-                                val chat = TGChat(id = item.peer, name = item.name, preview = item.text, date = item.date)
+                                val chat = TGChat(id = item.peer, name = item.name, preview = item.text, date = item.date, previewEmoji = item.emoji)
                                 TGModernChatRowView(store, chat, typing = false, modifier = Modifier.clickable { if (selection.ids.isNotEmpty()) selection.toggle(chat.id) else open(TGModernRoute.Chat(chat)) })
                             }
                         }
@@ -1110,8 +1112,8 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
                     Spacer(Modifier.size(4.dp))
                 }
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (chat.isSelf) store.t("Saved Messages") else chat.name,
-                        style = theme.style(TGTextStyle.BODY, bold = true, color = theme.strong)
+                    TGInlineLabel(store, if (chat.isSelf) store.t("Saved Messages") else chat.name, chat.nameEmoji, chat.emojiStatus,
+                        style = theme.style(TGTextStyle.BODY, bold = true, color = if (chat.isSelf) theme.strong else store.peerPalette.apply(chat.peerStyle).nameColor(theme.dark) ?: theme.strong)
                             .let { if (look.nameFontSize > 0) it.copy(fontSize = look.nameFontSize.sp) else it }, maxLines = if (largeText) Int.MAX_VALUE else 1,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     if (chat.muted) {
@@ -1130,7 +1132,7 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
                 Box(Modifier.weight(1f)) {
                     AnimatedContent(typing, transitionSpec = { fadeIn(theme.spring()) togetherWith fadeOut(theme.spring()) },
                         label = "preview") { active ->
-                        Text(
+                        TGInlineLabel(store,
                             when {
                                 active && theme.listActivity -> buildAnnotatedString {
                                     // 4.0.1: what is being done (recording a voice message, sending a photo…).
@@ -1147,7 +1149,8 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
                                     append(chat.preview)
                                 }
                             },
-                            style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary)
+                            emoji = if ((active && theme.listActivity)) emptyList() else if (chat.draft.isNotEmpty()) chat.draftEmoji else chat.previewEmoji,
+                    style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary)
                                 .let { if (look.previewFontSize > 0) it.copy(fontSize = look.previewFontSize.sp) else it },
                             maxLines = if (largeText) Int.MAX_VALUE else look.previewLines, overflow = TextOverflow.Ellipsis,
                         )
@@ -1229,7 +1232,7 @@ fun TGModernChatAvatar(store: TGStore, chat: TGChat, size: Dp, online: Boolean =
             }
         }
         // 4.0.1: «en línea» on the photo, as Telegram's list.
-        if (online && !chat.isSelf) TGOnlineDot(size, LocalTGTheme.current.background, Modifier.align(Alignment.BottomEnd))
+        if (online && !chat.isSelf) TGOnlineDot(size, LocalTGTheme.current.background, store.t("Online"), Modifier.align(Alignment.BottomEnd))
     }
 }
 
@@ -1255,10 +1258,10 @@ private fun TGModernChatMenu(store: TGStore, chat: TGChat, archive: Boolean, onD
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TGModernChatAvatar(store, chat, 44.dp)
                     Spacer(Modifier.size(12.dp))
-                    Text(if (chat.isSelf) store.t("Saved Messages") else chat.name,
-                        style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), maxLines = 1)
+                    TGInlineLabel(store, if (chat.isSelf) store.t("Saved Messages") else chat.name, chat.nameEmoji, chat.emojiStatus,
+                        style = theme.style(TGTextStyle.HEADLINE, bold = true, color = if (chat.isSelf) theme.strong else store.peerPalette.apply(chat.peerStyle).nameColor(theme.dark) ?: theme.strong), maxLines = 1)
                 }
-                TGModernBubble(chat.preview, chat.out, chat.date, Modifier.padding(vertical = 12.dp))
+                TGModernBubble(chat.preview, chat.out, chat.date, Modifier.padding(vertical = 12.dp), store, chat.previewEmoji)
                 AnimatedContent(muting, transitionSpec = { fadeIn(theme.spring()) togetherWith fadeOut(theme.spring()) },
                     label = "menu") { durations ->
                     Column {
@@ -1328,7 +1331,8 @@ internal fun TGModernSheetAction(text: String, icon: ImageVector, danger: Boolea
 
 /** The chat's last message as a bubble, in the long-press sheet of the list. */
 @Composable
-fun TGModernBubble(text: String, out: Boolean, date: Long?, modifier: Modifier = Modifier) {
+fun TGModernBubble(text: String, out: Boolean, date: Long?, modifier: Modifier = Modifier,
+                   store: TGStore? = null, emoji: List<TGDraftEmoji> = emptyList()) {
     val theme = LocalTGTheme.current
     if (text.isEmpty()) return
     // «Burbujas» on: bubbles with «Bubble corners»; off: the plain lines of the web, as in Clásico.
@@ -1345,7 +1349,7 @@ fun TGModernBubble(text: String, out: Boolean, date: Long?, modifier: Modifier =
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
-            TGMessageText(theme, text, theme.style(TGTextStyle.BODY, color = if (filled) theme.background else theme.text),
+            TGInlineLabel(store, text, emoji, style = theme.style(TGTextStyle.BODY, color = if (filled) theme.background else theme.text),
                 modifier = Modifier.weight(1f, fill = false))
             Spacer(Modifier.size(8.dp))
             Text(TGModernChatTime.clock(date), style = theme.style(TGTextStyle.CAPTION2,

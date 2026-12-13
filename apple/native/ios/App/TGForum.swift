@@ -244,15 +244,24 @@ enum TGTopicPrompt: Identifiable {
     }
 }
 
-/// A topic's icon: «#» on its colour (Telegram's custom emoji icons are not drawn yet).
+/// The topic's custom emoji or its coloured #.
 @available(iOS 17.0, *)
 struct TGTopicIcon: View {
+    let store: TGStore
     let topic: TGForumTopic
     let size: CGFloat
     var square = false
 
     var body: some View {
         let colour = Color(hex: String(format: "#%06x", (topic.iconColor ?? 0x6fb9f0) & 0xffffff))
+        if let id = topic.iconEmoji, !id.isEmpty && id != "0" {
+            TGStickerImage(store: store, id: id, emoji: "#", side: size).accessibilityHidden(true)
+        } else {
+            fallback(colour)
+        }
+    }
+
+    private func fallback(_ colour: Color) -> some View {
         Text("#").font(.system(size: size * 0.55, weight: .bold, design: .monospaced)).foregroundStyle(.white)
             .frame(width: size, height: size)
             .background(colour, in: square ? AnyShape(Rectangle()) : AnyShape(Circle()))
@@ -412,7 +421,7 @@ struct TGForumScreen: View {
         return HStack(spacing: theme.emLength(0.6)) {
             Button { open(topic) } label: {
                 HStack(spacing: theme.emLength(0.6)) {
-                    TGTopicIcon(topic: topic, size: theme.emLength(1.9), square: true)
+                    TGTopicIcon(store: store, topic: topic, size: theme.emLength(1.9), square: true)
                     VStack(alignment: .leading, spacing: theme.emLength(0.1)) {
                         Text(topic.title).font(theme.ems(1, weight: theme.presentation.titleWeight)).foregroundStyle(theme.title).lineLimit(1)
                         if !status.isEmpty { Text(status).font(theme.ems(0.82)).foregroundStyle(theme.muted).lineLimit(1) }
@@ -530,7 +539,7 @@ struct TGModernForumScreen: View {
         let choices = forums.choices(for: topic, chat: chat, open: { open(topic) }, ask: { prompt = $0 })
         return Button { open(topic) } label: {
             HStack(spacing: 12) {
-                TGTopicIcon(topic: topic, size: 40)
+                TGTopicIcon(store: store, topic: topic, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(topic.title).font(theme.font(.body, bold: true)).foregroundStyle(theme.title).lineLimit(1)
                     if !status.isEmpty { Text(status).font(theme.font(.subheadline)).foregroundStyle(theme.secondary).lineLimit(1) }

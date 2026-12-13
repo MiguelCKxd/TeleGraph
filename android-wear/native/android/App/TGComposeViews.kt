@@ -869,14 +869,14 @@ private fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Unit
         val picked = chosen
         TGSheet(onGone, sheet, picked?.let(whenSent) ?: store.t("Scheduled messages")) {
             if (picked != null) {
-                Text(picked.quote().take(200), style = theme.small(0.9f, theme.muted),
+                TGInlineLabel(store, picked.quote().take(200), picked.emoji, style = theme.small(0.9f, theme.muted),
                     modifier = Modifier.padding(horizontal = theme.emDp(0.6f)).padding(bottom = theme.emDp(0.4f)))
                 TGSheetItem(store.t("Send now")) { act(picked, true) }
                 TGSheetItem(store.t("Delete"), danger = true) { deleting = picked }
                 TGSheetItem(store.t("Volver")) { chosen = null }
             } else {
                 Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
-                    list.forEach { message -> TGSheetItem(whenSent(message) + " · " + message.quote().take(70)) { chosen = message } }
+                    list.forEach { message -> TGSheetItem(whenSent(message) + " · " + message.quote().take(70), store = store, emoji = message.emoji) { chosen = message } }
                 }
                 TGSheetItem(store.t("Cancelar"), onClick = leave)
             }
@@ -901,7 +901,7 @@ private fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Unit
                         Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 20.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(message.quote(), style = theme.style(TGTextStyle.BODY), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                TGInlineLabel(store, message.quote(), message.emoji, style = theme.style(TGTextStyle.BODY), maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(TGModernIcons.Clock, null, tint = theme.secondary, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(4.dp))
@@ -921,7 +921,7 @@ private fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Unit
             deleting?.let { message ->
                 AlertDialog(onDismissRequest = { deleting = null }, containerColor = theme.fill(theme.panel),
                     title = { Text(store.t("Delete") + "?", style = theme.style(TGTextStyle.BODY, bold = true, color = theme.strong)) },
-                    text = { Text(message.quote().take(120), style = theme.style(TGTextStyle.BODY)) },
+                    text = { TGInlineLabel(store, message.quote().take(120), message.emoji, style = theme.style(TGTextStyle.BODY)) },
                     confirmButton = { TextButton({ act(message, false) }) { Text(store.t("Delete"), color = theme.danger) } },
                     dismissButton = { TextButton({ deleting = null }) { Text(store.t("Cancelar"), color = theme.muted) } })
             }

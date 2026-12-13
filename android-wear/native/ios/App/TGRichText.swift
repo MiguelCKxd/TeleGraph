@@ -291,6 +291,7 @@ struct TGRichTextView: View {
     let ink: Color
     var linkColor: Color?
     var emoji: [TGDraftEmoji] = []
+    var quoteStyle = TGPeerStyle()
     @State private var pictures: [String: UIImage] = [:]
     @Environment(\.tgTheme) private var theme
     @Environment(\.tgNavigate) private var navigate
@@ -307,16 +308,10 @@ struct TGRichTextView: View {
                 ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                     if block.quote {
                         let open = !block.collapsed || opened.contains(index)
-                        words(block)
-                            .lineLimit(open ? nil : 3)
-                            .padding(.leading, 9).padding(.trailing, 6).padding(.vertical, 3)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(alignment: .leading) {
-                                ZStack(alignment: .leading) {
-                                    (linkColor ?? ink).opacity(0.08)
-                                    Rectangle().fill(linkColor ?? ink).frame(width: 3)
-                                }
-                            }
+                        TGPeerBlock(store: store, style: quoteStyle, fallback: linkColor ?? ink) { _ in
+                            words(block).lineLimit(open ? nil : 3)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                             .contentShape(Rectangle())
                             .onTapGesture { if block.collapsed { if open { opened.remove(index) } else { opened.insert(index) } } }
                             .accessibilityHint(block.collapsed ? store.t("Collapsed quote") : "")
@@ -718,7 +713,7 @@ struct TGChatSearchSheet: View {
             if !found.isEmpty {
                 ScrollView {
                     VStack(spacing: 0) {
-                        ForEach(found) { message in TGSheetItem(line(message)) { go(message) } }
+                        ForEach(found) { message in TGSheetItem(line(message), label: TGInlineLabel(store: store, text: line(message), emoji: message.emoji)) { go(message) } }
                     }
                 }
                 .frame(maxHeight: UIScreen.main.bounds.height * 0.4)
@@ -777,13 +772,13 @@ struct TGChatSearchSheet: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack {
                                         Text(message.out ? store.t("Tú") : message.sender).font(theme.font(.subheadline, bold: true))
-                                            .foregroundStyle(theme.strong).lineLimit(1)
+                                            .foregroundStyle(message.peerStyle.nameColor(dark: theme.dark) ?? theme.strong).lineLimit(1)
                                         Spacer()
                                         Text(message.date.map { Date(timeIntervalSince1970: $0).formatted(date: .numeric, time: .shortened) }
                                              ?? message.time)
                                             .font(theme.font(.caption)).foregroundStyle(theme.muted)
                                     }
-                                    Text(message.quote).font(theme.font(.body)).foregroundStyle(theme.text).lineLimit(2)
+                                    TGInlineLabel(store: store, text: message.quote, emoji: message.emoji).font(theme.font(.body)).foregroundStyle(theme.text).lineLimit(2)
                                 }
                             }
                         }
@@ -804,5 +799,151 @@ struct TGChatSearchSheet: View {
                 }
             }
         }
+    }
+}
+
+/// The accent belongs to the quoted author for a reply, and to the sender for a quote or a link.
+@available(iOS 17.0, *)
+private struct TGPeerBlock<Content: View>: View {
+    let store: TGStore
+    let style: TGPeerStyle
+    let fallback: Color
+    var modern = true
+    var panel = false
+    @ViewBuilder var content: (Color) -> Content
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        let colors = style.nameColors(dark: theme.dark)
+        let accent = colors.first ?? fallback
+        content(accent)
+            .padding(.leading, 10).padding(.trailing, 7).padding(.vertical, modern ? 4 : 3)
+            .background {
+                if panel { theme.panel }
+                accent.opacity(0.10)
+                if let icon = style.icon { TGPeerPattern(store: store, icon: icon, color: accent) }
+            }
+            .overlay(alignment: .leading) {
+                TGPeerStripe(colors: colors.isEmpty ? [fallback] : colors).frame(width: 3)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: modern ? 6 : 2, style: .continuous))
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGReplyPreview: View {
+    let store: TGStore
+    let chat: TGChat
+    let original: TGMessage?
+    let reply: TGMessage
+    let modern: Bool
+    let fallback: Color
+    let quiet: Color
+    let jump: (() -> Void)?
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        let source = original?.authorStyle(in: chat) ?? TGPeerStyle()
+        let style = store.peerPalette.apply(source.isEmpty ? reply.replyStyle : source)
+        let name = original?.who(store, chat) ?? reply.replySender ?? "↩"
+        let custom = !style.isEmpty
+        let textColor = custom ? theme.text : quiet
+        TGPeerBlock(store: store, style: style, fallback: custom ? theme.strong : fallback, modern: modern, panel: custom) { accent in
+            if modern {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(name).font(theme.font(.footnote, bold: true)).foregroundStyle(accent).tgReadableLines()
+                    if let original {
+                        TGInlineLabel(store: store, text: original.quote, emoji: original.emoji)
+                            .font(theme.font(.footnote)).foregroundStyle(textColor).tgReadableLines()
+                    }
+                }
+            } else {
+                TGInlineLabel(store: store, text: original?.quote ?? "", emoji: original?.emoji ?? [],
+                              prefix: Text(name + (original == nil ? "" : ": ")).foregroundColor(accent))
+                    .font(theme.ems(0.82)).foregroundStyle(textColor).tgReadableLines()
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { jump?() }
+        .accessibilityAddTraits(jump == nil ? [] : .isButton)
+        .accessibilityHint(store.t("Go to message"))
+    }
+}
+
+/// The composer identifies the same author as the eventual reply. Editing keeps its neutral title.
+@available(iOS 17.0, *)
+struct TGReplyTarget: View {
+    let store: TGStore
+    let chat: TGChat
+    let target: TGMessage
+    let editing: Bool
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        let style = editing ? TGPeerStyle() : store.peerPalette.apply(target.authorStyle(in: chat))
+        let who = editing ? store.t("Editando mensaje") : target.who(store, chat)
+        TGPeerBlock(store: store, style: style, fallback: theme.strong, modern: modern) { accent in
+            if modern {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(who).font(theme.font(.footnote, bold: true)).foregroundStyle(accent).tgReadableLines()
+                    TGInlineLabel(store: store, text: target.quote, emoji: target.emoji)
+                        .font(theme.font(.footnote)).foregroundStyle(theme.muted).tgReadableLines()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                let what = editing ? who : store.t("Respondiendo a") + " " + who
+                TGInlineLabel(store: store, text: target.quote, emoji: target.emoji, prefix: Text(what + ": ").foregroundColor(accent))
+                    .font(theme.ems(0.82)).foregroundStyle(theme.muted).tgReadableLines()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGLinkPreviewCard: View {
+    let store: TGStore
+    let chat: TGChat
+    let message: TGMessage
+    let page: TGLinkPreview
+    let author: TGPeerStyle
+    let modern: Bool
+    let fallback: Color
+    let ink: Color
+    @Environment(\.tgTheme) private var theme
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        let custom = !author.isEmpty
+        let textColor = custom ? theme.text : ink
+        TGPeerBlock(store: store, style: author, fallback: custom ? theme.strong : fallback, modern: modern, panel: custom) { accent in
+            VStack(alignment: .leading, spacing: 2) {
+                Text(page.site).foregroundStyle(accent).lineLimit(1)
+                if !page.title.isEmpty { Text(page.title).foregroundStyle(textColor).lineLimit(2) }
+                if !page.summary.isEmpty {
+                    Text(page.summary).font(modern ? theme.font(.footnote) : theme.ems(0.85))
+                        .foregroundStyle(textColor).lineLimit(4)
+                }
+                if page.photo && store.inlineMedia {
+                    let url = store.client.resource("/media", ["peer": String(chat.id), "id": String(message.id), "thumb": "1"])
+                    AsyncImage(url: url) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFit().frame(maxWidth: 268, maxHeight: 160)
+                                .clipShape(RoundedRectangle(cornerRadius: 4)).accessibilityHidden(true)
+                        }
+                    }
+                }
+            }
+            .font(modern ? theme.font(.footnote, bold: true) : theme.ems(0.85, bold: true))
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard store.textLinks, store.conversation.selection == nil else { return }
+            store.expectExternal()
+            openURL(page.url)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(store.textLinks ? .isLink : [])
     }
 }

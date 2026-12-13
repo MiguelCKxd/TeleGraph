@@ -151,6 +151,36 @@ def web_pattern(source, target, settings):
     ET.ElementTree(svg).write(target, encoding='utf-8')
 
 
+GALLERY_PREVIEW = (180, 320)
+
+
+def gallery_preview(record, source, destination, size=GALLERY_PREVIEW):
+    """4.1: a «Fondos de Telegram» entry as its small picture: the photo, or the colours with the pattern over them
+    as Telegram draws it (a negative intensity is the dark way: the pattern shows the colours through black)."""
+    from PIL import Image, ImageOps
+    from tg_ascii.wallpaper_render import fill_image
+    settings = getattr(record, 'settings', None)
+    if source and not getattr(record, 'pattern', False):
+        with Image.open(source) as picture:
+            image = ImageOps.fit(ImageOps.exif_transpose(picture).convert('RGB'), size)
+    else:
+        image = fill_image(settings, size)
+        if source:
+            with Image.open(source) as picture:
+                drawing = ImageOps.fit(picture.convert('RGBA'), size)
+            mask = drawing.getchannel('A')
+            if mask.getextrema() == (255, 255):  # No transparency: the dark lines are the pattern.
+                mask = ImageOps.invert(drawing.convert('L'))
+            intensity = getattr(settings, 'intensity', None)
+            intensity = 50 if intensity is None else max(-100, min(100, intensity))
+            if intensity < 0:
+                mask = ImageOps.invert(mask)
+            mask = mask.point(lambda value: round(value * abs(intensity) / 100))
+            image.paste((0, 0, 0), (0, 0, *size), mask)
+    image.save(destination, format='JPEG', quality=85)
+    return Path(destination)
+
+
 class ChatWallpapers:
     def wallpaper_dir(self, account):
         folder = self.root / 'chat-wallpapers' / hashlib.sha256(account.encode()).hexdigest()
@@ -174,6 +204,9 @@ class ChatWallpapers:
             return None
         folder = self.wallpaper_dir(account)
         path = (folder / "previews" if preview else folder) / name
+        if preview and not path.is_file():
+            # 4.1: the small pictures of «Fondos de Telegram» live apart, so editing a background never prunes them.
+            path = folder / 'gallery' / name
         return path if path.is_file() else None
 
     async def api_wallpaper_gallery(self, account):
@@ -182,17 +215,81 @@ class ChatWallpapers:
         backend = self.backend
         result = await backend.client(functions.account.GetWallPapersRequest(0))
         self.check_active_account(account)
-        records = list(result.wallpapers)
-        self._wallpaper_catalog = (backend, {str(item.id): item for item in records})
-        return [dict(id=str(item.id), name=getattr(item, 'slug', '') or str(item.id),
+        records = [(str(item.id), item, bool(getattr(item, 'dark', False))) for item in result.wallpapers]
+        # 4.1: the dark backgrounds too, as Telegram's chat themes give them for night and tinted mode.
+        for index, item in enumerate(await self._dark_wallpapers(backend, [item for _, item, _ in records])):
+            records.append((f'{item.id}-d{index}', item, True))
+        self.check_active_account(account)
+        self._wallpaper_catalog = (backend, {key: item for key, item, _ in records})
+        return [dict(id=key, name=getattr(item, 'slug', '') or str(item.id),
                      colors=[f'#{getattr(item.settings, field):06x}' for field in COLOR_FIELDS
                              if getattr(getattr(item, 'settings', None), field, None) is not None],
                      has_file=isinstance(item, types.WallPaper), pattern=bool(getattr(item, 'pattern', False)),
                      motion=bool(getattr(getattr(item, 'settings', None), 'motion', False)),
                      blur=bool(getattr(getattr(item, 'settings', None), 'blur', False)),
                      intensity=getattr(getattr(item, 'settings', None), 'intensity', None),
-                     rotation=getattr(getattr(item, 'settings', None), 'rotation', None))
-                for item in records]
+                     rotation=getattr(getattr(item, 'settings', None), 'rotation', None),
+                     dark=dark)
+                for key, item, dark in records]
+
+    @staticmethod
+    def _wallpaper_look(item):
+        settings = getattr(item, 'settings', None)
+        return (getattr(item, 'id', None),
+                tuple(getattr(settings, field, None) for field in COLOR_FIELDS + ('intensity', 'rotation')))
+
+    async def _dark_wallpapers(self, backend, known):
+        """4.1: the backgrounds of the night and tinted versions of Telegram's chat themes, each once and none
+        already listed; nothing when Telegram does not give them."""
+        from telethon import errors, functions, types
+        try:
+            result = await backend.client(functions.account.GetChatThemesRequest(0))
+        except (errors.RPCError, ConnectionError, OSError, ValueError, TypeError):
+            return []
+        seen = {self._wallpaper_look(item) for item in known}
+        found = []
+        for theme in getattr(result, 'themes', None) or []:
+            for settings in getattr(theme, 'settings', None) or []:
+                wallpaper = getattr(settings, 'wallpaper', None)
+                if not isinstance(getattr(settings, 'base_theme', None), (types.BaseThemeNight, types.BaseThemeTinted)) \
+                        or not isinstance(wallpaper, (types.WallPaper, types.WallPaperNoFile)):
+                    continue
+                look = self._wallpaper_look(wallpaper)
+                if look not in seen:
+                    seen.add(look)
+                    found.append(wallpaper)
+        return found
+
+    async def api_wallpaper_preview(self, account, id):
+        """4.1: a small picture of one «Fondos de Telegram» entry, drawn once and kept: its name for /chat-wallpaper
+        (preview), or None when Telegram has no picture of it."""
+        self.check_active_account(account)
+        backend = self.backend
+        owner, catalog = getattr(self, '_wallpaper_catalog', (None, {}))
+        record = catalog.get(str(id)) if owner is backend else None
+        if record is None:
+            raise ValueError('Reopen the wallpaper gallery')
+        identity = hashlib.sha256(repr(self._wallpaper_look(record)).encode()).hexdigest()[:32]
+        folder = self.wallpaper_dir(account) / 'gallery'
+        folder.mkdir(mode=0o700, exist_ok=True)
+        name = identity + '.jpg'
+        if (folder / name).is_file():
+            return name
+        with tempfile.TemporaryDirectory(dir=folder) as scratch:
+            source = None
+            document = getattr(record, 'document', None)
+            if document is not None:
+                try:
+                    source = await backend.download_media(document, Path(scratch) / 'thumb', thumbnail=True)
+                except (ValueError, OSError, ConnectionError):
+                    source = None  # No small picture: a pattern shows its colours, a photo nothing.
+                if source is None and not getattr(record, 'pattern', False):
+                    return None
+            self.check_active_account(account)
+            target = Path(scratch) / name
+            await asyncio.to_thread(gallery_preview, record, source, target)
+            target.replace(folder / name)
+        return name
 
     async def render_chat_wallpaper(self, backend, folder, wallpaper, settings, upload=None):
         from tg_ascii.wallpaper_render import render_wallpaper

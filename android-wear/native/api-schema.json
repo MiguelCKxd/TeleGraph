@@ -2,6 +2,7 @@
  "events": [
   {
    "emitted_in": [
+    "tg_ascii_mobile/account_edit.py",
     "tg_ascii_mobile/core.py"
    ],
    "handled_by_web": true,
@@ -187,6 +188,13 @@
   },
   {
    "emitted_in": [
+    "tg_ascii_mobile/peer_style.py"
+   ],
+   "handled_by_web": false,
+   "type": "peer_palettes"
+  },
+  {
+   "emitted_in": [
     "tg_ascii_mobile/core.py"
    ],
    "handled_by_web": true,
@@ -198,6 +206,13 @@
    ],
    "handled_by_web": true,
    "type": "read"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/peer_style.py"
+   ],
+   "handled_by_web": false,
+   "type": "reply_styles"
   },
   {
    "emitted_in": [
@@ -242,6 +257,20 @@
    "name": "account_add",
    "parameters": [],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_edit.AccountEditor",
+   "name": "account_details",
+   "parameters": [
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Everything «Edit profile» shows, read again each time the screen opens.",
    "while_locked": false
   },
   {
@@ -1105,6 +1134,20 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_edit.AccountEditor",
+   "name": "delete_my_photo",
+   "parameters": [
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.native_ui.NativeInterface",
    "name": "design",
    "parameters": [
@@ -1592,16 +1635,44 @@
      "required": true
     },
     {
+     "default": null,
      "name": "text",
-     "required": true
+     "required": false
     },
     {
      "default": [],
      "name": "custom",
      "required": false
+    },
+    {
+     "default": null,
+     "name": "media",
+     "required": false
     }
    ],
-   "summary": "",
+   "summary": "Edits a message's text; 4.0.2: ``media``, a staged file, also replaces its photo (Telegram's edit of one's own photo), and without ``text`` its caption stays as it is, formatting included. The staged file goes once Telegram has it; an edit stored to send later keeps it.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_edit.AccountEditor",
+   "name": "emoji_photo_emoji",
+   "parameters": [
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "The emoji Telegram suggests for a profile photo, as documents /sticker can draw.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_edit.AccountEditor",
+   "name": "emoji_photo_options",
+   "parameters": [],
+   "summary": "«Use an emoji»: its backgrounds; the emoji come from api_emoji_photo_emoji.",
    "while_locked": false
   },
   {
@@ -2792,6 +2863,20 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_edit.AccountEditor",
+   "name": "my_channels",
+   "parameters": [
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "The public channels you own that can be your personal channel.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
    "name": "my_profile",
    "parameters": [],
@@ -2864,6 +2949,23 @@
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.news.MobileNews",
+   "name": "news_kept",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "section",
+     "required": true
+    }
+   ],
+   "summary": "The posts kept from the last first page of a section, or none.",
    "while_locked": false
   },
   {
@@ -3668,6 +3770,36 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_edit.AccountEditor",
+   "name": "save_account",
+   "parameters": [
+    {
+     "name": "first",
+     "required": true
+    },
+    {
+     "name": "last",
+     "required": true
+    },
+    {
+     "name": "about",
+     "required": true
+    },
+    {
+     "name": "username",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "The name, bio and username of «Edit profile», saved together (its ✓).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
    "name": "save_my_profile",
    "parameters": [
@@ -4438,6 +4570,25 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_edit.AccountEditor",
+   "name": "set_automation",
+   "parameters": [
+    {
+     "default": null,
+     "name": "username",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "«Chat automation»: a bot that replies on your behalf (Telegram Business), or none.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
    "name": "set_background",
    "parameters": [
@@ -4462,6 +4613,35 @@
     }
    ],
    "summary": "Apply the picked background only to the account that began the edit.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_edit.AccountEditor",
+   "name": "set_birthday",
+   "parameters": [
+    {
+     "default": null,
+     "name": "day",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "month",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "year",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
    "while_locked": false
   },
   {
@@ -4567,6 +4747,33 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_edit.AccountEditor",
+   "name": "set_emoji_photo",
+   "parameters": [
+    {
+     "name": "emoji",
+     "required": true
+    },
+    {
+     "name": "background",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "sticker",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "An emoji or a sticker over one of the gradients, as Telegram's «Use an emoji» and its «Stickers» tab. A sticker goes with the pack it belongs to (VideoSizeStickerMarkup): one that is in no pack cannot be used. Telegram has no such markup for gifts, so they are not offered.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
    "name": "set_emoji_status",
    "parameters": [
@@ -4600,6 +4807,98 @@
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_edit.AccountEditor",
+   "name": "set_my_photo",
+   "parameters": [
+    {
+     "name": "key",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "A picture from the library or the camera (staged by /upload) as your profile photo.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_edit.AccountEditor",
+   "name": "set_personal_channel",
+   "parameters": [
+    {
+     "default": null,
+     "name": "peer",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_edit.AccountEditor",
+   "name": "set_profile_privacy",
+   "parameters": [
+    {
+     "name": "field",
+     "required": true
+    },
+    {
+     "name": "base",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Who sees the bio or the birthday; its exceptions stay.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_edit.AccountEditor",
+   "name": "set_style",
+   "parameters": [
+    {
+     "name": "field",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "color",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "background_emoji",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "collectible",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "A colour with its background icons, or a collectible gift's style, or none (reset).",
    "while_locked": false
   },
   {
@@ -5048,6 +5347,34 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_edit.AccountEditor",
+   "name": "style_gifts",
+   "parameters": [
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "«Use a gift»: your collectible gifts that carry a style (StarGiftUnique.peer_color).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_edit.AccountEditor",
+   "name": "style_icons",
+   "parameters": [
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "«Add icons»: the custom emoji Telegram offers as background icons of a profile or of replies.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
    "name": "suggest_birthday",
    "parameters": [
@@ -5335,6 +5662,11 @@
      "default": null,
      "name": "capture",
      "required": false
+    },
+    {
+     "default": null,
+     "name": "previous",
+     "required": false
     }
    ],
    "summary": "Stop recording: the voice message waits (staged) to be listened to and sent.",
@@ -5377,6 +5709,23 @@
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.wallpapers.ChatWallpapers",
+   "name": "wallpaper_preview",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    }
+   ],
+   "summary": "4.1: a small picture of one «Fondos de Telegram» entry, drawn once and kept: its name for /chat-wallpaper (preview), or None when Telegram has no picture of it.",
    "while_locked": false
   },
   {

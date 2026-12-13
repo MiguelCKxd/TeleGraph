@@ -113,6 +113,7 @@ private fun TGSettings.profile(key: String): String = state.value.me?.text(key).
 
 internal fun TGSettings.accountSections(): List<TGSettingSection> {
     val sections = mutableListOf(TGSettingSection(t("My profile"), listOf(
+        TGSettingRow.Button("a:edit_account", t("Edit profile")),
         TGSettingRow.Field("m:first", t("First name"), profile("first"), "", 64),
         TGSettingRow.Field("m:last", t("Last name"), profile("last"), "", 64),
         TGSettingRow.Field("m:username", t("Username"), profile("username"), "", 32),
@@ -266,8 +267,8 @@ internal suspend fun TGSettings.accountAct(key: String) {
         "a:lock_now" -> call { api.lockNow() }
         "a:siri" -> siri()
         "a:emoji_status" -> emojiStatus()
-        "a:name_color" -> palette("name_color", t("Name color"))
-        "a:profile_color" -> palette("profile_color", t("Profile color"))
+        "a:edit_account" -> show(TGSettingsSheet.AccountEditor)
+        "a:name_color", "a:profile_color" -> show(TGSettingsSheet.ProfileStyle(key.removePrefix("a:")))
         else -> if (key.startsWith("c:")) accountMenu(key.removePrefix("c:"))
     }
 }
@@ -368,14 +369,9 @@ private suspend fun TGSettings.setStatus(id: String?, seconds: Int?) {
     shell.play(TGHaptic.SUCCESS)
 }
 
-/** «Name color» or «Profile color»: Telegram's choices. */
-private fun TGSettings.palette(field: String, title: String) {
-    val data = state.value.premium ?: return
-    val items = data.optJSONArray(field + "s") ?: JSONArray()
-    val options = (0 until items.length()).mapNotNull { items.optJSONObject(it) }.mapNotNull { item ->
-        item.colour("id")?.let { TGPaletteOption(it, strings(item.optJSONArray("colors"))) }
-    }
-    show(TGSettingsSheet.Palette(TGPalette(field, title, options, data.colour(field))))
+/** 4.1 (point 16): once Telegram's «Profile / Name» screen goes, «Telegram Premium» shows what was applied there. */
+internal suspend fun TGSettings.refreshPremium() {
+    call { api.premiumSettings() as? JSONObject }?.getOrNull()?.let { data -> update { it.copy(premium = data) } }
 }
 
 /** One of them chosen, or null for the default. */

@@ -17,6 +17,7 @@ import time
 import uuid
 from telethon.errors import RPCError
 
+from tg_ascii.flood_control import FLOOD_ERRORS, wait_seconds
 from tg_ascii.media_cache import has_expiry, media_identity
 from tg_ascii.secret_chats import is_secret_peer
 
@@ -28,6 +29,13 @@ RETAINED_BYTES = 512 * 1024 * 1024
 # 'pausing' stays active until the old attempt has stopped: a resume before
 # then would start a second attempt on the same directory and partial file.
 ACTIVE = frozenset(('queued', 'downloading', 'cancelling', 'pausing', 'opening'))
+# 4.0.2: without Premium, Telegram paces large downloads with FLOOD_PREMIUM_WAIT
+# (and sometimes FLOOD_WAIT) every few megabytes. The core waits out two short
+# ones; a user download waits out every one Telegram asks for, keeping the bytes
+# it has, and only fails on a long wait or after very many of them.
+MAX_FLOOD_WAITS = 200
+MAX_FLOOD_SECONDS = 15 * 60
+FLOOD_MARGIN = 0.6
 # 3.5.1: entries last as long as «Keep histories» says (0 = unlimited);
 # only this many of the newest are listed at once.
 HISTORY_SHOWN = 2000
@@ -391,70 +399,87 @@ class DownloadManager:
         generation = job.attempt
         try:
             async with self.slots:
-                self.check(job)
-                job.state = 'downloading'
-                self.publish(job)
-                message, media = await self.checked_source(job)
-                identity = media_identity(media)
-                job.identity = identity
-                details = getattr(message, 'file', None)
-                job.name = filename(getattr(details, 'name', None) or getattr(message, 'filename', None)
-                                    or getattr(media, 'file_name', None))
-                total = getattr(details, 'size', None) or getattr(message, 'size', None) or getattr(media, 'size', None)
-                if isinstance(total, int) and total > 0:
-                    job.total = job.expected = total
-                job.path = await self.cached(job, message)
-                if job.path is None:
-                    if job.directory is None:
-                        job.directory = self.core.root / FOLDER / job.id
-                        job.directory.mkdir(parents=True, exist_ok=False, mode=0o700)
-                    else:
-                        job.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    if job.partial_path is None:
-                        job.partial_path = job.directory / f'.{job.id}.part'
-                    def progress(current, total):
+                waits = 0
+                while True:
+                    try:
+                        self.check(job)
+                        job.state = 'downloading'
+                        self.publish(job)
+                        message, media = await self.checked_source(job)
+                        identity = media_identity(media)
+                        job.identity = identity
+                        details = getattr(message, 'file', None)
+                        job.name = filename(getattr(details, 'name', None) or getattr(message, 'filename', None)
+                                            or getattr(media, 'file_name', None))
+                        total = getattr(details, 'size', None) or getattr(message, 'size', None) or getattr(media, 'size', None)
+                        if isinstance(total, int) and total > 0:
+                            job.total = job.expected = total
+                        if job.path is None or not job.path.is_file():
+                            job.path = await self.cached(job, message)
+                        if job.path is None:
+                            if job.directory is None:
+                                job.directory = self.core.root / FOLDER / job.id
+                                job.directory.mkdir(parents=True, exist_ok=False, mode=0o700)
+                            else:
+                                job.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+                            if job.partial_path is None:
+                                job.partial_path = job.directory / f'.{job.id}.part'
+                            def progress(current, total):
+                                self.check(job)
+                                if job.state != 'downloading':
+                                    raise asyncio.CancelledError()
+                                # Absolute bytes of the current attempt, including a
+                                # transport retry reset; never add successive callbacks.
+                                job.current = max(0, int(current))
+                                if job.expected:
+                                    # Encrypted files may report padded transport bytes;
+                                    # the known final plaintext size stays authoritative.
+                                    job.current = min(job.current, job.expected)
+                                elif isinstance(total, int) and total > 0:
+                                    job.total = total
+                                self.publish(job, force=False)
+                            kwargs = {'progress': progress, 'quality': 'original'}
+                            try:
+                                if 'partial_path' in inspect.signature(job.backend.download_media).parameters:
+                                    kwargs['partial_path'] = job.partial_path
+                            except (TypeError, ValueError):
+                                pass
+                            path = await job.backend.download_media(media, job.directory / job.name, **kwargs)
+                            if not path:
+                                raise LookupError('media')
+                            job.partial_path = None
+                            job.path = Path(path)
+                            if not job.path.resolve().is_relative_to(job.directory.resolve()) or job.path.is_symlink():
+                                raise PermissionError('Unexpected download path')
+                            if job.name == 'file':
+                                job.name = job.path.name
+                        self.check(job)
+                        # Revalidate protection/expiration before exposing a completed
+                        # file, including transfers that refreshed their FileReference.
+                        _, current_media = await self.checked_source(job)
+                        if identity is not None and media_identity(current_media) != identity:
+                            raise LookupError('The attachment changed.')
+                        size = job.path.stat().st_size
+                        if job.expected and size != job.expected:
+                            raise OSError('Incomplete download')
+                        job.current, job.total = size, size or None
+                        job.state = 'ready'
+                        self.history.record(job)
+                        self.trim(job)
+                        self.publish(job)
+                        break
+                    except FLOOD_ERRORS as error:
+                        # Wait as long as Telegram asks and go on from the bytes already
+                        # written (or the finished file), instead of failing the download.
+                        seconds = wait_seconds(error)
+                        waits += 1
+                        if job.attempt != generation or waits > MAX_FLOOD_WAITS or seconds > MAX_FLOOD_SECONDS:
+                            raise
+                        await asyncio.sleep(seconds + FLOOD_MARGIN)
                         self.check(job)
                         if job.state != 'downloading':
                             raise asyncio.CancelledError()
-                        # Absolute bytes of the current attempt, including a
-                        # transport retry reset; never add successive callbacks.
-                        job.current = max(0, int(current))
-                        if job.expected:
-                            # Encrypted files may report padded transport bytes;
-                            # the known final plaintext size stays authoritative.
-                            job.current = min(job.current, job.expected)
-                        elif isinstance(total, int) and total > 0:
-                            job.total = total
-                        self.publish(job, force=False)
-                    kwargs = {'progress': progress, 'quality': 'original'}
-                    try:
-                        if 'partial_path' in inspect.signature(job.backend.download_media).parameters:
-                            kwargs['partial_path'] = job.partial_path
-                    except (TypeError, ValueError):
-                        pass
-                    path = await job.backend.download_media(media, job.directory / job.name, **kwargs)
-                    if not path:
-                        raise LookupError('media')
-                    job.partial_path = None
-                    job.path = Path(path)
-                    if not job.path.resolve().is_relative_to(job.directory.resolve()) or job.path.is_symlink():
-                        raise PermissionError('Unexpected download path')
-                    if job.name == 'file':
-                        job.name = job.path.name
-                self.check(job)
-                # Revalidate protection/expiration before exposing a completed
-                # file, including transfers that refreshed their FileReference.
-                _, current_media = await self.checked_source(job)
-                if identity is not None and media_identity(current_media) != identity:
-                    raise LookupError('The attachment changed.')
-                size = job.path.stat().st_size
-                if job.expected and size != job.expected:
-                    raise OSError('Incomplete download')
-                job.current, job.total = size, size or None
-                job.state = 'ready'
-                self.history.record(job)
-                self.trim(job)
-                self.publish(job)
+
         except asyncio.CancelledError:
             if job.attempt != generation:
                 return  # A newer attempt owns the job, its directory and its partial file.

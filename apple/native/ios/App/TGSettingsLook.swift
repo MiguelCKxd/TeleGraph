@@ -17,8 +17,9 @@ private let tgNativeChoices: [(String, String, [(String, String)])] = [
 ]
 private let tgNativeFlags = [("haptics", "Vibración", true), ("floating_button", "Botón flotante", true),
                              ("close_picker", "Close picker after choosing an emoji or sticker", true),
-                             // 4.0.1: Telegram's folder tags, the bottom tabs and Modern's transparent bars.
-                             ("folder_tags", "Folder tags in the chat list", false), ("tab_bar", "Bottom tabs", true),
+                             // 4.0.1: Telegram's folder tags and Modern's transparent bars. The bottom tabs are
+                             // Appearance's «Navegación» since 4.1 (one setting for every design).
+                             ("folder_tags", "Folder tags in the chat list", false),
                              ("transparent", "Transparent mode (Modern)", false)]
 
 /// The effects (effectsSection): each group's title, its switches and its sizes with their most (core EFFECT_LIMITS).

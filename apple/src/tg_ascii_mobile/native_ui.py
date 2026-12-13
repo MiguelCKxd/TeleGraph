@@ -29,12 +29,23 @@ NATIVE_OPTIONS = {
     'motion': ('normal', 'fast', 'gentle'),
     'floating_button': (True, False),
     'close_picker': (True, False),
-    # 4.0.1: the folders under each chat of the list, the bottom tabs (off: the list's menu, as in 4.0) and
-    # Modern's transparent bars.
+    # 4.0.1: the folders under each chat of the list and Modern's transparent bars. (4.0.1's bottom tabs,
+    # «tab_bar», are Appearance's «Navegación» since 4.1: see legacy_navigation.)
     'folder_tags': (False, True),
-    'tab_bar': (True, False),
     'transparent': (False, True),
 }
+
+
+def legacy_navigation(stored):
+    """4.1: what Appearance's «Navegación» starts as for an appearance file of 4.0.1, which had its own
+    «Pestañas inferiores» (native «tab_bar», on unless turned off): «tabs» or «menu» while that file still
+    has it (or has no native options at all, as a new install), None once a save of 4.1 dropped it."""
+    native = stored.get('native') if isinstance(stored, dict) else None
+    if not isinstance(native, dict):
+        return 'tabs'
+    if 'tab_bar' not in native:
+        return None
+    return 'menu' if native['tab_bar'] is False else 'tabs'
 
 
 def native_options(values):
@@ -81,7 +92,9 @@ def interface_look(values, appearance, theme):
     effects = appearance.get('effects') or {}
     effects = {key: value for key, value in effects.items() if key.startswith(('text_', 'button_', 'menu_'))}
     swipe = lambda key, default: appearance.get(key) if appearance.get(key) in SWIPES else default
-    features = values.get('advanced_features') or {}
+    # Raw preferences also contain the desktop defaults, which turn list activity off.
+    from .core import mobile_features
+    presentation = validated(appearance.get('presentation'))
     return {
         'line': palette['line'], 'selected': palette['selected'], 'danger': palette['danger'], 'accent': accent,
         'button_radius': radius('button_radius'), 'menu_radius': radius('menu_radius'),
@@ -93,9 +106,10 @@ def interface_look(values, appearance, theme):
         'effects': effects,
         'background': appearance.get('background') or '', 'dim': appearance.get('dim', 55),
         'swipe_right': swipe('swipe_right', 'read'), 'swipe_left': swipe('swipe_left', 'menu'),
-        'presentation': validated(appearance.get('presentation')),
-        'list_activity': not (isinstance(features, dict) and features.get('chat_list_activity') is False),
-        'native': native_options(appearance.get('native')),
+        'presentation': presentation,
+        'list_activity': mobile_features(values)['chat_list_activity'],
+        # The bottom tabs follow Appearance's «Navegación» (one setting for every design).
+        'native': {**native_options(appearance.get('native')), 'tab_bar': presentation['navigation'] == 'tabs'},
     }
 
 

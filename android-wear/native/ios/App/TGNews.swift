@@ -19,6 +19,8 @@ public struct TGNewsPost: Hashable, Sendable {
     /// Its picture may be shown (not a spoiler, not protected).
     let previewSafe: Bool
     let date: Double
+    /// 4.1: the blurred preview Telegram sends with the post (a tiny JPEG), shown until its picture loads.
+    let preview: Data?
 
     init?(_ value: JSONValue) {
         guard let peer = value["peer"]?.int, let id = value["id"]?.int, id > 0 else { return nil }
@@ -30,9 +32,23 @@ public struct TGNewsPost: Hashable, Sendable {
         canShare = value["can_share"]?.bool == true
         previewSafe = value["preview_safe"]?.bool == true
         date = value["date"]?.double ?? 0
+        preview = value["preview"]?.string.flatMap { Data(base64Encoded: $0) }
     }
 
     var key: String { "\(peer)/\(id)" }
+
+    /// 4.0.2: the photo or video as the viewer takes it (it fetches /media by the channel and the post's id).
+    var viewable: TGMessage? {
+        guard previewSafe, photo || video else { return nil }
+        var message = TGMessage(id: id)
+        message.sender = channel
+        message.kind = photo ? "image" : "video"
+        message.visual = true
+        message.caption = text
+        message.date = date > 0 ? date : nil
+        message.protected = !canShare
+        return message
+    }
     var photo: Bool { media == "photo" || media.hasPrefix("image/") }
     var video: Bool { media.hasPrefix("video/") }
     /// What is attached, in words: «Foto», «Vídeo», «Audio» or «Archivo».
@@ -97,6 +113,8 @@ struct TGNewsPage {
     var more = true
     var tried = false
     var loading = false
+    /// 4.1: what is shown came from the device; Telegram's first page replaces it.
+    var kept = false
     /// The line under the feed («Cargando...», «No hay publicaciones.», why it failed) and the error's own words.
     var status = ""
     var detail: String?
@@ -135,6 +153,38 @@ final class TGNews: ObservableObject {
         account = store.account
     }
 
+    /// 4.1: one feed per account for the whole session, so «Noticias» shows at once what it already loaded when
+    /// it is opened again (a tab, a window) instead of starting over.
+    private static var feeds: [String: TGNews] = [:]
+    static func feed(_ store: TGStore) -> TGNews {
+        let key = store.account ?? ""
+        if let feed = feeds[key] { return feed }
+        let feed = TGNews(store: store)
+        feeds[key] = feed
+        return feed
+    }
+
+    /// 4.1: the feed starts loading as soon as the app is ready, before «Noticias» is opened.
+    static func warm(_ store: TGStore) async {
+        guard store.account != nil, !store.locked else { return }
+        await feed(store).appear()
+    }
+
+    /// 4.1: the posts the core kept from this section's last first page go on screen at once; Telegram's first
+    /// answer replaces them.
+    private func seed(_ key: String) async {
+        guard let account, current(), (pages[key] ?? TGNewsPage()).items.isEmpty,
+              let value = try? await api.newsKept(account: .string(account), section: .string(key)), current() else { return }
+        var page = pages[key] ?? TGNewsPage()
+        guard page.items.isEmpty, page.first else { return }
+        for post in value["rows"]?.array?.compactMap(TGNewsPost.init) ?? [] where !page.seen.contains(post.key) {
+            page.seen.insert(post.key)
+            page.items.append(.post(post))
+        }
+        page.kept = !page.items.isEmpty
+        pages[key] = page
+    }
+
     private var api: TGClient { store.client }
     private func current() -> Bool { store.account == account && !store.locked }
     func t(_ key: String) -> String { store.t(key) }
@@ -143,7 +193,10 @@ final class TGNews: ObservableObject {
 
     /// The section shown asks for its first page once.
     func appear() async {
-        if !page.tried { await load(section) }
+        let key = section
+        guard !page.tried else { return }
+        await seed(key)
+        await load(key)
     }
 
     func choose(_ key: String) async {
@@ -188,6 +241,11 @@ final class TGNews: ObservableObject {
                 return
             }
             if page.first {
+                if page.kept {
+                    page.items = []
+                    page.seen = []
+                    page.kept = false
+                }
                 page.ads = value["sponsored"]?.array?.compactMap(TGNewsAd.init) ?? []
                 page.nextAd = max(0, Int(value["ad_policy"]?["first_after_posts"]?.int ?? 0))
                 page.adGap = max(1, Int(value["ad_policy"]?["posts_between"]?.int ?? 1))
@@ -230,6 +288,19 @@ final class TGNews: ObservableObject {
         var chat = TGChat(id: post.peer, name: post.channel.isEmpty ? t("Channel") : post.channel)
         chat.kind = "channel"
         return chat
+    }
+
+    /// 4.0.2: the viewer at a post's photo or video, with the others of its channel in the feed to swipe to.
+    func viewer(_ post: TGNewsPost) -> TGViewerRequest? {
+        guard let selected = post.viewable else { return nil }
+        let peer = post.peer
+        let name = chat(post).name
+        return TGViewerRequest(peer: peer, title: name, selected: selected, items: { [weak self] in
+            (self?.page.items ?? []).compactMap { item -> TGMessage? in
+                guard case .post(let other) = item, other.peer == peer else { return nil }
+                return other.viewable
+            }.sorted { $0.id < $1.id }
+        }, more: nil)
     }
 
     /// Its picture, when there is one to show (news.js post).

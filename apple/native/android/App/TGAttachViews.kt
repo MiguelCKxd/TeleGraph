@@ -224,15 +224,44 @@ internal fun TGVoiceSheet(store: TGStore, conversation: TGConversationState, mod
         TGVoiceRecorder(store, scope, conversation.peer ?: 0L, conversation.account, conversation.replyTo, conversation.topic?.id)
     }
     val voice by recorder.state.collectAsState()
+    var player by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
+    fun silence() {
+        val previous = player
+        player = null
+        previous?.release()
+    }
+    fun listen() {
+        if (player != null) { silence(); return }
+        val key = voice.preview ?: return
+        try {
+            val audio = android.media.MediaPlayer()
+            player = audio
+            audio.setOnPreparedListener { if (player === it) it.start() }
+            audio.setOnCompletionListener { if (player === it) silence() }
+            audio.setOnErrorListener { failed, _, _ ->
+                if (player === failed) { silence(); store.showToast(store.t("Error")) }
+                true
+            }
+            audio.setDataSource(store.client.resource("/staged", mapOf("key" to key)))
+            audio.prepareAsync()
+        } catch (_: Exception) {
+            silence()
+            store.showToast(store.t("Error"))
+        }
+    }
+    val resume: () -> Unit = { silence(); scope.launch { recorder.resume() } }
+    val again: () -> Unit = { silence(); scope.launch { recorder.again() } }
+    val playback = store.t(if (player == null) "Play" else "Stop")
     val working = voice.phase == TGVoicePhase.RECORDING || voice.phase == TGVoicePhase.SAVING || voice.phase == TGVoicePhase.SENDING
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !working })
     LaunchedEffect(Unit) { recorder.start() }
-    DisposableEffect(Unit) { onDispose { recorder.cancel() } }
+    DisposableEffect(Unit) { onDispose { silence(); recorder.cancel() } }
     val leave: () -> Unit = {
         recorder.cancel()
         scope.launch { sheet.hide() }.invokeOnCompletion { onGone() }
     }
     val sendNow: () -> Unit = {
+        silence()
         scope.launch {
             val went = if (voice.phase == TGVoicePhase.RECORDING) recorder.stop(send = true) else recorder.send()
             if (went) {
@@ -269,7 +298,9 @@ internal fun TGVoiceSheet(store: TGStore, conversation: TGConversationState, mod
                         }
                         TGVoicePhase.RECORDED -> {
                             TGButton(store.t("Enviar"), sendNow, primary = true)
-                            TGButton(store.t("Record again"), { scope.launch { recorder.again() } })
+                            TGButton(playback, ::listen)
+                            TGButton(store.t("Continue recording"), resume)
+                            TGButton(store.t("Record again"), again)
                             TGButton(store.t("Delete"), leave)
                         }
                         TGVoicePhase.SAVING, TGVoicePhase.SENDING -> TGSpinner(theme.strong)
@@ -305,6 +336,12 @@ internal fun TGVoiceSheet(store: TGStore, conversation: TGConversationState, mod
                     Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(theme.line).clearAndSetSemantics {}) {
                         Box(Modifier.fillMaxWidth(level.coerceIn(0.02f, 1f)).height(6.dp).clip(CircleShape).background(theme.strong))
                     }
+                    if (voice.phase == TGVoicePhase.RECORDED) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            TextButton(::listen) { Text(playback, style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
+                            TextButton(resume) { Text(store.t("Continue recording"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
+                        }
+                    }
                     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
                         when (voice.phase) {
@@ -317,7 +354,7 @@ internal fun TGVoiceSheet(store: TGStore, conversation: TGConversationState, mod
                                 }
                             }
                             TGVoicePhase.RECORDED -> {
-                                TextButton({ scope.launch { recorder.again() } }) {
+                                TextButton(again) {
                                     Text(store.t("Record again"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
                                 }
                                 TGModernPrimaryButton(sendNow, Modifier.weight(1f)) {

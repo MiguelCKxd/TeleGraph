@@ -32,6 +32,7 @@ from .chat_export import MobileChatExports
 from . import native_dialogs
 from .stories import MobileStories
 from .wallpapers import ChatWallpapers
+from .account_edit import AccountEditor
 from .native_logos import NAMES, NATIVE_LOGOS
 
 SAVE_DELAY = 3.0
@@ -192,10 +193,11 @@ from .push_receipt import APNSRegistrationReceipt, ERROR_CODES, RPC_CODES
 from .forums import MobileForums
 from .news import MobileNews
 from . import store_restrictions
-from .native_ui import NativeInterface, native_options, qr_matrix
+from .native_ui import NativeInterface, legacy_navigation, native_options, qr_matrix
+from .peer_style import PeerStyles
 
 
-class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWallpapers, ProfileGallery, MobileForums):
+class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWallpapers, ProfileGallery, MobileForums, AccountEditor):
     def __init__(self, data_dir, system, locale=''):
         self.root = Path(data_dir)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -219,6 +221,8 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         self.connection = 'connecting'
         self.accounts = self.prefs = self.outbox = None
         self.chats, self.previews, self.histories = [], {}, {}
+        self._online_timers = {}
+        self.peer_styles = PeerStyles()
         self.history_requests = {}
         self._sticker_locks = WeakValueDictionary()
         self._sticker_downloads = asyncio.Semaphore(4)
@@ -544,7 +548,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             self.outbox.save()
         refreshing = (list(self._refreshing.values()) + list(self._history_refreshing.values())
                       + list(self.draft_jobs.values()) + list(self.draft_pull_jobs.values())
-                      + list(self._resume_tasks.values()))
+                      + list(self._resume_tasks.values()) + self.peer_styles.reset())
         if self.qr_task is not None:
             refreshing.append(self.qr_task)
             self.qr_task = None
@@ -599,16 +603,8 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         return True
 
     def guess_language(self, languages):
-        code = (self.locale or '').replace('_', '-')
-        if not code:
-            return None
-        lowered = code.lower()
-        if lowered.startswith('es-') and lowered not in ('es-es',):
-            return 'es-419' if 'es-419' in languages else 'es'
-        for candidate in (code, code.split('-')[0]):
-            if candidate in languages:
-                return candidate
-        return None
+        from .languages import device_language
+        return device_language(self.locale, languages)
 
     async def connect(self):
         from tg_ascii.auth import error_message
@@ -661,6 +657,8 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         from tg_ascii import offline_store
         self.forget_fresh_histories()
         self.forget_details()
+        self.peer_styles.reset()
+        self._clear_online_timers()
         self.chats, self.histories, self.previews, self.folder_records = [], {}, {}, []
         snapshot = offline_store.read(self.root, self.account)
         if snapshot is not None:
@@ -762,7 +760,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         status, waiting = self.chat_status(chat, preview)
         if waiting is not None:
             preview = {**preview, 'text': self.text(waiting.preview(PREVIEW_LIMIT)), 'out': True,
-                       'date': waiting.created}
+                       'date': waiting.created, 'emojis': []}
         hidden = self.restriction(chat.entity)
         if hidden is not None:
             # App Store build: a chat Telegram restricts on iOS shows only Telegram's text.
@@ -779,16 +777,18 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                 'color': getattr(getattr(chat.entity, 'color', None), 'color', None),
                 'protected': bool(getattr(chat.entity, 'noforwards', False)),
                 'username': getattr(chat.entity, 'username', None),
+                **name_art(chat.name, chat.entity), **self.peer_styles.entity(chat.entity),
                 'emoji_status': emoji_status_id(chat.entity),
                 'emoji_status_until': emoji_status_expiry(getattr(chat.entity, 'emoji_status', None)),
                 'photo': str(photo) if photo is not None else None,
                 'delete_received': bool(getattr(chat.entity, 'creator', False) or getattr(admin, 'delete_messages', False)),
                 'delete_local': chat.kind != 'channel' and not (chat.kind == 'group' and chat.id <= -1_000_000_000_000),
-                'online': type(getattr(chat.entity, 'status', None)).__name__ == 'UserStatusOnline',
+                'online': self._online_until(chat) > time.time(),
                 'unread_mark': chat.unread_mark, 'preview': self.text(preview.get('text', '')),
                 'out': preview.get('out', False), 'date': preview.get('date'),
                 'emojis': preview.get('emojis') or [],
                 'self': chat.id == getattr(getattr(self.backend, 'client', None), '_self_id', None),  # Saved Messages
+                'draft_emojis': [[str(doc), alt] for _, _, doc, alt in draft_record.get('custom', ())][:120],
                 'draft': ' '.join(draft_record.get('text', '').split())[:120]}
 
     def restriction(self, *items):
@@ -828,6 +828,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                 'filename': message.filename, 'size': message.size, 'reply_to': message.reply_to_id,
                 'thread_root': message.thread_id, 'topic_id': getattr(message, 'topic_id', None),
                 'read': message.read, 'sender_id': message.sender_id, 'color': message.sender_color,
+                **self.peer_styles.message(message),
                 'service': message.service, 'forwarded': message.forwarded,
                 'edited_at': _timestamp(message.edited_at), 'edited': message.edited_at is not None, 'protected': bool(message.protected or has_expiry(message)),
                 'reactions': [[str(value), count, chosen] for value, count, chosen in message.reactions],
@@ -866,6 +867,44 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         self.emit('outbox', self.outbox_items(account, peer))
         if account == self.account:  # the list's ◷ / ✓ for that chat
             self.patch_chat(peer)
+
+    def _online_until(self, chat):
+        """Only explicit Telegram presence counts. Never infer it from typing or last seen."""
+        backend = self.backend
+        if (chat.kind != 'user' or getattr(chat.entity, 'bot', False) or getattr(chat.entity, 'is_self', False)
+                or chat.id == getattr(getattr(backend, 'client', None), '_self_id', None)):
+            return 0
+        presence = getattr(backend, '_presence', None) or {}
+        status = presence.get(chat.id, getattr(chat.entity, 'status', None))
+        if type(status).__name__ != 'UserStatusOnline':
+            return 0
+        return _timestamp(status.expires) or 0
+
+    def _clear_online_timers(self):
+        for timer in self._online_timers.values():
+            timer.cancel()
+        self._online_timers.clear()
+
+    def _watch_online(self, chat):
+        # Telegram may let a status expire without sending a second update.
+        # A renewal replaces the old deadline. No polling or per-user request.
+        previous = self._online_timers.pop(chat.id, None)
+        if previous is not None:
+            previous.cancel()
+        remaining = self._online_until(chat) - time.time()
+        if remaining > 0:
+            self._online_timers[chat.id] = self.loop.call_later(remaining, self._presence_changed, self.account, chat.id)
+
+    def _presence_changed(self, account, peer):
+        if account != self.account:
+            return
+        chat = next((item for item in self.chats if item.id == peer), None)
+        if chat is None:
+            self._online_timers.pop(peer, None)
+            return
+        self._watch_online(chat)
+        # In-place, including archived rows. Do not treat presence as a new message.
+        self.emit('chat_patch', self.chat_json(chat, listed=True))
 
     def patch_chat(self, peer):
         """One row of the list changed in place: send that row, not the whole list."""
@@ -1012,7 +1051,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             if root is not None and context == (key, peer, root):
                 messages[message.id] = message
                 in_thread = True
-        self.emit('message', {'peer': peer, 'message': self.message_json(message)})
+        self.emit('message', {'peer': peer, 'message': self.peer_styles.rows(self, peer, [message])[0]})
         if in_thread and not self.in_background and not self.locked and not message.outgoing:
             self.loop.create_task(self._read_comments(self.backend, peer, root, [message]))
         self.schedule_save()
@@ -1123,6 +1162,8 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                 notice = {'account': key, 'peer': peer, 'title': title or 'TeleGraph',
                           'body': body[:400], 'sender': None if private else sender_id,
                           'conversation': '' if private else conversation}
+                if not private and getattr(message, 'custom_emojis', None):
+                    notice['emojis'] = [[str(doc), alt] for doc, alt in message.custom_emojis[:200]]
                 if not private and eligible:
                     from .notification_reply import offer_banner_reply
                     notice['reply'] = offer_banner_reply(self, key, owner, peer, receipt[2])
@@ -1242,6 +1283,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         if kind == 'edit':
             peer, message = payload
             from .media_lifetime import transient, purge_cached
+            from tg_ascii.media_cache import media_identity
             chat = next((chat for chat in self.chats if chat.id == peer), None)
             if transient(message, chat):
                 purge_cached(self, key, peer, message.id)
@@ -1255,11 +1297,14 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             history = self.histories.get(peer) or []
             for index, item in enumerate(history):
                 if item.id == message.id:
+                    # 4.0.2: its photo or file was replaced: the copies kept of the old one go.
+                    if media_identity(getattr(item, 'media', None)) != media_identity(getattr(message, 'media', None)):
+                        purge_cached(self, key, peer, message.id)
                     history[index] = message
             for context, messages in self.active_discussions():
                 if context and context[:2] == (key, peer) and message.id in messages:
                     messages[message.id] = message
-            self.emit('edit', {'peer': peer, 'message': self.message_json(message)})
+            self.emit('edit', {'peer': peer, 'message': self.peer_styles.rows(self, peer, [message])[0]})
             self.schedule_save()
         elif kind == 'delete':
             peer, identifiers = payload
@@ -1274,6 +1319,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                 candidates.update(context[1] for context, _ in self.active_discussions() if context)
                 targets = {p for p in candidates if p is not None and resolve_id(p)[1] is not PeerChannel}
             for target in targets:
+                self.peer_styles.delete(target, removed)
                 for ident in removed:
                     purge_cached(self, key, target, ident)
                 self.record_history_change(target, 'delete', removed)
@@ -1312,6 +1358,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         elif kind == 'activity':
             peer, status = payload
             if status is None:
+                self._presence_changed(key, peer)
                 if peer == self.open_peer:
                     self.loop.create_task(self.refresh_header(peer))
             else:
@@ -1359,6 +1406,9 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             return
         client = backend.client
         original = client.iter_dialogs
+        # The new dialogs supersede old presence (e.g. after reconnecting), but
+        # never overwrite a status update that arrived while fetching the list.
+        before = dict(getattr(backend, '_presence', None) or {})
         captured = {}
 
         async def tap(*args, **kwargs):
@@ -1405,9 +1455,15 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                 pass
         if backend is not self.backend:
             return
+        self.peer_styles.prepare(self)
         self.chats = chats
+        self._clear_online_timers()
+        presence = getattr(backend, '_presence', None) or {}
         known_forums = self.__dict__.get('forum_peers', {})
         for chat in chats:
+            if chat.id in before and presence.get(chat.id) is before[chat.id] and hasattr(chat.entity, 'status'):
+                presence.pop(chat.id, None)
+            self._watch_online(chat)
             forum = bool(getattr(chat, 'forum', False) or getattr(getattr(chat, 'entity', None), 'forum', False))
             if forum:
                 self.floating_peers.discard(chat.id)
@@ -1522,7 +1578,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         self.__dict__.setdefault('history_fresh', {})[peer] = time.monotonic()
         self.histories[peer] = messages
         self.trim_histories(peer)
-        self.emit('history', {'peer': peer, 'messages': [self.message_json(m) for m in messages],
+        self.emit('history', {'peer': peer, 'messages': self.peer_styles.rows(self, peer, messages),
                               **self.translation_state(peer, messages)})
         self.schedule_save()
 
@@ -1593,9 +1649,10 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         self.trim_histories(peer)
         cached = self.histories.get(peer) or []
         if self.backend is not None:
+            self.peer_styles.prepare(self)
             self.loop.create_task(self.reload_and_read(peer) if read else self.refresh_history(peer))
         chat = next((item for item in self.chats if item.id == peer), None)
-        return {'messages': [self.message_json(m) for m in cached], 'chat': self.chat_json(chat) if chat else None,
+        return {'messages': self.peer_styles.rows(self, peer, cached), 'chat': self.chat_json(chat) if chat else None,
                 'draft': self.draft_record(peer), **self.translation_state(peer, cached)}
 
     async def api_window_send(self, peer, account, text='', keys=(), reply_to=None, spans=(), custom=(), photo_quality=None):
@@ -2497,7 +2554,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         level = await asyncio.to_thread(self.native_voice['level'])
         return {'recording': True, 'level': round(float(level), 3), 'seconds': round(time.monotonic() - recording['started'], 1)}
 
-    async def api_voice_stop(self, capture=None):
+    async def api_voice_stop(self, capture=None, previous=None):
         """Stop recording: the voice message waits (staged) to be listened to and sent."""
         from tg_ascii.i18n import tr
         from . import opus_mux
@@ -2527,6 +2584,25 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             seconds = await asyncio.to_thread(opus_mux.duration, path) or elapsed
         else:
             seconds = elapsed
+        if previous:
+            # Only replace the paused take after both the preview and the sendable file exist.
+            # The caller still owns the previous keys and can retry if the new take failed.
+            try:
+                prior = self.staged(previous)
+                if (prior == path or prior.suffix != path.suffix or not prior.stem.endswith('-voice')
+                        or seconds <= 0):
+                    raise ValueError('incompatible recording')
+                if path.suffix == '.ogg':
+                    seconds = await asyncio.to_thread(opus_mux.append_recording, prior, path, preview)
+                elif path.suffix == '.m4a':
+                    from .voice_native import append_aac
+                    seconds = await asyncio.to_thread(append_aac, prior, path)
+                else:
+                    raise ValueError('incompatible recording')
+            except Exception:
+                for item in {path, preview}:
+                    item.unlink(missing_ok=True)
+                raise ValueError(tr('Could not save the recording.'))
         if seconds < 0.5:
             for item in {path, preview}:
                 item.unlink(missing_ok=True)
@@ -2668,8 +2744,8 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         return {key: tr(key) for key in keys if isinstance(key, str)}
 
     async def api_languages(self):
-        from tg_ascii.i18n import LANGUAGES
-        return [[code, name] for code, name in LANGUAGES.items()]
+        from .languages import choices
+        return choices()
 
     # sign-in
     async def api_login_phone(self, phone):
@@ -2795,9 +2871,10 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             chat.unread, chat.unread_mark = 0, False
             self.emit('chat', self.chat_json(chat))
         if self.backend is not None:
+            self.peer_styles.prepare(self)
             self.loop.create_task(self.reload_and_read(peer) if read else self.refresh_history(peer))
             self.loop.create_task(self.refresh_header(peer))
-        return {'peer': peer, 'messages': [self.message_json(m) for m in cached or []],
+        return {'peer': peer, 'messages': self.peer_styles.rows(self, peer, cached or []),
                 'draft': self.draft_record(peer),
                 'outbox': self.outbox_items(self.account, peer),
                 **self.translation_state(peer, cached or ()),
@@ -2896,7 +2973,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         history[:0] = additions
         if additions:
             self.record_history_change(peer, 'older', additions)
-        return {'messages': [self.message_json(m) for m in messages], **self.translation_state(peer, messages)}
+        return {'messages': self.peer_styles.rows(self, peer, messages), **self.translation_state(peer, messages)}
 
     def check_active_account(self, account):
         if account is not None and account != self.account:
@@ -3261,6 +3338,10 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         try:
             for chat in (await asyncio.wait_for(backend.search_public(query), 30))[:30]:
                 chats.append({'id': chat.id, 'name': self.text(chat.name), 'kind': chat.kind,
+                              **name_art(chat.name, getattr(chat, 'entity', None)),
+                              **self.peer_styles.entity(getattr(chat, 'entity', None)),
+                              'emoji_status': emoji_status_id(getattr(chat, 'entity', None)),
+                              'emoji_status_until': emoji_status_expiry(getattr(getattr(chat, 'entity', None), 'emoji_status', None)),
                               'unread': 0, 'pinned': False, 'muted': False, 'archived': False,
                               'unread_mark': False, 'preview': '', 'out': False, 'date': None})
         except Exception:
@@ -3300,6 +3381,8 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                            'phone': getattr(user, 'phone', '') or '',
                            'username': getattr(user, 'username', '') or '', 'status': self.text(status or ''),
                            'emoji_status': emoji_status_id(user),
+                           'emoji_status_until': emoji_status_expiry(getattr(user, 'emoji_status', None)),
+                           **name_art(utils.get_display_name(user), user), **self.peer_styles.entity(user),
                            'kind': 'bot' if getattr(user, 'bot', False) else 'user'})
         result.sort(key=lambda item: item['name'].casefold())
         return result
@@ -3332,6 +3415,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
     async def _profile(self, peer):
         from tg_ascii.contact_appearance import validated_contact
         account, backend = self.account, self.backend
+        self.peer_styles.prepare(self)
         data = await asyncio.wait_for(backend.profile(peer), 30)
         if self.account != account or self.backend is not backend:
             raise ValueError('The active account changed.')
@@ -3352,13 +3436,19 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         except Exception:
             pass
         usernames = [name for name in data.get('usernames') or [] if name]
-        banner = await self.profile_banner(data.get('profile_color'))
+        banner = await self.profile_banner(data.get('profile_color', getattr(data.get('entity'), 'profile_color', None)))
         if self.account != account or self.backend is not backend:
             raise ValueError('The active account changed.')
+        about = data.get('about') or ''
+        about_text = getattr(about, 'text', about)
         return {'id': peer, 'name': self.text(data.get('name', '')), 'usernames': usernames,
+                **name_art(data.get('name'), data.get('entity')), **self.peer_styles.entity(data.get('entity'), data),
+                'emoji_status_until': emoji_status_expiry(getattr(data.get('entity'), 'emoji_status', None)),
+                'about_emojis': custom_emoji_spans(about_text, getattr(about, 'entities', None)
+                                                  or data.get('about_entities'), limit=200),
                 'card': validated_contact(self.prefs.values if self.prefs else {}),
                 'emoji_status': emoji_status_id(data.get('entity')),
-                'phone': data.get('phone', '') or '', 'about': self.text(data.get('about', '') or ''),
+                'phone': data.get('phone', '') or '', 'about': self.text(about_text),
                 'status': self.text(status or ''), 'members': members if isinstance(members, int) else None,
                 'common': data.get('common_chats_count') or 0, 'link': data.get('invite_link') or '',
                 'muted': bool(chat.muted) if chat else False, 'kind': data.get('kind') or (chat.kind if chat else ''),
@@ -3466,7 +3556,15 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             return None
         colors = []
         if ident is not None:
-            dark = (self.prefs.values.get('theme') if self.prefs else 'dark') != 'light'
+            theme = self.prefs.values.get('theme') if self.prefs else 'dark'
+            dark = theme != 'light'
+            if self.native_interface_enabled():
+                # No per-profile round trip. A late peer_palettes event fills the native card.
+                if theme == 'system':
+                    dark = getattr(self, 'system_theme', 'dark') != 'light'
+                entry = self.peer_styles.profiles.get(ident, {})
+                return {'colors': entry.get('profile_dark' if dark else 'profile_light', []),
+                        'pattern': str(pattern) if pattern else None}
             cache = self.__dict__.setdefault('_banner_palettes', {})
             if (ident, dark) not in cache:
                 try:
@@ -3484,6 +3582,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         if kind == 'similar':
             chats = await asyncio.wait_for(backend.similar_channels(peer), 30)
             return {'items': [{'id': chat.id, 'name': self.text(chat.name), 'member': chat.member,
+                               **self.peer_styles.entity(chat.entity),
                                'emoji_status': emoji_status_id(chat.entity)} for chat in chats], 'next': None}
         if kind == 'posts':
             page = await asyncio.wait_for(backend.profile_posts(peer, int(offset or 0)), 30)
@@ -3557,13 +3656,13 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             if self.locked or self.account != owner or self.backend is not backend or current != context or messages is not cached:
                 raise ValueError('The active conversation changed.')
             cached.update((message.id, message) for message in page)
-            return {'messages': [self.message_json(m) for m in page], 'next': page.next_offset,
+            return {'messages': self.peer_styles.rows(self, peer, page), 'next': page.next_offset,
                     'more': page.more, **self.translation_state(peer, page, root)}
         messages = await self.history_page(peer, asyncio.wait_for(backend.message_context(peer, ident), 30))
         if self.locked or self.account != owner or self.backend is not backend:
             raise ValueError('The active account changed.')
         self.histories[peer] = list(messages)
-        return [self.message_json(m) for m in messages]
+        return self.peer_styles.rows(self, peer, messages)
 
     async def api_delete_many(self, peer, ids, everyone=False, account=None):
         self.check_active_account(account)
@@ -3606,10 +3705,16 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         return answer
 
     async def api_reactions(self, peer, id):
-        policy, standard, custom = await asyncio.wait_for(self.backend.reaction_choices(peer, int(id)), 30)
+        from .reaction_usage import frequent, suggestions
+        backend, account = self.backend, self.account
+        (policy, standard, custom), (top, recent) = await asyncio.gather(
+            asyncio.wait_for(backend.reaction_choices(peer, int(id)), 30), suggestions(backend))
+        self.check_active_account(account)
+        quick = frequent(backend, standard, top, recent, policy)
         return {'standard': [value for value in standard if isinstance(value, str)],
-                # Custom emoji reactions (Telegram Premium), most recent first.
-                'custom': [str(value) for value in custom or () if isinstance(value, int)][:40]}
+                'quick': quick, 'custom': list(dict.fromkeys(
+                    [v for v in quick if v.isascii() and v.isdecimal()] +
+                    [str(value) for value in custom or () if isinstance(value, int)]))}
 
     async def api_report_message(self, account, peer, id, option='', comment=''):
         from telethon import functions, types
@@ -3643,7 +3748,12 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             result = {'readers': sorted(({'id': r.user_id, 'date': r.date.timestamp()} for r in readers
                                          if getattr(r, 'date', None)), key=lambda r: r['date'])}
         else:
-            result = {'read': await self.api_read_time(peer, id)}
+            read = await self.api_read_time(peer, id)
+            result = {'read': read}
+            # The shared backend returns a local dd/mm/yyyy HH:MM[:SS]. Keep the
+            # original for old clients and preserve the user's seconds preference.
+            if read and read.startswith(time.strftime('%d/%m/%Y ')):
+                result['today'] = read.split(' ', 1)[1]
         self.check_active_account(account)
         return result
 
@@ -4286,7 +4396,8 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
     # -- contact menu ------------------------------------------------------------------------
     async def api_common_chats(self, peer):
         chats = await asyncio.wait_for(self.backend.profile_common_chats(peer), 30)
-        return [{'id': chat.id, 'name': self.text(chat.name), 'kind': chat.kind} for chat in chats]
+        return [{'id': chat.id, 'name': self.text(chat.name), 'kind': chat.kind,
+                 **self.peer_styles.entity(getattr(chat, 'entity', None))} for chat in chats]
 
     async def api_shared_media(self, peer, kind='photos', offset=0, account=None):
         kinds = {'photos': 'media', 'photos_only': 'photos', 'videos': 'videos',
@@ -4349,12 +4460,31 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             return {}
         return stored if isinstance(stored, dict) else {}
 
+    @staticmethod
+    def account_backgrounds(stored):
+        """4.1: each account's own interface background, {account: {'name', 'sync'}}, and the
+        device's older one, shown only to accounts without their own. Before 4.1 a synced
+        background was device-wide; it stays with the primary account."""
+        entries = stored.get('backgrounds')
+        fallback = stored.get('background') if isinstance(stored.get('background'), str) else ''
+        if not isinstance(entries, dict):
+            entries = {'account': {'name': fallback, 'sync': True}} if stored.get('background_sync') is True and fallback else {}
+            if entries:
+                fallback = ''
+        entries = {str(key): {'name': str(item.get('name') or ''), 'sync': item.get('sync') is True}
+                   for key, item in entries.items() if isinstance(item, dict)}
+        return entries, fallback
+
     def appearance(self):
         values = dict(self.APPEARANCE)
         stored = self.stored_appearance()
         for key, default in self.APPEARANCE.items():
             if isinstance(stored.get(key), type(default)):
                 values[key] = stored[key]
+        # A background (synced with other devices or not) belongs to the account that set it.
+        entries, fallback = self.account_backgrounds(stored)
+        own = entries.get(self.account)
+        values['background'], values['background_sync'] = (own['name'], own['sync']) if own else (fallback, False)
         # Older installs kept peer choices in the primary account's appearance file.
         if self.account != 'account':
             values['chats'] = values['chat_sync'] = {}
@@ -4381,6 +4511,11 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         values['native'] = native_options(values['native'])
         from .presentation import validated as validated_presentation
         values['presentation'] = validated_presentation(values['presentation'])
+        # 4.1: 4.0.1's «Pestañas inferiores» is now Appearance's «Navegación»; a file of 4.0.1 keeps what it showed
+        # until the next save, which stores the native options without it.
+        navigation = legacy_navigation(stored)
+        if navigation is not None:
+            values['presentation']['navigation'] = navigation
         return values
 
     def save_appearance(self, values):
@@ -4394,6 +4529,10 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                          and item.get('account') and item['account'] != self.account]
         saved = {**values, 'windows': other_windows + values['windows']}
         saved.pop('chat_wallpapers', None)
+        entries, fallback = self.account_backgrounds(self.stored_appearance())
+        if self.account in entries or values['background_sync'] or values['background'] != fallback:
+            entries[self.account] = {'name': values['background'], 'sync': bool(values['background_sync'])}
+        saved.update(backgrounds=entries, background=fallback, background_sync=False)
         if self.account != 'account':
             legacy = self.stored_appearance()
             for key in ('chats', 'chat_sync'):
@@ -4405,9 +4544,29 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         self.publish_wear_appearance()
         return values
 
+    def forget_account_background(self, account):
+        """A removed account takes its interface background with it."""
+        stored = self.stored_appearance()
+        entries, fallback = self.account_backgrounds(stored)
+        if account not in entries:
+            return
+        entries.pop(account)
+        path = self.appearance_path()
+        temporary = path.with_suffix('.tmp')
+        try:
+            temporary.write_text(json.dumps({**stored, 'backgrounds': entries, 'background': fallback, 'background_sync': False}), 'utf-8')
+            temporary.replace(path)
+        except OSError as exc:
+            # Removing the account goes on; its picture just stays until the next save.
+            print('account background:', type(exc).__name__)
+            return
+        self.prune_backgrounds({**stored, 'backgrounds': entries, 'background': fallback})
+
     def prune_backgrounds(self, values):
         folder = self.root / 'mobile-backgrounds'
-        used = {values['background'], *values['chats'].values()}
+        entries, fallback = self.account_backgrounds(values)
+        # Stored values: 'background' is the device's older one, each account's is in 'backgrounds'.
+        used = {fallback, *(values.get('chats') or {}).values(), *(item['name'] for item in entries.values())}
         for item in folder.glob('*.jpg') if folder.is_dir() else ():
             if item.name not in used:
                 item.unlink(missing_ok=True)
@@ -4863,13 +5022,24 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         message = self.message_json(result)
         return {'queued': False, 'message': message}
 
-    async def api_edit(self, peer, id, text, custom=()):
+    async def api_edit(self, peer, id, text=None, custom=(), media=None):
+        """Edits a message's text; 4.0.2: ``media``, a staged file, also replaces its photo (Telegram's edit of
+        one's own photo), and without ``text`` its caption stays as it is, formatting included. The staged file
+        goes once Telegram has it; an edit stored to send later keeps it."""
+        extra = {'file': str(self.staged(media))} if media else {}
+        if text is None:
+            if not media:
+                raise ValueError('empty')
+            original = await asyncio.wait_for(self.backend.checked_message(peer, id), ACTION_TIMEOUT)
+            text = original.raw_text or ''
         if custom:
             from tg_ascii.message_tools import formatted_entities
             _, spans = self.outgoing_format(text, (), custom)
-            entities = formatted_entities(text, (), spans)
-            return await self._action(self.backend.edit_existing(peer, id, text, entities=entities))
-        return await self._action(self.backend.edit_existing(peer, id, text))
+            extra['entities'] = formatted_entities(text, (), spans)
+        result = await self._action(self.backend.edit_existing(peer, id, text, **extra))
+        if media and not result.get('queued'):
+            self.staged(media).unlink(missing_ok=True)
+        return result
 
     async def api_delete(self, peer, id, everyone=False, account=None):
         if int(peer) < 0:
@@ -4891,7 +5061,12 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
     async def api_react(self, peer, id, value):
         if isinstance(value, str) and value.isdigit():
             value = int(value)  # a custom emoji reaction (document id)
-        result = await self._action(self.backend.react(peer, id, value))
+        from .reaction_usage import record
+        backend = self.backend
+        result = await self._action(backend.react(peer, id, value))
+        if value and any(chosen and key == str(value)
+                         for key, _, chosen in result.get('message', {}).get('reactions', ())):
+            record(backend, str(value))
         self.loop.create_task(self.refresh_message(peer, id))
         return result
 
@@ -5276,7 +5451,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         self.loop.create_task(self._read_comments(backend, group, root, list(page)))
         return {'peer': group, 'root_id': root, 'root': self.message_json(found['root']),
                 'draft': self.draft_record(group, root), 'outbox': [item for item in self.outbox_items(account, group)['items'] if item['thread_root'] == root],
-                'messages': [item for item in (self.message_json(m) for m in page) if item],
+                'messages': [item for item in self.peer_styles.rows(self, group, page) if item],
                 'next': page.next_offset, 'more': page.more, **self.translation_state(group, discussion, root)}
 
     async def api_comments_older(self, peer, root_id, offset, window_peer=None):
@@ -5288,7 +5463,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         context, messages = self.discussion_view(window_peer)
         if context == (account, peer, root_id):
             messages.update((message.id, message) for message in page)
-        return {'messages': [item for item in (self.message_json(m) for m in page) if item],
+        return {'messages': [item for item in self.peer_styles.rows(self, peer, page) if item],
                 'next': page.next_offset, 'more': page.more, **self.translation_state(peer, page, root_id)}
 
     async def _read_comments(self, backend, peer, root_id, messages):
@@ -5879,7 +6054,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             except Exception:
                 status = ''
             items.append({'id': item['id'], 'name': self.text(item['name']), 'role': item['role'], 'rank': self.text(item.get('rank') or ''),
-                          'status': self.text(status or '')})
+                          'status': self.text(status or ''), **self.peer_styles.entity(item.get('activity_entity'))})
         return {'items': items, 'next': result['next_offset'], 'more': result['more']}
 
     async def api_create_community(self, title, about='', channel=False, account=None, forum=False):
@@ -5896,7 +6071,8 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             from tg_ascii.i18n import tr
             raise ValueError(tr('Nombre del grupo:'))
         chat, missing = await asyncio.wait_for(self.backend.create_group(title, [int(item) for item in people]), 60)
-        return {'id': chat.id, 'name': self.text(chat.name), 'kind': 'group', 'missing': int(missing or 0)}
+        return {'id': chat.id, 'name': self.text(chat.name), 'kind': 'group', 'missing': int(missing or 0),
+                **self.peer_styles.entity(getattr(chat, 'entity', None))}
 
     async def api_archive_chat(self, peer, archived):
         return await self._chat_flag(peer, 'archived', bool(archived), self.backend.archive_chat(peer, bool(archived)))
@@ -6207,7 +6383,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         previous.extend(additions)
         previous.sort(key=lambda message: message.id)
         del previous[:-400]
-        self.emit('history', {'peer': peer, 'messages': [self.message_json(m) for m in previous],
+        self.emit('history', {'peer': peer, 'messages': self.peer_styles.rows(self, peer, previous),
                               **self.translation_state(peer, previous)})
         self.schedule_save()
 
@@ -6276,20 +6452,17 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
     async def api_default_reaction_choices(self):
         """Standard reactions and recently used custom emoji (desktop: Reactions picker)."""
         account, backend = self.account, self.backend
-        standard = await asyncio.wait_for(backend.available_reactions(), 20)
-        custom = []
-        try:
-            from telethon import functions, types
-            recent = await asyncio.wait_for(backend.client(functions.messages.GetRecentReactionsRequest(limit=50, hash=0)), 20)
-            custom = [str(item.document_id) for item in getattr(recent, 'reactions', ()) if isinstance(item, types.ReactionCustomEmoji)]
-        except Exception:
-            pass
+        from .reaction_usage import frequent, suggestions
+        standard, (top, recent) = await asyncio.gather(
+            asyncio.wait_for(backend.available_reactions(), 20), suggestions(backend))
+        custom = [str(value) for value in recent if isinstance(value, int)]
         if self.account != account or self.backend is not backend:
             raise ValueError('The active account changed.')
         current = self.default_reaction(account)
         if current.isascii() and current.isdecimal():
             custom.insert(0, current)
         return {'standard': [value for value in standard if isinstance(value, str)],
+                'quick': frequent(backend, standard, top, recent),
                 'custom': list(dict.fromkeys(custom))[:40], 'current': current}
 
     async def api_set_default_reaction(self, value, account):
@@ -6395,6 +6568,8 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                 shutil.rmtree(self.root / 'mobile-avatars' / key, ignore_errors=True)
                 self.purge_account_drafts(key)
                 self.purge_chat_wallpapers(key)
+                self.forget_account_background(key)
+                self.forget_news(key)
                 if self.__dict__.get('_translations', (None,))[0] == key:
                     self.__dict__.pop('_translations', None)
                 for suffix in ('.json', '.invalid.json', '.sqlite3', '.sqlite3-journal'):
@@ -6994,6 +7169,17 @@ def mobile_features(values):
     features = {key: stored.get(key, True) is not False for key in MOBILE_FEATURES}
     features.update({key: stored.get(key) is True for key in MOBILE_FEATURES_OFF})
     return features
+
+
+def name_art(name, entity):
+    """Only substitute emoji whose Telegram document is actually attached to this name."""
+    title = getattr(entity, 'title', None)
+    entities = getattr(entity, 'name_entities', None) or getattr(entity, 'title_entities', None)
+    if getattr(title, 'text', None) == name:
+        entities = getattr(title, 'entities', None) or entities
+    if not name or not entities:
+        return {}
+    return {'name_emojis': custom_emoji_spans(name, entities, limit=200)}
 
 
 def emoji_status_expiry(status):

@@ -14,6 +14,7 @@ struct TGNotice: Identifiable, Equatable {
     let peer: Int64
     let title: String
     let body: String
+    let emoji: [TGDraftEmoji]
     let conversation: String
     let sender: Int64?
     let reply: String?
@@ -24,6 +25,7 @@ struct TGNotice: Identifiable, Equatable {
         self.peer = peer
         title = value["title"]?.string ?? "TeleGraph"
         body = value["body"]?.string ?? ""
+        emoji = TGDraftEmoji.placed(value["emojis"], in: body)
         conversation = value["conversation"]?.string ?? ""
         sender = value["sender"]?.int
         reply = value["reply"]?.string.flatMap { $0.isEmpty ? nil : $0 }
@@ -199,7 +201,7 @@ struct TGNoticeBanner: View {
                                     if !notice.conversation.isEmpty {
                                         Text(notice.conversation).font(theme.ems(0.85)).foregroundStyle(theme.muted)
                                     }
-                                    Text(notice.body).font(theme.ems(1)).foregroundStyle(theme.text)
+                                    TGInlineLabel(store: store, text: notice.body, emoji: notice.emoji, account: notice.account).font(theme.ems(1)).foregroundStyle(theme.text)
                                 }
                                 .tgReadableLines()
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -283,7 +285,7 @@ struct TGModernNoticeBanner: View {
                                     if !notice.conversation.isEmpty {
                                         Text(notice.conversation).font(theme.font(.caption)).foregroundStyle(theme.muted).tgReadableLines()
                                     }
-                                    Text(notice.body).font(theme.font(.subheadline)).foregroundStyle(theme.text).tgReadableLines(2)
+                                    TGInlineLabel(store: store, text: notice.body, emoji: notice.emoji, account: notice.account).font(theme.font(.subheadline)).foregroundStyle(theme.text).tgReadableLines(2)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }

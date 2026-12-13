@@ -116,6 +116,19 @@ data class TGPollDraft(
     val ready: Boolean get() = question.isNotBlank() && answers.count { it.isNotBlank() } >= 2 && (!quiz || correct.isNotEmpty())
 }
 
+/** Only display previews supplied by Telegram, using the same URL filter as text links. */
+data class TGLinkPreview(val url: String, val site: String, val title: String, val summary: String, val photo: Boolean) {
+    companion object {
+        fun from(item: JSONObject?): TGLinkPreview? {
+            item ?: return null
+            val url = TGTextLink.browserUrl(item.optString("url")) ?: return null
+            fun text(key: String) = if (item.isNull(key)) "" else item.optString(key)
+            return TGLinkPreview(url, text("site").ifEmpty { url.substringAfter("://").substringBefore('/') },
+                text("title"), text("description"), item.optBoolean("photo"))
+        }
+    }
+}
+
 /** One message: the fields of `Core.message_json` the native screens show. */
 data class TGMessage(
     val id: Long,
@@ -163,7 +176,19 @@ data class TGMessage(
     val threadRoot: Long? = null,
     val comments: Int? = null,
     val keyboard: List<List<TGBotKey>> = emptyList(),
+    val peerStyle: TGPeerStyle = TGPeerStyle(color = color),
+    val replyStyle: TGPeerStyle = TGPeerStyle(),
+    val replySender: String? = null,
+    val webpage: TGLinkPreview? = null,
 ) {
+    /** Use the peer itself only for the corresponding sender, never an unrelated group member. */
+    fun authorStyle(chat: TGChat): TGPeerStyle = when {
+        !peerStyle.isEmpty -> peerStyle
+        color != null -> TGPeerStyle(color = color)
+        senderId == chat.id || (!out && senderId == null && chat.kind != "group") -> chat.peerStyle
+        else -> TGPeerStyle()
+    }
+
     /** What a bubble says: the text, or the caption and a label for the media. */
     val body: String get() = if (visual) caption.orEmpty() else text
 
@@ -183,12 +208,17 @@ data class TGMessage(
             if (!item.has("id")) return null
             fun text(key: String) = if (item.isNull(key)) "" else item.optString(key)
             fun long(key: String) = if (item.isNull(key) || !item.has(key)) null else item.optLong(key)
+            val color = long("color")?.toInt()
             val reactions = item.optJSONArray("reactions") ?: JSONArray()
             return TGMessage(
                 id = item.optLong("id"),
                 sender = text("sender"),
                 senderId = long("sender_id"),
-                color = if (item.isNull("color") || !item.has("color")) null else item.optInt("color"),
+                color = color,
+                peerStyle = TGPeerStyle.from(item.optJSONObject("peer_style")).let { if (it.isEmpty) TGPeerStyle(color = color) else it },
+                replyStyle = TGPeerStyle.from(item.optJSONObject("reply_style")),
+                replySender = text("reply_sender").ifEmpty { null },
+                webpage = TGLinkPreview.from(item.optJSONObject("webpage")),
                 text = text("text"),
                 caption = if (item.isNull("caption")) null else item.optString("caption"),
                 kind = text("kind").takeIf { it.isNotEmpty() },
@@ -327,7 +357,7 @@ sealed class TGMessageTool {
         /** The languages Telegram translates to (app.js TRANSLATE_LANGS), each in its own words. */
         val languages: List<Pair<String, String>> = listOf(
             "es" to "Español", "en" to "English", "ca" to "Català", "gl" to "Galego", "eu" to "Euskara",
-            "pt" to "Português", "fr" to "Français", "de" to "Deutsch", "it" to "Italiano", "nl" to "Nederlands",
+            "pt" to "Português", "fr" to "Français", "it" to "Italiano", "nl" to "Nederlands",
             "pl" to "Polski", "ru" to "Русский", "uk" to "Українська", "ro" to "Română", "el" to "Ελληνικά",
             "tr" to "Türkçe", "ar" to "العربية", "he" to "עברית", "hi" to "हिन्दी", "zh" to "中文", "ja" to "日本語",
             "ko" to "한국어", "vi" to "Tiếng Việt", "th" to "ไทย", "id" to "Bahasa Indonesia",
@@ -425,7 +455,8 @@ data class TGConversationState(
      *  offset); any other revision puts it at the end. */
     val composerCaret: Pair<Int, Int>? = null,
     /** The reactions offered in the message menu. */
-    val reactionChoices: List<String> = listOf("👍", "❤️", "😂", "😮", "😢", "🙏"),
+    val reactionChoices: List<String> = listOf("👍", "❤️", "😂", "😮", "😢", "🙏", "🔥"),
+    val doubleTapReaction: String = "👍",
     /** The messages chosen with «Select»; null while not selecting (app.js state.selection). */
     val selection: Set<Long>? = null,
     /** The chat's pinned messages, the latest first (app.js loadPinned). */
@@ -531,6 +562,31 @@ class TGConversation(
     private val writes = Mutex()
     /** Drafts this chat saved whose own `draft` event has not come back yet: those events change nothing. */
     private val echoes = ArrayDeque<TGWindowDraft>()
+    /** 4.0.2: messages that left the outbox because Telegram took them, still drawn until Telegram's copy arrives,
+     *  so the chat swaps one for the other instead of shrinking and growing again (a bounce on send). */
+    private val lingering = ArrayDeque<String>()
+
+    /** 4.0.2: the outbox as the core sends it, except what was being sent and is now gone: Telegram took it and its
+     *  copy is on the way, so its line stays (a second and a half at most) until that copy replaces it. */
+    private fun adoptOutbox(next: List<TGPending>) {
+        val kept = next.map { it.key }.toSet()
+        val delivered = mutable.value.pending.filter { it.state == "sending" && it.key !in kept }.map { it.key }
+        if (delivered.isEmpty()) {
+            mutable.update { it.copy(pending = next) }
+            return
+        }
+        synchronized(lingering) { lingering.addAll(delivered) }
+        mutable.update { current ->
+            val known = current.pending.map { it.key }.toSet()
+            current.copy(pending = current.pending.mapNotNull { old -> next.firstOrNull { it.key == old.key } ?: old.takeIf { it.key in delivered } } +
+                next.filter { it.key !in known })
+        }
+        scope.launch {
+            delay(1_500)
+            val late = synchronized(lingering) { delivered.filter { lingering.remove(it) } }
+            if (late.isNotEmpty()) mutable.update { current -> current.copy(pending = current.pending.filter { it.key !in late }) }
+        }
+    }
     /** The newest messages were asked for again after going to an old one: the next `history` replaces all. */
     @Volatile private var wantsLatest = false
     /** The attachments and their quality as the core keeps them in the draft. */
@@ -567,6 +623,7 @@ class TGConversation(
     fun open(peer: Long, topic: TGForumTopic? = null) {
         if (mutable.value.peer == peer && mutable.value.topic?.id == topic?.id && mutable.value.discussion == null) return
         close()
+        synchronized(lingering) { lingering.clear() }
         val account = store.state.value.account
         mutable.value = TGConversationState(peer = peer, account = account, topic = topic, loading = true)
         loading = scope.launch {
@@ -618,9 +675,12 @@ class TGConversation(
                     composerRevision = it.composerRevision + 1, attachments = files, photoQuality = quality)
             }
             translatePending()
-            runCatching { (api.defaultReactionChoices() as? JSONObject)?.optJSONArray("standard") }.getOrNull()?.let { choices ->
+            runCatching { api.defaultReactionChoices() as? JSONObject }.getOrNull()?.let { data ->
+                val choices = data.optJSONArray("quick") ?: data.optJSONArray("standard") ?: JSONArray()
                 val list = (0 until choices.length()).map { choices.optString(it) }.filter { it.isNotEmpty() }
-                if (list.isNotEmpty() && current(peer, account, topic?.id)) mutable.update { it.copy(reactionChoices = list.take(6)) }
+                if (list.isNotEmpty() && current(peer, account, topic?.id)) mutable.update {
+                    it.copy(reactionChoices = list.take(7), doubleTapReaction = data.optString("current", "👍"))
+                }
             }
             loadPinned()
         }
@@ -1002,6 +1062,68 @@ class TGConversation(
         return true
     }
 
+    /**
+     * 4.0.2: a file made here (a photo of the chat edited again) waits over the composer as if picked, for a caption
+     * and «Send». False when it could not be staged or the chat changed meanwhile.
+     */
+    suspend fun attachFile(file: java.io.File, name: String): Boolean {
+        val old = mutable.value
+        val peer = old.peer ?: return false
+        if (store.state.value.locked || old.attachmentRoom == 0 || old.editing != null) return false
+        val session = composeSession
+        mutable.update { it.copy(uploading = it.uploading + 1) }
+        val answer = try {
+            store.client.upload(file, name) as? JSONObject
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            null
+        } finally {
+            if (session == composeSession) mutable.update { it.copy(uploading = (it.uploading - 1).coerceAtLeast(0)) }
+        }
+        val added = TGAttachment.list(JSONArray().put(answer?.optJSONObject("result"))).firstOrNull() ?: return false
+        var kept = false
+        if (current(peer, old.account) && session == composeSession && !store.state.value.locked) {
+            mutable.update { now ->
+                kept = now.attachments.size < 10 && now.attachments.none { it.key == added.key }
+                if (!kept) now else now.copy(attachments = now.attachments + added,
+                    photoQuality = if (now.attachments.isEmpty()) "sd" else now.photoQuality)
+            }
+        }
+        if (!kept) {
+            discard(listOf(added.key))
+            return false
+        }
+        saveDraftSoon()
+        return true
+    }
+
+    /**
+     * 4.0.2: one's own photo message gets the edited picture in place of its own; its caption stays (Telegram's edit
+     * of one's own photo). False when it could not be sent.
+     */
+    suspend fun replaceMedia(message: TGMessage, file: java.io.File): Boolean {
+        val old = mutable.value
+        val peer = old.peer ?: return false
+        if (store.state.value.locked || !message.out) return false
+        val key = try {
+            (store.client.upload(file, "photo.png") as? JSONObject)?.optJSONObject("result")?.optString("key")?.ifEmpty { null }
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            null
+        }
+        if (key == null) {
+            store.showToast(store.t("Error"))
+            return false
+        }
+        if (!current(peer, old.account) || store.state.value.locked) {
+            discard(listOf(key))
+            return false
+        }
+        val done = run(peer, old.account) { api.edit(peer = peer, id = message.id, media = key) }
+        if (!done) discard(listOf(key))
+        return done
+    }
+
     /** «x» on an attachment: it leaves the message and the core forgets the file. */
     fun removeAttachment(key: String) {
         if (mutable.value.attachments.none { it.key == key }) return
@@ -1119,14 +1241,14 @@ class TGConversation(
         val old = mutable.value
         val peer = old.peer ?: return false
         val message = old.message(id) ?: return false
-        val mine = message.reactions.firstOrNull { it.chosen }
-        var list = message.reactions.map { if (it.chosen) it.copy(count = it.count - 1, chosen = false) else it }
+        val mine = message.reactions.firstOrNull { it.chosen && it.value == value }
+        var list = message.reactions.map { if (it.chosen && (mine == null || it.value == value)) it.copy(count = it.count - 1, chosen = false) else it }
         if (mine?.value != value) {
             list = if (list.any { it.value == value }) list.map { if (it.value == value) it.copy(count = it.count + 1, chosen = true) else it }
             else list + TGReaction(value, 1, true)
         }
         replace(message.copy(reactions = list.filter { it.count > 0 }))
-        return run(peer, old.account) { api.react(peer = peer, id = id, value = if (mine?.value == value) "" else value) }
+        return run(peer, old.account) { api.react(peer = peer, id = id, value = value) }
     }
 
     private suspend fun run(peer: Long, account: String?, work: suspend () -> Any?): Boolean =
@@ -1476,6 +1598,14 @@ class TGConversation(
         return false
     }
 
+    suspend fun quickReactions(message: TGMessage): List<String>? {
+        val old = mutable.value
+        val peer = old.peer ?: return null
+        val values = runCatching { (api.reactions(peer = peer, id = message.id) as? JSONObject)?.optJSONArray("quick") }
+            .getOrNull() ?: return null
+        return if (!current(peer, old.account)) null else (0 until values.length()).map { values.optString(it) }
+    }
+
     /** «Reactions»: every reaction this chat allows and the custom emoji ones used lately (app.js reactionPicker). */
     suspend fun showReactions(message: TGMessage) {
         val old = mutable.value
@@ -1495,8 +1625,18 @@ class TGConversation(
             .format(java.util.Date(seconds * 1000))
     }
 
-    /** «Editado el 10 dic 2026, 12:30», for an edited message. */
-    fun editedLine(message: TGMessage): String? = message.editedAt?.let { store.t("Editado el") + " " + longDate(it) }
+    private fun menuDate(seconds: Long): String {
+        val locale = tgLocale(store.state.value.language)
+        val date = java.util.Date(seconds * 1000)
+        val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT, locale).format(date)
+        val day = java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM, locale)
+        return if (day.format(date) == day.format(java.util.Date())) time else time + " · " + day.format(date)
+    }
+
+    fun editedLine(message: TGMessage): String? = message.editedAt?.let {
+        val date = menuDate(it)
+        store.t(if (" · " in date) "Edited at" else "Edited today at") + " " + date
+    }
 
     /** Whether Telegram can tell when a message was read (mobile_controls.js showMessageDates): a recent
      *  message of mine in a private chat (once read) or in a group. */
@@ -1519,11 +1659,14 @@ class TGConversation(
         val details = if (quiet) runCatching { work() }.getOrNull() else answer(peer, account, work).takeIf { it !== FAILED }
         if (!current(peer, account)) return null
         val data = details as? JSONObject ?: return null
-        val prefix = "✓✓ " + store.t("Read time") + " · "
+        val prefix = "✓✓ " + store.t("Read at") + " "
+        val today = "✓✓ " + store.t("Read today at") + " "
+        if (!data.isNull("today") && data.optString("today").isNotEmpty()) return today + data.optString("today")
         if (!data.isNull("read") && data.optString("read").isNotEmpty()) return prefix + data.optString("read")
         val readers = data.optJSONArray("readers") ?: return null
         val first = readers.optJSONObject(0) ?: return null
-        return prefix + longDate(first.optDouble("date").toLong()) + " (" + readers.length() + ")"
+        val date = menuDate(first.optDouble("date").toLong())
+        return (if (" · " in date) prefix else today) + date + " (" + readers.length() + ")"
     }
 
     // ---- phase 3h: stickers and custom emoji
@@ -1827,6 +1970,17 @@ class TGConversation(
         old.copy(messages = old.messages.map { if (it.id == message.id) message else it })
     }
 
+    /** Preserve reading position, selection and the rest of the state while the palette becomes available. */
+    fun applyPeerPalette(palette: TGPeerPalette) {
+        fun update(message: TGMessage): TGMessage {
+            val author = palette.apply(message.peerStyle)
+            val reply = palette.apply(message.replyStyle)
+            return if (author == message.peerStyle && reply == message.replyStyle) message
+                else message.copy(peerStyle = author, replyStyle = reply)
+        }
+        mutable.update { it.copy(messages = it.messages.map(::update), pinned = it.pinned.map(::update)) }
+    }
+
     // ---- the core's events
 
     /** The conversation's events. True when the event was one of them (even for another chat). */
@@ -1870,7 +2024,12 @@ class TGConversation(
                     else -> true
                 }
                 if (belongs) {
-                    mutable.update { it.copy(messages = merge(it.messages, listOf(message))) }
+                    // The sent copy takes the place of its outbox line in the same update.
+                    val key = if (message.out) synchronized(lingering) { lingering.removeFirstOrNull() } else null
+                    mutable.update { current ->
+                        current.copy(messages = merge(current.messages, listOf(message)),
+                            pending = if (key == null) current.pending else current.pending.filter { it.key != key })
+                    }
                     translatePending()
                 }
             }
@@ -1879,6 +2038,24 @@ class TGConversation(
                 mutable.update { retranslate(it, listOf(message)) }
                 replace(message)
                 translatePending()
+            }
+            "reply_styles" -> if (mine) {
+                val replies = data!!.optJSONArray("replies") ?: return true
+                val originals = buildMap {
+                    for (i in 0 until replies.length()) {
+                        val item = replies.optJSONObject(i) ?: continue
+                        if (!item.has("id")) continue
+                        val style = store.peerPalette.apply(TGPeerStyle.from(item.optJSONObject("reply_style")))
+                        val name = if (item.isNull("reply_sender")) null else item.optString("reply_sender")
+                        put(item.optLong("id"), style to name)
+                    }
+                }
+                mutable.update { old ->
+                    old.copy(messages = old.messages.map { message ->
+                        val original = message.replyTo?.let { originals[it] } ?: return@map message
+                        message.copy(replyStyle = original.first, replySender = original.second)
+                    })
+                }
             }
             // Phase 3l: the chat's automatic translation started, stopped or changed language (here or elsewhere).
             "chat_translation" -> if (mine) {
@@ -1890,18 +2067,24 @@ class TGConversation(
             "delete" -> if (mine) {
                 val ids = data!!.optJSONArray("ids") ?: JSONArray()
                 val gone = (0 until ids.length()).map { ids.optLong(it) }.toSet()
+                // An unloaded original may only be present via reply_styles. Forget its author too.
+                fun retained(row: TGMessage): TGMessage? = when {
+                    row.id in gone -> null
+                    row.replyTo != null && row.replyTo in gone -> row.copy(replySender = null, replyStyle = TGPeerStyle())
+                    else -> row
+                }
                 mutable.update { old ->
-                    old.copy(messages = old.messages.filter { it.id !in gone },
+                    old.copy(messages = old.messages.mapNotNull(::retained),
                         replyTo = old.replyTo?.takeIf { it !in gone }, editing = old.editing?.takeIf { it !in gone },
                         selection = old.selection?.minus(gone)?.takeIf { it.isNotEmpty() },
-                        pinned = old.pinned.filter { it.id !in gone })
+                        pinned = old.pinned.mapNotNull(::retained))
                 }
             }
             "read" -> if (mine) {
                 val top = data!!.optLong("max_id")
                 mutable.update { old -> old.copy(messages = old.messages.map { if (it.out && !it.read && it.id <= top) it.copy(read = true) else it }) }
             }
-            "outbox" -> if (mine) mutable.update { it.copy(pending = TGPending.list(data, it.threadRoot)) }
+            "outbox" -> if (mine) adoptOutbox(TGPending.list(data, state.threadRoot))
             "draft" -> if (mine) {
                 // Each topic keeps its own draft (app.js: peer + '/' + thread_root).
                 val root = if (data!!.isNull("thread_root") || !data.has("thread_root")) null else data.optLong("thread_root")

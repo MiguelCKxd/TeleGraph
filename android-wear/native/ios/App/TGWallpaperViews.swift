@@ -20,6 +20,7 @@ struct TGMessageBody: View {
     var linkColor: Color?
     let quiet: Color
     let modern: Bool
+    let quoteStyle: TGPeerStyle
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
@@ -28,7 +29,7 @@ struct TGMessageBody: View {
             VStack(alignment: .leading, spacing: modern ? 3 : 2) {
                 TGRichTextView(store: store, conversation: conversation, text: original ? message.body : translation.text,
                                formats: original ? message.formats : translation.formats, font: font, ink: ink, linkColor: linkColor,
-                               emoji: original ? message.emoji : [])
+                               emoji: original ? message.emoji : [], quoteStyle: quoteStyle)
                 Button { conversation.toggleOriginal(message.id) } label: {
                     Text(original ? store.t("Translation") : store.t("Translation") + " · " + store.t("Show original"))
                         .font(modern ? theme.font(.footnote) : theme.ems(0.78)).foregroundStyle(quiet)
@@ -37,7 +38,7 @@ struct TGMessageBody: View {
             }
         } else {
             TGRichTextView(store: store, conversation: conversation, text: message.body, formats: message.formats, font: font, ink: ink,
-                           linkColor: linkColor, emoji: message.emoji)
+                           linkColor: linkColor, emoji: message.emoji, quoteStyle: quoteStyle)
         }
     }
 }
@@ -278,8 +279,7 @@ private struct TGWallpaperSheets: ViewModifier {
                                            (store.t(action.rawValue), { await wallpapers.choose(chat, action) })
                                        })
                 case .gallery(let chat, let records):
-                    TGWallpaperChoices(store: store, wallpapers: wallpapers, title: store.t("Telegram backgrounds"), modern: modern,
-                                       items: records.map { record in (record.name, { wallpapers.pick(chat, record) }) })
+                    TGWallpaperGallery(store: store, wallpapers: wallpapers, chat: chat, records: records, modern: modern)
                 case .restore(let chat):
                     let sync = wallpapers.look.choices[String(chat.id)]?.sync ?? ""
                     TGWallpaperChoices(store: store, wallpapers: wallpapers, title: store.t("Restore default"), modern: modern,
@@ -312,6 +312,114 @@ private struct TGWallpaperSheets: ViewModifier {
 }
 
 /// A list of choices in a sheet; a choice closes it, then starts its work.
+@available(iOS 17.0, *)
+/// 4.1: «Fondos de Telegram» as Telegram shows them: a grid of small pictures, the light ones and the dark ones.
+@available(iOS 17.0, *)
+private struct TGWallpaperGallery: View {
+    @ObservedObject var store: TGStore
+    @ObservedObject var wallpapers: TGWallpapers
+    let chat: TGChat
+    let records: [TGGalleryWallpaper]
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+    @State private var dark = false
+
+    private var shown: [TGGalleryWallpaper] { records.filter { $0.dark == dark } }
+    private var hasDark: Bool { records.contains(where: \.dark) }
+
+    private var grid: some View {
+        ScrollView {
+            if hasDark {
+                Picker("", selection: $dark) {
+                    Text(store.t("Light")).tag(false)
+                    Text(store.t("Dark")).tag(true)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+                ForEach(shown) { record in
+                    Button { wallpapers.then { wallpapers.pick(chat, record) } } label: {
+                        TGGalleryTile(wallpapers: wallpapers, record: record, modern: modern)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(record.name)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 24)
+        }
+    }
+
+    var body: some View {
+        if modern {
+            NavigationStack {
+                grid
+                    .background(theme.fill(theme.background))
+                    .navigationTitle(store.t("Telegram backgrounds"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(store.t("Cancelar")) { wallpapers.sheet = nil }.foregroundStyle(theme.controlStrong)
+                        }
+                    }
+            }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+            .presentationBackground(theme.translucent ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(theme.background))
+            .presentationCornerRadius(theme.modernSheetRadius)
+        } else {
+            TGSheet(title: store.t("Telegram backgrounds")) {
+                grid.frame(maxHeight: UIScreen.main.bounds.height * 0.62)
+                TGSheetItem(store.t("Cancelar")) { wallpapers.sheet = nil }
+            }
+        }
+    }
+}
+
+/// One background of the gallery: its colours at once, then the picture the core drew of it.
+@available(iOS 17.0, *)
+private struct TGGalleryTile: View {
+    @ObservedObject var wallpapers: TGWallpapers
+    let record: TGGalleryWallpaper
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+    @State private var picture: UIImage?
+
+    private var fill: some View {
+        let colors = record.colors.map { Color(hex: $0) }
+        return Group {
+            if colors.count > 1 {
+                LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+            } else {
+                (colors.first ?? theme.panel)
+            }
+        }
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: modern ? 10 : 2, style: .continuous)
+        Color.clear
+            .aspectRatio(9.0 / 16.0, contentMode: .fit)
+            .overlay {
+                if let picture {
+                    Image(uiImage: picture).resizable().scaledToFill()
+                } else {
+                    fill
+                }
+            }
+            .clipShape(shape)
+            .overlay(shape.stroke(theme.text.opacity(0.12), lineWidth: 1))
+            .contentShape(shape)
+            .task(id: record.id) {
+                guard picture == nil, let url = await wallpapers.preview(record),
+                      let (data, _) = try? await URLSession.shared.data(from: url) else { return }
+                picture = UIImage(data: data)
+            }
+    }
+}
+
 @available(iOS 17.0, *)
 private struct TGWallpaperChoices: View {
     @ObservedObject var store: TGStore

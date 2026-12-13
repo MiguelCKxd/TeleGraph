@@ -60,6 +60,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -259,6 +260,11 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
     var loading by remember { mutableStateOf(false) }
     var exhausted by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+    /** 4.0.2: the photo open in the editor, to send again edited. */
+    var editing by remember { mutableStateOf<TGMessage?>(null) }
+    // 4.0.2: one's own photo asks first whether the edit replaces it in its message or goes as a new one.
+    var asking by remember { mutableStateOf(false) }
+    var replacing by remember { mutableStateOf(false) }
     var resolving by remember { mutableStateOf<Job?>(null) }
     var jumpNotice by remember { mutableStateOf<String?>(null) }
     var afterClose by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -274,6 +280,8 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
     fun media(message: TGMessage, thumb: Boolean): String {
         request.profilePhotos?.let { return it.url(message.id, thumb) }
         val query = mutableMapOf("peer" to request.peer.toString(), "id" to message.id.toString(), "thumb" to if (thumb) "1" else "0")
+        // 4.0.2: a photo replaced in its message is another picture, not the one kept under the old address.
+        message.editedAt?.let { query["v"] = it.toString() }
         if (!thumb) {
             query["quality"] = "display"
             if (message.kind == "video" || message.kind == "gif") query["stream"] = stream
@@ -339,6 +347,20 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
             }
             resolving = lookup
             lookup.start()
+        }
+    }
+
+    editing?.let { photo ->
+        // The edited photo waits over the chat's composer, for a caption and «Send», or replaces the photo in its
+        // own message; the viewer steps aside.
+        val original = store.client.resource("/media", mapOf("peer" to request.peer.toString(), "id" to photo.id.toString(), "thumb" to "0"))
+        val replace = replacing
+        TGPhotoEditor(store, original, close = { editing = null }) { file ->
+            val done = if (replace) store.conversation.replaceMedia(photo, file) else store.conversation.attachFile(file, "photo.png")
+            if (!done) return@TGPhotoEditor false
+            editing = null
+            leave()
+            true
         }
     }
 
@@ -431,6 +453,27 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
                             enabled = (index ?: 0) > 0 || (request.profilePhotos == null && request.more != null && !exhausted)) { go(-1) }
                         TGViewerControl("›", Icons.AutoMirrored.Filled.KeyboardArrowRight, store.t("Next page"), modern,
                             enabled = (index ?: 0) < entries.size - 1 || (request.profilePhotos != null && request.more != null && !exhausted)) { go(1) }
+                    }
+                    // 4.0.2: a photo of the chat that is open, which may be kept, can be edited and sent again (as Telegram).
+                    val conversation by store.conversation.state.collectAsState()
+                    item?.takeIf { it.kind == "image" && !it.protected && request.profilePhotos == null &&
+                        conversation.peer == request.peer && conversation.attachmentRoom > 0 && !shell.locked }?.let { photo ->
+                        // One's own photo, outside a secret chat, can also take the edit in its own message (Telegram).
+                        val own = photo.out && photo.forwarded == null && !photo.service &&
+                            store.chats.state.value.chat(request.peer)?.kind != "secret"
+                        Box {
+                            TGViewerControl("✎", Icons.Filled.Edit, store.t("Editar"), modern) {
+                                if (own) asking = true else { replacing = false; editing = photo }
+                            }
+                            TGModernMaterial {
+                                DropdownMenu(asking, { asking = false }, containerColor = theme.fill(theme.panel)) {
+                                    listOf("Replace it in the message" to true, "Send it as a new photo" to false).forEach { (label, inPlace) ->
+                                        DropdownMenuItem({ Text(store.t(label), style = theme.style(TGTextStyle.BODY, color = theme.control)) },
+                                            { asking = false; replacing = inPlace; editing = photo })
+                                    }
+                                }
+                            }
+                        }
                     }
                     if (canExport) {
                         Box {

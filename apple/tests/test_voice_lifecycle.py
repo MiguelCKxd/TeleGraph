@@ -55,3 +55,48 @@ class VoiceLifecycleTests(IsolatedAsyncioTestCase):
         self.assertTrue((await self.core.api_voice_level(capture='new'))['recording'])
         await self.core.api_voice_cancel(capture='new')
         self.assertFalse(self.path.exists())
+
+    async def take(self, extension, previous=None, duration=1, packet=b'\xf8\xff\xfe'):
+        from tg_ascii_mobile import opus_mux
+        self.started.clear()
+        pending = asyncio.create_task(self.core.api_voice_start(capture='take'))
+        await self.started.wait()
+        path = self.path.with_suffix(extension)
+        encode = opus_mux.write_caf if extension == '.caf' else opus_mux.write_ogg
+        path.write_bytes(encode([packet] * (50 * duration), channels=1, pre_skip=0))
+        self.core.native_voice['stop'] = lambda: str(path)
+        self.callback({'path': str(path)})
+        await pending
+        return await self.core.api_voice_stop(capture='take', previous=previous)
+
+    async def test_continue_twice_sends_one_stream_and_previews_all_takes(self):
+        from tg_ascii_mobile import opus_mux
+        for ext in ('.caf', '.ogg'):
+            take = None
+            expected = []
+            for index in range(3):
+                packet = bytes((0xf8, 0xff, 0xfe - index))
+                expected.extend([packet] * 50)
+                previous = take
+                take = await self.take(ext, previous and previous['key'], packet=packet)
+                if previous:
+                    await self.core.api_discard_files([previous['key'], previous['preview']])
+                self.assertEqual(take['duration'], index + 1)
+                self.assertTrue(take['voice'])
+                sent = self.core.staged(take['key'])
+                preview = self.core.staged(take['preview'])
+                self.assertEqual(opus_mux._read_ogg(sent.read_bytes())[0], expected)
+                self.assertEqual(opus_mux.duration(preview), index + 1)
+                if ext == '.caf':
+                    self.assertEqual(opus_mux._read_caf(preview.read_bytes())[0], expected)
+            await self.core.api_voice_cancel([take['key'], take['preview']], capture='take')
+            self.assertFalse(sent.exists() or preview.exists())
+
+    async def test_failed_continuation_does_not_destroy_the_paused_recording(self):
+        take = await self.take('.caf')
+        first = self.core.staged(take['key'])
+        original = first.read_bytes()
+        with self.assertRaises(ValueError):
+            await self.take('.caf', previous=take['key'], duration=0)
+        self.assertEqual(first.read_bytes(), original)
+        self.assertTrue(self.core.staged(take['preview']).is_file())

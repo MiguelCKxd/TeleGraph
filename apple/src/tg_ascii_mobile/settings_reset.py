@@ -45,6 +45,9 @@ async def reset_settings(core, scope, account):
         keys = core.APPEARANCE if scope == 'all' else APPEARANCE_LOOK if scope == 'appearance' else CUSTOMIZATION_LOOK
         stored = core.stored_appearance()
         stored.update({key: deepcopy(core.APPEARANCE[key]) for key in keys})
+        if 'background' in keys:
+            # 4.1: every account's own interface background goes too.
+            stored.pop('backgrounds', None)
         write_json(core.appearance_path(), stored)
         if scope in ('customization', 'all'):
             # Reset local per-account choices without editing a Telegram

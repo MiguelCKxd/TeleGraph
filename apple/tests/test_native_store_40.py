@@ -68,6 +68,7 @@ import org.tgas.nativeui.TGMessage
 import org.tgas.nativeui.TGMessageTool
 import org.tgas.nativeui.TGPollDraft
 import org.tgas.nativeui.TGShareRequest
+import org.tgas.nativeui.TGVoicePhase
 import org.tgas.nativeui.TGVoiceRecorder
 import org.tgas.nativeui.forwards
 import org.tgas.nativeui.link
@@ -106,6 +107,58 @@ import org.tgas.nativeui.pin
 import org.tgas.nativeui.saveSiri
 import org.tgas.nativeui.setColor
 import org.tgas.nativeui.statusChosen
+
+/** 4.1: parse Telegram styles without losing document precision, then update an already visible reply. */
+fun checkPeerStyles(store: TGStore, sent: TGMessage, target: Long) {
+    val icon = "9100000000000000013"
+    val profileIcon = "9100000000000000014"
+    val fields = JSONObject().put("color", 0).put("icon", icon).put("profile_color", 8).put("profile_icon", profileIcon)
+    val raw = JSONObject().put("id", 201).put("name", "Ana").put("peer_style", fields)
+    val contact = org.tgas.nativeui.TGContact.from(raw)!!
+    val chat = org.tgas.nativeui.TGChat.from(raw)!!
+    val style = chat.peerStyle
+    check(contact.chat.peerStyle == style && style.color == 0 && style.profileColor == 8)
+    check(style.icon == icon && style.profileIcon == profileIcon)
+    val palette = org.tgas.nativeui.TGPeerPalette(JSONObject()
+        .put("styles", JSONArray().put(JSONObject().put("color", 0)
+            .put("light", JSONArray().put("#112233").put("#445566").put("#778899"))
+            .put("dark", JSONArray().put("#FFFFFF"))))
+        .put("profiles", JSONArray().put(JSONObject().put("profile_color", 8)
+            .put("profile_light", JSONArray().put("#ABCDEF")).put("profile_dark", JSONArray().put("#123456")))))
+    val projected = palette.apply(style)
+    check(projected.light == listOf("#112233", "#445566", "#778899") && projected.dark == listOf("#FFFFFF"))
+    check(projected.profileLight == listOf("#ABCDEF") && projected.profileDark == listOf("#123456"))
+    check(projected.icon == icon && projected.profileIcon == profileIcon && palette.apply(contact.chat).peerStyle == projected)
+    val collectible = JSONObject().put("dark", JSONArray().put("#765432")).put("profile_light", JSONArray().put("#456789"))
+    val page = JSONObject().put("url", "https://example.test/a").put("title", "An article").put("photo", true)
+    val message = TGMessage.from(raw.put("reply_to", 50).put("reply_style", collectible)
+        .put("reply_sender", "Luis").put("webpage", page))!!
+    check(message.peerStyle == style && message.replySender == "Luis" && !message.replyStyle.isEmpty)
+    check(message.replyStyle.color == null && palette.apply(message.replyStyle).dark == listOf("#765432"))
+    check(message.replyStyle.profileLight == listOf("#456789"))
+    check(message.webpage?.site == "example.test" && message.webpage?.photo == true)
+    page.put("url", "javascript:alert(1)")
+    check(TGMessage.from(raw)?.webpage == null)
+    val direct = TGMessage(id = 1)
+    check(direct.authorStyle(chat) == style && direct.authorStyle(chat.copy(kind = "group")).isEmpty)
+    check(direct.copy(out = true).authorStyle(chat).isEmpty)
+    val conversation = store.conversation
+    val current = conversation.state.value
+    val before = current.message(sent.id)!!
+    val entry = JSONObject().put("id", target).put("reply_style", fields).put("reply_sender", "Ana")
+    fun update(peer: Long, account: String?) {
+        val batch = JSONObject().put("peer", peer).put("replies", JSONArray().put(entry))
+        conversation.receive(org.tgas.nativeui.TGEvent("reply_styles", batch, account))
+    }
+    update(201L, "other-account")
+    update(202L, current.account)
+    check(conversation.state.value.message(sent.id)?.replyStyle == before.replyStyle)
+    update(201L, current.account)
+    conversation.applyPeerPalette(palette)
+    val refreshed = conversation.state.value.message(sent.id)!!
+    check(refreshed.replyStyle == projected && refreshed.replySender == "Ana" && refreshed.text == before.text)
+    check(conversation.state.value.messages.map { it.id } == current.messages.map { it.id })
+}
 
 fun main(args: Array<String>): Unit = runBlocking {
     val haptics = JSONArray()
@@ -184,6 +237,7 @@ fun main(args: Array<String>): Unit = runBlocking {
     val mine = sent.messages.last()
     report.put("sent", JSONObject().put("reply", mine.replyTo).put("composer", sent.composerText).put("out", mine.out))
     report.put("seen", talk { s -> s.message(mine.id)?.read == true }.message(mine.id)!!.read)
+    checkPeerStyles(store, mine, target)
     store.conversation.react(target, "🔥")
     report.put("reacted", JSONArray(talk { s -> s.message(target)!!.reactions.any { it.value == "🔥" } }
         .message(target)!!.reactions.filter { it.chosen }.map { it.value }))
@@ -539,6 +593,10 @@ suspend fun menu(store: TGStore, report: JSONObject) {
     store.conversation.open(202L)
     val bruno = talk { s -> !s.loading && s.messages.isNotEmpty() }
     val seen = bruno.messages.last { it.out && it.read && !it.service }
+    check(store.conversation.quickReactions(seen) == listOf("😭", "💘", "🫡", "🥲", "❤️", "😈", "🔥"))
+    check(bruno.doubleTapReaction == "👍")
+    check(store.conversation.editedLine(seen.copy(editedAt = System.currentTimeMillis() / 1000))!!
+        .startsWith(store.t("Edited today at")))
     val brunoRead = store.conversation.readLine(seen, store.chats.state.value.chat(202L)!!)
     val brunoChat = store.chats.state.value.chat(202L)!!
     store.conversation.open(-1001000000301L)
@@ -549,7 +607,10 @@ suspend fun menu(store: TGStore, report: JSONObject) {
     report.put("read_time", JSONObject().put("user", brunoRead).put("group", groupRead)
         .put("unread", store.conversation.knowsReadTime(seen.copy(read = false), brunoChat))
         .put("long_ago", store.conversation.knowsReadTime(seen.copy(date = seen.date!! - 8 * 86_400), brunoChat))
-        .put("edited", editedMessage?.let { store.conversation.editedLine(it) }?.startsWith(store.t("Editado el") + " ")))
+        .put("edited", editedMessage?.let { msg ->
+            val line = store.conversation.editedLine(msg)
+            listOf("Edited at", "Edited today at").any { line?.startsWith(store.t(it) + " ") == true }
+        }))
     // A voice message transcribed: still on its way the first time, whole the next.
     store.conversation.open(201L)
     val voice = talk { s -> !s.loading && s.messages.any { it.voice } }.messages.last { it.voice }
@@ -607,6 +668,15 @@ suspend fun attachments(store: TGStore, report: JSONObject) = kotlinx.coroutines
     val early = recorder.stop(send = false)
     report.put("voice_stopped", JSONObject().put("sent", early).put("phase", recorder.state.value.phase.name)
         .put("clock", recorder.state.value.clock.startsWith("0:")))
+    repeat(2) {
+        val previous = recorder.state.value
+        check(!previous.preview.isNullOrEmpty())
+        recorder.resume()
+        withTimeout(10_000) { recorder.state.first { it.seconds > previous.seconds } }
+        check(!recorder.stop(send = false))
+        val joined = recorder.state.value
+        check(joined.phase == TGVoicePhase.RECORDED && joined.seconds > previous.seconds && joined.preview != previous.preview)
+    }
     val spokenSent = recorder.send()
     val spoken = talk { s -> s.messages.lastOrNull()?.voice == true }.messages.last()
     report.put("voice_sent", JSONObject().put("ok", spokenSent).put("kind", spoken.kind).put("duration", (spoken.duration ?: 0) >= 1))
@@ -634,6 +704,18 @@ suspend fun stickers(store: TGStore, report: JSONObject) = kotlinx.coroutines.co
     // Core.message_json uses empty media_kind and a boolean forwarded for ordinary messages.
     val plain = JSONObject().put("id", 401).put("out", true).put("text", "😀a😀").put("kind", "").put("forwarded", false)
     val pair = JSONArray().put(JSONArray().put("8502").put("😀"))
+    val info = JSONObject().put("id", 402).put("name", "Nombre 😀").put("emoji_status", "5886281284634848597")
+        .put("name_emojis", pair).put("preview", "Hola 😀").put("emojis", pair)
+        .put("draft", "Hoy 😀").put("draft_emojis", pair)
+    val row = org.tgas.nativeui.TGChat.from(info)!!
+    check(row.emojiStatus?.id == "5886281284634848597" && row.nameEmoji.single().at == 7)
+    check(row.previewEmoji.single().at == 5 && row.draftEmoji.single().at == 4)
+    check(org.tgas.nativeui.TGContact.from(info)?.emojiStatus == row.emojiStatus)
+    check(org.tgas.nativeui.TGChat.from(info.put("emoji_status_until", 1))?.emojiStatus == null)
+    val folder = org.tgas.nativeui.TGFolder.list(JSONArray().put(info.put("title", "Test 😀"))).single()
+    check(folder.emoji.single().id == "8502")
+    val notice = info.put("account", "test").put("peer", 402).put("body", "Aviso 😀")
+    check(org.tgas.nativeui.TGNotice.from(notice, 1)?.emoji?.single()?.at == 6)
     val exact = JSONArray().put(JSONArray().put(2).put(3).put("8502").put("😀"))
     val own = TGMessage.from(plain.put("custom_emojis", pair).put("custom_spans", exact))!!
     check(own.editable && own.kind == null && own.emoji.single().at == 3)
@@ -1151,6 +1233,18 @@ suspend fun settingsScreen(store: TGStore, report: JSONObject) {
     fun colour(key: String) = row(TGSettingsTab.APPEARANCE, key) as TGSettingRow.Colour
     fun sheet() = model.state.value.sheet
     val loaded = model.state.value
+    // Changing language must refresh the still-open selector, including on the way back.
+    val previousLanguage = loaded.values.optString("language", "en")
+    check(model.save(JSONObject().put("language", "es")))
+    val spanish = model.state.value.languages
+    check(spanish.first { it.value == "sq" }.label == "Albanés · Shqip")
+    check(spanish.none { it.value == "de" })
+    check(model.save(JSONObject().put("language", "en")))
+    val english = model.state.value.languages
+    check(english.first { it.value == "sq" }.label == "Albanian · Shqip")
+    check(english.map { it.value } != spanish.map { it.value })
+    check(model.save(JSONObject().put("language", previousLanguage)))
+    check(model.state.value.languages == loaded.languages)
     val retention = row(TGSettingsTab.NOTIFICATIONS, "s:history_retention_days") as TGSettingRow.Choice
     report.put("settings", JSONObject()
         .put("loaded", "${loaded.loaded}|${loaded.tab.key}|${loaded.languages.size > 5}|${loaded.cache.isNotEmpty()}")
@@ -1231,10 +1325,11 @@ suspend fun settingsScreen(store: TGStore, report: JSONObject) {
     model.act("a:download_history")
     val files = sheet() as TGSettingsSheet.History
     val choices = files.rows.map { file -> model.downloadChoices(file).joinToString(",") { it.first } }
-    val located = model.locate(files.rows[1])
-    val missing = model.locate(files.rows[0])
+    // 4.1: Ana's photo (saved to Photos) comes first; then the PDF (missing), the archive (in Files), the failure.
+    val located = model.locate(files.rows[2])
+    val missing = model.locate(files.rows[1])
     val missingTold = toast() == store.t("La copia guardada ya no está disponible.")
-    val message = model.download(files.rows[0], "message")?.id
+    val message = model.download(files.rows[1], "message")?.id
     model.act("a:download_history")
     model.selecting(true)
     listOf(31L, 30L, 30L).forEach { model.choose(it) }
@@ -1251,7 +1346,7 @@ suspend fun settingsScreen(store: TGStore, report: JSONObject) {
     val emptied = (sheet() as? TGSettingsSheet.History)?.rows?.size
     model.dismiss()
     report.put("histories", JSONObject()
-        .put("notifications", "${notes.rows.size}|${notes.rows.first().title.startsWith(store.t("Shown in app"))}|$cleared")
+        .put("notifications", "${notes.rows.size}|${notes.rows.any { (it.title + it.line).contains(store.t("Shown in app")) }}|$cleared")
         .put("downloads", JSONArray(files.rows.map { it.title }))
         .put("choices", JSONArray(choices))
         .put("locate", "$located|$missing|$missingTold|$message")
@@ -1462,20 +1557,22 @@ suspend fun accountScreen(store: TGStore, report: JSONObject) {
     val change2 = actions().items.map { it.text }
     actions().items.last().work()
     val removed = (row(TGSettingsTab.PREMIUM, "a:emoji_status") as TGSettingRow.Button).value
+    // 4.1 (point 16): «Name color» opens Telegram's «Profile / Name» screen on its tab.
+    val before = model.state.value.premium?.optInt("name_color")
     model.act("a:name_color")
-    val palette = (sheet() as TGSettingsSheet.Palette).palette
+    val style = (sheet() as TGSettingsSheet.ProfileStyle).field
     model.dismiss()
     model.setColor("name_color", 8)
     val three = (row(TGSettingsTab.PREMIUM, "a:name_color") as TGSettingRow.Swatch).colors
     model.setColor("name_color", null)
     val none = (row(TGSettingsTab.PREMIUM, "a:name_color") as TGSettingRow.Swatch).colors
-    model.setColor("name_color", palette.current)
+    model.setColor("name_color", before)
     model.tap(row(TGSettingsTab.PREMIUM, "g:hide_read_marks"))
     val hidden = (row(TGSettingsTab.PREMIUM, "g:hide_read_marks") as TGSettingRow.Toggle).on
     model.tap(row(TGSettingsTab.PREMIUM, "g:hide_read_marks"))
     report.put("premium_edits", JSONObject()
         .put("status", "${picker == TGSettingsSheet.EmojiStatus}|${lasting.items.size}|$status|${JSONArray(change2)}|$removed")
-        .put("palette", "${palette.field}|${palette.options.size}|${palette.current}|${JSONArray(three)}|${none.size}|${(row(TGSettingsTab.PREMIUM, "a:name_color") as TGSettingRow.Swatch).colors}")
+        .put("palette", "$style|$before|${JSONArray(three)}|${none.size}|${(row(TGSettingsTab.PREMIUM, "a:name_color") as TGSettingRow.Swatch).colors}")
         .put("privacy", "$hidden|${(row(TGSettingsTab.PREMIUM, "g:hide_read_marks") as TGSettingRow.Toggle).on}"))
     // Where the buttons lead: «Dispositivos», Telegram's page to delete the account, a QR code read
     model.act("a:devices")
@@ -2326,7 +2423,7 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(core.outbox.get(208), [])
         tools = report['tools']
         self.assertEqual(tools['first'], tools['language'])
-        self.assertEqual(tools['languages'], 25)
+        self.assertEqual(tools['languages'], 24)
         self.assertEqual(tools['translated']['title'], 'Translation')
         self.assertTrue(tools['translated']['text'].startswith('[FR] '))
         self.assertEqual(tools['summary']['title'], 'Summarize with Telegram AI')
@@ -2337,8 +2434,8 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([tools['reported'], tools['told'], tools['closed'], tools['old']], [True, True, True, False])
         self.assertEqual(report['all_reactions'], {'count': len(preview.REACTIONS), 'first': '👍', 'id': True})
         read = report['read_time']
-        self.assertRegex(read['user'], r'^✓✓ Read time · \d\d:\d\d$')
-        self.assertRegex(read['group'], r'^✓✓ Read time · .+ \(3\)$')
+        self.assertRegex(read['user'], r'^✓✓ Read(?: today)? at \d\d:\d\d$')
+        self.assertRegex(read['group'], r'^✓✓ Read(?: today)? at .+ \(3\)$')
         self.assertIs(read['unread'], False)
         self.assertIs(read['long_ago'], False)
         self.assertIs(read.get('edited'), True)
@@ -2580,12 +2677,12 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
         # The histories: «Ir a la descarga»'s choices, the copy that is gone, «Ir al mensaje», deleting
         histories = report['histories']
         self.assertEqual(histories['notifications'], '5|true|0')
-        self.assertEqual(histories['downloads'], ['presupuesto.pdf', 'fotos-viaje.zip', 'informe.mp4'])
-        self.assertEqual(histories['choices'], ['message,again', 'locate,message,again', 'message,again'])
+        self.assertEqual(histories['downloads'], ['IMG_2041.jpg', 'presupuesto.pdf', 'fotos-viaje.zip', 'informe.mp4'])
+        self.assertEqual(histories['choices'], ['locate,message,again', 'message,again', 'locate,message,again', 'message,again'])
         self.assertEqual(histories['locate'], 'true|false|true|201')
         self.assertEqual(histories['picked'], [31])
-        self.assertEqual(histories['left'], [30, 29])
-        self.assertEqual(histories['period'], 'false|true|true|2|0')
+        self.assertEqual(histories['left'], [32, 30, 29])
+        self.assertEqual(histories['period'], 'false|true|true|3|0')
         self.assertEqual((core.download_rows, core.notification_rows), ([], []))
         # Telegram's notification settings: a kind, a chat (muted in the list, then not), reactions, reset
         telegram = report['telegram_notifications']
@@ -2617,7 +2714,7 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
         look = report['customization']
         self.assertEqual(look['rows'], [
             'd:design', 'd:note', 'n:material', 'n:motion', 'n:haptics', 'n:floating_button', 'n:close_picker',
-            'n:folder_tags', 'n:tab_bar', 'n:transparent', 'n:note', 'a:logos',
+            'n:folder_tags', 'n:transparent', 'n:note', 'a:logos',
             'l:native_dialogs', 's:reduce_animations', 's:bubble_radius', 's:button_radius', 's:menu_radius',
             'a:wallpaper_all', 'b:follow', 'a:background_image', 'l:background_sync', 'b:note',
             'e:text_bold', 'e:text_italic', 'e:text_strike', 'e:text_uppercase', 'e:text_underline', 'e:text_underline_color',
@@ -2634,7 +2731,9 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
         # The reset puts the effects, the corners and the designs' own options back (phase 5a, also on the web)
         self.assertEqual(report['customization_reset'], 'true|solid|0|0')
         self.assertEqual((core.interface_picture, core.walls.get('_follow'), core.look_values.get('effects')), (None, False, None))
-        self.assertNotIn('native', core.look_values)
+        # (4.1: a later save stores the native options again, as Core.save_appearance does, at their defaults)
+        from tg_ascii_mobile.native_ui import native_options
+        self.assertEqual(core.look_values.get('native', {}), native_options(None) if 'native' in core.look_values else {})
         # «Logos de la app»: the catalogue; blue drafted (the preview asks /logo for it); applied with the app's
         # icon; a picture of its own, then removed
         logos = report['logos']
@@ -2653,7 +2752,7 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report['editor_reset'], '[#d6e2d1]|false|[#AABBCC, #ddeeff]|true')
         # Phase 3o: «Cuenta» (Siri only on iOS), «Telegram Premium» and the search, which finds their options
         tabs = report['account_tabs']
-        account = ['m:first', 'm:last', 'm:username', 'm:about', 'c:', 'c:', 'a:account_add', 'a:delete_account',
+        account = ['a:edit_account', 'm:first', 'm:last', 'm:username', 'm:about', 'c:', 'c:', 'a:account_add', 'a:delete_account',
                    'a:devices', 'a:scan_qr', 's:ask_account_startup', 'k:biometric', 'k:delay', 'a:lock_now',
                    'a:lock_change', 'a:lock_disable']
         self.assertEqual(tabs['account'], account)
@@ -2674,7 +2773,7 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
         # An emoji status for an hour, then removed; the name colours (three of them, none, back); a privacy switch
         premium = report['premium_edits']
         self.assertEqual(premium['status'], 'true|5|5368324170671202286|["Choose","Remove"]|—')
-        self.assertEqual(premium['palette'], 'name_color|9|3|["#a695e7","#6ec9cb","#ee7aae"]|0|[#7bc862]')
+        self.assertEqual(premium['palette'], 'name_color|3|["#a695e7","#6ec9cb","#ee7aae"]|0|[#7bc862]')
         self.assertEqual(premium['privacy'], 'true|false')
         self.assertIsNone(core.premium['emoji_status'])
         self.assertEqual(core.premium['name_color'], 3)

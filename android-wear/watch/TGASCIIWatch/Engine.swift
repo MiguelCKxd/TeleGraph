@@ -24,16 +24,30 @@ enum WatchLanguage {
 
     /// The watch's language as one of the app's codes.
     static var device: String {
-        let id = (Locale.preferredLanguages.first ?? "en").lowercased()
-        if id.hasPrefix("zh") { return "zh-Hans" }
-        if id.hasPrefix("ca") && id.contains("valencia") { return "ca-valencia" }
-        if id.hasPrefix("es-") && !id.hasPrefix("es-es") { return "es-419" }
-        let code = String(id.split(separator: "-").first ?? "en")
+        deviceLanguage(Locale.preferredLanguages.first ?? "en")
+    }
+
+    static func deviceLanguage(_ tag: String) -> String {
+        let id = tag.replacingOccurrences(of: "_", with: "-").lowercased()
+        let parts = id.split(separator: "-")
+        let code = String(parts.first ?? "en")
         switch code {
-        case "no", "nn": return "nb"
+        case "zh":
+            let traditional = parts.contains("hant") ||
+                (!parts.contains("hans") && parts.contains { ["hk", "mo", "tw"].contains($0) })
+            return traditional ? "zh-Hant" : "zh-Hans"
+        case "pa" where parts.contains("arab") || (parts.contains("pk") && !parts.contains("guru")):
+            return "pa-Arab"
+        case "ro" where parts.contains("md"): return "ro-MD"
+        case "mo": return "ro-MD"
+        case "ca" where parts.contains("valencia"): return "ca-valencia"
+        case "es" where parts.count > 1 && !parts.dropFirst().contains("es"): return "es-419"
+        case "no": return "nb"
         case "tl": return "fil"
         case "iw": return "he"
+        case "in": return "id"
         case "oc": return "oc-aran"
+        case "de": return "en"
         default: return code
         }
     }

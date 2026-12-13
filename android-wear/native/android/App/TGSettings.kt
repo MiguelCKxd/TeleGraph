@@ -114,6 +114,11 @@ data class TGHistoryRow(
     val available: Boolean = false,
     val located: Boolean = false,
     val saved: String = "",
+    /** 4.1: what the entry was: the message of a notification, or the chat a file came from. */
+    val content: String = "",
+    /** 4.1: the downloaded photo or video's thumbnail, or the kind of file («photo», «video», «audio»…, «bell»). */
+    val thumbnail: String? = null,
+    val symbol: String? = null,
 )
 
 /** The sheet over Settings. */
@@ -160,6 +165,12 @@ sealed class TGSettingsSheet {
 
     /** Phase 3o: the custom emoji of «Emoji status». */
     data object EmojiStatus : TGSettingsSheet()
+
+    /** 4.1: «Edit profile», as Telegram's. */
+    data object AccountEditor : TGSettingsSheet()
+
+    /** 4.1 (point 16): Telegram Premium's «Profile / Name» screen, open on [field] (profile_color or name_color). */
+    data class ProfileStyle(val field: String) : TGSettingsSheet()
 }
 
 /** A choice of a sheet: its text, red when it cannot be undone, ticked when chosen; [work] starts once the sheet has gone. */
@@ -280,15 +291,20 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
         val look = call { api.appearance(account = account) as? JSONObject }?.getOrNull() ?: JSONObject()
         mutable.update { it.copy(values = values, look = look, loaded = true) }
         loadTab(mutable.value.tab)
+        refreshLanguages()
+        refreshCache()
+    }
+
+    private suspend fun refreshLanguages() {
+        val language = text("language")
         val languages = runCatching { api.languages() as? JSONArray }.getOrNull()
-        if (languages != null && current()) {
+        if (languages != null && current() && language == text("language")) {
             mutable.update {
                 it.copy(languages = (0 until languages.length()).mapNotNull { index ->
                     languages.optJSONArray(index)?.let { pair -> TGSettingOption(pair.optString(0), pair.optString(1)) }
                 })
             }
         }
-        refreshCache()
     }
 
     private suspend fun refreshCache() {
@@ -553,7 +569,10 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
         val before = text("language")
         val result = call { api.settings(values = values) as? JSONObject }?.getOrNull() ?: return false
         mutable.update { it.copy(values = result) }
-        if (values.has("language") && result.optString("language") != before) store.relocalize()
+        if (values.has("language") && result.optString("language") != before) {
+            store.relocalize()
+            refreshLanguages()
+        }
         return true
     }
 
@@ -678,7 +697,10 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             }
             store.play(TGHaptic.SUCCESS)
             store.refreshLook()
-            if (text("language") != before) store.relocalize()
+            if (text("language") != before) {
+                store.relocalize()
+                refreshLanguages()
+            }
         })
     }
 
@@ -842,19 +864,47 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             if (kind == "downloads") {
                 val state = mapOf("ready" to "Descarga completada", "failed" to "Descarga fallida", "cancelled" to "Descarga cancelada")
                 val total = row.optLong("total")
-                TGHistoryRow(id, row.optString("name").ifEmpty { t("File") },
+                val name = row.optString("name")
+                val peer = row.optLong("peer")
+                val messageId = row.optLong("message_id")
+                // 4.1: the chat it came from and what the file is.
+                val (symbol, visual) = fileKind(name)
+                val thumbnail = if (visual && peer != 0L && messageId > 0 && store.state.value.inlineMedia)
+                    store.client.resource("/media", mapOf("peer" to peer.toString(), "id" to messageId.toString(), "thumb" to "1"))
+                else null
+                TGHistoryRow(id, name.ifEmpty { t("File") },
                     listOf(state[row.optString("state")]?.let(t) ?: row.optString("state"), if (total > 0) TGDownload.size(total) else "",
                         date(row.optDouble("stamp"))).filter { it.isNotEmpty() }.joinToString(" · "),
-                    peer = row.optLong("peer"), messageId = row.optLong("message_id"), available = row.optBoolean("available"),
-                    located = row.optBoolean("located"), saved = if (row.isNull("saved")) "" else row.optString("saved"))
+                    peer = peer, messageId = messageId, available = row.optBoolean("available"),
+                    located = row.optBoolean("located"), saved = if (row.isNull("saved")) "" else row.optString("saved"),
+                    content = store.chats.state.value.chat(peer)?.name ?: "", thumbnail = thumbnail, symbol = symbol)
             } else {
                 val phases = mapOf("received" to "Received", "duplicate" to "Duplicate suppressed", "suppressed" to "Not shown",
                     "in_app" to "Shown in app", "submitted" to "Submitted to system", "failed" to "Delivery failed")
                 val phase = row.optString("phase")
-                TGHistoryRow(id, (phases[phase]?.let(t) ?: phase) + " · " + row.optString("source"),
-                    listOf(date(row.optDouble("stamp")), row.optString("content")).filter { it.isNotEmpty() }.joinToString(" · "))
+                val what = (phases[phase]?.let(t) ?: phase) + " · " + row.optString("source")
+                // 4.1: a notification shown keeps «chat: message»; the entry leads with who wrote and what.
+                val content = if (row.isNull("content")) "" else row.optString("content")
+                if (content.isEmpty()) {
+                    TGHistoryRow(id, what, date(row.optDouble("stamp")))
+                } else {
+                    val parts = content.split(":", limit = 2).map { it.trim() }
+                    val named = parts.size == 2 && parts[0].isNotEmpty()
+                    TGHistoryRow(id, if (named) parts[0] else what, "$what · ${date(row.optDouble("stamp"))}",
+                        content = if (named) parts[1] else content, symbol = "bell")
+                }
             }
         }
+    }
+
+    /** What kind of file a downloaded name is: its symbol, and whether it has a picture to show. */
+    private fun fileKind(name: String): Pair<String, Boolean> = when (name.substringAfterLast('.', "").lowercase()) {
+        "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "bmp", "tif", "tiff" -> "photo" to true
+        "mp4", "mov", "m4v", "webm", "mkv", "avi", "3gp" -> "video" to true
+        "mp3", "m4a", "ogg", "oga", "opus", "wav", "flac", "aac" -> "audio" to false
+        "zip", "rar", "7z", "tar", "gz", "xz" -> "archive" to false
+        "apk", "ipa" -> "app" to false
+        else -> "file" to false
     }
 
     /** «Select» / «Cancel»: choosing entries to delete together. */

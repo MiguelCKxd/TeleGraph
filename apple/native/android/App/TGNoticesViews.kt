@@ -147,7 +147,7 @@ private fun TGNoticeBanner(store: TGStore, notice: TGNotice, state: TGNoticeStat
                             if (notice.conversation.isNotEmpty()) {
                                 Text(notice.conversation, style = theme.small(0.85f, theme.muted), maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
                             }
-                            Text(notice.body, style = theme.style(TGTextStyle.BODY), maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
+                            TGInlineLabel(store, notice.body, notice.emoji, account = notice.account, style = theme.style(TGTextStyle.BODY), maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
                         }
                     }
                     if (notice.reply != null) TGButton(store.t("Reply"), { store.notices.startReply() })
@@ -228,7 +228,7 @@ private fun TGModernNoticeBanner(store: TGStore, notice: TGNotice, state: TGNoti
                                 Text(notice.conversation, style = theme.style(TGTextStyle.CAPTION, color = theme.muted), maxLines = 1,
                                     overflow = TextOverflow.Ellipsis)
                             }
-                            Text(notice.body, style = theme.style(TGTextStyle.SUBHEADLINE), maxLines = tgReadableLines(2), overflow = TextOverflow.Ellipsis)
+                            TGInlineLabel(store, notice.body, notice.emoji, account = notice.account, style = theme.style(TGTextStyle.SUBHEADLINE), maxLines = tgReadableLines(2), overflow = TextOverflow.Ellipsis)
                         }
                     }
                     if (notice.reply != null) {

@@ -27,11 +27,13 @@ private struct TGNewsFeed: View {
     @Environment(\.tgNavigate) private var navigate
     /// The posts' sponsor details opened («Información del patrocinador»).
     @State private var details = Set<String>()
+    /// 4.0.2: the photo or video opened from a post.
+    @State private var viewer: TGViewerRequest?
 
     init(store: TGStore, modern: Bool) {
         self.store = store
         self.modern = modern
-        _news = StateObject(wrappedValue: TGNews(store: store))
+        _news = StateObject(wrappedValue: TGNews.feed(store))
     }
 
     var body: some View {
@@ -39,7 +41,16 @@ private struct TGNewsFeed: View {
             if modern { modernBody } else { classicBody }
         }
         .task { await news.appear() }
+        // 4.0.2: what the held «News» tab asks for.
+        .onReceive(NotificationCenter.default.publisher(for: .tgNewsCommand)) { note in
+            guard let command = note.object as? String else { return }
+            Task { if command == "refresh" { await news.refresh() } else { await news.choose(command) } }
+        }
         .tgSettingQuestion(store, modern: modern, question: $news.question)
+        .fullScreenCover(item: $viewer) { request in
+            TGViewer(store: store, request: request, modern: modern) { tgPresentViewer($viewer, nil) }
+                .environment(\.tgTheme, theme)
+        }
     }
 
     private func open(_ post: TGNewsPost) {
@@ -185,7 +196,13 @@ private struct TGNewsFeed: View {
                 switch phase {
                 case .success(let image): image.resizable().scaledToFit()
                 case .failure: label(post)
-                default: (modern ? theme.panel : theme.line.opacity(0.4)).frame(height: 180)
+                default:
+                    // 4.1: Telegram's blurred preview while the picture loads, instead of an empty box.
+                    if let data = post.preview, let preview = UIImage(data: data) {
+                        Image(uiImage: preview).resizable().scaledToFit().blur(radius: 6)
+                    } else {
+                        (modern ? theme.panel : theme.line.opacity(0.4)).frame(height: 180)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: 320, alignment: .leading)
@@ -197,6 +214,10 @@ private struct TGNewsFeed: View {
                 }
             }
             .accessibilityLabel(store.t(post.mediaLabel ?? "Foto"))
+            // 4.0.2: a tap opens it in the viewer, as in the chat.
+            .contentShape(shape)
+            .onTapGesture { if let request = news.viewer(post) { tgPresentViewer($viewer, request) } }
+            .accessibilityAddTraits(.isButton)
         } else if post.mediaLabel != nil {
             label(post)
         }

@@ -224,6 +224,11 @@ WALLPAPER_GALLERY = [
      'motion': False, 'blur': False, 'intensity': 45, 'rotation': 0},
     {'id': '7004', 'name': 'montañas', 'colors': [], 'has_file': True, 'pattern': False,
      'motion': False, 'blur': False, 'intensity': None, 'rotation': None},
+    # 4.1: the dark ones, as the night versions of Telegram's chat themes give them.
+    {'id': '7003-d0', 'name': 'garabatos', 'colors': ['#16241c', '#28463a'], 'has_file': True, 'pattern': True,
+     'motion': False, 'blur': False, 'intensity': -55, 'rotation': 0, 'dark': True},
+    {'id': '7005-d1', 'name': 'noche', 'colors': ['#0e1626', '#23284f', '#3b1f47', '#101a2c'], 'has_file': False,
+     'pattern': False, 'motion': True, 'blur': False, 'intensity': None, 'rotation': None, 'dark': True},
 ]
 # The «garabatos» pattern, as Telegram sends it (a gzipped SVG that web_pattern redraws).
 # A tall pattern of 120-point tiles (as Telegram's: portrait, groups with transforms, filled and stroked paths).
@@ -387,11 +392,13 @@ def _notify(**changes):
 def sample_notification_history():
     """Core.api_notification_history's rows, the newest first."""
     now = time.time()
-    rows = [(now - 120, 'in_app', 'Ana García', 'Shown in app', '¿Quedamos a las 6?'),
-            (now - 3600, 'submitted', 'Equipo TeleGraph', 'Submitted to system', 'Luis: subo la versión'),
-            (now - 3700, 'duplicate', 'Equipo TeleGraph', 'Duplicate suppressed', ''),
-            (now - 86400 * 2, 'received', 'Bruno Díaz', 'Received', 'Te paso el archivo'),
-            (now - 86400 * 9, 'failed', 'Noticias de tecnología', 'Delivery failed', '')]
+    # As the core keeps them (notification_history.record): where it came from, a digest, and «title: text»
+    # only for what was shown.
+    rows = [(now - 120, 'in_app', 'live', 'a1', 'Ana García: ¿Quedamos a las 6?'),
+            (now - 3600, 'submitted', 'push', 'b2', 'Equipo TeleGraph: Luis: subo la versión'),
+            (now - 3700, 'duplicate', 'push', 'b2', ''),
+            (now - 86400 * 2, 'received', 'push', 'c3', ''),
+            (now - 86400 * 9, 'failed', 'push', 'd4', '')]
     return [{'stamp': stamp, 'phase': phase, 'source': source, 'event': event, 'content': content, 'id': 90 - index}
             for index, (stamp, phase, source, event, content) in enumerate(rows)]
 
@@ -399,7 +406,11 @@ def sample_notification_history():
 def sample_download_history():
     """MobileDownloads.api_download_history's rows: a file still in the app, one saved to Files, a failure."""
     now = time.time()
-    return [{'stamp': now - 600, 'peer': 201, 'message_id': 1003, 'name': 'presupuesto.pdf', 'total': 482133,
+    # 4.1: Ana's photo (message 1078), so the history shows its thumbnail.
+    return [{'stamp': now - 120, 'peer': 201, 'message_id': 1078, 'name': 'IMG_2041.jpg', 'total': 1_843_200,
+             'state': 'ready', 'error': None, 'id': 32, 'job': None, 'saved': 'save_gallery', 'available': False,
+             'located': True},
+            {'stamp': now - 600, 'peer': 201, 'message_id': 1003, 'name': 'presupuesto.pdf', 'total': 482133,
              'state': 'ready', 'error': None, 'id': 31, 'job': None, 'saved': None, 'available': False, 'located': False},
             {'stamp': now - 7200, 'peer': 202, 'message_id': 2002, 'name': 'fotos-viaje.zip', 'total': 18874368,
              'state': 'ready', 'error': None, 'id': 30, 'job': None, 'saved': 'save', 'available': False, 'located': True},
@@ -866,6 +877,8 @@ class PreviewCore:
                 'native': {'material': 'translucent', 'motion': 'fast', 'floating_button': False}})
         appearance = dict(appearance, background=self.interface_picture.name if self.interface_picture else '',
                           dim=appearance.get('dim', 55))
+        if not self.custom_look:
+            appearance['presentation'] = self.presentation_values()
         # Core.watch_appearance: the palette, the name, the size and the switches; then interface_look.
         theme = 'light' if values.get('theme') == 'light' else 'dark'
         look = dict({'bg': '#f4f8f3', 'panel': '#ffffff', 'text': '#14532d', 'muted': '#4a6854', 'strong': '#0b4521'}
@@ -1204,6 +1217,9 @@ class PreviewCore:
         from tg_ascii_mobile.native_ui import native_options
         from tg_ascii_mobile.presentation import validated
         look = self.look_values
+        # Core.save_appearance stores the whole appearance: the navigation shown and native options without 4.0.1's own.
+        look['presentation'] = self.presentation_values()
+        look['native'] = native_options(look.get('native'))
         if 'dim' in values:
             look['dim'] = max(0, min(100, int(values['dim'])))
         for key in ('swipe_left', 'swipe_right'):
@@ -1272,6 +1288,67 @@ class PreviewCore:
                 raise ValueError('period')
         return [row for row in rows if not start <= row['stamp'] <= end]
 
+    async def account_edit_call(self, name, params):
+        """4.1 point 15: «Edit profile» (AccountEditor); None for other names."""
+        from tg_ascii_mobile.account_edit import EMOJI_BACKGROUNDS, PRIVACY_BASES
+        calls = ('account_details', 'save_account', 'set_birthday', 'set_profile_privacy', 'my_channels',
+                 'set_personal_channel', 'set_automation', 'set_my_photo', 'emoji_photo_options', 'emoji_photo_emoji',
+                 'set_emoji_photo', 'delete_my_photo', 'set_style', 'style_gifts', 'style_icons')
+        if name not in calls:
+            return None
+        if params.get('account') not in (None, self.account):
+            raise ValueError('The active account changed.')
+        edit = self.__dict__.setdefault('account_edit', {
+            'birthday': {'day': 25, 'month': 11, 'year': 1990}, 'personal_channel': None, 'automation': None,
+            'privacy': {'about': {'base': 'Everyone', 'exceptions': False}, 'birthday': {'base': 'Contacts only', 'exceptions': False}},
+            'photo': False, 'name_style': {'color': 5, 'background_emoji_id': None, 'collectible': None, 'colors': None},
+            'profile_style': {'color': 3, 'background_emoji_id': None, 'collectible': None, 'colors': None}})
+        channels = [{'id': '-1001777000001', 'name': 'Diario de TeleGraph', 'username': 'telegraph_diario'}]
+
+        def details():
+            return {**{key: self.me.get(key, '') for key in ('first', 'last', 'about', 'username')},
+                    'phone': '34600111222', 'premium': self.account in PREMIUM, **copy.deepcopy(edit)}
+        await asyncio.sleep(.3)
+        if name == 'save_account':
+            for key in ('first', 'last', 'about', 'username'):
+                self.me[key] = str(params.get(key, self.me.get(key, ''))).strip()
+            self.me['username'] = self.me['username'].lstrip('@')
+        elif name == 'set_birthday':
+            edit['birthday'] = None if params.get('day') is None else {
+                'day': int(params['day']), 'month': int(params['month']), 'year': int(params['year']) if params.get('year') else None}
+        elif name == 'set_profile_privacy':
+            if params.get('field') not in edit['privacy'] or params.get('base') not in PRIVACY_BASES:
+                raise ValueError('Invalid privacy setting')
+            edit['privacy'][params['field']] = {'base': params['base'], 'exceptions': False}
+        elif name == 'my_channels':
+            return channels
+        elif name == 'set_personal_channel':
+            edit['personal_channel'] = next(({'id': item['id'], 'name': item['name']} for item in channels
+                                             if item['id'] == str(params.get('peer'))), None)
+        elif name == 'set_automation':
+            bot = str(params.get('username') or '').strip().lstrip('@')
+            if bot and not bot.lower().endswith('bot'):
+                raise ValueError('Choose a bot')
+            edit['automation'] = {'id': '9001', 'name': bot, 'username': bot} if bot else None
+        elif name in ('set_my_photo', 'set_emoji_photo'):
+            edit['photo'] = True
+            # 4.1: what the last photo was made of, as the test of the «Stickers» tab reads it.
+            edit['photo_from'] = 'sticker' if params.get('sticker') else 'emoji' if name == 'set_emoji_photo' else 'picture'
+        elif name == 'delete_my_photo':
+            edit['photo'] = False
+        elif name == 'emoji_photo_options':
+            return {'backgrounds': [list(colours) for colours in EMOJI_BACKGROUNDS]}
+        elif name in ('emoji_photo_emoji', 'style_icons'):
+            emoji = [document for pack in STICKER_PACKS if pack['emoji'] for document in pack['documents']]
+            return [{'id': ident, 'emoji': alt, 'animated': False, 'video': False} for ident, alt in emoji]
+        elif name == 'style_gifts':
+            return []
+        elif name == 'set_style':
+            key = 'profile_style' if params.get('field') == 'profile_color' else 'name_style'
+            edit[key] = {'color': params.get('color'), 'background_emoji_id': params.get('background_emoji'),
+                         'collectible': params.get('collectible'), 'colors': None}
+        return details()
+
     async def account_call(self, name, params):
         """Phase 3o: «Cuenta», «Telegram Premium» and «Dispositivos»; None for other names."""
         from tg_ascii.i18n import tr
@@ -1324,6 +1401,9 @@ class PreviewCore:
             self.siri = set(peers)
             print('siri_chats: %d chats for Siri' % len(self.siri), flush=True)
             return True
+        answer = await self.account_edit_call(name, params)
+        if answer is not None:
+            return answer
         if name == 'premium_settings':
             await asyncio.sleep(.4)
             return copy.deepcopy(self.premium)
@@ -1411,8 +1491,9 @@ class PreviewCore:
                 self.window_layouts[account] = window_layout(values['windows'], account)
             return self.save_look(values)
         if name == 'languages':
-            from tg_ascii.i18n import LANGUAGES
-            return [[code, label] for code, label in LANGUAGES.items()]
+            from tg_ascii_mobile import languages, strings
+            strings.install()
+            return languages.choices()
         if name in ('cache_size', 'clear_cache'):
             from tg_ascii.app_data import human_size
             size = human_size(self.cache_bytes)
@@ -1456,6 +1537,7 @@ class PreviewCore:
         if name == 'default_reaction_choices':
             current = self.settings_snapshot()['quick_reaction']
             return {'standard': ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '🎉', '👏', '🤔'],
+                    'quick': ['😭', '💘', '🫡', '🥲', '❤️', '😈', '🔥'],
                     'custom': [current] if current.isdecimal() else [], 'current': current}
         if name == 'set_default_reaction':
             value = str(params.get('value') or '').strip()
@@ -1649,7 +1731,7 @@ class PreviewCore:
 
     # Phase 3r: «Noticias» (MobileNews.api_news_page), from the channel's own posts so that «Abrir publicación»
     # finds them; a sponsored post in each section and Premium only on the account that has it.
-    NEWS_CALLS = ('news_page', 'news_ad_event', 'tv_share_news')
+    NEWS_CALLS = ('news_page', 'news_kept', 'news_ad_event', 'tv_share_news')
     NEWS_ADS = {
         'added': {'id': 'a1b2c3d4e5f60718', 'title': 'TeleGraph para equipos', 'recommended': False,
                   'text': 'Chats de trabajo ordenados por carpetas, en el móvil y en el ordenador.',
@@ -1898,6 +1980,10 @@ class PreviewCore:
         section = params.get('section')
         if section not in ('added', 'for_you'):
             raise ValueError('Invalid news page')
+        kept = self.__dict__.setdefault('kept_news', {})
+        if name == 'news_kept':
+            # 4.1: what MobileNews kept from the section's last first page.
+            return {'rows': [dict(row) for row in kept.get((self.account, section), ())]}
         if name == 'news_ad_event':
             if params.get('ad_id') != self.NEWS_ADS[section]['id'] or type(params.get('clicked', False)) is not bool:
                 raise PermissionError('Sponsored message unavailable')
@@ -1919,6 +2005,8 @@ class PreviewCore:
             rows = [self.news_row(post) for post in posts[:5]]
             more = len(posts) > 5
             cursor = [rows[-1]['date'], 1000000302, rows[-1]['id']] if more else None
+        if first and not params.get('cursor'):
+            kept[(self.account, section)] = [dict(row) for row in rows]
         return {'status': 'ok', 'rows': rows, 'cursor': cursor, 'more': more,
                 'sponsored': [dict(self.NEWS_ADS[section])] if first else [],
                 'ad_policy': dict(self.NEWS_POLICY[section]) if first else {}}
@@ -2288,6 +2376,8 @@ class PreviewCore:
             return pathlib.Path(audio)
         if message is None or not message.get('visual'):
             return None
+        if message.get('replaced') and pathlib.Path(message['replaced']).is_file():
+            return pathlib.Path(message['replaced'])
         # TG_PREVIEW_VIDEO: a video file the sample videos play (their thumbnails stay pictures).
         video = os.environ.get('TG_PREVIEW_VIDEO')
         if video and not thumbnail and message['kind'] in ('video', 'gif') and pathlib.Path(video).is_file():
@@ -2633,9 +2723,19 @@ class PreviewCore:
                 'keep_connected': look.get('keep_connected', False),
                 'background_sync': look.get('background_sync', False), 'native_dialogs': look.get('native_dialogs', False),
                 'watch_own': look.get('watch_own', False), 'effects': copy.deepcopy(look.get('effects', {})),
-                'native': native_options(look.get('native')), 'presentation': validated(look.get('presentation')),
+                'native': native_options(look.get('native')), 'presentation': self.presentation_values(),
                 'brand_logo': self.brand_logo(look.get('brand_logo')),
                 'brand_photo': self.logo_photo.name if self.logo_photo else ''}
+
+    def presentation_values(self):
+        """Core.appearance's «Composición de la interfaz», with 4.1's navigation as a file of 4.0.1 had it."""
+        from tg_ascii_mobile.native_ui import legacy_navigation
+        from tg_ascii_mobile.presentation import validated
+        presentation = validated(self.look_values.get('presentation'))
+        navigation = legacy_navigation(self.look_values)
+        if navigation is not None:
+            presentation['navigation'] = navigation
+        return presentation
 
     @staticmethod
     def brand_logo(values=None):
@@ -2767,13 +2867,34 @@ class PreviewCore:
     async def backdrop_call(self, name, params):
         """Phase 3l's methods; None for other names."""
         from tg_ascii.i18n import tr
-        if name in ('wallpaper_gallery', 'apply_chat_wallpaper', 'remote_chat_wallpaper', 'follow_chat_wallpapers') \
+        if name in ('wallpaper_gallery', 'wallpaper_preview', 'apply_chat_wallpaper', 'remote_chat_wallpaper',
+                    'follow_chat_wallpapers') \
                 and params.get('account') != self.account:
             raise ValueError('The active account changed.')
         if name == 'wallpaper_gallery':
             await asyncio.sleep(.3)
             self.gallery_open = True
             return copy.deepcopy(WALLPAPER_GALLERY)
+        if name == 'wallpaper_preview':
+            # 4.1: the gallery's small picture of a background (MobileCore.api_wallpaper_preview).
+            import hashlib
+            from types import SimpleNamespace
+            from tg_ascii_mobile.wallpapers import gallery_preview
+            record = next((item for item in WALLPAPER_GALLERY if item['id'] == str(params.get('id'))), None)
+            if record is None or not self.gallery_open:
+                raise ValueError('Reopen the wallpaper gallery')
+            name = hashlib.sha256(record['id'].encode()).hexdigest()[:32] + '.jpg'
+            target = self.wallpaper_folder() / 'previews' / name
+            if not target.is_file():
+                await asyncio.sleep(.2)
+                colors = [int(color[1:], 16) for color in record['colors']] + [None] * 4
+                settings = SimpleNamespace(background_color=colors[0], second_background_color=colors[1],
+                                           third_background_color=colors[2], fourth_background_color=colors[3],
+                                           intensity=record['intensity'], rotation=record['rotation'] or 0)
+                source = self.landscape() if record['has_file'] and not record['pattern'] else None
+                shown = SimpleNamespace(settings=settings, pattern=record['pattern'])
+                await asyncio.to_thread(gallery_preview, shown, source, target)
+            return name
         if name == 'follow_chat_wallpapers':
             self.walls['_follow'] = bool(params.get('enabled'))
             look = self.appearance_record()
@@ -3227,7 +3348,13 @@ class PreviewCore:
             return {'key': key}
         if name == 'edit':
             message = self.message(peer, int(params.get('id')))
-            text = str(params.get('text') or '')
+            # 4.0.2: with «media», a staged picture replaces the photo, and without «text» the caption stays.
+            if params.get('media'):
+                message['replaced'] = str(self.staged(params['media']))
+            if params.get('text') is None and params.get('media'):
+                text = str(message.get('caption' if message.get('visual') else 'text') or '')
+            else:
+                text = str(params.get('text') or '')
             custom = _custom_spans(params.get('custom'), text)
             message['caption' if message.get('visual') else 'text'] = text
             message.update(edited=True, edited_at=int(time.time()), custom_spans=custom,
@@ -3372,9 +3499,15 @@ class PreviewCore:
             if voice is None or voice['capture'] != params.get('capture'):
                 raise ValueError(tr('Nothing was recorded.'))
             self.voice = None
+            from tg_ascii_mobile import opus_mux
             target = self.staging_path('voice.ogg')
-            target.write_bytes(b'OggS' + bytes(600))
-            return {'key': target.name, 'preview': target.name, 'duration': round(time.monotonic() - voice['started'], 1)}
+            packets = [b'\xf8\xff\xfe'] * max(1, round(50 * (time.monotonic() - voice['started'])))
+            target.write_bytes(opus_mux.write_ogg(packets, pre_skip=0))
+            preview = target.with_suffix('.caf')
+            seconds = opus_mux.ogg_to_caf(target, preview)
+            if params.get('previous'):
+                seconds = opus_mux.append_recording(self.staged(params['previous']), target, preview)
+            return {'key': target.name, 'preview': preview.name, 'duration': round(seconds, 1)}
         if name == 'voice_cancel':
             if self.voice is not None and self.voice['capture'] == params.get('capture'):
                 self.voice = None
@@ -3622,14 +3755,17 @@ class PreviewCore:
             return {'reported': True}
         if name == 'reactions':
             self.message(peer, int(params.get('id')))
-            return {'standard': list(REACTIONS), 'custom': list(self.custom_reactions)}
+            return {'standard': list(REACTIONS), 'custom': list(self.custom_reactions),
+                    'quick': ['😭', '💘', '🫡', '🥲', '❤️', '😈', '🔥']}
         if name == 'message_read_details':
             message = self.message(peer, int(params.get('id')))
             if params.get('group'):
                 return {'readers': [{'id': 7101 + index, 'date': message['date'] + 90 * (index + 1)} for index in range(3)]}
             if not message['read']:
                 raise ValueError(tr('Not read yet.'))
-            return {'read': time.strftime('%H:%M', time.localtime(message['date'] + 120))}
+            date = time.localtime(message['date'] + 120)
+            read = time.strftime('%H:%M', date)
+            return {'read': read, 'today': read if date[:3] == time.localtime()[:3] else None}
         return None
 
     def message_tools_call(self, name, peer, params):
@@ -3933,18 +4069,36 @@ class PreviewCore:
             action = word.split(' ', 1)[1] if ' ' in word else 'typing'
             self.emit('typing', {'peer': 201, 'status': 'typing', 'action': action})
         elif word == 'activity':
-            # «Activity in the chat list» (advanced features, off by default): what the lists say of each chat.
-            features = dict(self.prefs.get('advanced_features') or {})
-            features['chat_list_activity'] = not features.get('chat_list_activity')
-            self.prefs['advanced_features'] = features
+            # Use the mobile setting, on by default, just like Settings.
+            from tg_ascii_mobile.core import mobile_features
+            features = dict(self.prefs.get('mobile_features') or {})
+            features['chat_list_activity'] = not mobile_features(self.prefs)['chat_list_activity']
+            self.prefs['mobile_features'] = features
             self.emit('appearance', self.appearance_record())
-        elif word in ('tags', 'tabs', 'transparent'):
-            # 4.0.1: the native options of points 4-6 switched on and off, as Personalization does.
-            key = {'tags': 'folder_tags', 'tabs': 'tab_bar', 'transparent': 'transparent'}[word]
+        elif word == 'tabs':
+            # 4.1: Appearance's «Navegación» between the list's menu and the bottom tabs.
+            from tg_ascii_mobile.native_ui import native_options
+            look = self.look_values
+            presentation = self.presentation_values()
+            presentation['navigation'] = 'menu' if presentation['navigation'] == 'tabs' else 'tabs'
+            look['presentation'] = presentation
+            look['native'] = native_options(look.get('native'))
+            self.emit('appearance', self.appearance_record())
+        elif word in ('tags', 'transparent'):
+            # 4.0.1: the native options of points 4 and 6 switched on and off, as Personalization does.
+            key = {'tags': 'folder_tags', 'transparent': 'transparent'}[word]
             from tg_ascii_mobile.native_ui import native_options
             look = self.look_values
             options = native_options(look.get('native'))
             options[key] = not options[key]
+            look['native'] = options
+            self.emit('appearance', self.appearance_record())
+        elif word == 'translucent':
+            # 4.0.2: Personalization's «Translúcido» on and off (with «transparent», Modern's chat of glass).
+            from tg_ascii_mobile.native_ui import native_options
+            look = self.look_values
+            options = native_options(look.get('native'))
+            options['material'] = 'solid' if options.get('material') == 'translucent' else 'translucent'
             look['native'] = options
             self.emit('appearance', self.appearance_record())
         elif word in ('incoming', 'incoming_video') and self.phone_call is None:  # phase 3s: Bruno calls
@@ -3961,6 +4115,8 @@ class PreviewCore:
 
 async def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
+    from tg_ascii_mobile import strings
+    strings.install()
     if os.environ.get('TG_PREVIEW_LANGUAGE'):  # the app's language, as Settings sets it (en by default)
         from tg_ascii.i18n import set_language
         set_language(os.environ['TG_PREVIEW_LANGUAGE'])

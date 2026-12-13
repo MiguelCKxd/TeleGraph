@@ -9,6 +9,11 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -30,6 +35,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,6 +43,15 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import kotlin.math.abs
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -85,9 +100,30 @@ enum class TGTab(
             if ("stories" !in store.state.value.featuresOff) add(Stories)
             add(News)
             add(Settings)
-        }
+        }.filter { it == Chats || it.name !in TGHiddenTabs.names }
     }
 }
+
+/** 4.0.2: the bottom tabs hidden with «Hide tab» (held on the tab, as Telegram), kept on this device. */
+object TGHiddenTabs {
+    var names by mutableStateOf(emptySet<String>())
+        private set
+    private var prefs: android.content.SharedPreferences? = null
+
+    fun load(context: android.content.Context) {
+        if (prefs != null) return
+        prefs = context.getSharedPreferences("tg.tabs", android.content.Context.MODE_PRIVATE)
+        names = prefs?.getStringSet("hidden", emptySet()).orEmpty().toSet()
+    }
+
+    fun set(next: Set<String>) {
+        names = next
+        prefs?.edit()?.putStringSet("hidden", next)?.apply()
+    }
+}
+
+/** 4.0.2: «Actualizar» or a section («added», «for_you») chosen from the held «News» tab. */
+val tgNewsCommands = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
 
 /** What a floating header covers of a list that scrolls under it (Moderno's transparent mode), as its first padding. */
 val LocalTGTopInset = compositionLocalOf { 0.dp }
@@ -120,6 +156,71 @@ private fun TGTab.icon(): ImageVector = when (this) {
     TGTab.Settings -> Icons.Filled.Settings
 }
 
+/** 4.0.2: what a tab held down offers, as Telegram's own bar: the folders on «Chats», the accounts on «Settings»,
+ *  a new call on «Calls», the sections on «News»; and hiding the tab (it stays in the list's menu). A plain dropdown
+ *  from the tab: nothing lifts and the screen does not dim. */
+@Composable
+private fun TGTabMenu(store: TGStore, tab: TGTab, open: Boolean, close: () -> Unit, choose: (TGTab) -> Unit, chosen: TGTab) {
+    val theme = LocalTGTheme.current
+    val t = store::t
+    val go: (TGTab) -> Unit = { if (it != chosen) choose(it) }
+    @Composable
+    fun item(text: String, on: Boolean = false, danger: Boolean = false, note: String? = null, run: () -> Unit) {
+        androidx.compose.material3.DropdownMenuItem(
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(text, style = theme.style(TGTextStyle.BODY, color = if (danger) theme.danger else theme.text),
+                        modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    note?.let { Text("  $it", style = theme.style(TGTextStyle.CAPTION, color = theme.muted)) }
+                }
+            },
+            trailingIcon = if (on) ({ Icon(Icons.Filled.Check, null, tint = theme.strong) }) else null,
+            onClick = { close(); run() },
+        )
+    }
+    androidx.compose.material3.DropdownMenu(open, close, containerColor = theme.fill(theme.panel)) {
+        val state = store.chats.state.collectAsState().value
+        when (tab) {
+            TGTab.Chats -> {
+                item(t("Todos los chats"), on = state.folder == null) { go(TGTab.Chats); store.chats.selectFolder(null) }
+                state.folders.forEach { folder ->
+                    val count = state.chats.count { it.id in folder.chats && it.hasUnread && !it.muted }
+                    item(folder.title, on = state.folder == folder.id, note = count.takeIf { it > 0 }?.toString()) {
+                        go(TGTab.Chats); store.chats.selectFolder(folder.id)
+                    }
+                }
+            }
+            TGTab.Contacts -> item(t("Add contact")) {
+                go(TGTab.Contacts); store.contacts.show(TGContactForm.Contact(null, "", "", "", adding = true))
+            }
+            TGTab.Calls -> item(t("New call")) { go(TGTab.Contacts) }
+            TGTab.News -> {
+                item(t("Actualizar")) { go(TGTab.News); tgNewsCommands.tryEmit("refresh") }
+                androidx.compose.material3.HorizontalDivider(color = theme.line)
+                TGNews.SECTIONS.forEach { (key, label) -> item(t(label)) { go(TGTab.News); tgNewsCommands.tryEmit(key) } }
+            }
+            TGTab.Settings -> {
+                item(t("Añadir cuenta")) { store.launch { store.client.api.accountAdd() } }
+                androidx.compose.material3.HorizontalDivider(color = theme.line)
+                store.state.collectAsState().value.accounts.forEach { account ->
+                    item(tgAccountName(account), on = account.current) {
+                        if (!account.current) store.launch { store.select(account) }
+                    }
+                }
+            }
+            TGTab.Stories -> {}
+        }
+        if (tab != TGTab.Chats) {
+            androidx.compose.material3.HorizontalDivider(color = theme.line)
+            item(t("Hide tab"), danger = true) {
+                if (chosen == tab) choose(TGTab.Chats)
+                TGHiddenTabs.set(TGHiddenTabs.names + tab.name)
+            }
+        }
+        if (TGHiddenTabs.names.isNotEmpty()) item(t("Show hidden tabs")) { TGHiddenTabs.set(emptySet()) }
+    }
+}
+
 @Composable
 fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, modern: Boolean,
              modifier: Modifier = Modifier, choose: (TGTab) -> Unit) {
@@ -130,17 +231,120 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
         choose(it)
     }
     val count: (TGTab) -> String? = { if (it == TGTab.Chats && unread > 0) (if (unread > 99) "99+" else unread.toString()) else null }
+    // 4.0.2: the tab whose menu is open (held still).
+    var menu by remember { mutableStateOf<TGTab?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(Unit) { TGHiddenTabs.load(context) }
+    // 4.1: «Noticias» starts loading in the background, so it is ready when opened.
+    val account = store.state.collectAsState().value.account
+    LaunchedEffect(account, TGTab.News in tabs) {
+        if (account == null || TGTab.News !in tabs) return@LaunchedEffect
+        kotlinx.coroutines.delay(1500)
+        TGNews.warm(store)
+    }
+    val hold: (TGTab) -> Unit = {
+        if (theme.haptics) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        menu = it
+    }
     if (modern) {
         val shape = RoundedCornerShape(percent = 50)
+        val density = LocalDensity.current
+        // 4.0.2: the drop. A finger held and moved along the bar carries a drop of glass that lights the tab under it
+        // (with a tick); letting go chooses that tab. A tap still chooses at once.
+        var width by remember { mutableIntStateOf(0) }
+        var height by remember { mutableIntStateOf(0) }
+        var finger by remember { mutableStateOf<Float?>(null) }
+        var over by remember { mutableStateOf<TGTab?>(null) }
+        fun tabAt(x: Float): TGTab? =
+            if (width <= 0 || tabs.isEmpty()) null else tabs[(x / width * tabs.size).toInt().coerceIn(0, tabs.size - 1)]
+        val lit = over ?: chosen
+        Box(modifier.padding(horizontal = if (tabs.size > 4) 12.dp else 24.dp, vertical = 6.dp).fillMaxWidth()) {
         Row(
-            modifier
-                .padding(horizontal = if (tabs.size > 4) 12.dp else 24.dp, vertical = 6.dp)
+            Modifier
                 .fillMaxWidth()
                 .tgGlass(theme, shape, LocalTGGlassBackdrop.current)
-                .padding(4.dp),
+                .padding(4.dp)
+                .onSizeChanged { width = it.width; height = it.height }
+                .pointerInput(tabs) {
+                    // 4.0.2: the drop lifts when the finger slides along the bar, or when it holds a tab still for a
+                    // quarter of a second (as iOS's own glass bar); from then on the bar keeps the finger, so the tab
+                    // under it does not take the release as a tap.
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val slop = viewConfiguration.touchSlop
+                        var x = down.position.x
+                        val lifted = withTimeoutOrNull(250) {
+                            while (true) {
+                                val change = awaitPointerEvent(PointerEventPass.Initial).changes
+                                    .firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull false
+                                if (!change.pressed) return@withTimeoutOrNull false
+                                val dx = change.position.x - down.position.x
+                                val dy = change.position.y - down.position.y
+                                x = change.position.x
+                                if (abs(dx) > slop && abs(dx) > abs(dy)) return@withTimeoutOrNull true
+                                if (abs(dy) > slop) return@withTimeoutOrNull false
+                            }
+                            @Suppress("UNREACHABLE_CODE") false
+                        } ?: true
+                        if (!lifted) return@awaitEachGesture
+                        // 4.0.2: held still a little longer, the tab opens its menu (as Telegram); moved, the drop
+                        // follows the finger.
+                        if (abs(x - down.position.x) <= slop) {
+                            var still = true
+                            val left = withTimeoutOrNull(200) {
+                                while (true) {
+                                    val change = awaitPointerEvent(PointerEventPass.Initial).changes
+                                        .firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
+                                    if (!change.pressed) return@withTimeoutOrNull true
+                                    x = change.position.x
+                                    if (abs(x - down.position.x) > slop) { still = false; return@withTimeoutOrNull false }
+                                }
+                                @Suppress("UNREACHABLE_CODE") false
+                            }
+                            if (left == true) return@awaitEachGesture
+                            if (still) {
+                                tabAt(down.position.x)?.let(hold)
+                                // The finger is the menu's now: the tab under it does not take the release as a tap.
+                                while (true) {
+                                    val change = awaitPointerEvent(PointerEventPass.Initial).changes
+                                        .firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                                    change.consume()
+                                    if (!change.pressed) return@awaitEachGesture
+                                }
+                            }
+                        }
+                        fun follow(at: Float) {
+                            val clamped = at.coerceIn(0f, width.toFloat())
+                            finger = clamped
+                            val now = tabAt(clamped)
+                            if (now != over) {
+                                over = now
+                                if (theme.haptics) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        }
+                        follow(x)
+                        while (true) {
+                            val change = awaitPointerEvent(PointerEventPass.Initial).changes
+                                .firstOrNull { it.id == down.id }
+                            if (change == null) {
+                                finger = null
+                                over = null
+                                return@awaitEachGesture
+                            }
+                            change.consume()
+                            if (!change.pressed) {
+                                over?.let { if (it != chosen) choose(it) }
+                                finger = null
+                                over = null
+                                return@awaitEachGesture
+                            }
+                            follow(change.position.x)
+                        }
+                    }
+                },
         ) {
             tabs.forEach { tab ->
-                val selected = tab == chosen
+                val selected = tab == lit
                 val pill by animateColorAsState(if (selected) theme.text.copy(alpha = 0.1f) else Color.Transparent, theme.spring(), label = "pill")
                 Column(
                     Modifier.weight(1f).heightIn(min = 52.dp).clip(shape).background(pill)
@@ -153,7 +357,17 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Box {
-                        Icon(tab.icon(), null, tint = if (selected) theme.strong else theme.text, modifier = Modifier.size(24.dp))
+                        TGTabMenu(store, tab, menu == tab, { menu = null }, choose, chosen)
+                        if (tab == TGTab.Settings && store.state.collectAsState().value.account != null) {
+                            // 4.1: «Settings» shows the account's photo, or Telegram's default one (its initials on its
+                            // colour), as Telegram's bar (ringed when chosen).
+                            Box(Modifier.size(26.dp).clip(CircleShape)
+                                .then(if (selected) Modifier.border(1.5.dp, theme.strong, CircleShape) else Modifier)) {
+                                TGAccountAvatar(store, 26.dp)
+                            }
+                        } else {
+                            Icon(tab.icon(), null, tint = if (selected) theme.strong else theme.text, modifier = Modifier.size(24.dp))
+                        }
                         count(tab)?.let {
                             Text(it, style = theme.style(TGTextStyle.CAPTION, bold = true, color = theme.background).copy(fontSize = 10.sp),
                                 modifier = Modifier.align(Alignment.TopEnd).offset(x = 12.dp, y = (-5).dp)
@@ -167,20 +381,50 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                 }
             }
         }
+        // The drop: a little larger than a tab, over the bar, following the finger.
+        finger?.let { x ->
+            if (width > 0 && height > 0) {
+                val tab = width.toFloat() / tabs.size
+                // 4.0.2: a lens larger than the bar, as the system's own glass: it stands out above, below and at the ends.
+                val dropWidth = minOf(tab * 1.45f, width * 0.6f)
+                val dropHeight = height * 1.55f
+                val inset = with(density) { 4.dp.toPx() }
+                val spill = with(density) { 14.dp.toPx() }
+                val left = (x - dropWidth / 2).coerceIn(-spill, width - dropWidth + spill)
+                Box(
+                    Modifier
+                        .offset { IntOffset((inset + left).roundToInt(), (inset + (height - dropHeight) / 2).roundToInt()) }
+                        .size(with(density) { dropWidth.toDp() }, with(density) { dropHeight.toDp() })
+                        // Clear glass: the tab under it shows through, with a bright rim and a faint sheen.
+                        .shadow(6.dp, shape, ambientColor = Color.Black.copy(alpha = 0.25f), spotColor = Color.Black.copy(alpha = 0.25f))
+                        .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.04f))), shape)
+                        .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.45f), Color.White.copy(alpha = 0.12f))), shape),
+                )
+            }
+        }
+        }
     } else {
+        // 4.1: Clásico's bar, cleaner and aligned: every tab the same width, its symbol over its name, the chosen one
+        // marked by a line above it and in the strong colour; the unread count in a small box by the symbol, as the
+        // list's own counts. Nothing changes width when the tab changes, so the names never move.
         Row(
             modifier.fillMaxWidth()
                 .background(if (theme.translucent) theme.background.copy(alpha = 0.9f) else theme.background)
-                .border(1.dp, theme.line, RoundedCornerShape(0.dp))
-                .padding(horizontal = theme.emDp(0.3f)),
+                .drawBehind { drawLine(theme.line, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) }
+                .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 4.dp),
         ) {
             tabs.forEach { tab ->
                 val selected = tab == chosen
-                val name = store.t(tab.label) + (count(tab)?.let { "($it)" } ?: "")
-                // Each name as wide as its letters (a monospaced line), so «[Chats(2)]» is not cut.
+                val tint = if (selected) theme.strong else theme.secondary
                 Box(
-                    Modifier.weight(name.length + (if (selected) 3f else 1f)).heightIn(min = 44.dp)
-                        .clickable(role = Role.Tab) { tap(tab) }
+                    Modifier.weight(1f).heightIn(min = 52.dp)
+                        .drawBehind {
+                            if (selected) {
+                                val inset = 12.dp.toPx()
+                                drawLine(theme.strong, Offset(inset, -6.dp.toPx()), Offset(size.width - inset, -6.dp.toPx()), 2.dp.toPx())
+                            }
+                        }
+                        .combinedClickable(role = Role.Tab, onLongClick = { hold(tab) }) { tap(tab) }
                         .semantics(mergeDescendants = true) {
                             this.selected = selected
                             contentDescription = store.t(tab.label)
@@ -188,8 +432,20 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(if (selected) "[$name]" else name, style = theme.small(0.85f, if (selected) theme.strong else theme.secondary, bold = selected),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box {
+                            Icon(tab.icon(), null, tint = tint, modifier = Modifier.size(22.dp))
+                            count(tab)?.let {
+                                Text(it, style = theme.small(0.6f, theme.background, bold = true),
+                                    modifier = Modifier.align(Alignment.TopEnd).offset(x = 14.dp, y = (-4).dp)
+                                        .background(theme.strong).padding(horizontal = 3.dp))
+                            }
+                        }
+                        Spacer(Modifier.size(5.dp))
+                        Text(store.t(tab.label), style = theme.small(0.68f, tint, bold = selected),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    TGTabMenu(store, tab, menu == tab, { menu = null }, choose, chosen)
                 }
             }
         }
@@ -197,19 +453,26 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
 }
 
 /** The space a bar of [modern] takes, for what sits above it (the floating button, a list's last row). */
-fun tgTabBarHeight(modern: Boolean): Dp = if (modern) 72.dp else 46.dp
+fun tgTabBarHeight(modern: Boolean): Dp = if (modern) 72.dp else 62.dp
+
+/** 4.0.2: the room a shown bar takes: its measured height (a larger text makes it taller), never less than the usual. */
+fun tgTabBarSpace(modern: Boolean, measured: Dp): Dp = maxOf(measured, tgTabBarHeight(modern))
 
 /** The bar at the bottom of [visible]'s box: it slides away with the first screen pushed, as Telegram's. */
 @Composable
 fun TGTabBarHost(store: TGStore, visible: Boolean, tabs: List<TGTab>, chosen: TGTab, unread: Int, modern: Boolean,
-                 choose: (TGTab) -> Unit) {
+                 onHeight: (Dp) -> Unit = {}, choose: (TGTab) -> Unit) {
     val theme = LocalTGTheme.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
     Box(androidx.compose.ui.Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
         androidx.compose.animation.AnimatedVisibility(
             visible,
             enter = androidx.compose.animation.slideInVertically(theme.spring()) { it } + androidx.compose.animation.fadeIn(),
             exit = androidx.compose.animation.slideOutVertically(theme.spring()) { it } + androidx.compose.animation.fadeOut(),
-        ) { TGTabBar(store, tabs, chosen, unread, modern, choose = choose) }
+        ) {
+            TGTabBar(store, tabs, chosen, unread, modern,
+                androidx.compose.ui.Modifier.onSizeChanged { onHeight(with(density) { it.height.toDp() }) }, choose = choose)
+        }
     }
 }
 

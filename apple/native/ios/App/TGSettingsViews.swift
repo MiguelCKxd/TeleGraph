@@ -811,6 +811,11 @@ private struct TGSettingsSheetView: View {
             TGStickerSheet(store: store, conversation: store.conversation, custom: true, reactTo: nil, modern: modern,
                            then: { work in settings.then { work() } }, pick: { id in settings.statusChosen(id) },
                            pickTitle: store.t("Emoji status"))
+        case .accountEditor:
+            TGAccountEditScreen(store: store, modern: modern,
+                                addAccount: { settings.then { [weak settings] in await settings?.accountAct("a:account_add") } })
+        case .profileStyle(let field):
+            TGProfileStyleScreen(store: store, modern: modern, field: field)
         }
     }
 }
@@ -1173,14 +1178,41 @@ private struct TGSettingHistorySheet: View {
         ForEach(history.rows) { row in entry(row) }
     }
 
+    @ViewBuilder private func picture(_ row: TGHistoryRow) -> some View {
+        let shape = RoundedRectangle(cornerRadius: modern ? 8 : 2, style: .continuous)
+        let symbol = Image(systemName: row.symbol ?? "doc").font(.system(size: 18)).foregroundStyle(theme.controlStrong)
+            .frame(width: 44, height: 44).background(theme.text.opacity(0.08), in: shape)
+        if let url = row.thumbnail {
+            AsyncImage(url: url) { phase in
+                if case .success(let image) = phase {
+                    image.resizable().scaledToFill().frame(width: 44, height: 44).clipShape(shape)
+                } else {
+                    symbol
+                }
+            }
+            .frame(width: 44, height: 44)
+            .accessibilityHidden(true)
+        } else {
+            symbol.accessibilityHidden(true)
+        }
+    }
+
     private func entry(_ row: TGHistoryRow) -> some View {
         let chosen = row.key.map { history.chosen.contains($0) } ?? false
         return VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
+            HStack(alignment: .top, spacing: 10) {
                 if history.selecting && row.key != nil {
                     Text(chosen ? "[x] " : "[ ] ").font(modern ? theme.font(.body) : theme.ems(1)).foregroundStyle(theme.controlStrong)
                 }
-                Text(row.title).font(modern ? theme.font(.body, bold: true) : theme.ems(1, bold: true)).foregroundStyle(theme.text).lineLimit(2)
+                // 4.1: what the entry was, at a glance: the picture, or the kind of file or a bell.
+                if row.thumbnail != nil || row.symbol != nil { picture(row) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.title).font(modern ? theme.font(.body, bold: true) : theme.ems(1, bold: true)).foregroundStyle(theme.text).lineLimit(2)
+                    if !row.content.isEmpty {
+                        Text(row.content).font(modern ? theme.font(.subheadline) : theme.ems(0.92)).foregroundStyle(theme.text.opacity(0.85))
+                            .lineLimit(3)
+                    }
+                }
             }
             if !row.line.isEmpty {
                 Text(row.line).font(modern ? theme.font(.footnote) : theme.ems(0.85)).foregroundStyle(theme.secondary)

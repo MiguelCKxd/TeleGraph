@@ -101,7 +101,7 @@ private struct TGWindowPanel: View {
         let f = frame, minimized = f.minimized && !docked
         VStack(spacing: 0) {
             HStack(spacing: 3) {
-                Text(model.chat.name).bold().lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                TGInlineLabel(store: model.store, text: model.chat.name, emoji: model.chat.nameEmoji, status: model.chat.emojiStatus, account: model.account).bold().lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 8).contentShape(Rectangle())
                     .gesture(drag, including: docked ? .none : .all)
                     .onTapGesture { windows.bringForward(model) }
@@ -249,7 +249,7 @@ private struct TGWindowConversation: View {
                 // A fixed box: a picture that arrives after the jump to the end does not push the last messages out of sight.
                 .frame(width: 160, height: 100, alignment: .leading)
             }
-            Text(msg.body.isEmpty ? msg.text : msg.body).multilineTextAlignment(.leading)
+            TGInlineLabel(store: store, text: msg.body.isEmpty ? msg.text : msg.body, emoji: msg.emoji, account: model.account).multilineTextAlignment(.leading)
             // Phase 3w: «Join call» under a conference invitation, as in the chat (calls are the active account's).
             if msg.kind == "conference" && store.calls.groupAvailable && model.account == store.account {
                 TGConferenceButton(store: store, peer: model.id, message: msg, modern: theme.modern)
@@ -271,7 +271,9 @@ private struct TGWindowConversation: View {
         VStack(alignment: .leading, spacing: 3) {
             if let reply = model.reply {
                 HStack {
-                    Text(store.t("Respondiendo a") + " " + (model.messages.first { $0.id == reply }?.body ?? String(reply))).lineLimit(1)
+                    let target = model.messages.first { $0.id == reply }
+                    TGInlineLabel(store: store, text: target?.body ?? String(reply), emoji: target?.emoji ?? [],
+                                  prefix: Text(store.t("Respondiendo a") + " "), account: model.account).lineLimit(1)
                     Spacer()
                     Button { model.reply(to: nil) } label: { Image(systemName: "xmark") }.accessibilityLabel(store.t("Cancelar"))
                 }.font(.caption)

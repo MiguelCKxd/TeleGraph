@@ -88,6 +88,8 @@ public struct TGGalleryWallpaper: Identifiable, Hashable, Sendable {
     public var blur = false
     public var intensity: Int?
     public var rotation: Int?
+    /// 4.1: made for dark mode (Telegram's own dark ones and those of its themes' night versions).
+    public var dark = false
 
     static func list(_ value: JSONValue?) -> [TGGalleryWallpaper] {
         (value?.array ?? []).compactMap { item in
@@ -102,6 +104,7 @@ public struct TGGalleryWallpaper: Identifiable, Hashable, Sendable {
             record.blur = item["blur"]?.bool ?? false
             record.intensity = item["intensity"]?.int.map { Int($0) }
             record.rotation = item["rotation"]?.int.map { Int($0) }
+            record.dark = item["dark"]?.bool ?? false
             return record
         }
     }
@@ -821,6 +824,14 @@ public final class TGWallpapers: ObservableObject {
             failed(error, owner)
             return nil
         }
+    }
+
+    /// 4.1: the small picture of a «Fondos de Telegram» entry, drawn by the core once; nil when it has none.
+    public func preview(_ record: TGGalleryWallpaper) async -> URL? {
+        guard let owner = account, current(owner),
+              let name = try? await api.wallpaperPreview(account: .string(owner), id: .string(record.id)).string,
+              current(owner) else { return nil }
+        return store.wallpaperURL(name, preview: true)
     }
 
     /// A Telegram background chosen from «Fondos de Telegram»: its editor.

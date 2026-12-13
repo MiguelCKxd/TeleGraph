@@ -250,3 +250,19 @@ def duration(path):
         return _seconds(packets, pre_skip, remainder)
     except (OSError, ValueError, struct.error, IndexError):
         return 0
+
+
+def append_recording(previous, segment, preview):
+    """Make one seekable Opus stream. Rebuild page numbers, timestamps and CRCs.
+    Keep the first encoder's pre-skip and the last encoder's end trim. CAF and Ogg
+    must contain the same packets so playback matches the Telegram attachment.
+    """
+    left, channels, start, _ = _read_ogg(previous.read_bytes())
+    right, other, _, end = _read_ogg(segment.read_bytes())
+    if not left or not right or channels != other or channels != 1:
+        raise ValueError('incompatible recording')
+    packets = left + right
+    segment.write_bytes(write_ogg(packets, channels, start, remainder=end))
+    if preview != segment:
+        preview.write_bytes(write_caf(packets, channels, start, end))
+    return _seconds(packets, start, end)

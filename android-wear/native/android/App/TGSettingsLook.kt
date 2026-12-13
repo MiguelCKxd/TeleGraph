@@ -30,8 +30,9 @@ private val NATIVE_CHOICES = listOf(
 )
 private val NATIVE_FLAGS = listOf(Triple("haptics", "Vibración", true), Triple("floating_button", "Botón flotante", true),
     Triple("close_picker", "Close picker after choosing an emoji or sticker", true),
-    // 4.0.1: Telegram's folder tags, the bottom tabs and Modern's transparent bars.
-    Triple("folder_tags", "Folder tags in the chat list", false), Triple("tab_bar", "Bottom tabs", true),
+    // 4.0.1: Telegram's folder tags and Modern's transparent bars. The bottom tabs are Appearance's «Navegación»
+    // since 4.1 (one setting for every design).
+    Triple("folder_tags", "Folder tags in the chat list", false),
     Triple("transparent", "Transparent mode (Modern)", false))
 
 /** A group of effects (effectsSection): its title, its switches and its sizes with their most (core EFFECT_LIMITS). */

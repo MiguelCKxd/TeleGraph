@@ -115,6 +115,9 @@ data class TGProfile(
     val kind: String = "",
     val status: String = "",
     val about: String = "",
+    val emojiStatus: TGEmojiStatus? = null,
+    val nameEmoji: List<TGDraftEmoji> = emptyList(),
+    val aboutEmoji: List<TGDraftEmoji> = emptyList(),
     val phone: String = "",
     val birthday: String = "",
     val note: String = "",
@@ -154,6 +157,8 @@ data class TGProfile(
     val deleted: Boolean = false,
     /** The header band's colours (Telegram's profile colour, #rrggbb); none without one. */
     val banner: List<String> = emptyList(),
+    val bannerPattern: String? = null,
+    val peerStyle: TGPeerStyle = TGPeerStyle(),
     /** Phase 3k: a secret chat's profile (the person's, with the chat's id). */
     val secret: Boolean = false,
     /** Phase 3m: a group's or channel's rights and settings (its members and «Ajustes»). */
@@ -199,6 +204,9 @@ data class TGProfile(
             val names = item.optJSONArray("usernames")
             val colors = item.optJSONObject("banner")?.optJSONArray("colors")
             return TGProfile(
+                emojiStatus = TGEmojiStatus.from(item),
+                nameEmoji = TGDraftEmoji.placed(item.optJSONArray("name_emojis"), text("name")),
+                aboutEmoji = TGDraftEmoji.placed(item.optJSONArray("about_emojis"), text("about")),
                 id = item.optLong("id"), name = text("name"), kind = text("kind"), status = text("status"),
                 about = text("about"), phone = text("phone"), birthday = text("birthday"), note = text("note"),
                 first = text("first"), last = text("last"),
@@ -217,6 +225,8 @@ data class TGProfile(
                 verified = item.optBoolean("verified"), scam = item.optBoolean("scam"), fake = item.optBoolean("fake"),
                 deleted = item.optBoolean("deleted"),
                 banner = (0 until (colors?.length() ?: 0)).map { colors!!.optString(it) }.filter { it.length == 7 },
+                bannerPattern = item.optJSONObject("banner")?.opt("pattern") as? String,
+                peerStyle = TGPeerStyle.from(item.optJSONObject("peer_style")),
                 secret = item.optBoolean("is_secret"),
                 manage = TGCommunityInfo.from(item),
                 phoneCalls = item.optBoolean("phone_calls_available"), videoCalls = item.optBoolean("video_calls_available"),
@@ -419,8 +429,17 @@ internal fun tgCopy(store: TGStore, clipboard: ClipboardManager, text: String) {
     store.showToast(store.t("Copiado."))
 }
 
-/** White or black over the profile's colour; null without one. */
-internal fun TGProfile.ink(): Color? = banner.firstOrNull()?.let { if (TGTheme.luminance(it) > 0.6) Color.Black else Color.White }
+/** A loaded profile wins, even when the owner has just removed the colour or the pattern. */
+internal data class TGProfileBand(val colors: List<Color>, val icon: String?, val ink: Color?)
+
+internal fun profileBand(profile: TGProfile?, chat: TGChat, palette: TGPeerPalette, dark: Boolean): TGProfileBand {
+    val style = palette.apply(profile?.peerStyle ?: chat.peerStyle)
+    val legacy = profile?.banner.orEmpty().map(TGTheme::hex)
+    fun custom(key: String) = profile?.card?.optString(key)?.takeIf { it.startsWith("#") }?.let(TGTheme::hex)
+    val colors = style.profileColors(dark, legacy).ifEmpty { listOfNotNull(custom("contact_background")) }
+    val ink = custom("contact_text") ?: colors.takeIf { it.isNotEmpty() }?.let { TGPeerStyle.ink(it) }
+    return TGProfileBand(if (colors.size == 1) colors + colors else colors, style.profileIcon ?: profile?.bannerPattern, ink)
+}
 
 /** A square of the shared media grid (`.grid .cell`): the thumbnail filling it, a play mark on videos,
  *  or «Foto» and «Vídeo» with «Photo previews» off. */
@@ -497,7 +516,7 @@ internal fun TGProfileScreen(store: TGStore, chats: TGChatsState, seed: TGChat, 
         }
         LazyColumn(Modifier.align(Alignment.CenterHorizontally).widthIn(max = width).fillMaxSize()) {
             item("head") {
-                TGCardHead(store, chat, profile, name, false, tools, copy)
+                TGCardHead(store, chat, profile, name, false, tools, copy, profileBand(profile, chat, shell.peerPalette, theme.dark))
             }
             if (profile != null) {
                 item("actions") {
@@ -644,7 +663,7 @@ private fun TGProfileInfo(store: TGStore, profile: TGProfile, copy: (String) -> 
         }
         if (profile.admins > 0) TGProfileField(store.t("Administrators"), profile.admins.toString())
         if (profile.about.isNotEmpty()) {
-            TGProfileField(store.t(if (profile.kind == "user") "Biografia" else "Description"), profile.about)
+            TGProfileField(store.t(if (profile.kind == "user") "Biografia" else "Description"), profile.about, store = store, emoji = profile.aboutEmoji)
         }
         if (profile.badges.isNotEmpty()) TGProfileField(store.t("Status"), profile.badges.joinToString(" · ") { store.t(it) })
         if (profile.shareLink.isNotEmpty() && profile.shareLink !in profile.links) {
@@ -661,7 +680,8 @@ private fun TGProfileInfo(store: TGStore, profile: TGProfile, copy: (String) -> 
 
 /** A detail (`.setting`, `.setting.copyable`): its name, quiet, over its value; with a hint, a tap copies it. */
 @Composable
-private fun TGProfileField(label: String, value: String, hint: String? = null, copy: ((String) -> Unit)? = null) {
+private fun TGProfileField(label: String, value: String, hint: String? = null, copy: ((String) -> Unit)? = null,
+                           store: TGStore? = null, emoji: List<TGDraftEmoji> = emptyList()) {
     if (value.isEmpty()) return
     val theme = LocalTGTheme.current
     val interaction = remember { MutableInteractionSource() }
@@ -677,7 +697,7 @@ private fun TGProfileField(label: String, value: String, hint: String? = null, c
             Text(label, style = theme.small(0.85f, theme.muted), modifier = Modifier.weight(1f))
             if (hint != null) Text(hint, style = theme.small(0.8f, theme.muted))
         }
-        Text(value, style = theme.style(TGTextStyle.BODY))
+        TGInlineLabel(store, value, emoji, style = theme.style(TGTextStyle.BODY))
     }
 }
 

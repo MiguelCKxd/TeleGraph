@@ -24,9 +24,12 @@ data class TGContact(
     val phone: String = "",
     val username: String = "",
     val status: String = "",
+    val emojiStatus: TGEmojiStatus? = null,
+    val nameEmoji: List<TGDraftEmoji> = emptyList(),
+    val peerStyle: TGPeerStyle = TGPeerStyle(),
 ) {
     /** Its chat, for opening it and for its photo when the list has it. */
-    val chat: TGChat get() = TGChat(id = id, name = name, kind = "user")
+    val chat: TGChat get() = TGChat(id = id, name = name, kind = "user", emojiStatus = emojiStatus, nameEmoji = nameEmoji, peerStyle = peerStyle)
 
     /** «@username · status», as the web's row. */
     val detail: String
@@ -49,7 +52,8 @@ data class TGContact(
             fun text(key: String) = if (item.isNull(key)) "" else item.optString(key)
             val id = item.optLong("id")
             return TGContact(id, if (item.has("name")) text("name") else id.toString(), text("first"), text("last"),
-                text("phone"), text("username"), text("status"))
+                text("phone"), text("username"), text("status"), TGEmojiStatus.from(item),
+                TGDraftEmoji.placed(item.optJSONArray("name_emojis"), text("name")), TGPeerStyle.from(item.optJSONObject("peer_style")))
         }
 
         fun list(value: Any?): List<TGContact> {

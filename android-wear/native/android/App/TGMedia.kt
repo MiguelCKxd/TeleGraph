@@ -61,13 +61,19 @@ fun TGMediaPreview(
         Text((if (label == "Vídeo") "▶ " else "▣ ") + store.t(label), style = theme.small(0.85f, ink), modifier = modifier)
         return
     }
-    val url = store.client.resource("/media", mapOf("peer" to peer.toString(), "id" to message.id.toString(), "thumb" to "1"))
+    // 4.0.2: an edited message may carry another photo (replaced in place): its address changes with the edit.
+    val url = store.client.resource("/media", mapOf("peer" to peer.toString(), "id" to message.id.toString(), "thumb" to "1") +
+        (message.editedAt?.let { mapOf("v" to it.toString()) } ?: emptyMap()))
     val failed = remember(url) { mutableStateOf(false) }
+    // A new address (the photo replaced) fetches its picture; the old one stays on screen until it comes.
     val picture by produceState(mediaCache.get(url), url) {
-        if (value == null) {
-            value = fetchImage(url)?.also { mediaCache.put(url, it) }
-            if (value == null) failed.value = true
+        val cached = mediaCache.get(url)
+        if (cached != null) {
+            value = cached
+            return@produceState
         }
+        val fetched = fetchImage(url)?.also { mediaCache.put(url, it) }
+        if (fetched != null) value = fetched else if (value == null) failed.value = true
     }
     if (failed.value) {
         Text("[" + (message.filename ?: message.kind.orEmpty()) + "]", style = theme.small(0.85f, ink), modifier = modifier)

@@ -1,5 +1,7 @@
 """Feed RPC boundaries with synthetic accounts. No Telegram sessions."""
 import asyncio
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
@@ -19,6 +21,7 @@ class Fixture(MobileNews):
 class MobileNewsTests(IsolatedAsyncioTestCase):
     def setUp(self):
         self.core = Fixture()
+        self.core.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.core.backend = SimpleNamespace(client=object())
         self.page = AsyncMock(return_value={'status': 'ok', 'rows': [],
                                            'sponsored': [{'id': '1234'}]})
@@ -32,6 +35,40 @@ class MobileNewsTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.page.await_args_list[0].args, (self.core.backend.client, 'added', None, 20, True))
         self.assertEqual(self.page.await_args_list[1].args, (self.core.backend.client, 'added', [12, 4, 6], 12, False))
         self.event.assert_not_called()
+
+    async def test_posts_bring_their_blurred_preview_as_text(self):
+        # 4.1: the tiny JPEG Telegram sends with each post goes as base64; a large or odd one is left out.
+        self.page.return_value = {'status': 'ok', 'sponsored': [], 'rows': [
+            {'text': 'a', 'channel': 'c', 'thumbnail': b'\xff\xd8jpeg'},
+            {'text': 'b', 'channel': 'c', 'thumbnail': b'x' * 9000},
+            {'text': 'c', 'channel': 'c'}]}
+        rows = (await self.core.api_news_page('one', 'added'))['rows']
+        self.assertEqual(self.page.await_args.kwargs, {'embedded_previews': True})
+        self.assertEqual(rows[0]['preview'], '/9hqcGVn')
+        self.assertNotIn('preview', rows[1])
+        self.assertTrue(all('thumbnail' not in row for row in rows))
+
+    async def test_the_newest_posts_stay_for_next_time_and_go_with_the_account(self):
+        # 4.1: the first page of a section is kept (with the account's data) and shown at once next time.
+        self.page.return_value = {'status': 'ok', 'sponsored': [], 'rows': [
+            {'peer': -100, 'id': n, 'text': str(n), 'channel': 'c'} for n in range(1, 30)]}
+        self.assertEqual(await self.core.api_news_kept('one', 'added'), {'rows': []})
+        await self.core.api_news_page('one', 'added')
+        kept = (await self.core.api_news_kept('one', 'added'))['rows']
+        self.assertEqual([row['id'] for row in kept], list(range(1, 21)))
+        self.assertEqual(await self.core.api_news_kept('one', 'for_you'), {'rows': []})
+        # A later page does not replace it.
+        await self.core.api_news_page('one', 'added', [1, 2, 3], 20, False)
+        self.assertEqual(len((await self.core.api_news_kept('one', 'added'))['rows']), 20)
+        # A damaged file is simply nothing kept; another account or a closed app reads nothing.
+        (self.core.root / 'mobile' / 'news-one-added.json').write_text('{', encoding='utf-8')
+        self.assertEqual(await self.core.api_news_kept('one', 'added'), {'rows': []})
+        with self.assertRaises(PermissionError):
+            await self.core.api_news_kept('two', 'added')
+        with self.assertRaises(ValueError):
+            await self.core.api_news_kept('one', 'other')
+        self.core.forget_news('one')
+        self.assertFalse(list((self.core.root / 'mobile').glob('news-one-*')))
 
     async def test_closed_or_wrong_account_before_request(self):
         for key, value in [('locked', True), ('account', 'two'), ('stage', 'phone'), ('in_background', True)]:
@@ -47,7 +84,7 @@ class MobileNewsTests(IsolatedAsyncioTestCase):
         for change in (switch_account, replace_backend, self.core.invalidate_news):
             self.core.account = 'one'
             with self.subTest(change=change):
-                async def reply(*_args):
+                async def reply(*_args, **_kwargs):
                     change()
                     return {'sponsored': [{'id': '1234'}]}
                 self.page.side_effect = reply
@@ -73,7 +110,7 @@ class MobileNewsTests(IsolatedAsyncioTestCase):
 
     async def test_cancelled_transport_cancels_the_page(self):
         started, stopped = asyncio.Event(), asyncio.Event()
-        async def hold(*_args):
+        async def hold(*_args, **_kwargs):
             started.set()
             try:
                 await asyncio.Future()

@@ -234,6 +234,8 @@ struct TGBarTitle<Leading: View>: View {
     let text: String
     var sub: String?
     var subColor: Color?
+    var label: TGInlineLabel?
+    var titleColor: Color?
     @ViewBuilder var leading: () -> Leading
     @Environment(\.tgTheme) private var theme
 
@@ -244,7 +246,7 @@ struct TGBarTitle<Leading: View>: View {
         HStack(spacing: theme.emLength(0.55)) {
             leading()
             VStack(alignment: center ? .center : .leading, spacing: 0) {
-                Text(text).font(theme.titleFont).foregroundStyle(theme.title).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                Group { if let label { label } else { Text(text) } }.font(theme.titleFont).foregroundStyle(titleColor ?? theme.title).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 if let sub, !sub.isEmpty {
                     Text(sub).font(theme.ems(0.75, px: theme.presentation.metadataFontSize))
                         .foregroundStyle(subColor ?? theme.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
@@ -411,7 +413,10 @@ struct TGSheetItem: View {
     let action: () -> Void
     @Environment(\.tgTheme) private var theme
 
-    init(_ text: String, danger: Bool = false, action: @escaping () -> Void) {
+    private let label: TGInlineLabel?
+
+    init(_ text: String, danger: Bool = false, label: TGInlineLabel? = nil, action: @escaping () -> Void) {
+        self.label = label
         self.text = text
         self.danger = danger
         self.action = action
@@ -419,8 +424,13 @@ struct TGSheetItem: View {
 
     var body: some View {
         Button(action: action) {
-            (Text(theme.decorated ? "> " : "").foregroundStyle(theme.muted)
-             + Text(text).foregroundStyle(danger ? theme.danger : theme.control))
+            Group {
+                if let label { label.foregroundStyle(theme.control) }
+                else {
+                    Text(theme.decorated ? "> " : "").foregroundStyle(theme.muted)
+                    + Text(text).foregroundStyle(danger ? theme.danger : theme.control)
+                }
+            }
                 .font(theme.ems(1))
                 .frame(maxWidth: .infinity, minHeight: max(theme.presentation.buttonHeight, 48), alignment: .leading)
                 .padding(.horizontal, theme.emLength(0.6))

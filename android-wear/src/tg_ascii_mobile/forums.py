@@ -38,6 +38,11 @@ class MobileForums:
         result = await asyncio.wait_for(getattr(backend, operation)(*args, **kwargs), 60)
         if self.account != selected or self.backend is not backend or self.locked:
             raise ValueError('The active account changed.')
+        # Keep the decimal document id for clients whose JSON numbers use Double.
+        if isinstance(result, dict):
+            for topic in result.get('topics') or [result]:
+                if isinstance(topic, dict) and topic.get('icon_emoji_id'):
+                    topic['icon_document'] = str(topic['icon_emoji_id'])
         return result
 
     async def api_forum_topics(self, peer, query='', cursor=None, account=None, open_view=False, window_peer=None):
@@ -102,7 +107,7 @@ class MobileForums:
             self.window_discussions[window_peer] = (context, messages)
         self.loop.create_task(self._read_comments(backend, peer, topic_id, page))
         return {'peer': peer, 'topic': topic,
-                'messages': [self.message_json(m) for m in page],
+                'messages': self.peer_styles.rows(self, peer, page),
                 'draft': self.draft_record(peer, topic_id),
                 'outbox': [item for item in self.outbox_items(selected, peer)['items']
                            if item['thread_root'] == topic_id],
@@ -115,7 +120,7 @@ class MobileForums:
         context, messages = self.discussion_view(window_peer)
         if context == (self.account, peer, topic_id):
             messages.update((m.id, m) for m in page)
-        return {'messages': [self.message_json(m) for m in page],
+        return {'messages': self.peer_styles.rows(self, peer, page),
                 'next': page.next_offset, 'more': page.more,
                 **self.translation_state(peer, page, topic_id)}
 

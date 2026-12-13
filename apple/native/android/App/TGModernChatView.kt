@@ -25,11 +25,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -45,6 +43,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -95,6 +95,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.draw.shadow
+import android.view.WindowManager
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -148,7 +153,6 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, seed: TG
     val shownTopic = conversation?.topic ?: topic
     val shell by store.state.collectAsState()
     val typing = chats.typing(chat.id)
-    var menu by remember { mutableStateOf<TGMessage?>(null) }
     var viewer by remember { mutableStateOf<TGViewerRequest?>(null) }
     // Phase 3c: the pinned messages' menu and the question before deleting the chosen messages.
     var pinnedMenu by remember { mutableStateOf(false) }
@@ -160,20 +164,38 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, seed: TG
     // Phase 3l: the chat's own background (or the interface's picture).
     Box(Modifier.fillMaxSize()) { TGChatBackdropView(store, chat.id) }
     Column(Modifier.fillMaxSize().imePadding()) {
+        // 4.0.2: with «Transparente» and «Translúcido» the messages run up to the top, under a pill and circles
+        // of glass instead of a bar.
+        val glassChat = theme.glassChat
+        val density = LocalDensity.current
+        var glassTop by remember { mutableStateOf(0.dp) }
+        // What scrolls under them, blurred behind them (Android 12 and later).
+        val backdrop = rememberTGGlassBackdrop().takeIf { glassChat }
+        val top: @Composable () -> Unit = {
         // 4.0.1: «Modo transparente»: the header is an island of glass.
-        Row(Modifier.fillMaxWidth().then(if (theme.transparent) Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+        Row(Modifier.fillMaxWidth().then(if (glassChat) Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                else if (theme.transparent) Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                 .tgGlass(theme, RoundedCornerShape(26.dp)) else Modifier.background(theme.fill(theme.bar)))
-            .heightIn(min = 60.dp).padding(horizontal = 4.dp),
+            .heightIn(min = 60.dp).padding(horizontal = if (glassChat) 0.dp else 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
-            Row(Modifier.weight(1f).heightIn(min = 60.dp).clip(RoundedCornerShape(12.dp))
-                .clickable(role = Role.Button, onClickLabel = store.t("Profile")) { open(TGModernRoute.Profile(channel, fromChat = true)) },
+            IconButton(close, if (glassChat) Modifier.tgGlass(theme, CircleShape, backdrop) else Modifier) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong)
+            }
+            if (glassChat) Spacer(Modifier.width(6.dp))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            Row((if (glassChat) Modifier.heightIn(min = 48.dp).tgGlass(theme, RoundedCornerShape(percent = 50), backdrop)
+                    else Modifier.fillMaxWidth().heightIn(min = 60.dp).clip(RoundedCornerShape(12.dp)))
+                .clickable(role = Role.Button, onClickLabel = store.t("Profile")) { open(TGModernRoute.Profile(channel, fromChat = true)) }
+                .then(if (glassChat) Modifier.padding(start = 4.dp, end = 16.dp) else Modifier),
                 verticalAlignment = Alignment.CenterVertically) {
-                if (shownTopic != null) TGTopicIcon(shownTopic, 40.dp) else TGModernChatAvatar(store, channel, 40.dp)
+                if (shownTopic != null) TGTopicIcon(store, shownTopic, 40.dp) else TGModernChatAvatar(store, channel, 40.dp)
                 Spacer(Modifier.size(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(if (comments != null) store.t("Comments") else shownTopic?.title ?: if (chat.isSelf) store.t("Saved Messages") else chat.name,
-                        modifier = Modifier.semantics { heading() }, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), maxLines = tgReadableLines(),
+                Column(if (glassChat) Modifier.weight(1f, fill = false) else Modifier.weight(1f)) {
+                    TGInlineLabel(store, if (comments != null) store.t("Comments") else shownTopic?.title ?: if (chat.isSelf) store.t("Saved Messages") else chat.name,
+                        chat.nameEmoji, if (comments == null && shownTopic == null) chat.emojiStatus else null,
+                        modifier = Modifier.semantics { heading() }, style = theme.style(TGTextStyle.HEADLINE, bold = true,
+                            color = if (comments == null && shownTopic == null && !chat.isSelf)
+                                chat.peerStyle.nameColor(theme.dark) ?: theme.strong else theme.strong), maxLines = tgReadableLines(),
                         overflow = TextOverflow.Ellipsis)
                     val status = when {
                         comments != null || shownTopic != null -> channel.name
@@ -189,6 +211,10 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, seed: TG
                     }
                 }
             }
+            }
+            if (glassChat) Spacer(Modifier.width(6.dp))
+            Row(if (glassChat) Modifier.tgGlass(theme, RoundedCornerShape(percent = 50), backdrop) else Modifier,
+                verticalAlignment = Alignment.CenterVertically) {
             if (comments == null && shownTopic == null) TGWindowHeaderButton(store, chat, modern = true)
             // Phase 3k: a secret chat's key and timer (app.js chatView's 🔒).
             if (chat.kind == "secret" && comments == null) {
@@ -224,12 +250,14 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, seed: TG
                     }
                 }
             }
+            }
         }
         // The pinned messages under the bar: the latest one; a tap goes to it, or offers them all.
         conversation?.pinned?.firstOrNull()?.let { latest ->
             val count = conversation.pinned.size
             Box {
-                Row(Modifier.fillMaxWidth().background(theme.fill(theme.bar))
+                Row(Modifier.fillMaxWidth().then(if (glassChat) Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        .tgGlass(theme, RoundedCornerShape(20.dp), backdrop) else Modifier.background(theme.fill(theme.bar)))
                     .clickable(role = Role.Button, onClickLabel = store.t("Go to message")) {
                         if (count > 1) pinnedMenu = true else scope.launch { store.conversation.jump(latest.id) }
                     }
@@ -241,7 +269,7 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, seed: TG
                     Column(Modifier.weight(1f)) {
                         Text(store.t("Pinned messages") + if (count > 1) " ($count)" else "",
                             style = theme.style(TGTextStyle.FOOTNOTE, bold = true, color = theme.strong), maxLines = tgReadableLines())
-                        Text(latest.quote(), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary), maxLines = tgReadableLines(),
+                        TGInlineLabel(store, latest.quote(), latest.emoji, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary), maxLines = tgReadableLines(),
                             overflow = TextOverflow.Ellipsis)
                     }
                     if (count > 1) Icon(Icons.Filled.Menu, null, tint = theme.secondary, modifier = Modifier.size(18.dp))
@@ -250,7 +278,7 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, seed: TG
                     DropdownMenu(pinnedMenu, { pinnedMenu = false }, containerColor = theme.fill(theme.panel)) {
                         conversation.pinned.forEach { message ->
                             DropdownMenuItem({
-                                Text(message.quote().take(60).ifEmpty { "…" }, style = theme.style(TGTextStyle.BODY), maxLines = tgReadableLines(),
+                                TGInlineLabel(store, message.quote().take(60).ifEmpty { "…" }, message.emoji, style = theme.style(TGTextStyle.BODY), maxLines = tgReadableLines(),
                                     overflow = TextOverflow.Ellipsis)
                             }, {
                                 pinnedMenu = false
@@ -261,6 +289,8 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, seed: TG
                 }
             }
         }
+        }
+        if (!glassChat) top()
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val lines = conversation?.lines().orEmpty()
             val lit = rememberLitMessage(list, conversation, lines)
@@ -271,8 +301,8 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, seed: TG
                 else -> {
                     TGLoadOlder(store, list, lines.size)
                     TGFollowNewest(list, lines.firstOrNull()?.key)
-                    LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    LazyColumn(Modifier.fillMaxSize().tgGlassSource(backdrop), state = list, reverseLayout = true,
+                        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 8.dp + if (glassChat) glassTop else 0.dp, bottom = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         items(lines, key = { it.key }) { line ->
                             when (line) {
@@ -301,20 +331,26 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, seed: TG
                                             })
                                         }
                                     } else {
-                                        TGModernMessageView(store, chat, message, conversation.message(message.replyTo),
-                                            modifier = row.tgSwipeToReply(!message.service, shell.rtl) { store.conversation.reply(message.id) },
-                                            menu = { menu = message },
-                                            quickReact = { conversation.reactionChoices.firstOrNull()?.let { value ->
-                                                scope.launch { store.conversation.react(message.id, value) } } },
-                                            react = { value -> scope.launch { store.conversation.react(message.id, value) } },
-                                            view = {
-                                                val pack = message.packTool()
-                                                if (pack != null) store.conversation.showTool(pack) else {
-                                                    audio.stop()
-                                                    viewer = tgChatViewer(store, chat, message)
-                                                }
-                                            },
-                                            jump = { message.replyTo?.let { id -> scope.launch { store.conversation.jump(id) } } })
+                                        var showing by remember(message.id) { mutableStateOf(false) }
+                                        Box(row) {
+                                            TGModernMessageView(store, chat, message, conversation.message(message.replyTo),
+                                                modifier = Modifier.then(if (showing) Modifier.alpha(0f) else Modifier)
+                                                    .tgSwipeToReply(!message.service, shell.rtl) { store.conversation.reply(message.id) },
+                                                menu = { showing = true },
+                                                quickReact = { conversation.doubleTapReaction.let { value ->
+                                                    scope.launch { store.conversation.react(message.id, value) } } },
+                                                react = { value -> scope.launch { store.conversation.react(message.id, value) } },
+                                                view = {
+                                                    val pack = message.packTool()
+                                                    if (pack != null) store.conversation.showTool(pack) else {
+                                                        audio.stop()
+                                                        viewer = tgChatViewer(store, chat, message)
+                                                    }
+                                                },
+                                                jump = { message.replyTo?.let { id -> scope.launch { store.conversation.jump(id) } } })
+                                            if (showing) TGModernMessageMenu(store, chat, message, conversation,
+                                                run = { work -> scope.launch { work() } }, onDismiss = { showing = false })
+                                        }
                                     }
                                 }
                                 is TGChatLine.Pending -> TGModernPendingView(store, line.pending, { work -> scope.launch { work() } },
@@ -336,6 +372,8 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, seed: TG
                     }
                 }
             }
+            if (glassChat) Column(Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                .onSizeChanged { glassTop = with(density) { it.height.toDp() } }) { top() }
         }
         if (conversation != null) {
             val chosen = conversation.selection
@@ -384,9 +422,6 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, seed: TG
                 }
             }
         }
-    }
-    menu?.let { message ->
-        TGModernMessageMenu(store, chat, message, conversation, run = { work -> scope.launch { work() } }, onDismiss = { menu = null })
     }
     viewer?.let { request ->
         TGViewer(store, request, modern = true, jumpInChat = { id ->
@@ -471,9 +506,6 @@ private fun TGModernFileBox(store: TGStore, peer: Long, message: TGMessage, ink:
     }
 }
 
-/** Who wrote a message in a group: the sender's colour of Telegram's seven. */
-private fun TGMessage.senderColor(): Color? = color?.let { TGTheme.hex(TGChat.PALETTE[Math.floorMod(it, TGChat.PALETTE.size)].second) }
-
 /** A message: a bubble (or the web's plain line without «Burbujas»), a centred note for services. */
 @Composable
 private fun TGModernMessageView(
@@ -495,6 +527,7 @@ private fun TGModernMessageView(
         }
         return
     }
+    val author = store.peerPalette.apply(message.authorStyle(chat))
     val filled = theme.bubbles && message.out
     // «Color de burbujas …» with black or white over it, or Moderno's own: mine in the accent.
     val chosen = (if (message.out) theme.bubbleOut else theme.bubbleIn)?.takeIf { theme.bubbles }
@@ -536,7 +569,7 @@ private fun TGModernMessageView(
         ) {
             if (!theme.bubbles || (!message.out && chat.kind == "group")) {
                 Text(message.who(store, chat), style = theme.style(TGTextStyle.SUBHEADLINE, bold = true,
-                    color = message.senderColor() ?: theme.strong), maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
+                    color = author.nameColor(theme.dark) ?: theme.strong), maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
             }
             message.forwarded?.let {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -546,17 +579,8 @@ private fun TGModernMessageView(
                 }
             }
             if (message.replyTo != null) {
-                Row(Modifier.clip(RoundedCornerShape(6.dp)).background(ink.copy(alpha = 0.08f))
-                    .then(if (jump != null) Modifier.clickable(role = Role.Button, onClickLabel = store.t("Go to message"), onClick = jump) else Modifier)
-                    .height(IntrinsicSize.Min)) {
-                    Box(Modifier.width(3.dp).fillMaxHeight().background(if (tinted) ink else replied?.senderColor() ?: theme.strong))
-                    Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                        Text(replied?.who(store, chat) ?: "↩", style = theme.style(TGTextStyle.FOOTNOTE, bold = true,
-                            color = if (tinted) ink else replied?.senderColor() ?: theme.strong), maxLines = tgReadableLines())
-                        replied?.let { Text(it.quote(), style = theme.style(TGTextStyle.FOOTNOTE, color = quiet), maxLines = tgReadableLines(),
-                            overflow = TextOverflow.Ellipsis) }
-                    }
-                }
+                TGReplyPreview(store, chat, replied, message, modern = true, fallback = if (tinted) ink else theme.strong,
+                    quiet = quiet, jump = jump, menu = menu)
             }
             if (message.visual) {
                 TGMediaPreview(store, chat.id, message, if (message.kind == "sticker") 150.dp else 280.dp,
@@ -572,7 +596,11 @@ private fun TGModernMessageView(
             val poll = message.poll
             if (poll != null) TGPollBox(store, chat.id, message, poll, modern = true, ink = ink, quiet = quiet)
             else if (message.body.isNotEmpty()) TGMessageBody(store, message, theme.style(TGTextStyle.BODY, color = ink),
-                linkColor = if (tinted) ink else theme.strong, quiet = quiet)
+                linkColor = if (tinted) ink else theme.strong, quiet = quiet, quoteStyle = author)
+            message.webpage?.let { page ->
+                TGLinkPreviewCard(store, chat, message, page, author, modern = true, fallback = if (tinted) ink else theme.strong,
+                    ink = ink, menu = menu)
+            }
             if (message.keyboard.isNotEmpty()) TGBotKeyboard(store, message, modern = true, ink = if (tinted) ink else null)
             if (message.kind == "article") TGArticleButton(store, message, modern = true, ink = if (tinted) ink else null)
             if (message.kind == "conference") TGConferenceButton(store, chat.id, message.id, modern = true, ink = if (tinted) ink else null)
@@ -657,134 +685,186 @@ private fun TGModernPendingView(store: TGStore, pending: TGPending, run: (suspen
     }
 }
 
-/** The long press: the message lifted over the dimmed chat, the reactions above it and what it allows. */
+/** One bounded row, with the disclosure button always reachable. */
 @Composable
-private fun TGModernMessageMenu(
-    store: TGStore, chat: TGChat, message: TGMessage, conversation: TGConversationState?,
-    /** Runs what was chosen in the screen's own scope: this sheet's ends when it goes, and would stop it halfway. */
-    run: (suspend () -> Unit) -> Unit,
-    onDismiss: () -> Unit,
-) {
+internal fun TGQuickReactions(store: TGStore, message: TGMessage, conversation: TGConversationState, expand: Boolean,
+                              finish: (suspend () -> Unit) -> Unit) {
     val theme = LocalTGTheme.current
-    val scope = rememberCoroutineScope()
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val clipboard = LocalClipboardManager.current
-    val openLink = rememberLinkOpener()
-    val finish: (suspend () -> Unit) -> Unit = { work ->
-        scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss() }
-        run(work)
-    }
-    /** For what raises another sheet: once this one has gone. */
-    val later: (() -> Unit) -> Unit = { work ->
-        scope.launch { sheet.hide() }.invokeOnCompletion {
-            onDismiss()
-            work()
+    var allowed by remember(conversation.account, conversation.peer, message.id) { mutableStateOf<List<String>?>(null) }
+    LaunchedEffect(message.id) { if (expand) allowed = store.conversation.quickReactions(message) }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)
+        .clip(CircleShape).background(theme.text.copy(alpha = 0.07f)).padding(3.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        (allowed ?: conversation.reactionChoices).take(7).forEach { value ->
+            val chosen = message.reactions.any { it.value == value && it.chosen }
+            Box(Modifier.weight(1f).height(44.dp).clip(CircleShape)
+                .background(if (chosen) theme.selected else Color.Transparent)
+                .clickable(role = Role.Button) { finish { store.conversation.react(message.id, value) } }
+                .semantics { selected = chosen }, contentAlignment = Alignment.Center) {
+                TGReactionEmoji(store, value, theme.style(TGTextStyle.TITLE2), 26.dp)
+            }
+        }
+        if (expand) {
+            Box(Modifier.size(36.dp).clip(CircleShape).background(theme.text.copy(alpha = 0.12f))
+                .clickable(role = Role.Button) { finish { store.conversation.showReactions(message) } },
+                contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.KeyboardArrowDown, store.t("Reactions"), tint = theme.text)
+            }
         }
     }
-    val tool: (suspend () -> Unit) -> Unit = { work -> later { run(work) } }
+}
+
+/** Dim only the panel behind this Material dropdown, never the activity window. */
+@Composable
+private fun TGDimMessageBackground() {
+    val popup = LocalView.current.rootView
+    DisposableEffect(popup) {
+        val params = popup.layoutParams as? WindowManager.LayoutParams
+        if (params != null && params.type in WindowManager.LayoutParams.FIRST_SUB_WINDOW..WindowManager.LayoutParams.LAST_SUB_WINDOW) {
+            val manager = popup.context.getSystemService(android.content.Context.WINDOW_SERVICE) as WindowManager
+            params.flags = params.flags or WindowManager.LayoutParams.FLAG_DIM_BEHIND
+            params.dimAmount = 0.72f
+            if (popup.isAttachedToWindow) manager.updateViewLayout(popup, params)
+        }
+        onDispose { /* This popup window is discarded when the dropdown closes. */ }
+    }
+}
+
+/** Material's dropdown belongs to the pressed message, including in a split chat. */
+@Composable
+private fun TGModernMessageMenu(
+    store: TGStore, chat: TGChat, message: TGMessage, conversation: TGConversationState,
+    run: (suspend () -> Unit) -> Unit, onDismiss: () -> Unit,
+) {
+    val theme = LocalTGTheme.current
+    val clipboard = LocalClipboardManager.current
+    val openLink = rememberLinkOpener()
+    val finish: (suspend () -> Unit) -> Unit = { work -> onDismiss(); run(work) }
+    val later: (() -> Unit) -> Unit = { work -> onDismiss(); work() }
+    val tool = finish
     val secret = chat.kind == "secret"
-    // Phase 3g: when it was edited and read (mobile_controls.js showMessageDates).
-    var dates by remember(message.id) { mutableStateOf(listOfNotNull(store.conversation.editedLine(message))) }
-    LaunchedEffect(message.id) { store.conversation.readLine(message, chat)?.let { read -> dates = listOf(read) + dates } }
+    var read by remember(message.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(message.id) { read = store.conversation.readLine(message, chat) }
     TGModernMaterial {
-        ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = theme.fill(theme.panel),
-            shape = theme.modernSheetShape, dragHandle = { BottomSheetDefaults.DragHandle(color = theme.muted) }) {
-            Column(Modifier.tgSheetCap(0.85f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (!message.service && conversation != null && conversation.reactionChoices.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth().clip(CircleShape).background(theme.fill(theme.background)).padding(6.dp)
-                        .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.SpaceEvenly) {
-                        conversation.reactionChoices.forEach { value ->
-                            val chosen = message.reactions.any { it.value == value && it.chosen }
-                            val scale by animateFloatAsState(if (chosen) 1.15f else 1f, theme.spring(), label = "reaction")
-                            Box(Modifier.size(42.dp).clip(CircleShape).background(if (chosen) theme.selected else Color.Transparent)
-                                .clickable(role = Role.Button, onClickLabel = value) { finish { store.conversation.react(message.id, value) } },
-                                contentAlignment = Alignment.Center) {
-                                Text(value, style = theme.style(TGTextStyle.TITLE3).copy(fontSize = theme.style(TGTextStyle.TITLE3).fontSize * scale))
+        val screen = LocalConfiguration.current
+        val width = (screen.screenWidthDp.dp - 24.dp).coerceIn(100.dp, 356.dp)
+        val height = screen.screenHeightDp.dp
+        DropdownMenu(expanded = true, onDismissRequest = onDismiss, containerColor = Color.Transparent,
+            shadowElevation = 0.dp, tonalElevation = 0.dp, modifier = Modifier.width(width)) {
+            TGDimMessageBackground()
+            Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                horizontalAlignment = if (message.out) Alignment.End else Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                if (!message.service) {
+                    Box(Modifier.shadow(4.dp, CircleShape).background(theme.panel, CircleShape)) {
+                        TGQuickReactions(store, message, conversation, !secret, finish)
+                    }
+                }
+                Box(Modifier.widthIn(max = width - 18.dp).heightIn(max = height * 0.26f)
+                    .then(if (theme.bubbles) Modifier else Modifier.shadow(4.dp, theme.modernBubbleShape)
+                        .background(theme.panel, theme.modernBubbleShape))) {
+                    TGModernMessageView(store, chat, message, conversation.message(message.replyTo))
+                }
+                Column(Modifier.width(minOf(280.dp, width)).heightIn(max = height * 0.48f)
+                    .shadow(5.dp, RoundedCornerShape(18.dp)).background(theme.panel)
+                    .verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
+                    val dates = listOfNotNull(read, store.conversation.editedLine(message))
+                    dates.forEach { line ->
+                        Row(Modifier.padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (line == read) Text("✓✓", style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                            else Icon(Icons.Filled.Edit, null, tint = theme.secondary, modifier = Modifier.size(18.dp))
+                            Text(line.removePrefix("✓✓ "), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary),
+                                modifier = Modifier.padding(start = 16.dp))
+                        }
+                    }
+                    if (dates.isNotEmpty()) androidx.compose.material3.HorizontalDivider(color = theme.line)
+                    if (!message.service) {
+                        TGMenuAction(store.t("Responder"), TGModernIcons.Reply) { finish { store.conversation.reply(message.id) } }
+                    }
+                    if (message.body.isNotEmpty()) {
+                        TGMenuAction(store.t("Copy text"), TGModernIcons.Copy) {
+                            finish {
+                                clipboard.setText(AnnotatedString(message.body))
+                                store.showToast(store.t("Copiado."))
+                            }
+                        }
+                        TGMenuAction(store.t("Select text"), TGModernIcons.SelectText) {
+                            later { store.conversation.showTool(TGMessageTool.SelectText(message.body)) }
+                        }
+                    }
+                    message.packTool()?.let { pack ->
+                        TGMenuAction(store.t("View pack"), TGModernIcons.StickerPack) { later { store.conversation.showTool(pack) } }
+                    }
+                    if (!secret && !message.service && message.body.isNotEmpty() && message.poll == null) {
+                        TGMenuAction(store.t("Translation"), TGModernIcons.Translate) {
+                            later { store.conversation.showTool(TGMessageTool.Languages(message)) }
+                        }
+                        TGMenuAction(store.t("Summarize with Telegram AI"), TGModernIcons.Summary) { tool { store.conversation.summarize(message) } }
+                    }
+                    if (!secret && (message.voice || message.round)) {
+                        TGMenuAction(store.t("Transcribe audio"), TGModernIcons.Waveform) { tool { store.conversation.transcribe(message) } }
+                    }
+                    if (!secret && message.editable) TGMenuAction(store.t("Editar"), Icons.Filled.Edit) {
+                        finish { store.conversation.startEditing(message.id) }
+                    }
+                    if (message.kind != null && !message.service && message.poll == null) {
+                        TGMenuAction(store.t("Open"), TGModernIcons.OpenFile) { finish { store.downloads.start(chat.id, message, "file") } }
+                        TGMenuAction(store.t("Save"), TGModernIcons.Download) { finish { store.downloads.start(chat.id, message, "save") } }
+                        TGMenuAction(store.t("Share"), Icons.Filled.Share) { finish { store.downloads.start(chat.id, message, "share") } }
+                    }
+                    message.link?.let { link ->
+                        TGMenuAction(store.t("Open link"), TGModernIcons.Link) { finish { openLink(link) } }
+                        TGMenuAction(store.t("Copy link"), TGModernIcons.Copy) {
+                            finish {
+                                clipboard.setText(AnnotatedString(link))
+                                store.showToast(store.t("Copiado."))
                             }
                         }
                     }
-                }
-                TGModernMessageView(store, chat, message, conversation?.message(message.replyTo), Modifier.padding(vertical = 10.dp))
-                dates.forEach { line ->
-                    Text(line, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary), modifier = Modifier.padding(horizontal = 8.dp))
-                }
-                if (!secret && message.editable) TGModernSheetAction(store.t("Editar"), Icons.Filled.Edit) {
-                    finish { store.conversation.startEditing(message.id) }
-                }
-                if (!message.service) {
-                    TGModernSheetAction(store.t("Responder"), TGModernIcons.Reply) { finish { store.conversation.reply(message.id) } }
-                }
-                if (message.body.isNotEmpty()) {
-                    TGModernSheetAction(store.t("Copy text"), TGModernIcons.Copy) {
-                        finish {
-                            clipboard.setText(AnnotatedString(message.body))
-                            store.showToast(store.t("Copiado."))
+                    if (!message.service) {
+                        if (chat.forwards(listOf(message))) {
+                            TGMenuAction(store.t("Reenviar"), TGModernIcons.Forwarded) {
+                                later { store.sharing.show(TGShareRequest.Messages(chat.id, listOf(message.id))) }
+                            }
+                            TGMenuAction(store.t("Save to Saved Messages"), TGModernIcons.Bookmark) {
+                                finish { store.conversation.saveToSaved(listOf(message.id)) }
+                            }
+                        }
+                        if (!secret) {
+                            val pinned = conversation.isPinned(message.id)
+                            TGMenuAction(store.t(if (pinned) "Desfijar" else "Fijar"), TGModernIcons.Pin) {
+                                finish { store.conversation.pin(message.id, unpin = pinned) }
+                            }
+                        }
+                        if (!secret && !message.out) {
+                            TGMenuAction(store.t("Denunciar mensaje"), TGModernIcons.Report) { tool { store.conversation.report(message.id) } }
+                        }
+                        if (!secret) {
+                            TGMenuAction(store.t("Reactions"), Icons.Filled.Face) { tool { store.conversation.showReactions(message) } }
                         }
                     }
-                    TGModernSheetAction(store.t("Select text"), TGModernIcons.SelectText) {
-                        later { store.conversation.showTool(TGMessageTool.SelectText(message.body)) }
+                    if (chat.deletesForMe()) TGMenuAction(store.t("Eliminar"), Icons.Filled.Delete, danger = true) {
+                        finish { store.conversation.delete(message.id, everyone = false) }
                     }
-                }
-                message.packTool()?.let { pack ->
-                    TGModernSheetAction(store.t("View pack"), TGModernIcons.StickerPack) { later { store.conversation.showTool(pack) } }
-                }
-                if (!secret && !message.service && message.body.isNotEmpty() && message.poll == null) {
-                    TGModernSheetAction(store.t("Translation"), TGModernIcons.Translate) {
-                        later { store.conversation.showTool(TGMessageTool.Languages(message)) }
+                    if (chat.deletesForEveryone(message)) TGMenuAction(store.t("Eliminar para todos"), Icons.Filled.Delete, danger = true) {
+                        finish { store.conversation.delete(message.id, everyone = true) }
                     }
-                    TGModernSheetAction(store.t("Summarize with Telegram AI"), TGModernIcons.Summary) { tool { store.conversation.summarize(message) } }
-                }
-                if (!secret && (message.voice || message.round)) {
-                    TGModernSheetAction(store.t("Transcribe audio"), TGModernIcons.Waveform) { tool { store.conversation.transcribe(message) } }
-                }
-                if (message.kind != null && !message.service && message.poll == null) {
-                    TGModernSheetAction(store.t("Open"), TGModernIcons.OpenFile) { finish { store.downloads.start(chat.id, message, "file") } }
-                    TGModernSheetAction(store.t("Save"), TGModernIcons.Download) { finish { store.downloads.start(chat.id, message, "save") } }
-                    TGModernSheetAction(store.t("Share"), Icons.Filled.Share) { finish { store.downloads.start(chat.id, message, "share") } }
-                }
-                message.link?.let { link ->
-                    TGModernSheetAction(store.t("Open link"), TGModernIcons.Link) { finish { openLink(link) } }
-                    TGModernSheetAction(store.t("Copy link"), TGModernIcons.Copy) {
-                        finish {
-                            clipboard.setText(AnnotatedString(link))
-                            store.showToast(store.t("Copiado."))
-                        }
+                    if (!message.service) {
+                        androidx.compose.material3.HorizontalDivider(color = theme.line)
+                        TGMenuAction(store.t("Select"), Icons.Filled.CheckCircle) { finish { store.conversation.toggleSelected(message.id) } }
                     }
-                }
-                if (!message.service) {
-                    if (chat.forwards(listOf(message))) {
-                        TGModernSheetAction(store.t("Reenviar"), TGModernIcons.Forwarded) {
-                            later { store.sharing.show(TGShareRequest.Messages(chat.id, listOf(message.id))) }
-                        }
-                        TGModernSheetAction(store.t("Save to Saved Messages"), TGModernIcons.Bookmark) {
-                            finish { store.conversation.saveToSaved(listOf(message.id)) }
-                        }
-                    }
-                    if (!secret) {
-                        val pinned = conversation?.isPinned(message.id) == true
-                        TGModernSheetAction(store.t(if (pinned) "Desfijar" else "Fijar"), TGModernIcons.Pin) {
-                            finish { store.conversation.pin(message.id, unpin = pinned) }
-                        }
-                    }
-                    if (!secret && !message.out) {
-                        TGModernSheetAction(store.t("Denunciar mensaje"), TGModernIcons.Report) { tool { store.conversation.report(message.id) } }
-                    }
-                    TGModernSheetAction(store.t("Select"), Icons.Filled.CheckCircle) { finish { store.conversation.toggleSelected(message.id) } }
-                    if (!secret) {
-                        TGModernSheetAction(store.t("Reactions"), Icons.Filled.Face) { tool { store.conversation.showReactions(message) } }
-                    }
-                }
-                if (chat.deletesForMe()) TGModernSheetAction(store.t("Eliminar"), Icons.Filled.Delete, danger = true) {
-                    finish { store.conversation.delete(message.id, everyone = false) }
-                }
-                if (chat.deletesForEveryone(message)) TGModernSheetAction(store.t("Eliminar para todos"), Icons.Filled.Delete, danger = true) {
-                    finish { store.conversation.delete(message.id, everyone = true) }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun TGMenuAction(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector,
+                         danger: Boolean = false, action: () -> Unit) {
+    val theme = LocalTGTheme.current
+    DropdownMenuItem(text = { Text(text, style = theme.style(TGTextStyle.BODY, color = if (danger) theme.danger else theme.text)) },
+        leadingIcon = { Icon(icon, null, tint = if (danger) theme.danger else theme.secondary) }, onClick = action)
 }
 
 /** The composer: what it answers or edits over a round field, and the round «send». */
@@ -820,14 +900,8 @@ private fun TGModernComposer(store: TGStore, chat: TGChat, conversation: TGConve
                 Icon(if (conversation.editing != null) Icons.Filled.Edit else TGModernIcons.Reply, null, tint = theme.strong,
                     modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
-                Box(Modifier.width(2.dp).height(34.dp).background(theme.strong))
-                Spacer(Modifier.width(8.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(if (conversation.editing != null) store.t("Editando mensaje") else target?.who(store, chat).orEmpty(),
-                        style = theme.style(TGTextStyle.FOOTNOTE, bold = true, color = theme.strong), maxLines = tgReadableLines())
-                    Text(target?.quote().orEmpty(), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.muted), maxLines = tgReadableLines(),
-                        overflow = TextOverflow.Ellipsis)
-                }
+                if (target != null) TGReplyTarget(store, chat, target, conversation.editing != null,
+                    modern = true, modifier = Modifier.weight(1f))
                 IconButton({ if (conversation.editing != null) store.conversation.cancelEditing() else store.conversation.reply(null) }) {
                     Icon(Icons.Filled.Close, store.t("Cancelar"), tint = theme.muted)
                 }
@@ -838,7 +912,8 @@ private fun TGModernComposer(store: TGStore, chat: TGChat, conversation: TGConve
             val prompt = store.t("Escribe un mensaje")
             if (conversation.editing == null) {
                 Box {
-                    IconButton({ attaching = true }, Modifier.size(46.dp), enabled = conversation.attachmentRoom > 0) {
+                    IconButton({ attaching = true }, Modifier.size(46.dp).then(if (theme.glassChat) Modifier.tgGlass(theme, CircleShape) else Modifier),
+                        enabled = conversation.attachmentRoom > 0) {
                         Icon(TGModernIcons.Attach, store.t("Adjuntar"), tint = theme.controlStrong)
                     }
                     TGModernMaterial {

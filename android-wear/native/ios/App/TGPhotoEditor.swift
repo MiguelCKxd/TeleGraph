@@ -81,7 +81,10 @@ private enum TGPhotoEdit: Sendable {
 @available(iOS 17.0, *)
 struct TGPhotoEditor: View {
     let store: TGStore
-    let photo: TGAttachment
+    /// The picture to edit: a staged attachment, or (4.0.2) the original of a photo already in a chat.
+    let source: URL
+    /// Takes the edited PNG; true when it was used (the editor then closes).
+    let apply: (URL) async -> Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.tgTheme) private var theme
     @State private var data: Data?
@@ -95,6 +98,20 @@ struct TGPhotoEditor: View {
     @State private var busy = false
     @State private var failed = false
     @FocusState private var writing: Bool
+
+    /// A photo staged over the composer: the edit replaces it in its place.
+    init(store: TGStore, photo: TGAttachment) {
+        self.store = store
+        source = store.client.resource("staged", ["key": photo.key])
+        apply = { await store.conversation.replacePhoto(photo, file: $0) }
+    }
+
+    /// 4.0.2: any picture (a photo already sent, opened in the viewer); `apply` decides where the edit goes.
+    init(store: TGStore, source: URL, apply: @escaping (URL) async -> Bool) {
+        self.store = store
+        self.source = source
+        self.apply = apply
+    }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -149,8 +166,8 @@ struct TGPhotoEditor: View {
         .disabled(busy).overlay { if busy { ProgressView() } }
         .interactiveDismissDisabled(busy)
         .task {
-            let url = store.client.resource("staged", ["key": photo.key])
-            guard let (bytes, _) = try? await URLSession.shared.data(from: url),
+            guard let (bytes, response) = try? await URLSession.shared.data(from: source),
+                  (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
                   let image = await Task.detached(operation: { TGPhotoEdit.decode(bytes, limit: 1280) }).value else {
                 failed = true
                 return
@@ -219,7 +236,7 @@ struct TGPhotoEditor: View {
                       let bytes = TGPhotoEdit.render(image, edits).pngData() else { return false }
                 return (try? bytes.write(to: url)) != nil
             }.value
-            if written, await store.conversation.replacePhoto(photo, file: url) { dismiss() }
+            if written, await apply(url) { dismiss() }
             else { failed = true }
         }
     }

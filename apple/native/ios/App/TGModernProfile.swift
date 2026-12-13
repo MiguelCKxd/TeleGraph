@@ -40,19 +40,12 @@ struct TGModernProfileScreen: View {
     private var chat: TGChat { chats.chat(seed.id) ?? seed }
     private var name: String { chat.isSelf ? store.t("Saved Messages") : model.profile?.name ?? chat.name }
     private var card: TGCardAppearance { model.profile?.card ?? TGCardAppearance() }
-    private var headerColors: [String] {
-        let banner = model.profile?.banner ?? []
-        return banner.isEmpty && !card.text("background").isEmpty ? [card.text("background")] : banner
-    }
-    private var colors: [Color] { headerColors.map { Color(hex: $0) } }
-    /// White or black over the profile's colour; the palette's text without one.
-    private var ink: Color? {
-        card.text("text").isEmpty ? headerColors.first.map { Color.luminance(hex: $0) > 0.6 ? .black : .white } : Color(hex: card.text("text"))
-    }
 
     var body: some View {
+        let band = TGProfileBand(profile: model.profile, chat: chat, palette: store.peerPalette, dark: theme.dark)
+        let colors = band.colors
         List {
-            Section { header }
+            Section { header(band) }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
             if let profile = model.profile {
@@ -107,7 +100,7 @@ struct TGModernProfileScreen: View {
                 theme.background
                 if !colors.isEmpty {
                     LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
-                        .frame(height: 330)
+                        .frame(height: max(330, card.avatar + 230))
                         .mask(LinearGradient(colors: [.black, .black, .clear], startPoint: .top, endPoint: .bottom))
                         .transition(.opacity)
                 }
@@ -217,14 +210,15 @@ struct TGModernProfileScreen: View {
         }
     }
 
-    private var header: some View {
+    private func header(_ band: TGProfileBand) -> some View {
+        let ink = band.ink
         let status = model.profile == nil ? store.t("Cargando...")
             : model.profile?.deleted == true ? store.t("Deleted account") : model.profile?.status ?? ""
         return VStack(alignment: card.centered ? .center : .leading, spacing: card.padding / 2) {
-            TGProfileHeaderAvatar(model: model, chat: chat)
-                .shadow(color: .black.opacity(colors.isEmpty ? 0 : 0.2), radius: 8, y: 3)
+            TGProfileHeaderAvatar(model: model, chat: chat, band: band)
+                .shadow(color: .black.opacity(band.colors.isEmpty ? 0 : 0.2), radius: 8, y: 3)
                 .padding(.bottom, 6)
-            Text(name).font(theme.font(.title2, bold: true)).foregroundStyle(ink ?? theme.title)
+            TGInlineLabel(store: store, text: name, emoji: model.profile?.nameEmoji ?? chat.nameEmoji, status: model.profile?.emojiStatus ?? chat.emojiStatus).font(theme.font(.title2, bold: true)).foregroundStyle(ink ?? theme.title)
                 .multilineTextAlignment(.center)
                 .onTapGesture { tgCopy(store, name) }
                 .accessibilityAddTraits(.isButton)
@@ -247,6 +241,7 @@ struct TGModernProfileScreen: View {
         }
         .frame(maxWidth: .infinity, alignment: card.centered ? .center : .leading)
         .padding(card.padding)
+        .clipped()
         .overlay { Rectangle().strokeBorder(card.text("border_color").isEmpty ? theme.line : Color(hex: card.text("border_color")), lineWidth: CGFloat(card.number("border_width", 0))) }
     }
 
@@ -319,7 +314,10 @@ struct TGModernProfileScreen: View {
             if !profile.phone.isEmpty { row(store.t("Telefono internacional"), "+" + profile.phone.drop { $0 == "+" }) }
             if !profile.about.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(LocalizedStringKey(profile.about)).foregroundStyle(theme.text)
+                    Group {
+                        if profile.aboutEmoji.isEmpty { Text(LocalizedStringKey(profile.about)) }
+                        else { TGInlineLabel(store: store, text: profile.about, emoji: profile.aboutEmoji) }
+                    }.foregroundStyle(theme.text)
                     Text(store.t(profile.kind == "user" ? "Biografia" : "Description"))
                         .font(theme.font(.footnote)).foregroundStyle(theme.secondary)
                 }

@@ -21,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -449,18 +450,18 @@ private fun TGProfilePreviewText(model: TGProfileModel, summary: String, emojis:
 }
 
 @Composable
-internal fun TGCardHead(store: TGStore, chat: TGChat, profile: TGProfile?, name: String, modern: Boolean, tools: TGProfileTools, copy: (String) -> Unit) {
+internal fun TGCardHead(store: TGStore, chat: TGChat, profile: TGProfile?, name: String, modern: Boolean,
+                        tools: TGProfileTools, copy: (String) -> Unit, band: TGProfileBand) {
     val theme = LocalTGTheme.current
     val card = profile?.card ?: JSONObject()
     val scope = rememberCoroutineScope()
     val padding = when (card.optString("contact_density")) { "compact" -> 8; "spacious" -> 24; else -> 16 }.dp
-    val colors = profile?.banner.orEmpty().ifEmpty { listOfNotNull(card.optString("contact_background").takeIf { it.startsWith("#") }) }
-    val ink = card.optString("contact_text").takeIf { it.startsWith("#") }?.let(TGTheme::hex)
-        ?: colors.firstOrNull()?.let { if (TGTheme.luminance(it) > 0.6) Color.Black else Color.White } ?: theme.strong
+    val ink = band.ink ?: theme.strong
     val centered = card.optString("contact_alignment", if (modern) "center" else "left") == "center"
     val border = card.optInt("contact_border_width")
     var header = Modifier.fillMaxWidth()
-    if (colors.isNotEmpty()) header = header.background(Brush.linearGradient((if (colors.size == 1) colors + colors else colors).map(TGTheme::hex)))
+    if (!modern) header = header.clipToBounds()
+    if (!modern && band.colors.isNotEmpty()) header = header.background(Brush.linearGradient(band.colors))
     if (border > 0) header = header.border(border.dp, card.optString("contact_border_color").takeIf { it.startsWith("#") }?.let(TGTheme::hex) ?: theme.line)
     val size = card.optInt("contact_avatar_size", if (modern) 96 else 60).coerceIn(48, 192).dp
     val face: @Composable () -> Unit = {
@@ -469,18 +470,25 @@ internal fun TGCardHead(store: TGStore, chat: TGChat, profile: TGProfile?, name:
         val photoId = if (!tools.model.current() || profile?.hasPhoto == false) null else profile?.photoId ?: chat.photo
         val url = photoId?.let { tools.model.client.resource("/avatar", mapOf("peer" to chat.id.toString(), "v" to it)) }
         val picture by key(url) { produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, url) { if (url != null) value = fetchImage(url) } }
-        Box(Modifier.size(size).clip(shape).background(accent ?: TGTheme.hex(TGChat.PALETTE[chat.palette].first))
-            .clickable(enabled = profile != null && !tools.busy, role = Role.Button, onClickLabel = store.t("Profile photo")) {
-                if (profile != null) scope.launch { tools.photos(profile) }
-            }, contentAlignment = Alignment.Center) {
-            picture?.let { Image(it, store.t("Profile photo"), Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-                ?: Text(chat.initials, color = Color.White, fontSize = with(LocalDensity.current) { (size * 0.35f).toSp() })
-            if (tools.busy) TGSpinner(theme.controlStrong)
+        Box(Modifier.size(size)) {
+            // Centre on the avatar in either alignment. Only the header clips the pattern.
+            if (band.icon != null) {
+                TGPeerPattern(store, band.icon, ink, Modifier.matchParentSize()
+                    .wrapContentSize(Alignment.Center, unbounded = true).size(size * 4f, size * 2.4f), profile = true)
+            }
+            Box(Modifier.matchParentSize().clip(shape).background(accent ?: TGTheme.hex(TGChat.PALETTE[chat.palette].first))
+                .clickable(enabled = profile != null && !tools.busy, role = Role.Button, onClickLabel = store.t("Profile photo")) {
+                    if (profile != null) scope.launch { tools.photos(profile) }
+                }, contentAlignment = Alignment.Center) {
+                picture?.let { Image(it, store.t("Profile photo"), Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                    ?: Text(chat.initials, color = Color.White, fontSize = with(LocalDensity.current) { (size * 0.35f).toSp() })
+                if (tools.busy) TGSpinner(theme.controlStrong)
+            }
         }
     }
     val labels: @Composable () -> Unit = {
         Column(horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start) {
-            Text(name, style = theme.style(if (modern) TGTextStyle.TITLE2 else TGTextStyle.HEADLINE, bold = true, color = ink),
+            TGInlineLabel(store, name, profile?.nameEmoji ?: chat.nameEmoji, profile?.emojiStatus ?: chat.emojiStatus, style = theme.style(if (modern) TGTextStyle.TITLE2 else TGTextStyle.HEADLINE, bold = true, color = ink),
                 modifier = Modifier.clickable(role = Role.Button, onClickLabel = store.t("Copy")) { copy(name) })
             val status = when { profile == null -> store.t("Cargando..."); profile.deleted -> store.t("Deleted account"); else -> profile.status }
             if (status.isNotBlank()) Text(status, style = theme.small(0.9f, ink.copy(alpha = 0.8f)))

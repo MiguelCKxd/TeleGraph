@@ -108,6 +108,9 @@ public struct TGTheme: Equatable, Sendable {
     public var folderTags = false, tabBar = true, transparent = false
     /// 4.0.1: Moderno's «Modo transparente»: its bars become floating islands of glass over the content.
     public var glassBars: Bool { modern && transparent }
+    /// 4.0.2: «Modo transparente» with «Translúcido» too: the chat's name and clip float on glass as well, with no
+    /// blurred band under the bar.
+    public var glassChat: Bool { glassBars && translucent }
     public var translucent = false, haptics = true, motion = "normal", floatingButton = true
     /// The chosen design («Diseños», designs.py): "classic" (TeleGraph's terminal look) or "modern".
     public var design = "classic"
@@ -249,9 +252,10 @@ public struct TGTheme: Equatable, Sendable {
     public var spring: Animation? {
         if reduceMotion { return nil }
         switch motion {
-        case "fast": return .spring(response: 0.24, dampingFraction: 0.9)
-        case "gentle": return .spring(response: 0.6, dampingFraction: 0.78)
-        default: return .spring(response: 0.38, dampingFraction: 0.86)
+        // 4.0.2: fully damped, so nothing that opens, moves or closes overshoots and bounces back.
+        case "fast": return .spring(response: 0.24, dampingFraction: 1)
+        case "gentle": return .spring(response: 0.6, dampingFraction: 1)
+        default: return .spring(response: 0.38, dampingFraction: 1)
         }
     }
 

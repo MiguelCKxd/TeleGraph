@@ -9,6 +9,7 @@ import re
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 import xml.dom.minidom
@@ -170,8 +171,9 @@ class News(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
         self.core = NewsFixture()
+        self.core.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.core.backend = SimpleNamespace(client=object())
-        self.page = AsyncMock(side_effect=lambda *args: {'status': 'ok', 'rows': [dict(row) for row in self.ROWS],
+        self.page = AsyncMock(side_effect=lambda *args, **_kwargs: {'status': 'ok', 'rows': [dict(row) for row in self.ROWS],
                                                          'sponsored': []})
         self.enterContext(patch('tg_ascii.news_feed.news_page', self.page))
 

@@ -45,6 +45,9 @@ public struct TGJoined: Hashable, Sendable {
 /// What Core.api_profile says about a chat: the fields the native profile shows.
 public struct TGProfile: Hashable, Sendable {
     public var id: Int64
+    var emojiStatus: TGEmojiStatus?
+    var nameEmoji: [TGDraftEmoji] = []
+    var aboutEmoji: [TGDraftEmoji] = []
     public var name = "", kind = "", status = "", about = "", phone = "", birthday = "", note = ""
     /// The person's first and last name, for the contact form.
     public var first = "", last = ""
@@ -72,6 +75,8 @@ public struct TGProfile: Hashable, Sendable {
     public var bot = false, premium = false, verified = false, scam = false, fake = false, deleted = false
     /// The header band's colours (Telegram's profile colour, #rrggbb); none without one.
     public var banner: [String] = []
+    var bannerPattern: String?
+    var peerStyle = TGPeerStyle()
     /// Phase 3k: a secret chat's profile (the person's, with the chat's id).
     public var secret = false
     /// Phase 3m: a group's or channel's rights and settings (its members and «Ajustes»).
@@ -129,6 +134,9 @@ public struct TGProfile: Hashable, Sendable {
         kind = text("kind")
         status = text("status")
         about = text("about")
+        emojiStatus = TGEmojiStatus(value)
+        nameEmoji = TGDraftEmoji.placed(value["name_emojis"], in: name)
+        aboutEmoji = TGDraftEmoji.placed(value["about_emojis"], in: about)
         phone = text("phone")
         birthday = text("birthday")
         note = text("note")
@@ -155,6 +163,8 @@ public struct TGProfile: Hashable, Sendable {
         fake = flag("fake")
         deleted = flag("deleted")
         banner = value["banner"]?["colors"]?.array?.compactMap(\.string) ?? []
+        bannerPattern = value["banner"]?["pattern"]?.string
+        peerStyle = TGPeerStyle(value["peer_style"])
         secret = flag("is_secret")
         manage = TGCommunityInfo(value)
         phoneCalls = flag("phone_calls_available")
@@ -486,6 +496,29 @@ struct TGSharedCell: View {
     }
 }
 
+/// Shared by the contact card and the full profile. The chat is only a placeholder:
+/// a fresh profile can explicitly have no colour or pattern after a reset.
+@available(iOS 17.0, *)
+struct TGProfileBand {
+    let colors: [Color]
+    let icon: String?
+    let ink: Color?
+
+    init(profile: TGProfile?, chat: TGChat, palette: TGPeerPalette, dark: Bool) {
+        let style = palette.apply(profile?.peerStyle ?? chat.peerStyle)
+        let card = profile?.card ?? TGCardAppearance()
+        let legacy = (profile?.banner ?? []).map { Color(hex: $0) }
+        var gradient = style.profileColors(dark: dark, fallback: legacy)
+        if gradient.isEmpty && !card.text("background").isEmpty {
+            gradient = [Color(hex: card.text("background"))]
+        }
+        colors = gradient.count == 1 ? gradient + gradient : gradient
+        icon = style.profileIcon ?? profile?.bannerPattern
+        if !card.text("text").isEmpty { ink = Color(hex: card.text("text")) }
+        else { ink = gradient.isEmpty ? nil : TGPeerStyle.ink(on: gradient) }
+    }
+}
+
 // MARK: Classic
 
 /// The profile (app.js's profileView): the header band with the photo, the name (tap to copy) and the
@@ -611,17 +644,16 @@ struct TGProfileScreen: View {
     /// `.profile-head`: the photo and the name over the profile's colour, when it has one.
     private var head: some View {
         let card = model.profile?.card ?? TGCardAppearance()
-        let banner = model.profile?.banner ?? []
-        let colors = banner.isEmpty && !card.text("background").isEmpty ? [card.text("background")] : banner
-        let ink: Color? = card.text("text").isEmpty ? colors.first.map { Color.luminance(hex: $0) > 0.6 ? .black : .white } : Color(hex: card.text("text"))
+        let band = TGProfileBand(profile: model.profile, chat: chat, palette: store.peerPalette, dark: theme.dark)
+        let ink = band.ink
         let status = model.profile == nil ? store.t("Cargando...")
             : model.profile?.deleted == true ? store.t("Deleted account") : model.profile?.status ?? ""
         let layout = card.centered ? AnyLayout(VStackLayout(spacing: card.padding / 2)) : AnyLayout(HStackLayout(spacing: card.padding / 2))
         return layout {
-            TGProfileHeaderAvatar(model: model, chat: chat)
+            TGProfileHeaderAvatar(model: model, chat: chat, band: band)
             VStack(alignment: card.centered ? .center : .leading, spacing: theme.emLength(0.15)) {
                 Button { tgCopy(store, name) } label: {
-                    Text(name).font(theme.ems(1.15, bold: true)).foregroundStyle(ink ?? theme.strong)
+                    TGInlineLabel(store: store, text: name, emoji: model.profile?.nameEmoji ?? chat.nameEmoji, status: model.profile?.emojiStatus ?? chat.emojiStatus).font(theme.ems(1.15, bold: true)).foregroundStyle(ink ?? theme.strong)
                         .multilineTextAlignment(.leading)
                 }
                 .buttonStyle(.plain)
@@ -633,10 +665,11 @@ struct TGProfileScreen: View {
         }
         .frame(maxWidth: .infinity, alignment: card.centered ? .center : .leading)
         .padding(card.padding)
+        .clipped()
         .overlay { Rectangle().strokeBorder(card.text("border_color").isEmpty ? theme.line : Color(hex: card.text("border_color")), lineWidth: CGFloat(card.number("border_width", 0))) }
         .background {
-            if !colors.isEmpty {
-                LinearGradient(colors: colors.map { Color(hex: $0) }, startPoint: .topLeading, endPoint: .bottomTrailing)
+            if !band.colors.isEmpty {
+                LinearGradient(colors: band.colors, startPoint: .topLeading, endPoint: .bottomTrailing)
             }
         }
         .tgSeparator(theme, style: "solid", color: theme.line)
@@ -769,7 +802,10 @@ struct TGProfileScreen: View {
             if !profile.about.isEmpty {
                 VStack(alignment: .leading, spacing: theme.emLength(0.2)) {
                     Text(store.t(profile.kind == "user" ? "Biografia" : "Description")).font(theme.ems(0.85)).foregroundStyle(theme.muted)
-                    Text(LocalizedStringKey(profile.about)).font(theme.ems(1)).foregroundStyle(theme.text).tint(theme.strong)
+                    Group {
+                        if profile.aboutEmoji.isEmpty { Text(LocalizedStringKey(profile.about)) }
+                        else { TGInlineLabel(store: store, text: profile.about, emoji: profile.aboutEmoji) }
+                    }.font(theme.ems(1)).foregroundStyle(theme.text).tint(theme.strong)
                 }
                 .padding(.vertical, theme.emLength(0.5))
                 .padding(.horizontal, theme.emLength(0.8))

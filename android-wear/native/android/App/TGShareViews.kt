@@ -120,7 +120,12 @@ internal fun TGShareSheet(store: TGStore, chats: TGChatsState, request: TGShareR
                         if (topics == null) item("wait") { TGShareNote(store.t("Cargando..."), busy = true) }
                         else {
                             if (topics.isEmpty()) item("none") { TGShareNote(store.t("Sin resultados.")) }
-                            items(topics, key = { "t" + it.id }) { topic -> TGSheetItem(topic.title) { if (!sharing.busy) pickTopic(topic) } }
+                            items(topics, key = { "t" + it.id }) { topic ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (topic.iconEmoji != null) TGTopicIcon(store, topic, 26.dp, square = true)
+                                    TGSheetItem(topic.title) { if (!sharing.busy) pickTopic(topic) }
+                                }
+                            }
                             if (sharing.moreTopics) item("more") {
                                 TGSheetItem(store.t("Cargar más")) { if (!sharing.busy) scope.launch { model.loadTopics() } }
                             }
@@ -184,7 +189,7 @@ internal fun TGShareSheet(store: TGStore, chats: TGChatsState, request: TGShareR
                                 items(topics, key = { "t" + it.id }) { topic ->
                                     TGModernShareRow(topic.title, { if (!sharing.busy) pickTopic(topic) }) {
                                         Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-                                            Text("#", style = theme.style(TGTextStyle.TITLE3, color = theme.secondary))
+                                            TGTopicIcon(store, topic, 38.dp)
                                         }
                                     }
                                 }
@@ -199,7 +204,7 @@ internal fun TGShareSheet(store: TGStore, chats: TGChatsState, request: TGShareR
                                 TGShareNote(store.t(if (chats.loaded) "Sin resultados." else "Cargando..."), busy = !chats.loaded, modern = true)
                             }
                             items(rows, key = { it.id }) { chat ->
-                                TGModernShareRow(name(chat), { if (!sharing.busy) pick(chat) }) { TGModernChatAvatar(store, chat, 38.dp) }
+                                TGModernShareRow(name(chat), { if (!sharing.busy) pick(chat) }, store, chat) { TGModernChatAvatar(store, chat, 38.dp) }
                             }
                         }
                     }
@@ -238,10 +243,10 @@ private fun TGShareRow(store: TGStore, chat: TGChat, name: String, onClick: () -
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.6f)),
     ) {
         if (theme.presentation.listAvatars) TGChatAvatar(store, chat, theme.emDp(2f))
-        Text(buildAnnotatedString {
+        TGInlineLabel(store, buildAnnotatedString {
             if (theme.decorated && !theme.presentation.listAvatars) withStyle(SpanStyle(color = theme.muted)) { append("> ") }
             append(name)
-        }, style = theme.style(TGTextStyle.BODY, color = theme.control), maxLines = 1, overflow = TextOverflow.Ellipsis,
+        }, chat.nameEmoji, chat.emojiStatus, style = theme.style(TGTextStyle.BODY, color = theme.control), maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f))
         if (chat.forum) Text("#", style = theme.small(0.9f, theme.muted))
     }
@@ -249,12 +254,12 @@ private fun TGShareRow(store: TGStore, chat: TGChat, name: String, onClick: () -
 
 /** A row of «Moderno»'s sheet: what leads it and its name over a hairline. */
 @Composable
-private fun TGModernShareRow(text: String, onClick: () -> Unit, lead: @Composable () -> Unit) {
+private fun TGModernShareRow(text: String, onClick: () -> Unit, store: TGStore? = null, chat: TGChat? = null, lead: @Composable () -> Unit) {
     val theme = LocalTGTheme.current
     Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).tgSeparator(theme, "solid", color = theme.line)
         .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         lead()
-        Text(text, style = theme.style(TGTextStyle.BODY, color = theme.title), maxLines = 1, overflow = TextOverflow.Ellipsis,
+        TGInlineLabel(store, text, chat?.nameEmoji.orEmpty(), chat?.emojiStatus, style = theme.style(TGTextStyle.BODY, color = theme.title), maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f))
     }
 }

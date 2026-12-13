@@ -2,7 +2,7 @@
 import SwiftUI
 
 @available(iOS 17.0, *)
-@MainActor private enum TGEmojiArt {
+@MainActor enum TGEmojiArt {
     static let cache = NSCache<NSURL, UIImage>()
 
     static func image(_ url: URL, side: CGFloat) async -> UIImage? {
@@ -23,15 +23,16 @@ import SwiftUI
 
 @available(iOS 17.0, *)
 extension View {
-    @MainActor func tgEmojiImages(_ store: TGStore, _ emoji: [TGDraftEmoji], _ pictures: Binding<[String: UIImage]>) -> some View {
+    @MainActor func tgEmojiImages(_ store: TGStore, _ emoji: [TGDraftEmoji], _ pictures: Binding<[String: UIImage]>, account: String? = nil) -> some View {
+        let client = account.map { store.client.bound(to: $0) } ?? store.client
         let ids = Set(emoji.map(\.id))
         let side = store.theme.em * 1.12
-        let urls = ids.map { store.client.resource("/sticker", ["id": $0]) }
+        let urls = ids.map { client.resource("/sticker", ["id": $0]) }
         return task(id: urls.map(\.absoluteString).sorted() + [String(describing: side)]) {
             if ids.isEmpty && pictures.wrappedValue.isEmpty { return }
             pictures.wrappedValue = [:]
             for id in ids {
-                let url = store.client.resource("/sticker", ["id": id])
+                let url = client.resource("/sticker", ["id": id])
                 let image = await TGEmojiArt.image(url, side: side)
                 guard !Task.isCancelled else { return }
                 pictures.wrappedValue[id] = image
@@ -152,5 +153,65 @@ struct TGEmojiField: UIViewRepresentable {
         guard let width = proposal.width, width > 0 else { return nil }
         let height = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         return CGSize(width: width, height: min(height, ceil(UIFont.systemFont(ofSize: theme.em).lineHeight * 6)))
+    }
+}
+
+/// A compact label keeps wrapping, ellipsis and accessibility text in the parent row.
+/// Quotes may have a prefix or folded whitespace, so re-locate only displaced spans.
+@available(iOS 17.0, *)
+struct TGInlineLabel: View {
+    let store: TGStore
+    let text: String
+    var emoji: [TGDraftEmoji] = []
+    var status: TGEmojiStatus?
+    var prefix = Text("")
+    var account: String?
+    @Environment(\.tgTheme) private var theme
+    @State private var pictures: [String: UIImage] = [:]
+    @State private var expired: TGEmojiStatus?
+
+    var body: some View {
+        let badge = status.flatMap { value in
+            value == expired || (value.until ?? .infinity) <= Date().timeIntervalSince1970 ? nil : value
+        }
+        let items = emoji + (badge.map { [TGDraftEmoji(id: $0.id, alt: "★", at: text.utf16.count)] } ?? [])
+        if items.isEmpty || store.asciiText {
+            prefix + Text(text)
+        } else {
+            label(badge)
+                .tgEmojiImages(store, items, $pictures, account: account)
+                .task(id: status) {
+                    guard let status, let until = status.until else { return }
+                    while until > Date().timeIntervalSince1970 {
+                        do { try await Task.sleep(for: .seconds(min(86400, until - Date().timeIntervalSince1970))) }
+                        catch { return }
+                    }
+                    expired = status
+                }
+        }
+    }
+
+    private func label(_ badge: TGEmojiStatus?) -> Text {
+        let source = text as NSString
+        var result = prefix
+        var start = 0
+        for item in emoji where !item.alt.isEmpty {
+            var range = NSRange(location: item.at, length: item.alt.utf16.count)
+            if item.at < start || NSMaxRange(range) > source.length || source.substring(with: range) != item.alt {
+                range = source.range(of: item.alt, options: .literal, range: NSRange(location: start, length: source.length - start))
+            }
+            guard range.location != NSNotFound else { continue }
+            result = result + Text(source.substring(with: NSRange(location: start, length: range.location - start)))
+            result = result + glyph(item.id, item.alt)
+            start = NSMaxRange(range)
+        }
+        result = result + Text(source.substring(from: start))
+        if let badge { result = result + Text(" ") + glyph(badge.id, "★") }
+        return result
+    }
+
+    private func glyph(_ id: String, _ alt: String) -> Text {
+        guard let image = pictures[id] else { return Text(alt) }
+        return Text(Image(uiImage: image)).accessibilityLabel(Text(alt)).baselineOffset(-theme.em * 0.18)
     }
 }

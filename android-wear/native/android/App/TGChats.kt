@@ -16,6 +16,69 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.text.BreakIterator
 
+data class TGEmojiStatus(val id: String, val until: Long?) {
+    fun active(): TGEmojiStatus? = takeIf { until == null || until > System.currentTimeMillis() / 1000 }
+
+    companion object {
+        fun from(item: JSONObject, event: Boolean = false): TGEmojiStatus? {
+            val id = item.optString(if (event) "status" else "emoji_status")
+            if ((id.toLongOrNull() ?: 0L) <= 0L) return null
+            val key = if (event) "until" else "emoji_status_until"
+            return TGEmojiStatus(id, if (item.isNull(key)) null else item.optLong(key)).active()
+        }
+    }
+}
+
+/** Independent Telegram name/reply and profile palettes, including server-selected dark variants. */
+data class TGPeerStyle(
+    val color: Int? = null,
+    val icon: String? = null,
+    val profileColor: Int? = null,
+    val profileIcon: String? = null,
+    val light: List<String> = emptyList(),
+    val dark: List<String> = emptyList(),
+    val profileLight: List<String> = emptyList(),
+    val profileDark: List<String> = emptyList(),
+) {
+    val isEmpty: Boolean get() = color == null && icon == null && profileColor == null && profileIcon == null &&
+        light.isEmpty() && dark.isEmpty() && profileLight.isEmpty() && profileDark.isEmpty()
+
+    companion object {
+        private val hex = Regex("#[0-9a-fA-F]{6}")
+        fun from(item: JSONObject?): TGPeerStyle {
+            if (item == null) return TGPeerStyle()
+            fun id(key: String) = item.optInt(key, -1).takeIf { it >= 0 }
+            fun document(key: String) = item.optString(key).takeIf { (it.toLongOrNull() ?: 0L) > 0 }
+            fun colors(key: String): List<String> {
+                val list = item.optJSONArray(key) ?: return emptyList()
+                return (0 until minOf(3, list.length())).mapNotNull { list.optString(it).takeIf(hex::matches) }
+            }
+            return TGPeerStyle(id("color"), document("icon"), id("profile_color"), document("profile_icon"),
+                colors("light"), colors("dark"), colors("profile_light"), colors("profile_dark"))
+        }
+    }
+}
+
+/** Update already visible rows when the server palette arrives after the first page. */
+class TGPeerPalette(data: JSONObject? = null) {
+    private fun entries(list: JSONArray?) = (0 until (list?.length() ?: 0)).map { TGPeerStyle.from(list?.optJSONObject(it)) }
+    private val names = entries(data?.optJSONArray("styles")).filter { it.color != null }.associateBy { it.color }
+    private val profiles = entries(data?.optJSONArray("profiles")).filter { it.profileColor != null }.associateBy { it.profileColor }
+
+    fun apply(style: TGPeerStyle): TGPeerStyle {
+        val name = names[style.color]
+        val profile = profiles[style.profileColor]
+        if (name == null && profile == null) return style
+        return style.copy(light = name?.light ?: style.light, dark = name?.dark ?: style.dark,
+            profileLight = profile?.profileLight ?: style.profileLight, profileDark = profile?.profileDark ?: style.profileDark)
+    }
+
+    fun apply(chat: TGChat): TGChat {
+        val style = apply(chat.peerStyle)
+        return if (style == chat.peerStyle) chat else chat.copy(peerStyle = style)
+    }
+}
+
 /** One row of the list: the fields of `Core.chat_json` the native screens show. */
 data class TGChat(
     val id: Long,
@@ -45,6 +108,11 @@ data class TGChat(
     val pinFolder: Long? = null,
     /** Phase 3j: a channel with a discussion group, or a group with a channel (app.js «Debate vinculado»). */
     val hasLink: Boolean = false,
+    val emojiStatus: TGEmojiStatus? = null,
+    val nameEmoji: List<TGDraftEmoji> = emptyList(),
+    val draftEmoji: List<TGDraftEmoji> = emptyList(),
+    val previewEmoji: List<TGDraftEmoji> = emptyList(),
+    val peerStyle: TGPeerStyle = TGPeerStyle(),
 ) {
     val hasUnread: Boolean get() = unread > 0 || unreadMark
 
@@ -95,9 +163,14 @@ data class TGChat(
                 status = text("status"),
                 isSelf = item.optBoolean("self"),
                 draft = text("draft"),
+                draftEmoji = TGDraftEmoji.placed(item.optJSONArray("draft_emojis"), text("draft")),
                 deleteLocal = item.optBoolean("delete_local", true),
                 deleteReceived = item.optBoolean("delete_received"),
                 hasLink = item.optBoolean("has_link"),
+                peerStyle = TGPeerStyle.from(item.optJSONObject("peer_style")),
+                emojiStatus = TGEmojiStatus.from(item),
+                nameEmoji = TGDraftEmoji.placed(item.optJSONArray("name_emojis"), text("name")),
+                previewEmoji = TGDraftEmoji.placed(item.optJSONArray("emojis"), text("preview")),
             )
         }
 
@@ -111,7 +184,9 @@ data class TGChat(
 /** A Telegram folder: the chats it shows and its own pinned order. */
 data class TGFolder(val id: Long, val title: String, val chats: Set<Long>, val pins: List<Long>,
                     /** 4.0.1: the folder's tag colour, 0-6 (Telegram's peer colours), or null when it has none. */
-                    val color: Int? = null) {
+                    val color: Int? = null,
+                    /** 4.0.2: «No colour» chosen in Telegram (-1): the folder shows no tag in the list. */
+                    val hidesTag: Boolean = false, val emoji: List<TGDraftEmoji> = emptyList()) {
     /** The tag's short name: the title without its emoji, cut to a few letters. */
     val tag: String get() {
         val text = title.filter { Character.isLetterOrDigit(it) || it == ' ' || it == '-' || it == '.' }.trim()
@@ -128,8 +203,18 @@ data class TGFolder(val id: Long, val title: String, val chats: Set<Long>, val p
                 val item = items.optJSONObject(index) ?: return@mapNotNull null
                 TGFolder(item.optLong("id"), item.optString("title"), longs(item.optJSONArray("chats")).toSet(),
                     longs(item.optJSONArray("pins")),
-                    item.optInt("color", -1).takeIf { !item.isNull("color") && it in 0..6 })
+                    tagColor(item.optLong("id"), if (item.isNull("color")) null else item.optInt("color")),
+                    hidesTag = !item.isNull("color") && item.optInt("color") == -1,
+                    emoji = TGDraftEmoji.placed(item.optJSONArray("emojis"), item.optString("title")))
             }
+        }
+
+        /** 4.0.2: a folder that never had a tag colour (Telegram leaves it unset without Premium) still gets one,
+         *  always the same for that folder, so every chat shows its folders in colour as the Telegram app does. */
+        fun tagColor(id: Long, raw: Int?): Int? = when {
+            raw != null && raw in tagColors.indices -> raw
+            raw == -1 -> null
+            else -> java.lang.Long.remainderUnsigned(id, tagColors.size.toLong()).toInt()
         }
 
         private fun longs(array: JSONArray?): List<Long> =
@@ -138,7 +223,7 @@ data class TGFolder(val id: Long, val title: String, val chats: Set<Long>, val p
 }
 
 /** A message found by the global search. */
-data class TGFoundMessage(val peer: Long, val name: String, val text: String, val date: Long?)
+data class TGFoundMessage(val peer: Long, val name: String, val text: String, val date: Long?, val emoji: List<TGDraftEmoji> = emptyList())
 
 data class TGSearchResults(val query: String, val chats: List<TGChat>, val messages: List<TGFoundMessage>)
 
@@ -187,7 +272,7 @@ data class TGChatsState(
 
     /** 4.0.1: the folders [peer] is in, as Telegram's folder tags show them: not the folder open, three at most. */
     fun tags(peer: Long): List<TGFolder> =
-        folders.asSequence().filter { it.id != folder && peer in it.chats && it.tag.isNotEmpty() }.take(3).toList()
+        folders.asSequence().filter { it.id != folder && !it.hidesTag && peer in it.chats && it.tag.isNotEmpty() }.take(3).toList()
 
     companion object {
         /** The translation key of a chat_activity.py code. */
@@ -250,10 +335,14 @@ class TGChats(
 
     private fun current(account: String) = wanted() == account && mutable.value.account == account
 
+    internal fun applyPeerPalette(palette: TGPeerPalette) {
+        mutable.update { it.copy(chats = it.chats.map(palette::apply), archived = it.archived?.map(palette::apply)) }
+    }
+
     private suspend fun load(account: String) {
         val chats = runCatching { api.chats() }.getOrNull()
         if (!current(account)) return
-        if (chats is JSONArray) mutable.update { it.copy(chats = TGChat.list(chats), loaded = true) }
+        if (chats is JSONArray) mutable.update { it.copy(chats = TGChat.list(chats).map(store.peerPalette::apply), loaded = true) }
         refreshFolders(account, refresh = true)
     }
 
@@ -273,7 +362,7 @@ class TGChats(
     suspend fun loadArchived() {
         val account = mutable.value.account ?: return
         val rows = runCatching { api.archived() }.getOrNull()
-        if (current(account) && rows is JSONArray) mutable.update { it.copy(archived = TGChat.list(rows)) }
+        if (current(account) && rows is JSONArray) mutable.update { it.copy(archived = TGChat.list(rows).map(store.peerPalette::apply)) }
     }
 
     fun closeArchive() = mutable.update { it.copy(archived = null, archiveQuery = "") }
@@ -286,7 +375,7 @@ class TGChats(
             "chats" -> {
                 if (!mine) return true
                 val rows = event.data as? JSONArray ?: return true
-                mutable.update { it.copy(chats = TGChat.list(rows), loaded = true) }
+                mutable.update { it.copy(chats = TGChat.list(rows).map(store.peerPalette::apply), loaded = true) }
                 val account = state.account!!
                 if (state.archived != null) scope.launch { loadArchived() }
                 if (state.folders.isNotEmpty() && now() - foldersAt > 4000) {
@@ -294,6 +383,14 @@ class TGChats(
                 }
             }
             // A chat changed without moving (read receipts, pending messages).
+            "emoji_status" -> {
+                if (!mine) return true
+                val item = event.data as? JSONObject ?: return true
+                val peer = item.optLong("peer")
+                val status = TGEmojiStatus.from(item, event = true)
+                fun patch(chat: TGChat) = if (chat.id == peer) chat.copy(emojiStatus = status) else chat
+                mutable.update { it.copy(chats = it.chats.map(::patch), archived = it.archived?.map(::patch)) }
+            }
             "chat_patch" -> {
                 if (!mine) return true
                 val chat = TGChat.from(event.data) ?: return true
@@ -420,9 +517,8 @@ class TGChats(
             val items = found?.optJSONArray("messages") ?: JSONArray()
             val messages = (0 until items.length()).mapNotNull { index ->
                 val item = items.optJSONObject(index) ?: return@mapNotNull null
-                val message = item.optJSONObject("message")
-                TGFoundMessage(item.optLong("peer"), item.optString("name"), message?.optString("text").orEmpty(),
-                    message?.takeIf { it.has("date") && !it.isNull("date") }?.optDouble("date")?.toLong())
+                val message = TGMessage.from(item.optJSONObject("message")) ?: return@mapNotNull null
+                TGFoundMessage(item.optLong("peer"), item.optString("name"), message.body, message.date, message.emoji)
             }
             mutable.update {
                 it.copy(searching = false, global = TGSearchResults(needle, TGChat.list(found?.optJSONArray("chats")), messages))
