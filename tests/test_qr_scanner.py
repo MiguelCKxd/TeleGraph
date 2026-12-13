@@ -40,7 +40,7 @@ class ScannerLifecycleTests(unittest.TestCase):
         output.setMetadataObjectsDelegate_queue_.side_effect = lambda delegate, queue: delegates.append(delegate)
         classes = {name: MagicMock() for name in (
             'AVCaptureDevice', 'AVCaptureSession', 'AVCaptureDeviceInput', 'AVCaptureMetadataOutput',
-            'UIViewController', 'UIColor', 'AVCaptureVideoPreviewLayer', 'UIButton')}
+            'UIViewController', 'UIColor', 'AVCaptureVideoPreviewLayer', 'UIButton', 'UIPinchGestureRecognizer', 'UIImage')}
         classes['AVCaptureDevice'].authorizationStatusForMediaType_.return_value = 3
         classes['AVCaptureMetadataOutput'].alloc().init.return_value = output
         classes['UIViewController'].alloc().init.return_value = controller
@@ -52,8 +52,7 @@ class ScannerLifecycleTests(unittest.TestCase):
         import ctypes
         # install_ios looks up the system main queue through ctypes.
         library = SimpleNamespace(_handle=ctypes.CDLL(None)._handle)
-        cancel_selector = object()
-        selector = MagicMock(return_value=cancel_selector)
+        selector = MagicMock(side_effect=lambda name: name)
         with patch.dict(sys.modules, {'rubicon.objc': objc, 'rubicon.objc.runtime': SimpleNamespace(load_library=lambda name: library, SEL=selector)}), \
              patch('ctypes.c_char', MagicMock(in_dll=lambda *args: ctypes.c_byte())), \
              patch('concurrent.futures.ThreadPoolExecutor', return_value=SimpleNamespace(submit=camera.append)):
@@ -64,8 +63,10 @@ class ScannerLifecycleTests(unittest.TestCase):
                 ui.pop(0)()
                 delegate = delegates[-1]
                 self.assertIsNotNone(delegate)
-                selector.assert_called_with('cancel:')
-                classes['UIButton'].buttonWithType_.return_value.addTarget_action_forControlEvents_.assert_called_with(delegate, cancel_selector, 1 << 6)
+                actions = classes['UIButton'].buttonWithType_.return_value.addTarget_action_forControlEvents_
+                actions.assert_any_call(delegate, 'cancel:', 1 << 6)
+                actions.assert_any_call(delegate, 'torch:', 1 << 6)
+                classes['UIPinchGestureRecognizer'].alloc().initWithTarget_action_.assert_called_with(delegate, 'pinch:')
                 camera.pop(0)()
                 if expected is None:
                     delegate.cancel_(None)

@@ -281,12 +281,22 @@ private struct TGClassicSettingRow: View {
         case .choice, .field:
             stacked(row.shown) { TGButton(row.shown.isEmpty ? "…" : row.shown, label: row.label + ": " + row.shown) { tap() } }
         case .number(_, let label, let value, let min, let max, _):
-            line {
-                HStack(spacing: theme.emLength(0.2)) {
-                    TGButton("−", label: label + " −") { leave(); Task { await settings.step(row, -1) } }.disabled(value <= min)
-                    TGButton(String(value), label: label + ": " + String(value)) { tap() }
-                    TGButton("+", label: label + " +") { leave(); Task { await settings.step(row, 1) } }.disabled(value >= max)
+            // The value and both step buttons must stay legible in a narrow iPad window too.
+            let stepper = HStack(spacing: theme.emLength(0.2)) {
+                TGButton("−", label: label + " −") { leave(); Task { await settings.step(row, -1) } }.disabled(value <= min)
+                TGButton(String(value), label: label + ": " + String(value)) { tap() }
+                TGButton("+", label: label + " +") { leave(); Task { await settings.step(row, 1) } }.disabled(value >= max)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text(label).font(theme.ems(0.95)).foregroundStyle(theme.text)
+                    Spacer(minLength: theme.emLength(0.4))
+                    stepper
                 }
+                VStack(alignment: .leading) {
+                    Text(label).font(theme.ems(0.95)).foregroundStyle(theme.text)
+                    stepper.minimumScaleFactor(0.65)
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
         case .colour(_, let label, let value, let fallback):
             // The swatch opens the system's picker; a colour chosen can go back to the theme's under it.
@@ -349,7 +359,7 @@ private struct TGClassicSettingRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private func line<Control: View>(@ViewBuilder _ control: () -> Control) -> some View {
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) :
+        let layout = (typeSize.isAccessibilitySize || theme.em >= 23) ? AnyLayout(VStackLayout(alignment: .leading)) :
             AnyLayout(HStackLayout(spacing: theme.emLength(0.4)))
         return layout {
             Text(row.label).font(theme.ems(0.95)).foregroundStyle(theme.text).frame(maxWidth: .infinity, alignment: .leading)
@@ -563,16 +573,17 @@ private struct TGModernSettingRow: View {
             .tint(theme.controlStrong)
         case .choice, .field:
             Button { tap() } label: {
-                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) :
+                let layout = (typeSize.isAccessibilitySize || theme.em >= 23) ? AnyLayout(VStackLayout(alignment: .leading)) :
                     AnyLayout(HStackLayout(spacing: 12))
                 layout {
                     Text(row.label).font(theme.font(.body)).foregroundStyle(theme.text).frame(maxWidth: .infinity, alignment: .leading)
                     // The value keeps to the right, by the chevron, as wide as it is; a long one is cut
                     // (18 letters) rather than squeezing the label.
-                    let value = !typeSize.isAccessibilitySize && row.shown.count > 18 ? String(row.shown.prefix(17)) + "…" : row.shown
-                    Text(value).font(theme.font(.body)).foregroundStyle(theme.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 1).layoutPriority(1)
+                    let compact = !typeSize.isAccessibilitySize && theme.em < 23
+                    let value = compact && row.shown.count > 18 ? String(row.shown.prefix(17)) + "…" : row.shown
+                    Text(value).font(theme.font(.body)).foregroundStyle(theme.secondary).lineLimit(compact ? 1 : nil).layoutPriority(1)
                         .accessibilityLabel(row.shown)
-                    if !typeSize.isAccessibilitySize { chevron.accessibilityHidden(true) }
+                    if compact { chevron.accessibilityHidden(true) }
                 }
                 .contentShape(Rectangle())
             }
@@ -816,6 +827,8 @@ private struct TGSettingsSheetView: View {
                                 addAccount: { settings.then { [weak settings] in await settings?.accountAct("a:account_add") } })
         case .profileStyle(let field):
             TGProfileStyleScreen(store: store, modern: modern, field: field)
+        case .folders:
+            TGFoldersScreen(store: store, modern: modern)
         }
     }
 }

@@ -17,7 +17,9 @@ struct TGModernChatScreen: View {
     /// Phase 3j: the channel post whose comments are shown (`seed` is then the channel).
     var comments: Int64?
     @ObservedObject private var conversation: TGConversation
-    @Environment(\.tgTheme) private var theme
+    @ObservedObject private var wallpapers: TGWallpapers
+    @Environment(\.tgTheme) private var baseTheme
+    private var theme: TGTheme { baseTheme.conversation(wallpapers.look.palette(chat.id, dark: baseTheme.dark)) }
     @Environment(\.tgNavigate) private var navigate
     @Environment(\.dismiss) private var dismiss
     /// Phase 3j: «Clear history», «Leave» or «Delete chat», asked before it happens.
@@ -36,6 +38,7 @@ struct TGModernChatScreen: View {
         self.topic = topic
         self.comments = comments
         conversation = store.conversation
+        wallpapers = store.wallpapers
     }
 
     /// The chat as the list knows it (the channel, for a post's comments).
@@ -52,9 +55,11 @@ struct TGModernChatScreen: View {
 
     var body: some View {
         screen
+            .environment(\.tgTheme, theme)
+            .tint(theme.controlStrong)
             .onDisappear { messageMenu.dismiss() }
             .onChange(of: scenePhase) { _, phase in if phase != .active { messageMenu.dismiss() } }
-            .modifier(TGChatAudioScope(revision: store.revision, active: mine && viewer == nil))
+            .modifier(TGChatAudioScope(store: store, revision: store.revision, active: mine && viewer == nil))
             .fullScreenCover(item: $viewer) { request in
                 TGViewer(store: store, request: request, modern: true, jumpInChat: { id in
                     guard mine, conversation.peer == request.peer else { return }
@@ -184,7 +189,7 @@ struct TGModernChatScreen: View {
         Group {
             if !mine || (conversation.loading && conversation.messages.isEmpty) {
                 ProgressView().tint(theme.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if conversation.lines.isEmpty {
+            } else if conversation.rows.isEmpty {
                 Text(store.t("No hay mensajes en este chat.")).font(theme.font(.subheadline)).foregroundStyle(theme.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -214,6 +219,7 @@ struct TGModernChatScreen: View {
                                                 quickReact: { react(message, conversation.doubleTapReaction) },
                                                 react: { react(message, $0) }, view: { view(message) },
                                                 jump: { if let id = message.replyTo { Task { await conversation.jump(id) } } })
+                                .equatable()
                                 .accessibilityActions {
                                     if !message.service {
                                         ForEach(conversation.reactionChoices, id: \.self) { value in
@@ -362,19 +368,23 @@ struct TGModernChatScreen: View {
                     .tgZoomSource(whole.id, in: hero, !theme.reduceMotion)
             }
             VStack(alignment: .leading, spacing: 0) {
-                TGInlineLabel(store: store, text: heading, emoji: whole.nameEmoji, status: topic == nil && comments == nil ? whole.emojiStatus : nil).font(theme.font(.subheadline)).accessibilityAddTraits(.isHeader)
+                TGInlineLabel(store: store, text: heading, emoji: whole.nameEmoji, status: topic == nil && comments == nil ? whole.emojiStatus : nil)
+                    .font(theme.ems(1, px: 15 * theme.barFontScale)).accessibilityAddTraits(.isHeader)
                     .fontWeight(TGTheme.weight(theme.presentation.titleWeight))
                     .foregroundStyle(topic == nil && comments == nil && !whole.isSelf
-                                     ? whole.peerStyle.nameColor(dark: theme.dark) ?? theme.title : theme.title).tgReadableLines()
+                                     ? whole.peerStyle.nameColor(dark: theme.dark) ?? theme.title : theme.title).lineLimit(1)
                 let typing = chats.isTyping(chat.id) && topic == nil && comments == nil
                 // In a topic, under its name: the group's; in a post's comments, the channel's.
                 let status = comments != nil ? whole.name : topic != nil ? chat.name : typing ? store.t("Typing…")
                     : mine && !conversation.status.isEmpty ? conversation.status : chat.online ? store.t("Online") : nil
                 if let status {
-                    Text(status).font(theme.font(.caption2)).foregroundStyle(typing ? theme.strong : theme.secondary)
+                    Text(status).font(theme.ems(1, px: 11 * theme.barFontScale)).lineLimit(1)
+                        .foregroundStyle(typing ? theme.strong : theme.secondary)
                         .contentTransition(.opacity)
                 }
             }
+            .frame(maxHeight: 40)
+            .minimumScaleFactor(0.65)
         }
         .accessibilityElement(children: .combine)
     }
@@ -459,7 +469,13 @@ struct TGModernChatScreen: View {
 
 /// A message: a bubble (or the web's plain line without «Burbujas»), a centred note for services.
 @available(iOS 17.0, *)
-struct TGModernMessageView: View {
+struct TGModernMessageView: View, Equatable {
+    // Only the interactive bubble is equatable. Menu and accessibility actions
+    // stay outside, as their availability depends on the conversation as well.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.message == rhs.message && lhs.replied == rhs.replied && lhs.chat == rhs.chat
+    }
+
     @ObservedObject var store: TGStore
     let chat: TGChat
     let message: TGMessage
@@ -489,16 +505,16 @@ struct TGModernMessageView: View {
         }
     }
 
-    @ViewBuilder private var bubble: some View {
+    private var bubble: some View {
         let author = store.peerPalette.apply(message.authorStyle(in: chat))
-        let filled = theme.bubbles && message.out
+        let filled = theme.bubbles && message.out && !message.round
         // «Color de burbujas …» with black or white over it, or Moderno's own: mine in the accent.
-        let chosen = theme.bubbles ? (message.out ? theme.bubbleOut : theme.bubbleIn) : nil
-        let ink = (theme.bubbles ? theme.bubbleInk(out: message.out) : nil) ?? (filled ? theme.background : theme.text)
+        let chosen = theme.bubbles && !message.round ? (message.out ? theme.bubbleOut : theme.bubbleIn) : nil
+        let ink = (theme.bubbles && !message.round ? theme.bubbleInk(out: message.out) : nil) ?? (filled ? theme.background : theme.text)
         let tinted = filled || chosen != nil
         let quiet = tinted ? ink.opacity(0.72) : theme.muted
         // A sticker on its own goes without a bubble, as in the system's chat apps.
-        let bare = message.kind == "sticker" && message.body.isEmpty && message.replyTo == nil && message.forwarded == nil
+        let bare = message.round || (message.kind == "sticker" && message.body.isEmpty && message.replyTo == nil && message.forwarded == nil)
         let fill: Color = bare ? .clear : chosen ?? (filled ? theme.strong : theme.bubbles ? theme.panel : .clear)
         return VStack(alignment: .trailing, spacing: 3) {
           VStack(alignment: .leading, spacing: 3) {
@@ -514,7 +530,9 @@ struct TGModernMessageView: View {
                 TGReplyPreview(store: store, chat: chat, original: replied, reply: message,
                                modern: true, fallback: tinted ? ink : theme.strong, quiet: quiet, jump: jump)
             }
-            if message.visual {
+            if message.round {
+                TGNoteBubble(store: store, peer: chat.id, message: message)
+            } else if message.visual {
                 TGMediaPreview(store: store, peer: chat.id, message: message,
                                side: message.kind == "sticker" ? 150 : 280,
                                shape: AnyShape(RoundedRectangle(cornerRadius: 10, style: .continuous)),
@@ -530,8 +548,8 @@ struct TGModernMessageView: View {
             } else if !message.body.isEmpty {
                 // Phase 3i: its formatting, links and quotes.
                 // Phase 3l: or its translation, while the chat is translated.
-                TGMessageBody(store: store, conversation: store.conversation, message: message, font: theme.font(.body), ink: ink,
-                              linkColor: tinted ? ink : theme.strong, quiet: quiet, modern: true, quoteStyle: author)
+                TGMessageBody(store: store, conversation: store.conversation, message: message, font: theme.messageFont, ink: ink,
+                              linkColor: theme.chatLink(out: message.out, fallback: tinted ? ink : theme.strong), quiet: quiet, modern: true, quoteStyle: author)
             }
             if let page = message.webpage {
                 TGLinkPreviewCard(store: store, chat: chat, message: message, page: page, author: author,
@@ -572,10 +590,13 @@ struct TGModernMessageView: View {
                 // 4.0.1: one tick sent, two read, as in Clásico and Telegram (it was a tick in a circle).
                 if message.out { TGModernTicks(read: message.read).frame(width: message.read ? 16 : 12, height: 11) }
             }
-            .font(theme.font(.caption2)).foregroundStyle(quiet)
+            .font(theme.font(.caption2))
+            .foregroundStyle(bare ? Color.white : message.out ? theme.chatLink(out: true, fallback: quiet) : quiet)
+            .padding(.horizontal, bare ? 6 : 0).padding(.vertical, bare ? 2 : 0)
+            .background(bare ? Color.black.opacity(0.5) : .clear, in: Capsule())
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(fill, in: theme.modernBubbleShape)
+        .tgChatBubble(theme, out: message.out && !bare, fill: fill, shape: theme.modernBubbleShape)
         .overlay(alignment: .leading) { if message.out && !theme.bubbles && !bare { Capsule().fill(theme.line).frame(width: 3) } }
         .contentShape(theme.modernBubbleShape)
         .onTapGesture(count: 2, perform: quickReact)
@@ -626,7 +647,7 @@ struct TGModernPendingView: View {
     @ViewBuilder private var bubble: some View {
         let ink = theme.bubbles ? theme.bubbleInk(out: true) ?? theme.background : theme.text
         VStack(alignment: .trailing, spacing: 3) {
-            if !pending.text.isEmpty { Text(pending.text).font(theme.font(.body)).foregroundStyle(ink).tgMessageText(theme) }
+            if !pending.text.isEmpty { Text(pending.text).font(theme.messageFont).foregroundStyle(ink).tgMessageText(theme) }
             HStack(spacing: 4) {
                 if pending.files { Image(systemName: "paperclip") }
                 if pending.failed && !pending.error.isEmpty { Text(pending.error).tgReadableLines() }
@@ -636,7 +657,7 @@ struct TGModernPendingView: View {
             .foregroundStyle(pending.failed && !theme.bubbles ? theme.danger : ink.opacity(0.72))
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(theme.bubbles ? theme.bubbleOut ?? theme.strong : .clear, in: theme.modernBubbleShape)
+        .tgChatBubble(theme, out: true, fill: theme.bubbles ? theme.bubbleOut ?? theme.strong : .clear, shape: theme.modernBubbleShape)
         .opacity(pending.failed ? 1 : 0.75)
     }
 }
@@ -730,23 +751,25 @@ struct TGModernComposer: View {
                 // 4.0.1: «Modo transparente»: the field is an island of glass over the conversation.
                 .tgIsland(theme, fill: theme.fill(theme.panel), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 let audio = conversation.editing == nil && conversation.attachments.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                Button {
-                    if audio { attaching = .voice }
-                    else if ready { Task { await conversation.submit() } }
-                } label: {
-                    Image(systemName: audio ? "mic.fill" : conversation.editing != nil ? "checkmark" : "arrow.up")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(theme.background)
-                        .frame(width: 44, height: 44)
-                        .background(theme.strong, in: Circle())
+                if audio {
+                    TGNoteControl(store: store, modern: true, secret: chat.kind == "secret") {
+                        attaching = .voice
+                    }.disabled(conversation.uploading > 0)
+                } else {
+                    Button { if ready { Task { await conversation.submit() } } } label: {
+                        Image(systemName: conversation.editing != nil ? "checkmark" : "arrow.up")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(theme.background)
+                            .frame(width: 44, height: 44)
+                            .background(theme.strong, in: Circle())
+                    }
+                    .disabled(conversation.uploading > 0)
+                    .opacity(ready ? 1 : 0.4)
+                    .animation(theme.spring, value: ready)
+                    .accessibilityLabel(store.t(conversation.editing == nil ? "Enviar" : "Save"))
+                    .contextMenu { sendMenu }
+                    .accessibilityActions { sendMenu }
                 }
-                .disabled(conversation.uploading > 0)
-                .opacity(ready || audio ? 1 : 0.4)
-                .animation(theme.spring, value: ready)
-                .accessibilityLabel(store.t(audio ? "Voice message" : conversation.editing == nil ? "Enviar" : "Save"))
-                // Phase 3f: holding it (app.js sendOptions).
-                .contextMenu { if !audio { sendMenu } }
-                .accessibilityActions { if !audio { sendMenu } }
             }
             // Phase 3i: the format bar, under the field (the system's menu goes over the chosen words).
             TGFormatBar(store: store, conversation: conversation, choice: choice, modern: true, focused: focused) { caret = $0 }
@@ -916,23 +939,31 @@ private final class TGMessageMenuHost: NSObject, ObservableObject, UIContextMenu
         close()
     }
 
-    private func close() {
+    private func close(animator: UIContextMenuInteractionAnimating? = nil) {
+        let overlay = panel, blur = backdrop, anchor = target
+        let animate = active?.store.theme.reduceMotion == false
         active = nil
-        backdrop?.removeFromSuperview()
         backdrop = nil
         receipts?.cancel()
         receipts = nil
-        panel?.isHidden = true
         panel = nil
-        target?.removeFromSuperview()
         target = nil
+        let remove = {
+            overlay?.isHidden = true
+            blur?.removeFromSuperview()
+            anchor?.removeFromSuperview()
+        }
+        if animate, let animator {
+            animator.addAnimations { overlay?.alpha = 0; blur?.effect = nil }
+            animator.addCompletion { remove() }
+        } else { remove() }
     }
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration,
                                 animator: UIContextMenuInteractionAnimating?) {
         let work = pending
         pending = nil
-        close()
+        close(animator: animator)
         if let animator, let work { animator.addCompletion(work) } else { work?() }
     }
 
@@ -1004,11 +1035,16 @@ private final class TGMessageMenuHost: NSObject, ObservableObject, UIContextMenu
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration,
                                 animator: UIContextMenuInteractionAnimating?) {
         guard let content = active, let window = target?.window else { return }
-        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
+        let effect = UIBlurEffect(style: .systemThinMaterialDark)
+        let blur = UIVisualEffectView()
         blur.frame = window.bounds
         blur.isUserInteractionEnabled = false
         if let target { window.insertSubview(blur, belowSubview: target) }
         backdrop = blur
+        if let animator, !content.store.theme.reduceMotion, let overlay = panel {
+            overlay.alpha = 0
+            animator.addAnimations { overlay.alpha = 1; blur.effect = effect }
+        } else { blur.effect = effect }
         panel?.isHidden = false
         receipts = Task {
             if let value = await content.conversation.readLine(content.message, chat: content.chat), !Task.isCancelled {

@@ -175,3 +175,23 @@ class IOSSupportPackagingTests(TestCase):
             self.assertFalse((app / 'Frameworks/_testcapi.framework').exists())
             self.assertTrue((app / 'Frameworks/xxlimited.framework').is_dir())
             self.assertTrue((app / 'Frameworks/_xxsubinterpreters.framework').is_dir())
+
+
+class PhoneOnlyStandardLibrary(TestCase):
+    """4.2: Tk, the turtle demos, 2to3 and pydoc's help topics leave the phone; what the app imports stays."""
+
+    UNUSED = ('tkinter', 'turtledemo', 'lib2to3', 'pydoc_data')
+    KEPT = ('encodings', 'asyncio', 'email', 'json')
+
+    def test_unused_packages_are_removed_and_the_runtime_stays(self):
+        with TemporaryDirectory() as directory:
+            project = Path(directory)
+            stdlib = project / 'Support/Python.xcframework/lib/python3.12'
+            for name in self.UNUSED + self.KEPT:
+                (stdlib / name).mkdir(parents=True)
+                (stdlib / name / '__init__.py').touch()
+            self.assertEqual(module.prune_ios_support(project)['removed_files'], len(self.UNUSED))
+            for name in self.UNUSED:
+                self.assertFalse((stdlib / name).exists(), name)
+            for name in self.KEPT:
+                self.assertTrue((stdlib / name / '__init__.py').is_file(), name)

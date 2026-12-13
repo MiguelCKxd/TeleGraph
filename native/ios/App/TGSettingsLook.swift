@@ -16,7 +16,6 @@ private let tgNativeChoices: [(String, String, [(String, String)])] = [
     ("motion", "Velocidad de los movimientos", [("normal", "Normal"), ("fast", "Rápida"), ("gentle", "Suave")]),
 ]
 private let tgNativeFlags = [("haptics", "Vibración", true), ("floating_button", "Botón flotante", true),
-                             ("close_picker", "Close picker after choosing an emoji or sticker", true),
                              // 4.0.1: Telegram's folder tags and Modern's transparent bars. The bottom tabs are
                              // Appearance's «Navegación» since 4.1 (one setting for every design).
                              ("folder_tags", "Folder tags in the chat list", false),
@@ -77,6 +76,7 @@ extension TGSettings {
     /// «Fondos»: every chat's background, following Telegram's, and the interface's picture with its brightness.
     private func backgrounds() -> [TGSettingRow] {
         var rows: [TGSettingRow] = [
+            .link(key: "a:chat_themes", label: t("Telegram chat themes"), value: ""),
             .link(key: "a:wallpaper_all", label: t("All chats in this app"), value: ""),
             .toggle(key: "b:follow", label: t("Use Telegram chat backgrounds when available"),
                     on: look["chat_wallpapers"]?["_follow"]?.bool == true),
@@ -179,6 +179,9 @@ extension TGSettings {
             store.reopen = TGReopen(design: id, route: .settings(TGSettingsTab.customization.rawValue))
             await store.setDesign(id)
             return true
+        // Chats presents the inverse of the native preference shared with earlier versions.
+        case "n" where name == "keep_picker":
+            return await saveLook(.object(["native": .object(["close_picker": .bool(value.bool != true)])]))
         case "n": return await saveLook(.object(["native": .object([name: value])]))
         case "e": return await saveLook(.object(["effects": .object([name: value])]))
         case "b" where name == "brightness":
@@ -202,6 +205,7 @@ extension TGSettings {
         switch key {
         case "a:logos": select(.logos)
         case "a:logo_retry": await loadLogos()
+        case "a:chat_themes": store.wallpapers.open(TGChat.allChats(t("All chats in this app")), themes: true)
         case "a:wallpaper_all": store.wallpapers.open(TGChat.allChats(t("All chats in this app")))
         case "a:background_image":
             show(.actions(name: "background", title: t("Background"), items: [

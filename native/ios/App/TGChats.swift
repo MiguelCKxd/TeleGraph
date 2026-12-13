@@ -199,6 +199,9 @@ public struct TGFolder: Identifiable, Hashable, Sendable {
     public var color: Int? = nil
     /// 4.0.2: «No colour» chosen in Telegram (-1): the folder shows no tag in the list.
     public var hidesTag = false
+    /// 4.2: the folder's icon (Telegram's emoticon) and whether it is a shared folder (a chat folder link).
+    public var icon = ""
+    public var shared = false
 
     /// 4.0.1: the tag colours (red, orange, violet, green, cyan, blue, pink), as Telegram draws folder tags.
     public static let tagColors: [UInt32] = [0xE15052, 0xE0802B, 0xA05FF3, 0x27A910, 0x27ACCE, 0x3391D4, 0xDD4371]
@@ -218,16 +221,16 @@ public struct TGFolder: Identifiable, Hashable, Sendable {
                             pins: item["pins"]?.array?.compactMap(\.int) ?? [],
                             emoji: TGDraftEmoji.placed(item["emojis"], in: item["title"]?.string ?? ""),
                             color: tagColor(id: id, raw: item["color"]?.int.map(Int.init)),
-                            hidesTag: item["color"]?.int == -1)
+                            hidesTag: item["color"]?.int == -1, icon: item["icon"]?.string ?? "",
+                            shared: item["shared"]?.bool ?? false)
         } ?? []
     }
 
-    /// 4.0.2: a folder that never had a tag colour (Telegram leaves it unset without Premium) still gets one,
-    /// always the same for that folder, so every chat shows its folders in colour as the Telegram app does.
+    /// 4.2: only a colour chosen in Telegram is used; a folder without one (unset, as Telegram leaves it without
+    /// Premium) has none here either and its tag is drawn in the theme's grey (Miguel: «se muestren con un gris»).
     static func tagColor(id: Int64, raw: Int?) -> Int? {
-        if let raw, (0..<tagColors.count).contains(raw) { return raw }
-        if raw == -1 { return nil }
-        return Int(UInt64(bitPattern: id) % UInt64(tagColors.count))
+        guard let raw, (0..<tagColors.count).contains(raw) else { return nil }
+        return raw
     }
 }
 
@@ -378,9 +381,12 @@ public final class TGChatList: ObservableObject {
     /// The list's events. True when the event was one of them.
     @discardableResult
     func receive(_ event: TGEvent) -> Bool {
-        guard ["chats", "chat", "chat_patch", "typing", "emoji_status"].contains(event.type) else { return false }
+        guard ["chats", "chat", "chat_patch", "typing", "emoji_status", "folders"].contains(event.type) else { return false }
         guard let account, event.account == nil || event.account == account else { return true }
         switch event.type {
+        case "folders":
+            // 4.2: folders made, changed, deleted or reordered in another Telegram app, in Telegram's order.
+            adoptFolders(event.data)
         case "chats":
             guard event.data.array != nil else { return true }
             chats = TGChat.list(event.data).map(store.peerPalette.apply)
@@ -639,8 +645,11 @@ public final class TGChatList: ObservableObject {
         }
     }
 
-    private func adoptFolders(_ value: JSONValue) {
-        if value.array != nil { folders = TGFolder.list(value) }
+    /// 4.2: the folders as a call of the folder editor answered them.
+    func adoptFolders(_ value: JSONValue) {
+        guard value.array != nil else { return }
+        folders = TGFolder.list(value)
+        if let folder, !folders.contains(where: { $0.id == folder }) { self.folder = nil }
     }
 
     /// A chat by @username or phone (Nuevo chat); nil when the core cannot find it.

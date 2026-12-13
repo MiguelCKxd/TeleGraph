@@ -115,6 +115,65 @@ Con la 4.0.0, cada tecla en la barra de escribir publicaba el texto entero como 
 - **Android:** 240 aperturas y cierres de seis chats. La memoria sube en la primera tanda (código y cachés de las pantallas de chat) y luego se queda plana en 94–97 MB, con la app compilada entera por adelantado; el heap de Java está entre 10 y 12 MB.
 - **iOS:** la huella baja de 41 a 38 MB tras 16 aperturas más y se queda ahí.
 
+## 4.2 · Chat, editor y videomensajes
+
+Comparación local del 13 de diciembre de 2026 entre `7f50e89` y `fase-42-opt`. Se usaron las vistas previas en español, con burbujas, y el historial de Ana García de `tools/native_preview.py`. La cuenta, los mensajes, los archivos y el servidor son de prueba. Los recorridos no miden la red de Telegram.
+
+### iOS
+
+iPhone 17 Pro simulado, iOS 27.2, 60 Hz. Swift 6 con optimización `-O`, texto 10 y 80 mensajes sintéticos, de los que se reciben 30 al abrir. Se hicieron dos pasadas de 24 s por diseño y compilación con `tools/native_perf.py ios frames --device <UDID> --seconds 24`. Después de los cuatro segundos de arranque que descarta la herramienta, XCUITest abrió el chat, esperó 1,55 s, deslizó tres veces hacia los mensajes antiguos y dos veces en sentido contrario a 2500 puntos/s. Se capturaron la apertura, el historial y la vuelta.
+
+| Diseño | Fotogramas perdidos en las dos pasadas | Tirones, media en ms/s | Fotograma más largo de cada pasada | Peticiones de historial en cada pasada |
+|---|---:|---:|---:|---:|
+| Clásico | 113 → 87 | 38,4 → 30,1 | 220 y 196 → 185 y 181 ms | 5 y 33 → 1 y 1 |
+| Moderno | 173 → 155 | 59,3 → 52,9 | 267 y 328 → 264 y 258 ms | 3 y 2 → 1 y 1 |
+
+El indicador de carga ahora se superpone al historial. Se conserva la primera fila al insertar una página y el desplazamiento del lector tiene prioridad sobre los saltos programados. Se descartó la prueba de mostrar solo diez mensajes al abrir porque al ampliar ese tramo podía cambiar el punto de lectura. La lista conserva el orden cronológico para VoiceOver y una fila por elemento. Los envíos y las ediciones puntuales usan el orden de los identificadores para evitar recorrer todas las páginas cargadas.
+
+El recorrido incluye el coste de automatización, la apertura, las imágenes y el desplazamiento. Los máximos son intervalos entre fotogramas del recorrido completo, no latencias de una pulsación. Persisten tirones al abrir. Los registros de la primera versión muestran solicitudes repetidas de la misma página. Las cuatro pasadas finales registraron una petición cada una. La carga del Mac varió entre pasadas, por lo que conviene repetirlas en dispositivo antes de extrapolar los tiempos.
+
+### Android
+
+Pixel 7 emulado, API 36 arm64, 1080 × 2400 a 60 Hz, GPU del Mac y APK de vista previa en modo release. Se hicieron tres pasadas por diseño y compilación alternando Clásico y Moderno. En cada una se reinició la app, se abrió el chat, se esperaron 1,25 s y se ejecutaron con `tools/native_perf.py` las mediciones `android scroll --swipes 10`, `android memory` y, con el campo de texto enfocado, `android typing --keys 50`.
+
+Medianas de los percentiles de `gfxinfo framestats`, en milisegundos. La flecha indica el cambio desde la base hasta esta rama.
+
+| Diseño y operación | Interfaz p50 | Interfaz p90 | Interfaz p99 | Renderizado p90 |
+|---|---:|---:|---:|---:|
+| Clásico, desplazar | 2,2 → 2,0 | 3,7 → 3,6 | 6,7 → 7,1 | 1,7 → 1,2 |
+| Clásico, escribir | 4,0 → 2,5 | 6,1 → 3,5 | 10,6 → 5,4 | 1,7 → 1,0 |
+| Moderno, desplazar | 1,9 → 2,1 | 3,5 → 4,0 | 6,5 → 7,4 | 1,8 → 1,4 |
+| Moderno, escribir | 3,1 → 2,4 | 4,7 → 4,0 | 6,5 → 5,6 | 1,4 → 1,0 |
+
+| Diseño | Fotogramas tardíos en los tres desplazamientos | Memoria PSS mediana |
+|---|---:|---:|
+| Clásico | 23 de 1824 → 15 de 1834 | 73,1 → 72,6 MB |
+| Moderno | 19 de 1826 → 20 de 1825 | 77,5 → 75,2 MB |
+
+La escritura mejoró en los dos diseños. Al desplazar en Moderno bajó el tiempo de renderizado y subió el del hilo de interfaz. La diferencia de un fotograma tardío no permite concluir que el desplazamiento sea más fluido. Hay que volver a comprobarlo con alta frecuencia de refresco. El APK medido pasó de 13 978 137 a 13 994 521 bytes. Después de medir se reforzó la separación de cuentas en la caché, la liberación de imágenes al cancelar y la protección del borrador mientras se abre el chat.
+
+### Verificación de apertura y envío
+
+En el simulador de iPhone se comprobó en ambos diseños que al escribir «fluidez123», borrar tres caracteres y enviar llega «fluidez». También se probó responder desde el menú. Tras las mediciones de fotogramas se aisló en ambas plataformas el guardado del borrador por sesión. Al volver al mismo chat se espera su cierre pendiente antes de abrirlo en el núcleo. Abrir otro chat sigue siendo independiente. La prueba de integración de Android retrasa el cierre 50 ms y comprueba el orden de las solicitudes y la recuperación de los dos adjuntos con calidad HD.
+
+### Pruebas aisladas de multimedia
+
+- **Videomensajes.** En macOS con Swift optimizado se concatenaron tomas sintéticas de 3 s, con audio y vídeo de 640 × 480 girado. Se midió el tiempo hasta disponer del reproductor y su primera miniatura al pausar. Medianas de cinco repeticiones tras calentar. Para 6 s pasó de 264 a 25 ms, para 30 s de 1360 a 33 ms y para 60 s de 1963 a 38 ms. La revisión usa la composición de las tomas. La exportación a MP4 se conserva al enviar.
+- **Fotos.** En Core Image, crear 120 cadenas de filtros sobre una imagen de 1280 × 960 con curva fija, tinte y brillo variable pasó de 31,72 a 25,79 ms. Al variar la curva pasó de 30,77 a 30,27 ms. En la JVM del Mac se procesaron 1120 × 840 píxeles tras diez calentamientos. Las medianas de quince repeticiones pasaron de 11,79 a 0,87 ms para brillo, de 5,67 a 0,86 para curva, de 20,20 a 0,87 para contraste con calidez, de 22,83 a 20,85 para realzar y de 11,80 a 4,44 para mezcla radial. Las cinco muestras conservaron el mismo hash de salida. Se excluyen el dibujo de la interfaz, la rasterización de Core Image y el acceso a los bitmaps de Android.
+
+### Comprobación tras integrar las dos partes
+
+Medido el 13 de diciembre de 2026 sobre `57fdc53`, que junta la optimización de Claude (`bbd3854`) y la de Codex (`80bc4d5`). Mismo método que la tabla de Android de arriba: emulador de Pixel 7 con la GPU del Mac (ANGLE sobre Metal), 60 Hz, APK de vista previa en modo release y chat de Ana García abierto 1,25 s antes de `tools/native_perf.py android scroll --swipes 10`. Tres pasadas por diseño, alternando Clásico y Moderno. El Mac tenía otros procesos en marcha (carga media de 6 a 10).
+
+| Diseño, desplazar | Interfaz p50 | Interfaz p90 | Interfaz p99 | Fotogramas de más de 16,7 ms |
+|---|---:|---:|---:|---:|
+| Clásico | 1,9 | 3,5 | 7,5 | 0 de 1724 |
+| Moderno | 1,8 | 3,2 | 7,1 | 0 de 1727 |
+
+Medianas de las tres pasadas, en milisegundos. El aumento de Moderno que salió en la medida de Codex (1,9 → 2,1 ms de p50) no se repite: queda por debajo de la base de `7f50e89`. Con la GPU por software del emulador (SwiftShader) las cifras salen diez veces peores y no sirven para comparar.
+
+La app de iPhone se compiló también como se archivará la 4.2 (`-O`, un solo módulo, iOS 15, dispositivo) con todo el código nativo: sin errores, en unos dos minutos.
+
 ## Límites
 
 - **Simulador y emulador:** van en un Mac. La CPU de Apple se parece a la de un iPhone reciente; la del emulador va virtualizada y su GPU, traducida. Ninguno pasa de 60 Hz, así que no se han visto 120 Hz de verdad, solo el margen de cada fotograma.

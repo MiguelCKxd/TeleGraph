@@ -178,7 +178,16 @@ private struct TGWindowPanel: View {
 @available(iOS 17.0, *)
 private struct TGWindowConversation: View {
     @ObservedObject var model: TGWindowChat
-    @Environment(\.tgTheme) private var theme
+    @ObservedObject private var wallpapers: TGWallpapers
+    @Environment(\.tgTheme) private var baseTheme
+    init(model: TGWindowChat) {
+        self.model = model
+        wallpapers = model.store.wallpapers
+    }
+    private var theme: TGTheme {
+        guard model.account == store.account else { return baseTheme }
+        return baseTheme.conversation(wallpapers.look.palette(model.id, dark: baseTheme.dark))
+    }
     @State private var bottomVisible = true
     private var store: TGStore { model.store }
 
@@ -256,7 +265,11 @@ private struct TGWindowConversation: View {
             }
         }
         .padding(5)
-        .background(msg.out ? theme.selected : theme.panel, in: RoundedRectangle(cornerRadius: theme.bubbleRadius))
+        .foregroundStyle(theme.bubbles ? theme.bubbleInk(out: msg.out) ?? theme.text : theme.text)
+        .tgChatBubble(theme, out: msg.out, fill: theme.bubbles
+                      ? (msg.out ? theme.bubbleOut ?? theme.selected : theme.bubbleIn ?? theme.panel)
+                      : (msg.out ? theme.selected : theme.panel),
+                      shape: RoundedRectangle(cornerRadius: theme.bubbleRadius))
         .frame(maxWidth: .infinity, alignment: msg.service ? .center : msg.out ? .trailing : .leading)
         .contextMenu {
             if !msg.service && model.canWrite {

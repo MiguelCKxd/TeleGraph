@@ -36,6 +36,9 @@ struct TGMessageBody: View {
                 }
                 .buttonStyle(.plain)
             }
+        } else if (store.asciiText || (message.formats.isEmpty && message.emoji.isEmpty)),
+                  !store.textLinks || !TGTextLink.mayContainLink(message.body) {
+            Text(message.body).font(font).foregroundStyle(ink).tgMessageText(theme)
         } else {
             TGRichTextView(store: store, conversation: conversation, text: message.body, formats: message.formats, font: font, ink: ink,
                            linkColor: linkColor, emoji: message.emoji, quoteStyle: quoteStyle)
@@ -48,8 +51,17 @@ struct TGMessageBody: View {
 /// The picture or pattern files already read, by address (the last few).
 @MainActor
 private enum TGWallpaperCache {
-    static let pictures = NSCache<NSURL, UIImage>()
-    static let patterns = NSCache<NSURL, TGPatternBox>()
+    static let pictures: NSCache<NSURL, UIImage> = {
+        let cache = NSCache<NSURL, UIImage>()
+        cache.countLimit = 6
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
+    static let patterns: NSCache<NSURL, TGPatternBox> = {
+        let cache = NSCache<NSURL, TGPatternBox>()
+        cache.countLimit = 8
+        return cache
+    }()
 }
 
 private final class TGPatternBox {
@@ -84,7 +96,7 @@ struct TGChatBackdropView: View {
                     .ignoresSafeArea()
             }
         }
-        .task(id: "\(peer)/\(store.connection)/\(store.account ?? "")/\(wallpapers.look.hashValue)") { wallpapers.refresh(peer) }
+        .task(id: "\(peer)/\(store.connection)/\(store.account ?? "")/\(wallpapers.refreshRevision)") { wallpapers.refresh(peer) }
     }
 }
 
@@ -99,6 +111,7 @@ struct TGWallpaperPicture: View {
     @State private var picture: UIImage?
     @State private var pattern: TGPattern?
     @StateObject private var tilt = TGTilt()
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         GeometryReader { box in
@@ -118,9 +131,10 @@ struct TGWallpaperPicture: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .onAppear { if motion && !theme.reduceMotion { tilt.start() } }
+        .onChange(of: motion && !theme.reduceMotion && phase == .active, initial: true) { _, active in
+            if active { tilt.start() } else { tilt.stop() }
+        }
         .onDisappear { tilt.stop() }
-        .onChange(of: motion) { _, moving in if moving && !theme.reduceMotion { tilt.start() } else { tilt.stop() } }
         .task(id: url) { await load() }
     }
 
@@ -145,8 +159,11 @@ struct TGWallpaperPicture: View {
             }
             guard let (data, response) = try? await URLSession.shared.data(from: url),
                   (response as? HTTPURLResponse)?.statusCode == 200, let image = UIImage(data: data), !Task.isCancelled else { return }
-            TGWallpaperCache.pictures.setObject(image, forKey: key)
-            picture = image
+            let ready = await image.byPreparingForDisplay() ?? image
+            guard !Task.isCancelled else { return }
+            let bytes = ready.cgImage.map { $0.height * $0.bytesPerRow } ?? 0
+            TGWallpaperCache.pictures.setObject(ready, forKey: key, cost: bytes)
+            picture = ready
         }
     }
 }
@@ -154,28 +171,36 @@ struct TGWallpaperPicture: View {
 /// How far the phone leans from where it was when the chat opened, -1 to 1 on each side.
 @MainActor
 final class TGTilt: ObservableObject {
-    @Published var x: CGFloat = 0
-    @Published var y: CGFloat = 0
-    private let motion = CMMotionManager()
+    @Published private var offset = CGPoint.zero
+    var x: CGFloat { offset.x }
+    var y: CGFloat { offset.y }
+    private var sensor: CMMotionManager?
     private var origin: (CGFloat, CGFloat)?
 
     func start() {
+        let motion = sensor ?? CMMotionManager()
         guard motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }
+        sensor = motion
         origin = nil
         motion.deviceMotionUpdateInterval = 1.0 / 30
         motion.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
-            guard let self, let gravity = data?.gravity else { return }
+            guard let self, self.sensor?.isDeviceMotionActive == true, let gravity = data?.gravity else { return }
             let now = (CGFloat(gravity.x), CGFloat(gravity.y))
             let base = self.origin ?? now
             if self.origin == nil { self.origin = now }
             // Slowly, as the web follows the pointer.
-            self.x += (min(1, max(-1, -(now.0 - base.0) * 2.5)) - self.x) * 0.15
-            self.y += (min(1, max(-1, (now.1 - base.1) * 2.5)) - self.y) * 0.15
+            let dx = (min(1, max(-1, -(now.0 - base.0) * 2.5)) - self.x) * 0.15
+            let dy = (min(1, max(-1, (now.1 - base.1) * 2.5)) - self.y) * 0.15
+            if abs(dx) > 0.003 || abs(dy) > 0.003 {
+                self.offset = CGPoint(x: self.x + dx, y: self.y + dy)
+            }
         }
     }
 
     func stop() {
-        motion.stopDeviceMotionUpdates()
+        sensor?.stopDeviceMotionUpdates()
+        sensor = nil
+        if offset != .zero { offset = .zero }
     }
 }
 
@@ -278,6 +303,8 @@ private struct TGWallpaperSheets: ViewModifier {
                                        items: wallpapers.actions(chat).map { action in
                                            (store.t(action.rawValue), { await wallpapers.choose(chat, action) })
                                        })
+                case .themes(let chat):
+                    TGChatThemeViews(store: store, wallpapers: wallpapers, chat: chat, modern: modern)
                 case .gallery(let chat, let records):
                     TGWallpaperGallery(store: store, wallpapers: wallpapers, chat: chat, records: records, modern: modern)
                 case .restore(let chat):
@@ -380,7 +407,7 @@ private struct TGWallpaperGallery: View {
 
 /// One background of the gallery: its colours at once, then the picture the core drew of it.
 @available(iOS 17.0, *)
-private struct TGGalleryTile: View {
+struct TGGalleryTile: View {
     @ObservedObject var wallpapers: TGWallpapers
     let record: TGGalleryWallpaper
     let modern: Bool

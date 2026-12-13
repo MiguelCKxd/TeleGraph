@@ -452,6 +452,7 @@ fun TGModernAccountAvatar(store: TGStore, account: TGAccount) {
                 val url = java.net.URI(store.client.resource("/account-avatar", mapOf("account" to account.key))).toURL()
                 (url.openConnection() as java.net.HttpURLConnection).run {
                     connectTimeout = 5_000
+                    readTimeout = 15_000
                     try {
                         if (responseCode == 200) inputStream.use { BitmapFactory.decodeStream(it) }?.asImageBitmap() else null
                     } finally {

@@ -43,6 +43,11 @@ data class TGTextLink(val kind: Kind, val target: String) {
         private val MAIL = Regex("^[$W.+-]+@[$W-]+(?:\\.[$W-]+)+$", RegexOption.IGNORE_CASE)
         private val SCHEME = Regex("^[a-z][a-z0-9+.-]*:", RegexOption.IGNORE_CASE)
 
+        /** Every alternative in PATTERN requires a mention, hashtag, dotted name or scheme. */
+        fun mayContainLink(text: String): Boolean =
+            '@' in text || '#' in text || "://" in text || ('.' in text &&
+                (text.contains("www.", ignoreCase = true) || text.contains("t.me/", ignoreCase = true)))
+
         /** The links in [text] (app.js linkify) and where each one is (UTF-16). */
         fun find(text: String): List<Pair<IntRange, TGTextLink>> = PATTERN.findAll(text).mapNotNull { match ->
             val value = match.value

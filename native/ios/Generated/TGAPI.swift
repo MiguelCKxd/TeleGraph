@@ -12,9 +12,11 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case accountSelect = "account_select"
     case addContact = "add_contact"
     case alias = "alias"
+    case answerFolderUpdates = "answer_folder_updates"
     case appHidden = "app_hidden"
     case appVisible = "app_visible"
     case appearance = "appearance"
+    case applyChatTheme = "apply_chat_theme"
     case applyChatWallpaper = "apply_chat_wallpaper"
     case approveLogin = "approve_login"
     case archiveChat = "archive_chat"
@@ -28,6 +30,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case callPip = "call_pip"
     case callState = "call_state"
     case calls = "calls"
+    case chatThemes = "chat_themes"
     case chats = "chats"
     case chatsBatch = "chats_batch"
     case chooseAccount = "choose_account"
@@ -54,6 +57,8 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case deleteAll = "delete_all"
     case deleteChat = "delete_chat"
     case deleteContact = "delete_contact"
+    case deleteFolder = "delete_folder"
+    case deleteFolderLink = "delete_folder_link"
     case deleteMany = "delete_many"
     case deleteMyPhoto = "delete_my_photo"
     case design = "design"
@@ -92,8 +97,14 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case exportOpen = "export_open"
     case exportStart = "export_start"
     case exportStatus = "export_status"
+    case folderDetails = "folder_details"
+    case folderLeaveSuggestions = "folder_leave_suggestions"
+    case folderLinkPreview = "folder_link_preview"
+    case folderLinks = "folder_links"
     case folderMembership = "folder_membership"
+    case folderOverview = "folder_overview"
     case folderPin = "folder_pin"
+    case folderUpdates = "folder_updates"
     case folders = "folders"
     case followChatWallpapers = "follow_chat_wallpapers"
     case forumManage = "forum_manage"
@@ -116,6 +127,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case groupChange = "group_change"
     case installPack = "install_pack"
     case join = "join"
+    case joinFolderLink = "join_folder_link"
     case languages = "languages"
     case launchReady = "launch_ready"
     case leaveChat = "leave_chat"
@@ -182,6 +194,10 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case profilePhotos = "profile_photos"
     case profileTab = "profile_tab"
     case publishStory = "publish_story"
+    case qrCode = "qr_code"
+    case qrExport = "qr_export"
+    case qrGifts = "qr_gifts"
+    case qrPerson = "qr_person"
     case quit = "quit"
     case react = "react"
     case reactions = "reactions"
@@ -190,6 +206,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case recentSearches = "recent_searches"
     case reconnect = "reconnect"
     case remoteChatWallpaper = "remote_chat_wallpaper"
+    case reorderFolders = "reorder_folders"
     case replyToNotice = "reply_to_notice"
     case reportMessage = "report_message"
     case resetSettings = "reset_settings"
@@ -198,6 +215,9 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case retry = "retry"
     case ringtones = "ringtones"
     case saveAccount = "save_account"
+    case saveChatTheme = "save_chat_theme"
+    case saveFolder = "save_folder"
+    case saveFolderLink = "save_folder_link"
     case saveMyProfile = "save_my_profile"
     case saveNotifyContacts = "save_notify_contacts"
     case saveNotifyPreferences = "save_notify_preferences"
@@ -223,6 +243,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case sendFiles = "send_files"
     case sendPoll = "send_poll"
     case sendSticker = "send_sticker"
+    case sendVideoNote = "send_video_note"
     case sendVoice = "send_voice"
     case setAutomation = "set_automation"
     case setBackground = "set_background"
@@ -233,10 +254,12 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case setDiscussion = "set_discussion"
     case setEmojiPhoto = "set_emoji_photo"
     case setEmojiStatus = "set_emoji_status"
+    case setFolderTags = "set_folder_tags"
     case setLogoPhoto = "set_logo_photo"
     case setMyPhoto = "set_my_photo"
     case setPersonalChannel = "set_personal_channel"
     case setProfilePrivacy = "set_profile_privacy"
+    case setQrStyle = "set_qr_style"
     case setStyle = "set_style"
     case settings = "settings"
     case shareContacts = "share_contacts"
@@ -262,6 +285,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case styleGifts = "style_gifts"
     case styleIcons = "style_icons"
     case suggestBirthday = "suggest_birthday"
+    case suggestedFolders = "suggested_folders"
     case summarize = "summarize"
     case syncBackground = "sync_background"
     case systemWindow = "system_window"
@@ -304,6 +328,7 @@ public enum TGEventType: String, CaseIterable, Sendable {
     case draft = "draft"
     case edit = "edit"
     case emojiStatus = "emoji_status"
+    case folders = "folders"
     case forumTopics = "forum_topics"
     case groupCall = "group_call"
     case header = "header"
@@ -368,6 +393,15 @@ public extension TGClient {
         params["alias"] = alias
         return try await call("alias", params)
     }
+    /// Join the shared folder's new chats in ``peers``; none: hide the banner. The folders.
+    @discardableResult
+    func answerFolderUpdates(folder: JSONValue, peers: JSONValue? = nil, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["folder"] = folder
+        if let peers { params["peers"] = peers }
+        if let account { params["account"] = account }
+        return try await call("answer_folder_updates", params)
+    }
     /// The app went to the background (keep: a picker of ours is open).
     @discardableResult
     func appHidden(keep: JSONValue? = nil) async throws -> JSONValue {
@@ -385,6 +419,16 @@ public extension TGClient {
         if let values { params["values"] = values }
         if let account { params["account"] = account }
         return try await call("appearance", params)
+    }
+    /// Install one day/night variant for the account, or both for a chat. Empty id restores the default.
+    @discardableResult
+    func applyChatTheme(account: JSONValue, target: JSONValue, themeId: JSONValue, dark: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["target"] = target
+        params["theme_id"] = themeId
+        if let dark { params["dark"] = dark }
+        return try await call("apply_chat_theme", params)
     }
     @discardableResult
     func applyChatWallpaper(account: JSONValue, target: JSONValue? = nil, source: JSONValue? = nil, options: JSONValue? = nil, sync: JSONValue? = nil, key: JSONValue? = nil, catalogId: JSONValue? = nil, preview: JSONValue? = nil) async throws -> JSONValue {
@@ -482,6 +526,14 @@ public extension TGClient {
         if let offset { params["offset"] = offset }
         if let missed { params["missed"] = missed }
         return try await call("calls", params)
+    }
+    /// List Telegram colour themes. Only shared emoji themes can be applied to a conversation.
+    @discardableResult
+    func chatThemes(account: JSONValue, target: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        if let target { params["target"] = target }
+        return try await call("chat_themes", params)
     }
     @discardableResult
     func chats() async throws -> JSONValue {
@@ -669,6 +721,25 @@ public extension TGClient {
         var params: [String: JSONValue] = [:]
         params["peer"] = peer
         return try await call("delete_contact", params)
+    }
+    /// Delete a folder in Telegram (its chats stay); a shared folder is left, and with it the chats in
+    /// ``leave`` (Telegram's «Leave chats» of a chat folder link). The folders left.
+    @discardableResult
+    func deleteFolder(folder: JSONValue, leave: JSONValue? = nil, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["folder"] = folder
+        if let leave { params["leave"] = leave }
+        if let account { params["account"] = account }
+        return try await call("delete_folder", params)
+    }
+    /// Delete a folder's invite link; the links left.
+    @discardableResult
+    func deleteFolderLink(folder: JSONValue, url: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["folder"] = folder
+        params["url"] = url
+        if let account { params["account"] = account }
+        return try await call("delete_folder_link", params)
     }
     @discardableResult
     func deleteMany(peer: JSONValue, ids: JSONValue, everyone: JSONValue? = nil, account: JSONValue? = nil) async throws -> JSONValue {
@@ -963,6 +1034,41 @@ public extension TGClient {
         params["id"] = id
         return try await call("export_status", params)
     }
+    /// One folder as the editor shows it: name (and its emoji), icon, colour, chat types, chosen and
+    /// excluded chats; ``folder`` None: a new, empty one. Also the icons Telegram offers.
+    @discardableResult
+    func folderDetails(folder: JSONValue? = nil, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        if let folder { params["folder"] = folder }
+        if let account { params["account"] = account }
+        return try await call("folder_details", params)
+    }
+    /// The chats Telegram suggests leaving with a shared folder (those you joined through it).
+    @discardableResult
+    func folderLeaveSuggestions(folder: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["folder"] = folder
+        if let account { params["account"] = account }
+        return try await call("folder_leave_suggestions", params)
+    }
+    /// What a t.me/addlist link adds: its folder's name and chats, or for a folder already added, the chats
+    /// new to it (``folder`` its id).
+    @discardableResult
+    func folderLinkPreview(url: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["url"] = url
+        if let account { params["account"] = account }
+        return try await call("folder_link_preview", params)
+    }
+    /// A folder's invite links (each with its name and chats) and the chats that can go in one: the
+    /// folder's groups and channels.
+    @discardableResult
+    func folderLinks(folder: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["folder"] = folder
+        if let account { params["account"] = account }
+        return try await call("folder_links", params)
+    }
     @discardableResult
     func folderMembership(folder: JSONValue, peer: JSONValue, include: JSONValue? = nil, account: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
@@ -971,6 +1077,14 @@ public extension TGClient {
         if let include { params["include"] = include }
         if let account { params["account"] = account }
         return try await call("folder_membership", params)
+    }
+    /// The «Chat folders» screen: the folders in Telegram's order with where «All chats» goes, whether
+    /// Telegram shows folder tags, and the recommended folders.
+    @discardableResult
+    func folderOverview(account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        if let account { params["account"] = account }
+        return try await call("folder_overview", params)
     }
     @discardableResult
     func folderPin(folder: JSONValue, peer: JSONValue, account: JSONValue, pinned: JSONValue? = nil, direction: JSONValue? = nil) async throws -> JSONValue {
@@ -981,6 +1095,14 @@ public extension TGClient {
         if let pinned { params["pinned"] = pinned }
         if let direction { params["direction"] = direction }
         return try await call("folder_pin", params)
+    }
+    /// Chats the owner of a shared folder added since you joined it (Telegram's «New chats» banner).
+    @discardableResult
+    func folderUpdates(folder: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["folder"] = folder
+        if let account { params["account"] = account }
+        return try await call("folder_updates", params)
     }
     /// Telegram chat folders and which chats each one shows (refresh asks Telegram again; otherwise the
     /// last folders are matched to the list).
@@ -1172,6 +1294,15 @@ public extension TGClient {
         var params: [String: JSONValue] = [:]
         params["peer"] = peer
         return try await call("join", params)
+    }
+    /// Add a shared folder (or its new chats) from its link, joining the chats in ``peers``; the folders.
+    @discardableResult
+    func joinFolderLink(url: JSONValue, peers: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["url"] = url
+        params["peers"] = peers
+        if let account { params["account"] = account }
+        return try await call("join_folder_link", params)
     }
     @discardableResult
     func languages() async throws -> JSONValue {
@@ -1635,6 +1766,39 @@ public extension TGClient {
         if let audience { params["audience"] = audience }
         return try await call("publish_story", params)
     }
+    /// The code of a person (peer) or of this account (no peer): its link, the label under it, its modules
+    /// and, for your own, the look you chose and the colours to choose from.
+    @discardableResult
+    func qrCode(peer: JSONValue? = nil, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        if let peer { params["peer"] = peer }
+        if let account { params["account"] = account }
+        return try await call("qr_code", params)
+    }
+    /// The finished picture of a code (staged by the interface), saved to the gallery or shared.
+    @discardableResult
+    func qrExport(key: JSONValue, action: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["key"] = key
+        params["action"] = action
+        if let account { params["account"] = account }
+        return try await call("qr_export", params)
+    }
+    /// Your collectible gifts that can dress the code (Telegram's «Gifts» tab).
+    @discardableResult
+    func qrGifts(account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        if let account { params["account"] = account }
+        return try await call("qr_gifts", params)
+    }
+    /// A scanned code: the person it opens ({'chat'}), or {'link'} when it is another link.
+    @discardableResult
+    func qrPerson(text: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["text"] = text
+        if let account { params["account"] = account }
+        return try await call("qr_person", params)
+    }
     /// Android: close the app completely (iOS does not allow apps to quit).
     @discardableResult
     func quit() async throws -> JSONValue {
@@ -1684,11 +1848,20 @@ public extension TGClient {
         try await call("reconnect", [:])
     }
     @discardableResult
-    func remoteChatWallpaper(account: JSONValue, peer: JSONValue) async throws -> JSONValue {
+    func remoteChatWallpaper(account: JSONValue, peer: JSONValue, themes: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
         params["account"] = account
         params["peer"] = peer
+        if let themes { params["themes"] = themes }
         return try await call("remote_chat_wallpaper", params)
+    }
+    /// Put the folders in ``order`` (their ids) in Telegram; «All chats» keeps its place.
+    @discardableResult
+    func reorderFolders(order: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["order"] = order
+        if let account { params["account"] = account }
+        return try await call("reorder_folders", params)
     }
     @discardableResult
     func replyToNotice(token: JSONValue, text: JSONValue) async throws -> JSONValue {
@@ -1744,6 +1917,47 @@ public extension TGClient {
         params["username"] = username
         if let account { params["account"] = account }
         return try await call("save_account", params)
+    }
+    /// Create or edit a cloud theme and install the edited day/night variant.
+    @discardableResult
+    func saveChatTheme(account: JSONValue, themeId: JSONValue, name: JSONValue, dark: JSONValue, settings: JSONValue) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["theme_id"] = themeId
+        params["name"] = name
+        params["dark"] = dark
+        params["settings"] = settings
+        return try await call("save_chat_theme", params)
+    }
+    /// Create (``folder`` None) or change a folder in Telegram; the folders as ``folders`` returns them,
+    /// and the saved folder's id. ``emojis``: the custom emoji of the name, [[document id, alt]] in order;
+    /// ``still``: Telegram's «Disable animations» of those emoji.
+    @discardableResult
+    func saveFolder(title: JSONValue, include: JSONValue? = nil, exclude: JSONValue? = nil, rules: JSONValue? = nil, icon: JSONValue? = nil, color: JSONValue? = nil, folder: JSONValue? = nil, emojis: JSONValue? = nil, still: JSONValue? = nil, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["title"] = title
+        if let include { params["include"] = include }
+        if let exclude { params["exclude"] = exclude }
+        if let rules { params["rules"] = rules }
+        if let icon { params["icon"] = icon }
+        if let color { params["color"] = color }
+        if let folder { params["folder"] = folder }
+        if let emojis { params["emojis"] = emojis }
+        if let still { params["still"] = still }
+        if let account { params["account"] = account }
+        return try await call("save_folder", params)
+    }
+    /// Create a folder's invite link for ``peers``, or change the link ``url`` (its name and chats);
+    /// Telegram turns the folder into a shared one with the first link. The folder's links.
+    @discardableResult
+    func saveFolderLink(folder: JSONValue, peers: JSONValue, title: JSONValue? = nil, url: JSONValue? = nil, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["folder"] = folder
+        params["peers"] = peers
+        if let title { params["title"] = title }
+        if let url { params["url"] = url }
+        if let account { params["account"] = account }
+        return try await call("save_folder_link", params)
     }
     @discardableResult
     func saveMyProfile(first: JSONValue, last: JSONValue, about: JSONValue, username: JSONValue) async throws -> JSONValue {
@@ -1983,6 +2197,20 @@ public extension TGClient {
         if let topicId { params["topic_id"] = topicId }
         return try await call("send_sticker", params)
     }
+    /// Queue a square H.264 recording as a round Telegram video message.
+    @discardableResult
+    func sendVideoNote(peer: JSONValue, key: JSONValue, duration: JSONValue, replyTo: JSONValue? = nil, silent: JSONValue? = nil, threadRoot: JSONValue? = nil, account: JSONValue? = nil, topicId: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["peer"] = peer
+        params["key"] = key
+        params["duration"] = duration
+        if let replyTo { params["reply_to"] = replyTo }
+        if let silent { params["silent"] = silent }
+        if let threadRoot { params["thread_root"] = threadRoot }
+        if let account { params["account"] = account }
+        if let topicId { params["topic_id"] = topicId }
+        return try await call("send_video_note", params)
+    }
     @discardableResult
     func sendVoice(peer: JSONValue, key: JSONValue, duration: JSONValue, preview: JSONValue? = nil, replyTo: JSONValue? = nil, silent: JSONValue? = nil, threadRoot: JSONValue? = nil, account: JSONValue? = nil, topicId: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
@@ -2079,6 +2307,14 @@ public extension TGClient {
         if let duration { params["duration"] = duration }
         return try await call("set_emoji_status", params)
     }
+    /// Telegram Premium's «Show folder tags» on all the account's devices.
+    @discardableResult
+    func setFolderTags(enabled: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["enabled"] = enabled
+        if let account { params["account"] = account }
+        return try await call("set_folder_tags", params)
+    }
     @discardableResult
     func setLogoPhoto(key: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
@@ -2109,6 +2345,14 @@ public extension TGClient {
         params["base"] = base
         if let account { params["account"] = account }
         return try await call("set_profile_privacy", params)
+    }
+    /// Keep the look of this account's own code (None: Telegram's default).
+    @discardableResult
+    func setQrStyle(style: JSONValue? = nil, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        if let style { params["style"] = style }
+        if let account { params["account"] = account }
+        return try await call("set_qr_style", params)
     }
     /// A colour with its background icons, or a collectible gift's style, or none (reset).
     @discardableResult
@@ -2309,6 +2553,13 @@ public extension TGClient {
         params["month"] = month
         if let year { params["year"] = year }
         return try await call("suggest_birthday", params)
+    }
+    /// Telegram's recommended folders, each ready for ``save_folder`` (name, icon, chat types, chats).
+    @discardableResult
+    func suggestedFolders(account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        if let account { params["account"] = account }
+        return try await call("suggested_folders", params)
     }
     @discardableResult
     func summarize(peer: JSONValue, id: JSONValue, language: JSONValue) async throws -> JSONValue {

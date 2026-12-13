@@ -12,6 +12,7 @@
 package org.tgas.nativeui
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -506,7 +507,8 @@ data class TGConversationState(
         return TGDraftEmoji.follow(original.emoji, original.body, text)
     }
 
-    fun message(id: Long?): TGMessage? = if (id == null) null else messages.firstOrNull { it.id == id }
+    /** History is kept in strictly increasing ID order, even after jumping to an old message. */
+    fun message(id: Long?): TGMessage? = if (id == null) null else messages.getOrNull(messages.binarySearchBy(id) { it.id })
 
     /** The chosen messages, oldest first. */
     val selected: List<TGMessage> get() = selection?.let { chosen -> messages.filter { it.id in chosen } }.orEmpty()
@@ -525,13 +527,14 @@ val TGMessage.link: String?
 
 private val TG_LINK = Regex("(?i)\\b(?:https?://|tg://|www\\.)[^\\s<>\"]+")
 
+private val dateLanguages by lazy { java.text.DateFormat.getAvailableLocales().mapTo(HashSet()) { it.language } }
+
 /** The app's language (an app code such as es or zh-Hans) as a locale the system has, else the device's: for
  *  the dates the app writes itself (a message's menu, the outbox, «Joined Telegram»). */
 fun tgLocale(language: String): java.util.Locale {
     val wanted = java.util.Locale.forLanguageTag(language)
     if (wanted.language.isEmpty()) return java.util.Locale.getDefault()
-    val known = java.text.DateFormat.getAvailableLocales().any { it.language == wanted.language }
-    return if (known) java.util.Locale.Builder().setLanguage(wanted.language).setScript(wanted.script).build()
+    return if (wanted.language in dateLanguages) java.util.Locale.Builder().setLanguage(wanted.language).setScript(wanted.script).build()
     else java.util.Locale.getDefault()
 }
 
@@ -544,8 +547,13 @@ class TGConversation(
     private val api get() = store.client.api
     private var composeSession = 0L
     private var loading: Job? = null
+    // close(peer) clears the core's active peer. Only reopening a peer whose
+    // final draft and close are still in flight needs to wait for them.
+    private val closing = java.util.concurrent.ConcurrentHashMap<Long, Job>()
     private var typingSent = 0L
     private var draftJob: Job? = null
+    private var receivedDraft = false
+    private var receivedOutbox = false
     /** 4.0.1: the composer's text while it is being typed, newer than the state's. Each key made a new state
      *  and every message on screen was drawn again; the state takes it at the pause (the draft), when what
      *  the screen shows from it changes (something to send or not, emoji, formatting), or before it is read. */
@@ -619,6 +627,31 @@ class TGConversation(
         if (shell.locked || shell.stage != TGStage.READY || shell.account != mutable.value.account) close()
     }
 
+    /** Parse and order only the incoming page off the UI thread, never the existing history.
+     * The caller checks the conversation again once back on its dispatcher. */
+    private suspend fun JSONObject.chatPage(): List<TGMessage> {
+        val page = optJSONArray("messages") ?: return emptyList()
+        return withContext(Dispatchers.Default) { ordered(TGMessage.list(page)) }
+    }
+
+    /** Opening may finish after a draft or outbox event, or after the user started typing. */
+    private fun TGConversationState.openingData(answer: JSONObject, root: Long?): TGConversationState {
+        val loaded = if (receivedOutbox) this else copy(pending = TGPending.list(answer.opt("outbox"), root))
+        if (receivedDraft || draftJob != null || typed != null || composerRevision != 0 || composerText.isNotEmpty() ||
+            editing != null || replyTo != null || uploading != 0 || attachments.isNotEmpty()) return loaded
+        val draft = answer.optJSONObject("draft")
+        val text = draft?.optString("text").orEmpty()
+        val reply = draft?.takeIf { it.has("reply") && !it.isNull("reply") }?.optLong("reply")
+        val (files, quality) = filesOf(draft)
+        val emoji = TGDraftEmoji.list(draft?.opt("custom"), text)
+        val formats = TGDraftFormat.list(draft?.opt("formats"), text)
+        draftFiles = files.map { it.key }
+        draftQuality = quality
+        return loaded.copy(draft = text, draftReply = reply, replyTo = reply, composerText = text, composerEmoji = emoji,
+            draftEmoji = emoji, composerFormats = formats, draftFormats = formats, composerRevision = composerRevision + 1,
+            attachments = files, photoQuality = quality)
+    }
+
     /** Opens [peer] (or one of its topics): the cached messages at once, the fresh ones by the `history` event. */
     fun open(peer: Long, topic: TGForumTopic? = null) {
         if (mutable.value.peer == peer && mutable.value.topic?.id == topic?.id && mutable.value.discussion == null) return
@@ -626,7 +659,11 @@ class TGConversation(
         synchronized(lingering) { lingering.clear() }
         val account = store.state.value.account
         mutable.value = TGConversationState(peer = peer, account = account, topic = topic, loading = true)
+        val previous = closing[peer]
+        val session = composeSession
         loading = scope.launch {
+            previous?.join()
+            if (session != composeSession) return@launch
             val answer = if (topic != null) {
                 // A topic's messages come with its answer; no `history` follows.
                 try {
@@ -653,26 +690,17 @@ class TGConversation(
                 mutable.value = TGConversationState()
                 return@launch
             }
+            val page = ordered(TGMessage.list(answer.optJSONArray("messages")))
             val reached = if (topic != null) {
                 cursor = answer.opt("next")?.takeIf { it != JSONObject.NULL }
                 !answer.optBoolean("more")
             } else null
             val fresh = if (topic != null) TGForumTopic.from(answer.opt("topic")) else null
-            val draft = answer.optJSONObject("draft")
-            val text = draft?.optString("text").orEmpty()
-            val reply = draft?.takeIf { it.has("reply") && !it.isNull("reply") }?.optLong("reply")
-            val (files, quality) = filesOf(draft)
-            val emoji = TGDraftEmoji.list(draft?.opt("custom"), text)
-            val formats = TGDraftFormat.list(draft?.opt("formats"), text)
-            draftFiles = files.map { it.key }
-            draftQuality = quality
             mutable.update {
-                it.copy(messages = merge(it.messages, TGMessage.list(answer.optJSONArray("messages"))),
-                    topic = fresh ?: it.topic, reachedStart = reached ?: it.reachedStart,
-                    loading = false, pending = TGPending.list(answer.opt("outbox"), topic?.id),
-                    draft = text, draftReply = reply, replyTo = reply, composerText = text, composerEmoji = emoji, draftEmoji = emoji,
-                    composerFormats = formats, draftFormats = formats,
-                    composerRevision = it.composerRevision + 1, attachments = files, photoQuality = quality)
+                // A fresh history already delivered during open is authoritative, even if empty.
+                val messages = if (it.loading) mergeOrdered(page, it.messages) else it.messages
+                it.copy(messages = messages, topic = fresh ?: it.topic, reachedStart = reached ?: it.reachedStart,
+                    loading = false).openingData(answer, topic?.id)
             }
             translatePending()
             runCatching { api.defaultReactionChoices() as? JSONObject }.getOrNull()?.let { data ->
@@ -699,7 +727,11 @@ class TGConversation(
         val asked = TGDiscussion(source, post, channel)
         val spot = source to post
         mutable.value = TGConversationState(peer = source, account = account, discussion = asked, loading = true)
+        val previous = closing[source]
+        val session = composeSession
         loading = scope.launch {
+            previous?.join()
+            if (session != composeSession) return@launch
             val answer = try {
                 api.comments(peer = source, id = post) as? JSONObject
             } catch (error: Exception) {
@@ -717,22 +749,13 @@ class TGConversation(
                 mutable.update { it.copy(loading = false) }
                 return@launch
             }
+            val page = ordered(TGMessage.list(answer.optJSONArray("messages")))
             cursor = answer.opt("next")?.takeIf { it != JSONObject.NULL }
-            val draft = answer.optJSONObject("draft")
-            val text = draft?.optString("text").orEmpty()
-            val reply = draft?.takeIf { it.has("reply") && !it.isNull("reply") }?.optLong("reply")
-            val (files, quality) = filesOf(draft)
-            val emoji = TGDraftEmoji.list(draft?.opt("custom"), text)
-            val formats = TGDraftFormat.list(draft?.opt("formats"), text)
-            draftFiles = files.map { it.key }
-            draftQuality = quality
-            val messages = merge(listOfNotNull(TGMessage.from(answer.opt("root"))), TGMessage.list(answer.optJSONArray("messages")))
+            val messages = mergeOrdered(listOfNotNull(TGMessage.from(answer.opt("root"))), page)
             mutable.update {
-                adoptTranslation(it.copy(peer = group, discussion = asked.copy(root = root), messages = messages, loading = false,
-                    reachedStart = !answer.optBoolean("more"), pending = TGPending.list(answer.opt("outbox"), root),
-                    draft = text, draftReply = reply, replyTo = reply, composerText = text, composerEmoji = emoji, draftEmoji = emoji,
-                    composerFormats = formats, draftFormats = formats,
-                    composerRevision = it.composerRevision + 1, attachments = files, photoQuality = quality), answer, fresh = true)
+                val opened = it.copy(peer = group, discussion = asked.copy(root = root), messages = messages,
+                    loading = false, reachedStart = !answer.optBoolean("more")).openingData(answer, root)
+                adoptTranslation(opened, answer, fresh = true)
             }
             translatePending()
             loadPinned()
@@ -753,7 +776,7 @@ class TGConversation(
         val data = result as? JSONObject ?: return null
         TGMessage.from(data.opt("message"))?.let { fresh ->
             mutable.update { it.copy(messages = if (it.message(fresh.id) != null) it.messages.map { m -> if (m.id == fresh.id) fresh else m }
-                else merge(it.messages, listOf(fresh))) }
+                else mergeOrdered(it.messages, listOf(fresh))) }
         }
         fun text(name: String) = data.opt(name)?.takeIf { it != JSONObject.NULL }?.toString()?.takeIf { it.isNotEmpty() }
         return TGBotAnswer(notice = text("notice"), alert = data.optBoolean("alert"), copy = text("copy"), url = text("url"),
@@ -775,6 +798,9 @@ class TGConversation(
         composeSession++
         loading?.cancel()
         draftJob?.cancel()
+        draftJob = null
+        receivedDraft = false
+        receivedOutbox = false
         translating?.cancel()
         translating = null
         synchronized(echoes) { echoes.clear() }
@@ -792,7 +818,10 @@ class TGConversation(
         val custom = TGDraftEmoji.spans(old.composerEmoji, old.composerText)
         val formats = TGDraftFormat.spans(old.composerFormats, old.composerText)
         mutable.value = TGConversationState()
-        scope.launch {
+        val peers = setOfNotNull(peer, old.discussion?.source)
+        val previous = peers.mapNotNull { closing[it] }.distinct()
+        val task = scope.launch {
+            previous.forEach { it.join() }
             if (unsaved) writes.withLock {
                 runCatching {
                     if (files.isEmpty()) api.draft(peer = peer, account = old.account, text = old.composerText, formats = formats,
@@ -803,6 +832,8 @@ class TGConversation(
             }
             runCatching { api.close(peer = peer) }
         }
+        peers.forEach { closing[it] = task }
+        task.invokeOnCompletion { peers.forEach { closing.remove(it, task) } }
     }
 
     /** The page before the oldest message shown; nothing when one is on its way or none is left. */
@@ -811,52 +842,43 @@ class TGConversation(
         val peer = old.peer ?: return
         if (old.loadingOlder || old.reachedStart || old.loading) return
         val first = old.messages.firstOrNull()?.id ?: return
+        if (old.awaitingThread) return
+        val session = composeSession
+        val asked = cursor
+        val root = old.discussion?.root
+        val topic = old.topic
+        fun stillHere() = session == composeSession && current(peer, old.account, place(old))
         mutable.update { it.copy(loadingOlder = true) }
-        old.discussion?.let { discussion ->
-            // The comments before (app.js: comments_older from where the last page ended).
-            val root = discussion.root ?: return
-            val asked = cursor
+        try {
             val answer = runCatching {
-                api.commentsOlder(peer = peer, rootId = root, offset = asked ?: 0) as? JSONObject
-            }.getOrNull()
-            if (!current(peer, old.account, place(old))) return
-            if (answer == null) {
-                mutable.update { it.copy(loadingOlder = false) }
-                return
-            }
+                when {
+                    root != null -> api.commentsOlder(peer = peer, rootId = root, offset = asked ?: 0)
+                    topic != null -> api.forumOlder(peer = peer, topicId = topic.id, before = asked ?: 0, account = old.account ?: Unset)
+                    else -> api.older(peer = peer, before = first, account = old.account)
+                } as? JSONObject
+            }.getOrNull() ?: return
+            if (!stillHere()) return
+            val page = answer.chatPage()
+            // Jumping to another window or returning to the newest messages replaces the anchor.
+            // New messages and edits during the request, on the other hand, must survive the merge.
+            if (!stillHere() || cursor != asked || old.detached != mutable.value.detached ||
+                (old.focusRevision != mutable.value.focusRevision && mutable.value.messages.firstOrNull()?.id != first)) return
             val next = answer.opt("next")?.takeIf { it != JSONObject.NULL }
-            cursor = next
+            val reached = when {
+                root != null -> !answer.optBoolean("more") || next == asked
+                topic != null -> !answer.optBoolean("more")
+                else -> page.isEmpty() || page.first().id >= first
+            }
+            if (root != null || topic != null) cursor = next
             mutable.update {
-                adoptTranslation(it.copy(loadingOlder = false, reachedStart = !answer.optBoolean("more") || next == asked,
-                    messages = merge(TGMessage.list(answer.optJSONArray("messages")), it.messages)), answer)
+                val joined = it.copy(loadingOlder = false, reachedStart = reached, messages = mergeOrdered(page, it.messages))
+                if (topic != null) joined else adoptTranslation(joined, answer)
             }
-            translatePending()
-            return
+            if (topic == null) translatePending()
+        } finally {
+            // Leaving a LazyColumn cancels the caller. A resumed chat must still be able to page.
+            if (stillHere() && mutable.value.loadingOlder) mutable.update { it.copy(loadingOlder = false) }
         }
-        old.topic?.let { topic ->
-            val answer = runCatching {
-                api.forumOlder(peer = peer, topicId = topic.id, before = cursor ?: 0, account = old.account ?: Unset) as? JSONObject
-            }.getOrNull()
-            if (!current(peer, old.account, topic.id)) return
-            if (answer == null) {
-                mutable.update { it.copy(loadingOlder = false) }
-                return
-            }
-            cursor = answer.opt("next")?.takeIf { it != JSONObject.NULL }
-            mutable.update {
-                it.copy(loadingOlder = false, reachedStart = !answer.optBoolean("more"),
-                    messages = merge(TGMessage.list(answer.optJSONArray("messages")), it.messages))
-            }
-            return
-        }
-        val answer = runCatching { api.older(peer = peer, before = first, account = old.account) as? JSONObject }.getOrNull()
-        if (!current(peer, old.account, null)) return
-        val page = TGMessage.list(answer?.optJSONArray("messages"))
-        mutable.update {
-            adoptTranslation(it.copy(loadingOlder = false, reachedStart = answer != null && page.none { m -> m.id < first },
-                messages = merge(page, it.messages)), answer)
-        }
-        translatePending()
     }
 
     // ---- the composer
@@ -928,7 +950,8 @@ class TGConversation(
     private fun changed(text: String, emoji: List<TGDraftEmoji>, revision: Boolean = false, caret: Int? = null) {
         val old = mutable.value
         val peer = old.peer ?: return
-        val formats = if (old.editing == null) TGDraftFormat.follow(old.composerFormats, text) else old.composerFormats
+        val formats = if (old.editing == null && old.composerFormats.isNotEmpty())
+            TGDraftFormat.follow(old.composerFormats, text) else old.composerFormats
         val shown = typed ?: old.composerText
         typed = null
         if (!revision && emoji == old.composerEmoji && formats == old.composerFormats && formats.isEmpty() &&
@@ -956,6 +979,7 @@ class TGConversation(
 
     private suspend fun saveDraft() = writes.withLock {
         settle()
+        val session = composeSession
         val old = mutable.value
         val peer = old.peer ?: return@withLock
         val account = old.account ?: return@withLock
@@ -985,6 +1009,10 @@ class TGConversation(
                     reply = reply ?: JSONObject.NULL, files = JSONArray(files), threadRoot = thread, photoQuality = quality)
             }.isSuccess
         }
+        // A non-cancellable save may finish after closing and reopening the
+        // very same chat. Its event belongs to the new screen, its bookkeeping
+        // to the old one. Don't mark the new draft's attachments as saved.
+        if (session != composeSession) return@withLock
         if (!saved) synchronized(echoes) { echoes.remove(echo) }
         if (saved && current(peer, account, place(old))) {
             draftFiles = files
@@ -1130,6 +1158,26 @@ class TGConversation(
         mutable.update { old -> old.copy(attachments = old.attachments.filter { it.key != key }) }
         saveDraftSoon()
         discard(listOf(key))
+    }
+
+    /** The editor shares the draft's caption. Include a still-pending keystroke, preserve any
+     * custom emoji and reject stale edits, including a return to the same chat in another session. */
+    internal fun photoInput(): TGComposeInput? {
+        settle()
+        val old = mutable.value
+        val owner = old.account ?: return null
+        val shell = store.state.value
+        if (old.peer == null || old.editing != null || shell.account != owner || shell.locked) return null
+        return TGComposeInput(owner, shell.revision, composeSession, null, old.composerText, old.composerEmoji, old.composerFormats)
+    }
+
+    internal fun photoCaption(input: TGComposeInput, text: String, quality: String, sending: Boolean): Boolean {
+        if (photoInput() != input) return false
+        if (text != input.text) {
+            changed(text, TGDraftEmoji.follow(input.emoji, input.text, text), revision = !sending, caret = text.length)
+        }
+        setPhotoQuality(quality)
+        return true
     }
 
     fun setPhotoQuality(value: String) {
@@ -1293,7 +1341,7 @@ class TGConversation(
         if (queued(result)) store.showToast(store.t("Accion guardada; se enviara al volver la conexion."))
         val message = TGMessage.from((result as? JSONObject)?.opt("message")) ?: return
         val topic = mutable.value.topic
-        if (adding && (topic == null || message.topicId == topic.id)) mutable.update { it.copy(messages = merge(it.messages, listOf(message))) }
+        if (adding && (topic == null || message.topicId == topic.id)) mutable.update { it.copy(messages = mergeOrdered(it.messages, listOf(message))) }
         else replace(message)
     }
 
@@ -1618,9 +1666,12 @@ class TGConversation(
             (0 until custom.length()).mapNotNull { index -> custom.opt(index)?.takeIf { it != JSONObject.NULL }?.toString() }))
     }
 
+    private val menuTimeStyle: Int
+        get() = if (store.state.value.showSeconds) java.text.DateFormat.MEDIUM else java.text.DateFormat.SHORT
+
     /** A date as a message's menu writes it: «10 dic 2026, 12:30». */
     fun longDate(seconds: Long): String {
-        return java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT,
+        return java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, menuTimeStyle,
             tgLocale(store.state.value.language))
             .format(java.util.Date(seconds * 1000))
     }
@@ -1628,7 +1679,7 @@ class TGConversation(
     private fun menuDate(seconds: Long): String {
         val locale = tgLocale(store.state.value.language)
         val date = java.util.Date(seconds * 1000)
-        val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT, locale).format(date)
+        val time = java.text.DateFormat.getTimeInstance(menuTimeStyle, locale).format(date)
         val day = java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM, locale)
         return if (day.format(date) == day.format(java.util.Date())) time else time + " · " + day.format(date)
     }
@@ -1896,7 +1947,7 @@ class TGConversation(
                 return
             }
             wantsLatest = false
-            mutable.update { it.copy(messages = around, reachedStart = false, detached = true) }
+            mutable.update { it.copy(messages = ordered(around), reachedStart = false, detached = true) }
         }
         mutable.update { it.copy(focus = id, focusRevision = it.focusRevision + 1) }
     }
@@ -1925,7 +1976,7 @@ class TGConversation(
             if (!current(peer, old.account, topic.id)) return
             cursor = answer.opt("next")?.takeIf { it != JSONObject.NULL }
             mutable.update {
-                it.copy(messages = TGMessage.list(answer.optJSONArray("messages")), reachedStart = !answer.optBoolean("more"),
+                it.copy(messages = ordered(TGMessage.list(answer.optJSONArray("messages"))), reachedStart = !answer.optBoolean("more"),
                     detached = false, focus = null, focusRevision = it.focusRevision + 1)
             }
             return
@@ -1994,7 +2045,7 @@ class TGConversation(
             "history" -> if (mine) {
                 // A topic's messages, or a post's comments, never come this way: `history` is the chat's own.
                 if (state.threadRoot != null) return true
-                val fresh = TGMessage.list(data!!.optJSONArray("messages"))
+                val fresh = ordered(TGMessage.list(data!!.optJSONArray("messages")))
                 if (wantsLatest) {
                     // The newest messages, asked for after going to an old one: nothing of before stays.
                     wantsLatest = false
@@ -2010,7 +2061,7 @@ class TGConversation(
                 // The latest messages again: the earlier pages already loaded stay before them (app.js).
                 val oldest = fresh.firstOrNull()?.id ?: Long.MAX_VALUE
                 mutable.update {
-                    adoptTranslation(retranslate(it, fresh).copy(messages = it.messages.filter { m -> m.id < oldest } + fresh,
+                    adoptTranslation(retranslate(it, fresh).copy(messages = it.messages.takeWhile { m -> m.id < oldest } + fresh,
                         loading = false), data)
                 }
                 translatePending()
@@ -2027,7 +2078,7 @@ class TGConversation(
                     // The sent copy takes the place of its outbox line in the same update.
                     val key = if (message.out) synchronized(lingering) { lingering.removeFirstOrNull() } else null
                     mutable.update { current ->
-                        current.copy(messages = merge(current.messages, listOf(message)),
+                        current.copy(messages = mergeOrdered(current.messages, listOf(message)),
                             pending = if (key == null) current.pending else current.pending.filter { it.key != key })
                     }
                     translatePending()
@@ -2084,12 +2135,16 @@ class TGConversation(
                 val top = data!!.optLong("max_id")
                 mutable.update { old -> old.copy(messages = old.messages.map { if (it.out && !it.read && it.id <= top) it.copy(read = true) else it }) }
             }
-            "outbox" -> if (mine) adoptOutbox(TGPending.list(data, state.threadRoot))
+            "outbox" -> if (mine) {
+                receivedOutbox = true
+                adoptOutbox(TGPending.list(data, state.threadRoot))
+            }
             "draft" -> if (mine) {
                 // Each topic keeps its own draft (app.js: peer + '/' + thread_root).
                 val root = if (data!!.isNull("thread_root") || !data.has("thread_root")) null else data.optLong("thread_root")
                 if (root != state.threadRoot) return true
                 val record = data!!.optJSONObject("record") ?: return true
+                receivedDraft = true
                 val (files, quality) = filesOf(record)
                 val incoming = TGWindowDraft.from(record).copy(quality = quality.takeIf { files.isNotEmpty() })
                 if (synchronized(echoes) { echoes.remove(incoming) }) return true
@@ -2121,12 +2176,41 @@ class TGConversation(
         /** What [answer] gives when the core refused. */
         private val FAILED = Any()
 
-        /** Two runs of messages in one, oldest first, one copy of each id (the newer copy wins). */
-        fun merge(first: List<TGMessage>, second: List<TGMessage>): List<TGMessage> {
-            val byId = LinkedHashMap<Long, TGMessage>()
-            for (message in first) byId[message.id] = message
-            for (message in second) byId[message.id] = message
-            return byId.values.sortedBy { it.id }
+        /** Repair only a disordered page, last copy wins. Pinned messages and search keep their own order. */
+        private fun ordered(page: List<TGMessage>): List<TGMessage> {
+            for (i in 1 until page.size) {
+                if (page[i - 1].id >= page[i].id) return page.associateBy { it.id }.values.sortedBy { it.id }
+            }
+            return page
+        }
+
+        /** Appending a message and prepending an older page need no sorting or map of the whole chat.
+         * For overlapping pages keep the second copy of each shared ID in one pass. */
+        fun merge(first: List<TGMessage>, second: List<TGMessage>): List<TGMessage> =
+            mergeOrdered(ordered(first), ordered(second))
+
+        /** History and a page from chatPage are already ordered. A new message needs one copy,
+         * no validation scan through the whole conversation. */
+        private fun mergeOrdered(a: List<TGMessage>, b: List<TGMessage>): List<TGMessage> {
+            if (a.isEmpty()) return b
+            if (b.isEmpty()) return a
+            if (a.last().id < b.first().id) {
+                if (b.size == 1) return a + b.first()
+                return a + b
+            }
+            return buildList(a.size + b.size) {
+                var i = 0
+                var j = 0
+                while (i < a.size && j < b.size) {
+                    if (a[i].id < b[j].id) add(a[i++])
+                    else {
+                        if (a[i].id == b[j].id) i++
+                        add(b[j++])
+                    }
+                }
+                while (i < a.size) add(a[i++])
+                while (j < b.size) add(b[j++])
+            }
         }
     }
 }

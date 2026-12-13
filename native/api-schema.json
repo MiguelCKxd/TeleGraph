@@ -11,6 +11,7 @@
   {
    "emitted_in": [
     "tg_ascii_mobile/core.py",
+    "tg_ascii_mobile/customization_sync.py",
     "tg_ascii_mobile/native_ui.py",
     "tg_ascii_mobile/wallpapers.py"
    ],
@@ -100,6 +101,13 @@
    ],
    "handled_by_web": true,
    "type": "emoji_status"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/folder_editor.py"
+   ],
+   "handled_by_web": false,
+   "type": "folders"
   },
   {
    "emitted_in": [
@@ -344,6 +352,29 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
+   "name": "answer_folder_updates",
+   "parameters": [
+    {
+     "name": "folder",
+     "required": true
+    },
+    {
+     "default": [],
+     "name": "peers",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Join the shared folder's new chats in ``peers``; none: hide the banner. The folders.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
    "name": "app_hidden",
    "parameters": [
@@ -381,6 +412,32 @@
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.customization_sync.ChatThemes",
+   "name": "apply_chat_theme",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "target",
+     "required": true
+    },
+    {
+     "name": "theme_id",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "dark",
+     "required": false
+    }
+   ],
+   "summary": "Install one day/night variant for the account, or both for a chat. Empty id restores the default.",
    "while_locked": false
   },
   {
@@ -634,6 +691,24 @@
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.customization_sync.ChatThemes",
+   "name": "chat_themes",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": "all",
+     "name": "target",
+     "required": false
+    }
+   ],
+   "summary": "List Telegram colour themes. Only shared emoji themes can be applied to a conversation.",
    "while_locked": false
   },
   {
@@ -1103,6 +1178,51 @@
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
+   "name": "delete_folder",
+   "parameters": [
+    {
+     "name": "folder",
+     "required": true
+    },
+    {
+     "default": [],
+     "name": "leave",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Delete a folder in Telegram (its chats stay); a shared folder is left, and with it the chats in ``leave`` (Telegram's «Leave chats» of a chat folder link). The folders left.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
+   "name": "delete_folder_link",
+   "parameters": [
+    {
+     "name": "folder",
+     "required": true
+    },
+    {
+     "name": "url",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Delete a folder's invite link; the links left.",
    "while_locked": false
   },
   {
@@ -1829,6 +1949,79 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
+   "name": "folder_details",
+   "parameters": [
+    {
+     "default": null,
+     "name": "folder",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "One folder as the editor shows it: name (and its emoji), icon, colour, chat types, chosen and excluded chats; ``folder`` None: a new, empty one. Also the icons Telegram offers.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
+   "name": "folder_leave_suggestions",
+   "parameters": [
+    {
+     "name": "folder",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "The chats Telegram suggests leaving with a shared folder (those you joined through it).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
+   "name": "folder_link_preview",
+   "parameters": [
+    {
+     "name": "url",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "What a t.me/addlist link adds: its folder's name and chats, or for a folder already added, the chats new to it (``folder`` its id).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
+   "name": "folder_links",
+   "parameters": [
+    {
+     "name": "folder",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "A folder's invite links (each with its name and chats) and the chats that can go in one: the folder's groups and channels.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
    "name": "folder_membership",
    "parameters": [
@@ -1852,6 +2045,20 @@
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
+   "name": "folder_overview",
+   "parameters": [
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "The «Chat folders» screen: the folders in Telegram's order with where «All chats» goes, whether Telegram shows folder tags, and the recommended folders.",
    "while_locked": false
   },
   {
@@ -1883,6 +2090,24 @@
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
+   "name": "folder_updates",
+   "parameters": [
+    {
+     "name": "folder",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Chats the owner of a shared folder added since you joined it (Telegram's «New chats» banner).",
    "while_locked": false
   },
   {
@@ -2410,6 +2635,28 @@
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
+   "name": "join_folder_link",
+   "parameters": [
+    {
+     "name": "url",
+     "required": true
+    },
+    {
+     "name": "peers",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Add a shared folder (or its new chats) from its link, joining the chats in ``peers``; the folders.",
    "while_locked": false
   },
   {
@@ -3540,6 +3787,79 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.qr_card.QrCards",
+   "name": "qr_code",
+   "parameters": [
+    {
+     "default": null,
+     "name": "peer",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "The code of a person (peer) or of this account (no peer): its link, the label under it, its modules and, for your own, the look you chose and the colours to choose from.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.qr_card.QrCards",
+   "name": "qr_export",
+   "parameters": [
+    {
+     "name": "key",
+     "required": true
+    },
+    {
+     "name": "action",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "The finished picture of a code (staged by the interface), saved to the gallery or shared.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.qr_card.QrCards",
+   "name": "qr_gifts",
+   "parameters": [
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Your collectible gifts that can dress the code (Telegram's «Gifts» tab).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.qr_card.QrCards",
+   "name": "qr_person",
+   "parameters": [
+    {
+     "name": "text",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "A scanned code: the person it opens ({'chat'}), or {'link'} when it is another link.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
    "name": "quit",
    "parameters": [],
@@ -3661,9 +3981,32 @@
     {
      "name": "peer",
      "required": true
+    },
+    {
+     "default": false,
+     "name": "themes",
+     "required": false
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
+   "name": "reorder_folders",
+   "parameters": [
+    {
+     "name": "order",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Put the folders in ``order`` (their ids) in Telegram; «All chats» keeps its place.",
    "while_locked": false
   },
   {
@@ -3796,6 +4139,125 @@
     }
    ],
    "summary": "The name, bio and username of «Edit profile», saved together (its ✓).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.customization_sync.ChatThemes",
+   "name": "save_chat_theme",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "theme_id",
+     "required": true
+    },
+    {
+     "name": "name",
+     "required": true
+    },
+    {
+     "name": "dark",
+     "required": true
+    },
+    {
+     "name": "settings",
+     "required": true
+    }
+   ],
+   "summary": "Create or edit a cloud theme and install the edited day/night variant.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
+   "name": "save_folder",
+   "parameters": [
+    {
+     "name": "title",
+     "required": true
+    },
+    {
+     "default": [],
+     "name": "include",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "exclude",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "rules",
+     "required": false
+    },
+    {
+     "default": "",
+     "name": "icon",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "color",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "folder",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "emojis",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "still",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Create (``folder`` None) or change a folder in Telegram; the folders as ``folders`` returns them, and the saved folder's id. ``emojis``: the custom emoji of the name, [[document id, alt]] in order; ``still``: Telegram's «Disable animations» of those emoji.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
+   "name": "save_folder_link",
+   "parameters": [
+    {
+     "name": "folder",
+     "required": true
+    },
+    {
+     "name": "peers",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "title",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "url",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Create a folder's invite link for ``peers``, or change the link ``url`` (its name and chats); Telegram turns the folder into a shared one with the first link. The folder's links.",
    "while_locked": false
   },
   {
@@ -4520,6 +4982,52 @@
   {
    "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "send_video_note",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "key",
+     "required": true
+    },
+    {
+     "name": "duration",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "reply_to",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "silent",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "thread_root",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    }
+   ],
+   "summary": "Queue a square H.264 recording as a round Telegram video message.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
    "name": "send_voice",
    "parameters": [
     {
@@ -4793,6 +5301,24 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
+   "name": "set_folder_tags",
+   "parameters": [
+    {
+     "name": "enabled",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Telegram Premium's «Show folder tags» on all the account's devices.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
    "name": "set_logo_photo",
    "parameters": [
@@ -4866,6 +5392,25 @@
     }
    ],
    "summary": "Who sees the bio or the birthday; its exceptions stay.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.qr_card.QrCards",
+   "name": "set_qr_style",
+   "parameters": [
+    {
+     "default": null,
+     "name": "style",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Keep the look of this account's own code (None: Telegram's default).",
    "while_locked": false
   },
   {
@@ -5397,6 +5942,20 @@
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
+   "name": "suggested_folders",
+   "parameters": [
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Telegram's recommended folders, each ready for ``save_folder`` (name, icon, chat types, chats).",
    "while_locked": false
   },
   {

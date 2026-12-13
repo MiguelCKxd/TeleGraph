@@ -201,6 +201,8 @@ public enum TGSettingsSheet: Identifiable {
     case accountEditor
     /// 4.1 (point 16): Telegram Premium's «Profile / Name» screen, open on `field` (profile_color or name_color).
     case profileStyle(String)
+    /// 4.2 (point 3): Telegram's «Chat folders».
+    case folders
 
     /// The same sheet while its contents change (a history selecting, a check that answered).
     public var id: String {
@@ -219,6 +221,7 @@ public enum TGSettingsSheet: Identifiable {
         case .emojiStatus: "emoji-status"
         case .accountEditor: "account-editor"
         case .profileStyle(let field): "profile-style-" + field
+        case .folders: "folders"
         }
     }
 }
@@ -584,12 +587,15 @@ public final class TGSettings: ObservableObject {
     private func chats() -> [TGSettingRow] {
         let reaction = text("quick_reaction")
         return [
+            // 4.2: Telegram's folder editor, first, as Telegram's «Chat folders».
+            .button(key: "a:chat_folders", label: t("Folders"), value: ""),
             .button(key: "a:default_reaction", label: t("Default reaction"), value: reaction.isEmpty ? "👍" : reaction),
             toggle("bubbles", "Burbujas"),
             toggle("ascii_text", "Mostrar el texto solo en ASCII"),
             toggle("local_pins", "Unlimited local pins (device only)"),
             toggle("show_seconds", "Mostrar segundos en la hora"),
             toggle("animated_emoji", "Animated emoji"),
+            .toggle(key: "n:keep_picker", label: t("Keep the emoji and sticker picker open"), on: look["native"]?["close_picker"]?.bool == false),
             toggle("inline_media", "Show media previews inside chats"),
             toggle("photo_previews", "Previsualizar las fotos"),
             .choice(key: "l:swipe_right", label: t("Al deslizar un chat hacia la derecha"), value: lookValue("swipe_right")?.string ?? "read", options: swipes()),
@@ -655,7 +661,9 @@ public final class TGSettings: ObservableObject {
             let tabLabel = t(tab.label)
             return sections(tab, searching: true).compactMap { section -> TGSettingMatch? in
                 let rows = section.rows.filter { row in
-                    let haystack = tgSettingWords([tabLabel, section.title, row.label, row.note, row.shown].joined(separator: " ")).joined(separator: " ")
+                    // The wording used before 4.2 (including «pegatina») still finds the switch.
+                    let alias = row.key == "n:keep_picker" ? t("Close picker after choosing an emoji or sticker") : ""
+                    let haystack = tgSettingWords([tabLabel, section.title, row.label, row.note, row.shown, alias].joined(separator: " ")).joined(separator: " ")
                     return words.allSatisfy { haystack.contains($0) }
                 }
                 return rows.isEmpty ? nil : TGSettingMatch(tab: tab, section: TGSettingSection(title: section.title, rows: rows))
@@ -804,6 +812,7 @@ public final class TGSettings: ObservableObject {
         case "a:reset:customization": reset("customization")
         case "a:reset:all": reset("all")
         case "a:default_reaction": await reactions()
+        case "a:chat_folders": show(.folders)
         case "a:check_notifications": await checkNotifications()
         case "a:notification_history": await history("notifications")
         case "a:download_history": await history("downloads")

@@ -71,7 +71,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -91,10 +91,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -113,6 +115,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -201,10 +206,19 @@ class TGViewerRequest(
 )
 
 /** A picture or a video the viewer can show (stickers and round videos stay in the chat). */
-val TGMessage.viewable: Boolean get() = visual && kind in setOf("image", "video", "gif")
+val TGMessage.viewable: Boolean get() = visual && (kind == "image" || kind == "video" || kind == "gif")
 
-/** The full pictures last shown, so paging back does not fetch them again. */
-private val pictureCache = LruCache<String, ImageBitmap>(6)
+/** Reuse full pictures when paging back. Count decoded bytes and let them go with the viewer. */
+private class TGViewerPictures : LruCache<String, ImageBitmap>(24 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: ImageBitmap) = value.asAndroidBitmap().allocationByteCount
+}
+
+@Composable
+private fun viewerThumb(url: String): ImageBitmap? = key(url) {
+    produceState(mediaCache.get(url), url) {
+        if (value == null) value = fetchImage(url)?.also { mediaCache.put(url, it) }
+    }.value
+}
 
 @Composable
 fun TGViewer(store: TGStore, request: TGViewerRequest, modern: Boolean, jumpInChat: ((Long) -> Unit)? = null,
@@ -221,7 +235,7 @@ fun TGViewer(store: TGStore, request: TGViewerRequest, modern: Boolean, jumpInCh
     ) {
         // The viewer draws its own black under the system bars, with light icons over it.
         val view = LocalView.current
-        SideEffect {
+        LaunchedEffect(view) {
             (view.parent as? DialogWindowProvider)?.window?.let { window ->
                 window.setDimAmount(0f)
                 WindowCompat.getInsetsController(window, view).apply {
@@ -242,13 +256,14 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
     val scope = rememberCoroutineScope()
     val shell by store.state.collectAsState()
     val revision = remember(request) { shell.revision }
+    val mediaClient = remember(request, store.client) { shell.account?.let(store.client::forAccount) ?: store.client }
     val navigate = LocalTGGalleryNavigation.current
     val downloads by store.downloads.state.collectAsState()
     fun gather(known: List<TGMessage>): List<TGMessage> {
         if (request.profilePhotos != null) return request.items()
-        val all = known.associateBy { it.id }.toMutableMap()
+        val all = known.associateByTo(LinkedHashMap()) { it.id }
         all.putIfAbsent(request.selected.id, request.selected)
-        request.items().filter { it.viewable }.forEach { all[it.id] = it }
+        request.items().forEach { if (it.viewable) all[it.id] = it }
         return all.values.sortedBy { it.id }
     }
     var entries by remember { mutableStateOf(gather(emptyList())) }
@@ -270,12 +285,13 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
     var afterClose by remember { mutableStateOf<(() -> Unit)?>(null) }
     // One video stream for this viewer (the core keeps reading ahead for it).
     val stream = remember { java.util.UUID.randomUUID().toString() }
-    val pager = rememberPagerState(entries.indexOfFirst { it.id == current }.coerceAtLeast(0)) { entries.size }
-    val index = entries.indexOfFirst { it.id == current }.takeIf { it >= 0 }
+    val pictures = remember(request) { TGViewerPictures() }
+    val index = remember(entries, current) { entries.indexOfFirst { it.id == current }.takeIf { it >= 0 } }
+    val pager = rememberPagerState(index ?: 0) { entries.size }
     val item = index?.let { entries[it] }
     val appear by animateFloatAsState(if (shown && !leaving) 1f else 0f, tween(if (theme.reduceMotion) 0 else 200), label = "viewer")
     val travel = with(density) { 400.dp.toPx() }
-    val fall = min(1f, abs(drag) / travel)
+    val dragging by remember { derivedStateOf { drag != 0f } }
 
     fun media(message: TGMessage, thumb: Boolean): String {
         request.profilePhotos?.let { return it.url(message.id, thumb) }
@@ -286,7 +302,7 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
             query["quality"] = "display"
             if (message.kind == "video" || message.kind == "gif") query["stream"] = stream
         }
-        return store.client.resource("/media", query)
+        return mediaClient.resource("/media", query)
     }
 
     fun prefetch() {
@@ -353,9 +369,12 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
     editing?.let { photo ->
         // The edited photo waits over the chat's composer, for a caption and «Send», or replaces the photo in its
         // own message; the viewer steps aside.
-        val original = store.client.resource("/media", mapOf("peer" to request.peer.toString(), "id" to photo.id.toString(), "thumb" to "0"))
+        val query = mutableMapOf("peer" to request.peer.toString(), "id" to photo.id.toString(), "thumb" to "0")
+        photo.editedAt?.let { query["v"] = it.toString() }
+        val original = mediaClient.resource("/media", query)
         val replace = replacing
         TGPhotoEditor(store, original, close = { editing = null }) { file ->
+            if (store.conversation.state.value.peer != request.peer) return@TGPhotoEditor false
             val done = if (replace) store.conversation.replaceMedia(photo, file) else store.conversation.attachFile(file, "photo.png")
             if (!done) return@TGPhotoEditor false
             editing = null
@@ -394,11 +413,15 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
         if (at >= 0 && at != pager.currentPage) pager.scrollToPage(at)
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = appear * (1f - fall)))) {
+    // Keep frame-by-frame drag and fade updates in drawing. Only the gesture boundaries change the UI.
+    Box(Modifier.fillMaxSize().drawBehind {
+        drawRect(Color.Black, alpha = appear * (1f - min(1f, abs(drag) / travel)))
+    }) {
         HorizontalPager(
             pager,
             Modifier.fillMaxSize()
                 .graphicsLayer {
+                    val fall = min(1f, abs(drag) / travel)
                     translationY = drag
                     scaleX = 1f - fall * 0.15f
                     scaleY = 1f - fall * 0.15f
@@ -414,22 +437,27 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
                     },
                 ),
             key = { entries[it].id },
-            userScrollEnabled = !zoomed && drag == 0f,
+            userScrollEnabled = !zoomed && !dragging,
             beyondViewportPageCount = 1,
         ) { page ->
             val message = entries[page]
             val active = message.id == current
             if (message.kind == "video" || message.kind == "gif") {
                 TGViewerVideo(store, media(message, false), if (shell.inlineMedia) media(message, true) else null, active,
-                    loop = message.kind == "gif", modern = modern,
+                    loop = message.kind == "gif",
                     external = if (message.protected || request.profilePhotos != null) null else { { export("file") } },
                     toggle = { chrome = !chrome })
             } else {
-                TGViewerPhoto(store, media(message, true), media(message, false), active, modern,
-                    onZoom = { if (active) zoomed = it }, toggle = { chrome = !chrome })
+                val full = media(message, false)
+                key(full) {
+                    TGViewerPhoto(store, if (shell.inlineMedia) media(message, true) else null, full, active, pictures,
+                        onZoom = { if (active) zoomed = it }, toggle = { chrome = !chrome })
+                }
             }
         }
-        AnimatedVisibility(chrome && drag == 0f, Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(chrome && !dragging, Modifier.fillMaxSize(),
+            enter = fadeIn(tween(if (theme.reduceMotion) 0 else 150)),
+            exit = fadeOut(tween(if (theme.reduceMotion) 0 else 120))) {
             Column(Modifier.fillMaxSize()) {
                 // the bar
                 val sub = listOfNotNull(item?.time?.takeIf { it.isNotEmpty() },
@@ -505,7 +533,7 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
                     else shell.toast
                     (jumpNotice ?: status)?.let { TGDarkPill(it, modern) }
                     item?.caption?.takeIf { it.isNotEmpty() }?.let {
-                        Text(it, style = theme.small(if (modern) 1f else 1f, Color.White), maxLines = 6, overflow = TextOverflow.Ellipsis,
+                        Text(it, style = theme.small(1f, Color.White), maxLines = 6, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp))
                     }
                     if (item != null && request.profilePhotos == null && (jumpInChat != null || navigate != null)) {
@@ -515,9 +543,8 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
                         }
                     }
                     if (shell.inlineMedia && entries.size > 1) {
-                        TGViewerStrip(store, entries, current, modern, { media(it, true) }) { target ->
-                            val at = entries.indexOfFirst { it.id == target }
-                            if (at >= 0) scope.launch { pager.scrollToPage(at) }
+                        TGViewerStrip(store, entries, index, modern, { media(it, true) }) { at ->
+                            if (at in entries.indices) scope.launch { pager.scrollToPage(at) }
                         }
                     }
                 }
@@ -548,22 +575,24 @@ private fun TGViewerControl(symbol: String, icon: ImageVector, label: String, mo
 
 /** The thumbnails of the neighbourhood (`.gallery-strip`); the current one framed and centred. */
 @Composable
-private fun TGViewerStrip(store: TGStore, entries: List<TGMessage>, current: Long, modern: Boolean, thumb: (TGMessage) -> String,
-                          select: (Long) -> Unit) {
-    val list = rememberLazyListState()
-    val at = entries.indexOfFirst { it.id == current }
-    LaunchedEffect(at) { if (at >= 0) list.animateScrollToItem(max(0, at - 3)) }
+private fun TGViewerStrip(store: TGStore, entries: List<TGMessage>, at: Int?, modern: Boolean, thumb: (TGMessage) -> String,
+                          select: (Int) -> Unit) {
+    val target = max(0, (at ?: 0) - 3)
+    val list = rememberLazyListState(target)
+    val reduceMotion = LocalTGTheme.current.reduceMotion
+    LaunchedEffect(target) {
+        if (reduceMotion) list.scrollToItem(target) else list.animateScrollToItem(target)
+    }
     val shape = RoundedCornerShape(if (modern) 6.dp else 0.dp)
     LazyRow(Modifier.fillMaxWidth().height(48.dp), state = list, contentPadding = PaddingValues(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         itemsIndexed(entries, key = { _, entry -> entry.id }) { position, entry ->
-            val url = thumb(entry)
-            val picture by produceState(mediaCache.get(url), url) { if (value == null) value = fetchImage(url)?.also { mediaCache.put(url, it) } }
-            val chosen = entry.id == current
+            val picture = viewerThumb(thumb(entry))
+            val chosen = position == at
             Box(
                 Modifier.size(44.dp).clip(shape).background(Color.White.copy(alpha = 0.12f))
                     .alpha(if (chosen) 1f else 0.6f)
-                    .clickable(role = Role.Button) { select(entry.id) }
+                    .clickable(role = Role.Button) { select(position) }
                     .semantics {
                         contentDescription = store.t(if (entry.kind == "video") "Vídeo" else "Foto") + " ${position + 1}"
                         selected = chosen
@@ -580,23 +609,29 @@ private fun TGViewerStrip(store: TGStore, entries: List<TGMessage>, current: Lon
 /** A picture that zooms: pinch, or a double tap where the finger is; dragged around while zoomed. The
  *  thumbnail stays under it until the full picture arrives. */
 @Composable
-private fun TGViewerPhoto(store: TGStore, thumb: String, full: String, active: Boolean, modern: Boolean,
+private fun TGViewerPhoto(store: TGStore, thumb: String?, full: String, active: Boolean, pictures: TGViewerPictures,
                           onZoom: (Boolean) -> Unit, toggle: () -> Unit) {
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
-    val inline = store.state.collectAsState().value.inlineMedia
     var attempt by remember { mutableIntStateOf(0) }
     var failed by remember(full) { mutableStateOf(false) }
-    val small by produceState(mediaCache.get(thumb), thumb) { if (value == null && inline) value = fetchImage(thumb)?.also { mediaCache.put(thumb, it) } }
-    val picture by produceState(pictureCache.get(full), full, attempt) {
+    val cached = remember(full) { pictures.get(full) }
+    val picture by produceState(cached, full, attempt) {
         if (value == null) {
             val found = fetchImage(full)
-            if (found == null) failed = true else { pictureCache.put(full, found); value = found }
+            if (found == null) failed = true else { pictures.put(full, found); value = found }
         }
     }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
-    LaunchedEffect(active) { if (!active) { scale = 1f; offset = Offset.Zero } }
+    var zoomAnimation by remember { mutableStateOf<Job?>(null) }
+    LaunchedEffect(active) {
+        if (!active) {
+            zoomAnimation?.cancel()
+            scale = 1f
+            offset = Offset.Zero
+        }
+    }
     // Zoomed follows the scale itself: a gesture that ends while a double tap's animation is starting
     // would otherwise report the old scale, and the page could no longer turn or close.
     val report by rememberUpdatedState(onZoom)
@@ -611,9 +646,10 @@ private fun TGViewerPhoto(store: TGStore, thumb: String, full: String, active: B
         }
         Box(
             Modifier.fillMaxSize()
-                .pointerInput(Unit) {
+                .pointerInput(width, height) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
+                        zoomAnimation?.cancel()
                         do {
                             val event = awaitPointerEvent()
                             if (event.changes.count { it.pressed } > 1 || scale > 1f) {
@@ -625,14 +661,14 @@ private fun TGViewerPhoto(store: TGStore, thumb: String, full: String, active: B
                         if (scale < 1.05f) { scale = 1f; offset = Offset.Zero }
                     }
                 }
-                .pointerInput(Unit) {
+                .pointerInput(width, height, theme.reduceMotion) {
                     detectTapGestures(
                         onDoubleTap = { point ->
                             val target = if (scale > 1f) 1f else 2.5f
                             val from = scale
                             val start = offset
                             val end = if (target > 1f) clamp(Offset((width / 2 - point.x) * 1.5f, (height / 2 - point.y) * 1.5f), target) else Offset.Zero
-                            scope.launch {
+                            zoomAnimation = scope.launch {
                                 animate(0f, 1f, animationSpec = tween(if (theme.reduceMotion) 0 else 250)) { fraction, _ ->
                                     scale = from + (target - from) * fraction
                                     offset = start + (end - start) * fraction
@@ -651,26 +687,26 @@ private fun TGViewerPhoto(store: TGStore, thumb: String, full: String, active: B
                 .semantics { contentDescription = store.t("Foto") },
             contentAlignment = Alignment.Center,
         ) {
-            val shown = picture ?: small
+            val shown = picture ?: thumb?.let { viewerThumb(it) }
             shown?.let { Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
             if (picture == null && !failed) CircularProgressIndicator(Modifier.size(32.dp), color = Color.White, strokeWidth = 2.dp)
         }
         if (failed) {
-            TGViewerProblem(store, modern, retry = { failed = false; attempt++ })
+            TGViewerProblem(store, retry = { failed = false; attempt++ })
         }
     }
 }
 
 /** «Media unavailable.» with retry and, for a video, the system's player. */
 @Composable
-private fun TGViewerProblem(store: TGStore, modern: Boolean, retry: () -> Unit, external: (() -> Unit)? = null) {
+private fun TGViewerProblem(store: TGStore, retry: () -> Unit, external: (() -> Unit)? = null) {
     val theme = LocalTGTheme.current
     Column(
         Modifier.clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.55f)).padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(store.t("Media unavailable."), style = theme.small(if (modern) 1f else 1f, Color.White))
+        Text(store.t("Media unavailable."), style = theme.small(1f, Color.White))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(retry) { Text(store.t("Reintentar"), color = Color.White) }
             external?.let { OutlinedButton(it) { Text(store.t("Open in system player"), color = Color.White) } }
@@ -681,19 +717,18 @@ private fun TGViewerProblem(store: TGStore, modern: Boolean, retry: () -> Unit, 
 /** A video that plays while it is the page shown, with the system's controls; a GIF loops silently.
  *  When it cannot play: «Media unavailable.», retry, and open it in the system's player. */
 @Composable
-private fun TGViewerVideo(store: TGStore, url: String, poster: String?, active: Boolean, loop: Boolean, modern: Boolean,
+private fun TGViewerVideo(store: TGStore, url: String, poster: String?, active: Boolean, loop: Boolean,
                           external: (() -> Unit)?, toggle: () -> Unit) {
     var broken by remember(url) { mutableStateOf(false) }
     var ready by remember(url) { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
-    val cover by produceState(poster?.let { mediaCache.get(it) }, poster) {
-        if (poster != null && value == null) value = fetchImage(poster)?.also { mediaCache.put(poster, it) }
-    }
     LaunchedEffect(active) { if (!active) ready = false }
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { toggle() }) }, contentAlignment = Alignment.Center) {
-        if (!ready || broken) cover?.let { Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
+        if ((!ready || broken) && poster != null) {
+            viewerThumb(poster)?.let { Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
+        }
         if (active && !broken) {
-            key(attempt) {
+            key(url, attempt) {
                 AndroidView(
                     factory = { context -> TGVideoView(context, Uri.parse(url), loop, ready = { ready = true }, failed = { broken = true }) },
                     onRelease = { it.release() },
@@ -702,7 +737,7 @@ private fun TGViewerVideo(store: TGStore, url: String, poster: String?, active: 
             }
             if (!ready) CircularProgressIndicator(Modifier.size(32.dp), color = Color.White, strokeWidth = 2.dp)
         }
-        if (broken) TGViewerProblem(store, modern, retry = { broken = false; ready = false; attempt++ }, external = external)
+        if (broken) TGViewerProblem(store, retry = { broken = false; ready = false; attempt++ }, external = external)
     }
 }
 
@@ -717,6 +752,26 @@ private class TGVideoView(context: Context, private val uri: Uri, private val lo
     private var player: MediaPlayer? = null
     private var surface: Surface? = null
     private var prepared = false
+    private var foreground = true
+    private var resumeWhenVisible = true
+    private var lifecycle: Lifecycle? = null
+    private val observer = LifecycleEventObserver { _, event ->
+        when (event) {
+            Lifecycle.Event.ON_START -> {
+                foreground = true
+                if (prepared && resumeWhenVisible) player?.start()
+            }
+            Lifecycle.Event.ON_STOP -> {
+                foreground = false
+                controller?.hide()
+                if (prepared) {
+                    resumeWhenVisible = isPlaying()
+                    if (resumeWhenVisible) player?.pause()
+                }
+            }
+            else -> Unit
+        }
+    }
     private var buffered = 0
     private var pictureWidth = 0
     private var pictureHeight = 0
@@ -728,13 +783,30 @@ private class TGVideoView(context: Context, private val uri: Uri, private val lo
         controller?.setAnchorView(this)
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        lifecycle = findViewTreeLifecycleOwner()?.lifecycle
+        foreground = lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) ?: true
+        lifecycle?.addObserver(observer)
+    }
+
+    override fun onDetachedFromWindow() {
+        lifecycle?.removeObserver(observer)
+        lifecycle = null
+        super.onDetachedFromWindow()
+    }
+
     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
         val target = Surface(texture).also { surface = it }
         player = MediaPlayer().apply {
             setSurface(target)
             isLooping = loop
             if (loop) setVolume(0f, 0f)
-            setOnPreparedListener { prepared = true; ready(); it.start() }
+            setOnPreparedListener {
+                prepared = true
+                ready()
+                if (foreground && resumeWhenVisible) it.start()
+            }
             setOnVideoSizeChangedListener { _, w, h -> pictureWidth = w; pictureHeight = h; requestLayout() }
             setOnBufferingUpdateListener { _, percent -> buffered = percent }
             setOnErrorListener { _, _, _ -> failed(); true }
@@ -779,8 +851,14 @@ private class TGVideoView(context: Context, private val uri: Uri, private val lo
         return false
     }
 
-    override fun start() { player?.start() }
-    override fun pause() { player?.pause() }
+    override fun start() {
+        resumeWhenVisible = true
+        if (foreground && prepared) player?.start()
+    }
+    override fun pause() {
+        resumeWhenVisible = false
+        if (prepared) player?.pause()
+    }
     override fun getDuration(): Int = if (prepared) player?.duration ?: 0 else 0
     override fun getCurrentPosition(): Int = if (prepared) player?.currentPosition ?: 0 else 0
     override fun seekTo(position: Int) { if (prepared) player?.seekTo(position) }

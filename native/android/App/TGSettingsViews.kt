@@ -219,7 +219,7 @@ private fun TGClassicSettingRow(store: TGStore, settings: TGSettings, row: TGSet
     }
     // A long value goes under its label instead of squeezing it into a narrow column.
     val stacked: @Composable (String, @Composable () -> Unit) -> Unit = { shown, control ->
-        if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f || row.label.length + shown.length > 36) Column(verticalArrangement = Arrangement.spacedBy(theme.emDp(0.2f))) {
+        if (theme.scale >= 1.35f || androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f || row.label.length + shown.length > 36) Column(verticalArrangement = Arrangement.spacedBy(theme.emDp(0.2f))) {
             Text(row.label, style = theme.small(0.95f, theme.text))
             control()
         } else line(control)
@@ -234,7 +234,7 @@ private fun TGClassicSettingRow(store: TGStore, settings: TGSettings, row: TGSet
             }
             is TGSettingRow.Choice -> stacked(row.shown) { TGButton(row.shown.ifEmpty { "…" }, tap, label = row.label + ": " + row.shown) }
             is TGSettingRow.Field -> stacked(row.shown) { TGButton(row.shown, tap, label = row.label + ": " + row.shown) }
-            is TGSettingRow.Number -> line {
+            is TGSettingRow.Number -> stacked(row.shown) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.2f))) {
                     TGButton("−", { store.launch { settings.step(row, -1) } }, enabled = row.value > row.min, label = row.label + " −")
                     TGButton(row.value.toString(), tap, label = row.label + ": " + row.value)
@@ -441,7 +441,7 @@ private fun TGModernSettingRow(store: TGStore, settings: TGSettings, row: TGSett
             }
             is TGSettingRow.Choice, is TGSettingRow.Field -> {
                 val target = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = tap).then(padding)
-                if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f) {
+                if (theme.scale >= 1.35f || androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f) {
                     Column(target) {
                         Text(row.label, style = theme.style(TGTextStyle.BODY))
                         Text(row.shown, style = theme.style(TGTextStyle.BODY, color = theme.secondary))
@@ -571,6 +571,7 @@ private fun TGSettingsSheets(store: TGStore, settings: TGSettings, modern: Boole
             val close = { gone(); store.launch { settings.refreshPremium() }; Unit }
             Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) { TGProfileStyleScreen(store, modern, sheet.field, close) }
         }
+        TGSettingsSheet.Folders -> key(sheet) { TGFoldersScreen(store, modern, gone) }
     }
 }
 

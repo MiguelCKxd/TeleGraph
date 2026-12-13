@@ -186,7 +186,9 @@ data class TGFolder(val id: Long, val title: String, val chats: Set<Long>, val p
                     /** 4.0.1: the folder's tag colour, 0-6 (Telegram's peer colours), or null when it has none. */
                     val color: Int? = null,
                     /** 4.0.2: «No colour» chosen in Telegram (-1): the folder shows no tag in the list. */
-                    val hidesTag: Boolean = false, val emoji: List<TGDraftEmoji> = emptyList()) {
+                    val hidesTag: Boolean = false, val emoji: List<TGDraftEmoji> = emptyList(),
+                    /** 4.2: the folder's icon (Telegram's emoticon) and whether it is a shared folder (a chat folder link). */
+                    val icon: String = "", val shared: Boolean = false) {
     /** The tag's short name: the title without its emoji, cut to a few letters. */
     val tag: String get() {
         val text = title.filter { Character.isLetterOrDigit(it) || it == ' ' || it == '-' || it == '.' }.trim()
@@ -205,17 +207,15 @@ data class TGFolder(val id: Long, val title: String, val chats: Set<Long>, val p
                     longs(item.optJSONArray("pins")),
                     tagColor(item.optLong("id"), if (item.isNull("color")) null else item.optInt("color")),
                     hidesTag = !item.isNull("color") && item.optInt("color") == -1,
-                    emoji = TGDraftEmoji.placed(item.optJSONArray("emojis"), item.optString("title")))
+                    emoji = TGDraftEmoji.placed(item.optJSONArray("emojis"), item.optString("title")),
+                    icon = item.optString("icon"), shared = item.optBoolean("shared"))
             }
         }
 
-        /** 4.0.2: a folder that never had a tag colour (Telegram leaves it unset without Premium) still gets one,
-         *  always the same for that folder, so every chat shows its folders in colour as the Telegram app does. */
-        fun tagColor(id: Long, raw: Int?): Int? = when {
-            raw != null && raw in tagColors.indices -> raw
-            raw == -1 -> null
-            else -> java.lang.Long.remainderUnsigned(id, tagColors.size.toLong()).toInt()
-        }
+        /** 4.2: only a colour chosen in Telegram is used; a folder without one (unset, as Telegram leaves it without
+         *  Premium) has none here either and its tag is drawn in the theme's grey (Miguel: «se muestren con un gris»). */
+        @Suppress("UNUSED_PARAMETER")
+        fun tagColor(id: Long, raw: Int?): Int? = raw?.takeIf { it in tagColors.indices }
 
         private fun longs(array: JSONArray?): List<Long> =
             if (array == null) emptyList() else (0 until array.length()).map { array.optLong(it) }
@@ -372,6 +372,8 @@ class TGChats(
         val state = mutable.value
         val mine = state.account != null && (event.account == null || event.account == state.account)
         when (event.type) {
+            // 4.2: folders made, changed, deleted or reordered in another Telegram app, in Telegram's order.
+            "folders" -> if (mine) adoptFolders(event.data)
             "chats" -> {
                 if (!mine) return true
                 val rows = event.data as? JSONArray ?: return true
@@ -615,8 +617,11 @@ class TGChats(
         }
     }
 
-    private fun adoptFolders(value: Any?) {
-        if (value is JSONArray) mutable.update { it.copy(folders = TGFolder.list(value)) }
+    /** 4.2: the folders as a call of the folder editor (or Telegram, from another app) gave them. */
+    fun adoptFolders(value: Any?) {
+        if (value !is JSONArray) return
+        val list = TGFolder.list(value)
+        mutable.update { it.copy(folders = list, folder = it.folder?.takeIf { id -> list.any { f -> f.id == id } }) }
     }
 
     /** A chat by @username or phone (Nuevo chat); null when the core cannot find it. */

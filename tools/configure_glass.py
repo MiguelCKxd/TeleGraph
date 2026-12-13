@@ -21,7 +21,11 @@ NATIVE_APP = ('TGStore.swift', 'TGTheme.swift', 'TGRootView.swift', 'TGLoginView
               'TGProfileExtras.swift', 'TGProfileAppearance.swift', 'TGCalls.swift', 'TGCallsViews.swift',
               'TGWindows.swift', 'TGWindowsViews.swift', 'TGNotices.swift', 'TGWide.swift',
               'TGInlineEmoji.swift', 'TGPhotoEditor.swift', 'TGAccountEdit.swift', 'TGAccountAvatar.swift',
-              'TGPeerStyle.swift', 'TGProfileStyleScreen.swift')
+              'TGPeerStyle.swift', 'TGProfileStyleScreen.swift', 'TGChatThemeViews.swift',
+              'TGPhotoRender.swift', 'TGPhotoTools.swift', 'TGVideoNote.swift', 'TGVideoCapture.swift',
+              'TGVideoPlayback.swift',
+              # 4.2: the chat folder manager and the QR codes.
+              'TGFolderEditor.swift', 'TGQRCode.swift')
 
 
 def configure_glass(xcode):

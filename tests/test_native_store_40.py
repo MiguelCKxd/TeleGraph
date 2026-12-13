@@ -1079,6 +1079,42 @@ suspend fun backgrounds(store: TGStore, report: JSONObject, ask: (String) -> Uni
     val saved = store.chats.state.value.chat(900L)!!
     val group = store.chats.state.value.chats.first { it.kind == "group" }
     val secret = org.tgas.nativeui.TGChat(id = 1L, name = "", kind = "secret")
+    // 4.2: parse account and shared variants, resolving the bubbles independently from wallpaper overrides.
+    run {
+        fun image(n: Int) = n.toString().repeat(32) + ".svg"
+        fun palette(id: String, n: Int) = JSONObject().put("id", id).put("file", image(n)).put("accent", "#abcdef")
+            .put("outgoing", JSONArray(listOf("#112233", "bad", "#445566"))).put("animated", true)
+            .put("pattern", "7003").put("incoming", "#182533").put("intensity", -25)
+        val global = JSONObject().put("light", palette("day", 1)).put("dark", palette("night", 2))
+        val shared = JSONObject().put("id", "emoji").put("light", palette("emoji", 3))
+        val themeLook = org.tgas.nativeui.TGWallpaperLook.from(JSONObject()
+            .put("chat_themes", JSONObject().put("all", global).put("201", shared))
+            .put("chat_wallpapers", JSONObject().put("all", JSONObject().put("file", image(4)))))
+        fun layer(look: org.tgas.nativeui.TGWallpaperLook, dark: Boolean) =
+            (walls.backdrop(201L, org.tgas.nativeui.TGWallpaperState(look), dark)
+                as org.tgas.nativeui.TGChatBackdrop.Wallpaper).file.first().toString()
+        val direct = themeLook.copy(choices = mapOf("201" to org.tgas.nativeui.TGWallpaperChoice(file = image(5))))
+        val justThemes = themeLook.copy(choices = emptyMap())
+        val fallback = themeLook.copy(choices = mapOf("fallback" to org.tgas.nativeui.TGWallpaperChoice(file = image(6))),
+            themes = mapOf("all" to themeLook.themes.getValue("all").copy(dark = null)))
+        val own = org.tgas.nativeui.TGChatTheme.from(JSONObject().put("id", "night").put("name", "Polar")
+            .put("creator", true).put("link", "https://t.me/addtheme/Polar_1").put("dark", palette("night", 2)))!!
+        val draft = org.tgas.nativeui.TGThemeDraft.start(own, dark = false, edit = true)
+        val copy = org.tgas.nativeui.TGThemeDraft.start(own.copy(creator = false), dark = true, edit = true)
+        val invalid = org.tgas.nativeui.TGChatTheme.from(JSONObject().put("id", "unsafe").put("link", "http://example.test")
+            .put("light", palette("unsafe", 1).put("file", "../image.svg").put("accent", "red")))!!
+        report.put("themes42", JSONObject()
+            .put("wallpapers", layer(direct, false) + layer(themeLook, false) + layer(themeLook, true) + layer(justThemes, true))
+            .put("fallback", layer(fallback, false) + layer(fallback, true))
+            .put("offered", JSONArray(listOf(ana, secret, saved, org.tgas.nativeui.tgAllChats("All")).map {
+                org.tgas.nativeui.TGWallpaperAction.THEMES in walls.actions(it) }))
+            .put("palettes", JSONArray(listOf(direct.palette(201L, false)?.id, themeLook.palette(201L, true)?.id, themeLook.palette(202L, false)?.id)))
+            .put("edit", "${draft.id}|${draft.name}|${draft.incoming}|${draft.intensity}|${draft.settings().optBoolean("animated")}")
+            .put("gradient", draft.settings().getJSONArray("outgoing"))
+            .put("pattern", draft.matchingPattern(listOf(org.tgas.nativeui.TGGalleryWallpaper("7003-d2", "night", pattern = true)))?.id)
+            .put("ownLink", own.link).put("newId", copy.id)
+            .put("filtered", invalid.link.isEmpty() && invalid.light?.file == null && invalid.light?.accent == null))
+    }
     // What the core keeps, read as it comes: a chat's choice (a number as the catalogue's id, a colour that is
     // not one) and a file name that is not the core's.
     val choice = org.tgas.nativeui.TGWallpaperChoice.from(JSONObject()
@@ -1245,6 +1281,15 @@ suspend fun settingsScreen(store: TGStore, report: JSONObject) {
     check(english.map { it.value } != spanish.map { it.value })
     check(model.save(JSONObject().put("language", previousLanguage)))
     check(model.state.value.languages == loaded.languages)
+    // 4.2: changing the preference changes the same message's menu at once. Two timestamps in one minute.
+    val edit = TGMessage(id = 1, editedAt = 1_704_067_200L)
+    fun sameMinute() = store.conversation.editedLine(edit) == store.conversation.editedLine(edit.copy(editedAt = 1_704_067_242L))
+    check(!store.state.value.showSeconds && sameMinute() && store.conversation.editedLine(edit) != null)
+    for (enabled in listOf(true, false)) {
+        model.tap(row(TGSettingsTab.CHATS, "s:show_seconds"))
+        withTimeout(10_000) { store.state.first { it.showSeconds == enabled } }
+        check(sameMinute() == !enabled)
+    }
     val retention = row(TGSettingsTab.NOTIFICATIONS, "s:history_retention_days") as TGSettingRow.Choice
     report.put("settings", JSONObject()
         .put("loaded", "${loaded.loaded}|${loaded.tab.key}|${loaded.languages.size > 5}|${loaded.cache.isNotEmpty()}")
@@ -1408,6 +1453,18 @@ suspend fun customizationScreen(store: TGStore, report: JSONObject) {
     fun sheet() = model.state.value.sheet
     fun text(key: String) = (model.look(key) as? String).orEmpty()
     val rows = keys(TGSettingsTab.CUSTOMIZATION)
+    // 4.2: searchable under Chats; inverse label but still the same close_picker stored by 4.1.
+    fun keepOpen() = row(TGSettingsTab.CHATS, "n:keep_picker") as TGSettingRow.Toggle
+    check(!keepOpen().on && keepOpen().label == store.t("Keep the emoji and sticker picker open"))
+    for (query in listOf(keepOpen().label, store.t("Close picker after choosing an emoji or sticker"))) {
+        check(model.matches(query).any { it.tab == TGSettingsTab.CHATS && keepOpen() in it.section.rows })
+    }
+    for (open in listOf(true, false)) {
+        model.tap(keepOpen())
+        check(keepOpen().on == open)
+        val native = model.state.value.look.getJSONObject("native")
+        check(native.getBoolean("close_picker") == !open && !native.has("keep_picker"))
+    }
     // The designs' options, a corner, an effect and its colour; the design in use asks nothing
     val material = look("n:material") as TGSettingRow.Choice
     model.choose(material, material.options.first { it.value == "translucent" })
@@ -2238,11 +2295,32 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as folder:
             main = Path(folder) / 'Main.kt'
             main.write_text(KOTLIN_MAIN, 'utf-8')
+            # The store holds this value, but its source file also hosts the Compose
+            # screen. Compile the actual declaration for the headless JVM test.
+            qr = Path(folder) / 'QRRequest.kt'
+            request = next(line for line in (STORE.parent / 'TGQRCode.kt').read_text('utf-8').splitlines()
+                           if line.startswith('data class TGQRRequest('))
+            qr.write_text('package org.tgas.nativeui\nimport java.util.UUID\n' + request + '\n', 'utf-8')
             classpath = await asyncio.to_thread(native.build_kotlin, Path(folder) / 'classes',
                                                 (STORE, CHATS, CONVERSATION, DOWNLOADS, CONTACTS, SHARE, ATTACH, FORUM, STICKERS,
                                                  RICH_TEXT, SECRET, WALLPAPERS, COMMUNITY, SETTINGS, SETTINGS_ACCOUNT, DEVICES,
-                                                 SETTINGS_LOOK, STORIES, NEWS, CALLS, NOTICES, WINDOWS, main))
+                                                 SETTINGS_LOOK, STORIES, NEWS, CALLS, NOTICES, WINDOWS, qr, main))
             core = preview.PreviewCore('store-test')
+            # A slow close must finish before the same peer can be reopened.
+            # Otherwise the real core can clear the newly opened chat, even
+            # when the two photos eventually return through a draft event.
+            call = core.call
+            ordering = []
+
+            async def delay_close(name, params):
+                if str(params.get('peer')) == '201' and name in ('close', 'open'):
+                    if name == 'close':
+                        ordering.append('closing')
+                        await asyncio.sleep(.05)
+                    ordering.append(name)
+                return await call(name, params)
+
+            core.call = delay_close
             core.story_call = AsyncMock(wraps=core.story_call)
             core.news_call = AsyncMock(wraps=core.news_call)
             server = Server(core)
@@ -2267,6 +2345,8 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
             finally:
                 server.server.close()
         self.assertEqual(process.returncode, 0, err.decode())
+        self.assertIn('closing close open', ' '.join(ordering))
+        self.assertNotIn('closing open', ' '.join(ordering))
         report = json.loads(lines[-1])
         self.assertEqual(report['restored_window_draft'], 'borrador de Bruno')
         self.assertEqual(report['compose_ai_draft'], '[CA] hola 🚀🚀')
@@ -2554,17 +2634,23 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
             'box': [0, 0, 100, 200], 'colors': ['#112233', '#445566'], 'rotation': 45, 'white': True, 'opacity': 30,
             'shapes': ['true|false|1.0|butt|true', 'false|true|3.0|round|false'],
             'matrices': [[1, 0, 0, 1, 5, 5], [2, 0, 0, 2, 0, 0]], 'doctype': True, 'html': True})
+        self.assertEqual(report['themes42'], {
+            'wallpapers': '5342', 'palettes': ['emoji', 'night', 'day'], 'edit': 'night|Polar|#ffffff|-25|true',
+            'fallback': '16', 'offered': [True, False, False, True],
+            'gradient': ['#112233', '#445566'], 'pattern': '7003-d2', 'ownLink': 'https://t.me/addtheme/Polar_1',
+            'newId': '', 'filtered': True,
+        })
         self.assertEqual(report['wallpapers'], {
-            'before': {'backdrop': 'interface', 'actions': ['Image', 'Color / gradient', 'Telegram backgrounds'],
+            'before': {'backdrop': 'interface', 'actions': ['Image', 'Color / gradient', 'Telegram backgrounds', 'Telegram chat themes'],
                        'follow': False},
-            'with_picture': ['Image', 'Color / gradient', 'Telegram backgrounds', 'Use the interface background'],
+            'with_picture': ['Image', 'Color / gradient', 'Telegram backgrounds', 'Telegram chat themes', 'Use the interface background'],
             'menu': 201, 'gallery': [item['name'] for item in preview.WALLPAPER_GALLERY], 'source': 'gallery',
             'pattern': True, 'first': True, 'redrawn': -80, 'kept': True, 'applied': True, 'closed': True,
             'mine': 'gallery|devices|7003|-80', 'local': 'svg',
             'real': {'colors': ['#d6e2d1', '#9cc3a0'], 'white': True, 'opacity': 80, 'box': [0, 0, 480, 960],
                      'shapes': 192},
             'remote': True, 'telegram': True,
-            'after': ['Preview and edit', 'Image', 'Color / gradient', 'Telegram backgrounds',
+            'after': ['Preview and edit', 'Image', 'Color / gradient', 'Telegram backgrounds', 'Telegram chat themes',
                       'Use the interface background', 'Restore default']})
         self.assertEqual(report['wallpapers_more'], {
             'again': 'gallery|7003|-80|devices|true', 'restore_asks': 201, 'reset': True, 'restored': 'interface',
@@ -2713,10 +2799,10 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
         # Phase 3p: «Personalización»: the designs and their options, logos, corners, backgrounds, effects, reset
         look = report['customization']
         self.assertEqual(look['rows'], [
-            'd:design', 'd:note', 'n:material', 'n:motion', 'n:haptics', 'n:floating_button', 'n:close_picker',
+            'd:design', 'd:note', 'n:material', 'n:motion', 'n:haptics', 'n:floating_button',
             'n:folder_tags', 'n:transparent', 'n:note', 'a:logos',
             'l:native_dialogs', 's:reduce_animations', 's:bubble_radius', 's:button_radius', 's:menu_radius',
-            'a:wallpaper_all', 'b:follow', 'a:background_image', 'l:background_sync', 'b:note',
+            'a:chat_themes', 'a:wallpaper_all', 'b:follow', 'a:background_image', 'l:background_sync', 'b:note',
             'e:text_bold', 'e:text_italic', 'e:text_strike', 'e:text_uppercase', 'e:text_underline', 'e:text_underline_color',
             'e:text_shadow', 'e:text_shadow_color', 'e:text_border', 'e:text_border_color', 'e:button_border',
             'e:button_border_color', 'e:button_shadow', 'e:button_shadow_color', 'e:menu_border', 'e:menu_border_color',
@@ -2753,7 +2839,7 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
         # Phase 3o: «Cuenta» (Siri only on iOS), «Telegram Premium» and the search, which finds their options
         tabs = report['account_tabs']
         account = ['a:edit_account', 'm:first', 'm:last', 'm:username', 'm:about', 'c:', 'c:', 'a:account_add', 'a:delete_account',
-                   'a:devices', 'a:scan_qr', 's:ask_account_startup', 'k:biometric', 'k:delay', 'a:lock_now',
+                   'a:devices', 'a:qr_code', 'a:scan_qr', 's:ask_account_startup', 'k:biometric', 'k:delay', 'a:lock_now',
                    'a:lock_change', 'a:lock_disable']
         self.assertEqual(tabs['account'], account)
         self.assertEqual(tabs['ios_account'], account + ['a:siri'])

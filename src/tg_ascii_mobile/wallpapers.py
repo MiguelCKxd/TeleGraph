@@ -16,6 +16,8 @@ from xml.etree import ElementTree as ET
 from tg_ascii.i18n import tr
 from tg_ascii.preferences import write_json
 
+from .customization_sync import ChatThemes
+
 COLOR_FIELDS = ('background_color', 'second_background_color', 'third_background_color', 'fourth_background_color')
 
 
@@ -181,7 +183,7 @@ def gallery_preview(record, source, destination, size=GALLERY_PREVIEW):
     return Path(destination)
 
 
-class ChatWallpapers:
+class ChatWallpapers(ChatThemes):
     def wallpaper_dir(self, account):
         folder = self.root / 'chat-wallpapers' / hashlib.sha256(account.encode()).hexdigest()
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -322,26 +324,40 @@ class ChatWallpapers:
         self.emit('appearance', appearance)
         return appearance
 
-    async def api_remote_chat_wallpaper(self, account, peer):
+    async def api_remote_chat_wallpaper(self, account, peer, themes=False):
         from telethon import functions, types
+        from tg_ascii.peer_tools import is_secret_peer
         self.check_active_account(account)
+        if is_secret_peer(int(peer)):
+            return None
         records = self.chat_wallpapers(account)
-        if not (records.get('_follow') or records.get(str(peer), {}).get('sync')):
+        follow = records.get('_follow') or records.get(str(peer), {}).get('sync')
+        if not (themes or follow):
             return None
         backend = self.backend
+        before = self.saved_chat_themes(account).get(str(peer)) if themes else None
         entity = await backend.client.get_input_entity(int(peer))
+        self.check_backend_context(account, backend)
         if isinstance(entity, types.InputPeerUser):
-            response = await backend.client(functions.users.GetFullUserRequest(entity))
-            wallpaper = getattr(response.full_user, 'wallpaper', None)
+            full = (await backend.client(functions.users.GetFullUserRequest(entity))).full_user
         elif isinstance(entity, types.InputPeerChannel):
-            response = await backend.client(functions.channels.GetFullChannelRequest(entity))
-            wallpaper = getattr(response.full_chat, 'wallpaper', None)
+            full = (await backend.client(functions.channels.GetFullChannelRequest(entity))).full_chat
+        elif themes and isinstance(entity, types.InputPeerChat):
+            full = (await backend.client(functions.messages.GetFullChatRequest(entity.chat_id))).full_chat
         else:
             return None
-        if not wallpaper:
-            return None
+        self.check_backend_context(account, backend)
+        if themes:
+            await self._receive_theme(account, backend, str(peer), full, before)
+        wallpaper = getattr(full, 'wallpaper', None)
+        if follow and wallpaper:
+            return await self._remote_background(account, backend, wallpaper)
+
+    async def _remote_background(self, account, backend, wallpaper):
         settings = wallpaper_options({}, getattr(wallpaper, 'settings', None))
-        identity = hashlib.sha256(bytes(wallpaper)).hexdigest()[:32]
+        # Telegram refreshes a document's file_reference even if the artwork is unchanged.
+        doc = getattr(wallpaper, 'document', None)
+        identity = hashlib.sha256(f"{wallpaper.id}/{getattr(doc, 'id', '')}/".encode() + bytes(settings)).hexdigest()[:32]
         folder = self.wallpaper_dir(account)
         vector = getattr(getattr(wallpaper, 'document', None), 'mime_type', '') == 'application/x-tgwallpattern'
         name = identity + ('.svg' if vector else '.jpg')
@@ -452,6 +468,11 @@ class ChatWallpapers:
                 raise ValueError('Account removed')
             records = self.chat_wallpapers(account)
             old = records.get(target, {})
+            # A new explicit picture supersedes the one suspended when this theme was installed.
+            if target in records.get('_under_theme', {}):
+                old = records['_under_theme'].pop(target)
+                if not records['_under_theme']:
+                    records.pop('_under_theme')
             if target_file:
                 target_file.replace(folder / target_file.name)
                 records[target] = dict(file=target_file.name, motion=bool(settings.motion), sync=sync, source=source,
