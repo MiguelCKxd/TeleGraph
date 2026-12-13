@@ -765,7 +765,7 @@ struct TGStoryViewer: View {
                             let held = holding
                             holding = false
                             if moved.height > 120 && moved.height > abs(moved.width) { return leave() }
-                            withAnimation(theme.reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8)) { drag = .zero }
+                            withAnimation(theme.reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 1)) { drag = .zero }
                             if abs(moved.width) > 60 && abs(moved.width) > abs(moved.height) {
                                 return stories.moveGroup(moved.width < 0 ? 1 : -1)
                             }

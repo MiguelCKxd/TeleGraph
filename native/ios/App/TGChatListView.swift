@@ -331,7 +331,7 @@ struct TGChatListView: View {
             TGHaptics.tap()
             withAnimation(theme.spring) { chats.folder = id }
         } label: {
-            Text(title)
+            TGInlineLabel(store: store, text: title, emoji: chats.folders.first { $0.id == id }?.emoji ?? [])
                 .font(theme.ems(1, bold: on))
                 .foregroundStyle(on ? theme.strong : theme.muted)
                 .lineLimit(1)
@@ -605,9 +605,9 @@ struct TGChatRow: View {
             }
             VStack(alignment: .leading, spacing: theme.emLength(0.15)) {
                 HStack(spacing: 0) {
-                    Text(chat.isSelf ? store.t("Saved Messages") : chat.name)
+                    TGInlineLabel(store: store, text: chat.isSelf ? store.t("Saved Messages") : chat.name, emoji: chat.nameEmoji, status: chat.emojiStatus)
                         .font(theme.ems(1, px: look.nameFontSize, weight: look.titleWeight))
-                        .foregroundStyle(theme.title).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .foregroundStyle(chat.isSelf ? theme.title : store.peerPalette.apply(chat.peerStyle).nameColor(dark: theme.dark) ?? theme.title).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if !typeSize.isAccessibilitySize { metadata(spaced: true) }
                 }
@@ -684,12 +684,14 @@ struct TGChatRow: View {
         return chat.unreadMark ? "•" : nil
     }
 
-    private var preview: Text {
-        if theme.listActivity, let doing { return Text(doing).foregroundStyle(theme.strong) }
-        if !chat.draft.isEmpty {
-            return Text(store.t("Draft") + ": " + chat.draft).foregroundStyle(theme.danger)
+    @ViewBuilder private var preview: some View {
+        if theme.listActivity, let doing { Text(doing).foregroundStyle(theme.strong) }
+        else if !chat.draft.isEmpty {
+            TGInlineLabel(store: store, text: chat.draft, emoji: chat.draftEmoji, prefix: Text(store.t("Draft") + ": ")).foregroundStyle(theme.danger)
+        } else {
+            TGInlineLabel(store: store, text: chat.preview, emoji: chat.previewEmoji,
+                          prefix: Text(chat.out && !chat.preview.isEmpty ? store.t("Tu") + ": " : "")).foregroundStyle(theme.secondary)
         }
-        return Text((chat.out && !chat.preview.isEmpty ? store.t("Tu") + ": " : "") + chat.preview).foregroundStyle(theme.secondary)
     }
 }
 
@@ -721,8 +723,13 @@ struct TGChatAvatar: View {
             }
         }
         .frame(width: size, height: size)
-        .overlay(alignment: .bottomTrailing) { if online { TGOnlineDot(size: size, ring: theme.background) } }
         .accessibilityHidden(true)
+        .overlay(alignment: .bottomTrailing) {
+            if online && !chat.isSelf {
+                TGOnlineDot(size: size, ring: theme.background)
+                    .accessibilityLabel(store.t("Online"))
+            }
+        }
     }
 }
 
@@ -732,11 +739,10 @@ struct TGOnlineDot: View {
     let ring: Color
 
     var body: some View {
-        let side = max(10, size * 0.26)
+        let side = max(13, size * 0.32)
         Circle().fill(Color(red: 0.2, green: 0.78, blue: 0.35))
             .frame(width: side, height: side)
-            .overlay(Circle().stroke(ring, lineWidth: max(2, side * 0.2)))
-            .offset(x: -size * 0.02, y: -size * 0.02)
+            .overlay(Circle().strokeBorder(ring, lineWidth: max(2, side * 0.14)))
     }
 }
 
@@ -786,10 +792,11 @@ struct TGChatPreviewMessage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: theme.emLength(0.6)) {
-                Text(chat.out ? store.t("Tú") : chat.name).font(theme.ems(0.82, bold: true)).foregroundStyle(theme.strong).lineLimit(1)
+                Text(chat.out ? store.t("Tú") : chat.name).font(theme.ems(0.82, bold: true))
+                    .foregroundStyle(chat.out ? theme.strong : chat.peerStyle.nameColor(dark: theme.dark) ?? theme.strong).lineLimit(1)
                 Text(TGChatTime.clock(chat.date)).font(theme.ems(0.82)).foregroundStyle(theme.muted)
             }
-            Text(chat.preview).font(theme.ems(1)).foregroundStyle(theme.text).tgMessageText(theme)
+            TGInlineLabel(store: store, text: chat.preview, emoji: chat.previewEmoji).font(theme.ems(1)).foregroundStyle(theme.text).tgMessageText(theme)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, theme.emLength(0.45))
@@ -1024,6 +1031,7 @@ extension TGChat {
     init(found: TGFoundMessage) {
         self.init(id: found.peer, name: found.name)
         preview = found.text
+        previewEmoji = found.emoji
         date = found.date
     }
 }

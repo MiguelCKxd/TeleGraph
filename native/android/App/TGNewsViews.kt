@@ -67,6 +67,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -77,10 +79,14 @@ import kotlinx.coroutines.launch
 internal fun TGNewsScreen(store: TGStore, modern: Boolean, openPost: (TGChat, Long) -> Unit, close: () -> Unit) {
     val shell by store.state.collectAsState()
     // Another account has other news: the model starts again.
-    val news = remember(shell.account) { TGNews(store) }
+    val news = remember(shell.account) { TGNews.feed(store) }
     val state by news.state.collectAsState()
     val links = rememberLinkOpener()
     LaunchedEffect(news) { news.appear() }
+    // 4.0.2: what the held «News» tab asks for.
+    LaunchedEffect(news) {
+        tgNewsCommands.collect { command -> if (command == "refresh") news.refresh() else news.choose(command) }
+    }
     val actions = TGNewsActions(
         open = { post -> openPost(news.chat(post), post.id) },
         openAd = { ad -> news.openAd(ad, links) },
@@ -127,10 +133,26 @@ private fun TGNewsMedia(store: TGStore, news: TGNews, post: TGNewsPost, modern: 
         if (value == null) value = fetchImage(url)?.also { mediaCache.put(url, it) }
     }
     val shape = if (modern) RoundedCornerShape(10.dp) else theme.buttonShape
-    Box(Modifier.fillMaxWidth().heightIn(max = 320.dp).clip(shape).semantics { contentDescription = label ?: store.t("Foto") },
+    // 4.0.2: a tap opens it in the viewer, as in the chat.
+    var viewer by remember { mutableStateOf<TGViewerRequest?>(null) }
+    viewer?.let { request -> TGViewer(store, request, modern) { viewer = null } }
+    Box(Modifier.fillMaxWidth().heightIn(max = 320.dp).clip(shape)
+        .clickable(role = Role.Button, onClickLabel = label ?: store.t("Foto")) { viewer = news.viewer(post) }
+        .semantics { contentDescription = label ?: store.t("Foto") },
         contentAlignment = Alignment.Center) {
         val image = picture
-        if (image == null) {
+        // 4.1: Telegram's blurred preview while the picture loads, instead of an empty box.
+        val preview = remember(post.preview) {
+            post.preview?.let { text ->
+                runCatching {
+                    val bytes = android.util.Base64.decode(text, android.util.Base64.DEFAULT)
+                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }.getOrNull()
+            }
+        }
+        if (image == null && preview != null) {
+            Image(preview, null, contentScale = ContentScale.FillWidth, modifier = Modifier.fillMaxWidth().blur(6.dp))
+        } else if (image == null) {
             Box(Modifier.fillMaxWidth().height(180.dp).background(if (modern) theme.panel else theme.line.copy(alpha = 0.4f)))
         } else {
             Image(image, null, contentScale = ContentScale.FillWidth, modifier = Modifier.fillMaxWidth())
@@ -363,4 +385,11 @@ private fun TGModernNewsFooter(store: TGStore, page: TGNewsPage, actions: TGNews
             }
         }
     }
+}
+
+/** 4.0.2: the viewer at a post's photo or video, with the others of its channel in the feed to swipe to.
+ *  Here and not in TGNews.kt, which stays free of the viewer (a Compose screen) for the client's own tests. */
+internal fun TGNews.viewer(post: TGNewsPost): TGViewerRequest? {
+    val selected = post.viewable ?: return null
+    return TGViewerRequest(post.peer, chat(post).name, selected, items = { channelMedia(post) })
 }

@@ -102,6 +102,11 @@ struct TGViewer: View {
     @State private var entries: [TGMessage] = []
     @State private var current: Int64 = 0
     @State private var chrome = true
+    /// 4.0.2: the photo open in the editor, to send again edited.
+    @State private var editing: TGMessage?
+    /// 4.0.2: one's own photo asks first whether the edit replaces it in its message or goes as a new one.
+    @State private var asking: TGMessage?
+    @State private var replacing = false
     @State private var zoomed = false
     @State private var drag: CGFloat = 0
     @State private var shown = false
@@ -191,6 +196,8 @@ struct TGViewer: View {
     /// /media for a page: the display copy (or the original with «media originals»), a video as a stream.
     private func media(_ item: TGMessage, thumb: Bool) -> URL {
         var query = ["peer": String(request.peer), "id": String(item.id), "thumb": thumb ? "1" : "0"]
+        // 4.0.2: a photo replaced in its message is another picture, not the one shown under the old address.
+        if let edited = item.editedAt { query["v"] = String(Int64(edited)) }
         if !thumb {
             if store.settings["advanced_features"]?["media_originals"]?.bool != true { query["quality"] = "display" }
             if item.kind == "video" || item.kind == "gif" { query["stream"] = stream }
@@ -326,6 +333,11 @@ struct TGViewer: View {
                 control(modern ? "chevron.right" : "›", store.t("Next page")) { go(1) }
                     .disabled((index ?? 0) >= entries.count - 1)
             }
+            if let item, canEdit(item) {
+                control(modern ? "pencil" : "✎", store.t("Editar")) {
+                    if canReplace(item) { asking = item } else { replacing = false; editing = item }
+                }
+            }
             if canExport {
                 control(modern ? "square.and.arrow.down" : "↓", store.t("Save")) { saving = true }
                 control(modern ? "square.and.arrow.up" : "↗", store.t("Share")) { export("share") }
@@ -335,10 +347,45 @@ struct TGViewer: View {
         .padding(.vertical, 8)
         .background(LinearGradient(colors: [.black.opacity(0.7), .black.opacity(0)], startPoint: .top, endPoint: .bottom)
             .ignoresSafeArea(edges: .top))
+        .fullScreenCover(item: $editing) { editor($0) }
+        .confirmationDialog(store.t("Editar"), isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
+                            titleVisibility: .hidden, presenting: asking) { item in
+            Button(store.t("Replace it in the message")) { replacing = true; editing = item }
+            Button(store.t("Send it as a new photo")) { replacing = false; editing = item }
+        }
         .confirmationDialog(store.t("Save"), isPresented: $saving) {
             Button(store.t("Guardar en archivos")) { export("save") }
             Button(store.t("Guardar en galería")) { export("save_gallery") }
         }
+    }
+
+    /// 4.0.2: a photo of the chat that is open, which may be saved, can be edited and sent again (as Telegram).
+    private func canEdit(_ item: TGMessage) -> Bool {
+        item.kind == "image" && !item.protected && store.conversation.peer == request.peer
+            && store.conversation.attachmentRoom > 0 && !store.locked
+    }
+
+    /// One's own photo, outside a secret chat, can also take the edit in its own message (Telegram).
+    private func canReplace(_ item: TGMessage) -> Bool {
+        item.out && item.forwarded == nil && !item.service && store.chats.chat(request.peer)?.kind != "secret"
+    }
+
+    /// The edited photo waits over the chat's composer, for a caption and «Send», or replaces the photo in its
+    /// own message; the viewer steps aside.
+    private func editor(_ item: TGMessage) -> some View {
+        let original = store.client.resource("/media", ["peer": String(request.peer), "id": String(item.id), "thumb": "0"])
+        let replace = replacing
+        return TGPhotoEditor(store: store, source: original) { file in
+            if replace {
+                guard await store.conversation.replaceMedia(item, file: file) else { return false }
+                leave()
+                return true
+            }
+            guard await store.conversation.attach(file, name: "photo.png") else { return false }
+            leave()
+            return true
+        }
+        .environment(\.tgTheme, theme)
     }
 
     /// A bar button: an icon in a dark circle (Moderno) or «[×]» in white (Clásico).
@@ -524,7 +571,7 @@ struct TGViewerPhoto: View {
 
     /// Twice as close (2.5×) with the tapped point under the finger, or back to fit.
     private func zoom(at point: CGPoint, in size: CGSize) {
-        withAnimation(theme.reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.85)) {
+        withAnimation(theme.reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 1)) {
             if scale > 1 {
                 reset()
             } else {

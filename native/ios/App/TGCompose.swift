@@ -791,7 +791,7 @@ struct TGScheduledSheet: View {
     private var classicBody: some View {
         TGSheet(title: chosen.map(when) ?? store.t("Scheduled messages")) {
             if let message = chosen {
-                Text(line(message)).font(theme.ems(0.9)).foregroundStyle(theme.muted).padding(.horizontal, theme.emLength(0.4))
+                TGInlineLabel(store: store, text: line(message), emoji: message.emoji).font(theme.ems(0.9)).foregroundStyle(theme.muted).padding(.horizontal, theme.emLength(0.4))
                     .padding(.bottom, theme.emLength(0.4))
                 TGSheetItem(store.t("Send now")) { act(message, now: true) }
                 TGSheetItem(store.t("Delete"), danger: true) { deleting = true }
@@ -817,7 +817,7 @@ struct TGScheduledSheet: View {
                 if items == nil { ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear) }
                 ForEach(items ?? []) { message in
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(line(message)).font(theme.font(.body)).foregroundStyle(theme.text).lineLimit(2)
+                        TGInlineLabel(store: store, text: line(message), emoji: message.emoji).font(theme.font(.body)).foregroundStyle(theme.text).lineLimit(2)
                         Label(when(message), systemImage: "clock").font(theme.font(.footnote)).foregroundStyle(theme.secondary)
                     }
                     .listRowBackground(theme.panel)

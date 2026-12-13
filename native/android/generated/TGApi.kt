@@ -8,6 +8,7 @@ const val TG_API_VERSION = 1
 /** Every method of the core, by its wire name. */
 val TG_METHODS: List<String> = listOf(
     "account_add",
+    "account_details",
     "account_reorder",
     "account_select",
     "add_contact",
@@ -55,6 +56,7 @@ val TG_METHODS: List<String> = listOf(
     "delete_chat",
     "delete_contact",
     "delete_many",
+    "delete_my_photo",
     "design",
     "design_return",
     "design_settings",
@@ -82,6 +84,8 @@ val TG_METHODS: List<String> = listOf(
     "download_status",
     "draft",
     "edit",
+    "emoji_photo_emoji",
+    "emoji_photo_options",
     "expect_external",
     "export_cancel",
     "export_discard",
@@ -141,11 +145,13 @@ val TG_METHODS: List<String> = listOf(
     "message_read_details",
     "move_pin",
     "mute_chat",
+    "my_channels",
     "my_profile",
     "native_dialog",
     "native_dialog_cancel",
     "native_look",
     "news_ad_event",
+    "news_kept",
     "news_page",
     "notification_history",
     "notification_history_clear",
@@ -192,6 +198,7 @@ val TG_METHODS: List<String> = listOf(
     "restart",
     "retry",
     "ringtones",
+    "save_account",
     "save_my_profile",
     "save_notify_contacts",
     "save_notify_preferences",
@@ -218,13 +225,20 @@ val TG_METHODS: List<String> = listOf(
     "send_poll",
     "send_sticker",
     "send_voice",
+    "set_automation",
     "set_background",
+    "set_birthday",
     "set_chat_translation",
     "set_color",
     "set_default_reaction",
     "set_discussion",
+    "set_emoji_photo",
     "set_emoji_status",
     "set_logo_photo",
+    "set_my_photo",
+    "set_personal_channel",
+    "set_profile_privacy",
+    "set_style",
     "settings",
     "share_contacts",
     "shared_media",
@@ -246,6 +260,8 @@ val TG_METHODS: List<String> = listOf(
     "story_share",
     "story_viewers",
     "strings",
+    "style_gifts",
+    "style_icons",
     "suggest_birthday",
     "summarize",
     "sync_background",
@@ -265,6 +281,7 @@ val TG_METHODS: List<String> = listOf(
     "voice_stop",
     "vote",
     "wallpaper_gallery",
+    "wallpaper_preview",
     "watch",
     "welcome",
     "window_close",
@@ -300,8 +317,10 @@ val TG_EVENT_TYPES: List<String> = listOf(
     "notice_revoked",
     "other_account",
     "outbox",
+    "peer_palettes",
     "qr",
     "read",
+    "reply_styles",
     "settings",
     "stage",
     "status",
@@ -313,6 +332,11 @@ val TG_EVENT_TYPES: List<String> = listOf(
 class TGApi(private val client: TGClient) {
     suspend fun accountAdd(): Any? =
         client.call("account_add", params())
+    /**
+     * Everything «Edit profile» shows, read again each time the screen opens.
+     */
+    suspend fun accountDetails(account: Any? = Unset): Any? =
+        client.call("account_details", params("account" to account))
     suspend fun accountReorder(keys: Any?): Any? =
         client.call("account_reorder", params("keys" to keys))
     suspend fun accountSelect(key: Any?): Any? =
@@ -446,6 +470,8 @@ class TGApi(private val client: TGClient) {
         client.call("delete_contact", params("peer" to peer))
     suspend fun deleteMany(peer: Any?, ids: Any?, everyone: Any? = Unset, account: Any? = Unset): Any? =
         client.call("delete_many", params("peer" to peer, "ids" to ids, "everyone" to everyone, "account" to account))
+    suspend fun deleteMyPhoto(account: Any? = Unset): Any? =
+        client.call("delete_my_photo", params("account" to account))
     /**
      * Use another design on this device. Between the web and a native design the app shell swaps the
      * interface at once; between two native designs the native interface follows the `appearance` event
@@ -526,8 +552,23 @@ class TGApi(private val client: TGClient) {
         client.call("download_status", params("account" to account))
     suspend fun draft(peer: Any?, account: Any?, text: Any?, formats: Any? = Unset, custom: Any? = Unset, reply: Any? = Unset, files: Any? = Unset, threadRoot: Any? = Unset, windowPeer: Any? = Unset, photoQuality: Any? = Unset): Any? =
         client.call("draft", params("peer" to peer, "account" to account, "text" to text, "formats" to formats, "custom" to custom, "reply" to reply, "files" to files, "thread_root" to threadRoot, "window_peer" to windowPeer, "photo_quality" to photoQuality))
-    suspend fun edit(peer: Any?, id: Any?, text: Any?, custom: Any? = Unset): Any? =
-        client.call("edit", params("peer" to peer, "id" to id, "text" to text, "custom" to custom))
+    /**
+     * Edits a message's text; 4.0.2: ``media``, a staged file, also replaces its photo (Telegram's edit of
+     * one's own photo), and without ``text`` its caption stays as it is, formatting included. The staged
+     * file goes once Telegram has it; an edit stored to send later keeps it.
+     */
+    suspend fun edit(peer: Any?, id: Any?, text: Any? = Unset, custom: Any? = Unset, media: Any? = Unset): Any? =
+        client.call("edit", params("peer" to peer, "id" to id, "text" to text, "custom" to custom, "media" to media))
+    /**
+     * The emoji Telegram suggests for a profile photo, as documents /sticker can draw.
+     */
+    suspend fun emojiPhotoEmoji(account: Any? = Unset): Any? =
+        client.call("emoji_photo_emoji", params("account" to account))
+    /**
+     * «Use an emoji»: its backgrounds; the emoji come from api_emoji_photo_emoji.
+     */
+    suspend fun emojiPhotoOptions(): Any? =
+        client.call("emoji_photo_options", params())
     /**
      * The page opens a picker/viewer of the system: do not lock for that.
      */
@@ -682,6 +723,11 @@ class TGApi(private val client: TGClient) {
      */
     suspend fun muteChat(peer: Any?, muted: Any?, duration: Any? = Unset): Any? =
         client.call("mute_chat", params("peer" to peer, "muted" to muted, "duration" to duration))
+    /**
+     * The public channels you own that can be your personal channel.
+     */
+    suspend fun myChannels(account: Any? = Unset): Any? =
+        client.call("my_channels", params("account" to account))
     suspend fun myProfile(): Any? =
         client.call("my_profile", params())
     suspend fun nativeDialog(request: Any?, account: Any?): Any? =
@@ -697,6 +743,11 @@ class TGApi(private val client: TGClient) {
         client.call("native_look", params())
     suspend fun newsAdEvent(account: Any?, section: Any?, adId: Any?, clicked: Any? = Unset): Any? =
         client.call("news_ad_event", params("account" to account, "section" to section, "ad_id" to adId, "clicked" to clicked))
+    /**
+     * The posts kept from the last first page of a section, or none.
+     */
+    suspend fun newsKept(account: Any?, section: Any?): Any? =
+        client.call("news_kept", params("account" to account, "section" to section))
     suspend fun newsPage(account: Any?, section: Any?, cursor: Any? = Unset, limit: Any? = Unset, first: Any? = Unset): Any? =
         client.call("news_page", params("account" to account, "section" to section, "cursor" to cursor, "limit" to limit, "first" to first))
     suspend fun notificationHistory(account: Any? = Unset): Any? =
@@ -834,6 +885,11 @@ class TGApi(private val client: TGClient) {
      */
     suspend fun ringtones(): Any? =
         client.call("ringtones", params())
+    /**
+     * The name, bio and username of «Edit profile», saved together (its ✓).
+     */
+    suspend fun saveAccount(first: Any?, last: Any?, about: Any?, username: Any?, account: Any? = Unset): Any? =
+        client.call("save_account", params("first" to first, "last" to last, "about" to about, "username" to username, "account" to account))
     suspend fun saveMyProfile(first: Any?, last: Any?, about: Any?, username: Any?): Any? =
         client.call("save_my_profile", params("first" to first, "last" to last, "about" to about, "username" to username))
     suspend fun saveNotifyContacts(enabled: Any?, account: Any?): Any? =
@@ -901,10 +957,17 @@ class TGApi(private val client: TGClient) {
     suspend fun sendVoice(peer: Any?, key: Any?, duration: Any?, preview: Any? = Unset, replyTo: Any? = Unset, silent: Any? = Unset, threadRoot: Any? = Unset, account: Any? = Unset, topicId: Any? = Unset): Any? =
         client.call("send_voice", params("peer" to peer, "key" to key, "duration" to duration, "preview" to preview, "reply_to" to replyTo, "silent" to silent, "thread_root" to threadRoot, "account" to account, "topic_id" to topicId))
     /**
+     * «Chat automation»: a bot that replies on your behalf (Telegram Business), or none.
+     */
+    suspend fun setAutomation(username: Any? = Unset, account: Any? = Unset): Any? =
+        client.call("set_automation", params("username" to username, "account" to account))
+    /**
      * Apply the picked background only to the account that began the edit.
      */
     suspend fun setBackground(key: Any?, target: Any? = Unset, sync: Any? = Unset, account: Any? = Unset): Any? =
         client.call("set_background", params("key" to key, "target" to target, "sync" to sync, "account" to account))
+    suspend fun setBirthday(day: Any? = Unset, month: Any? = Unset, year: Any? = Unset, account: Any? = Unset): Any? =
+        client.call("set_birthday", params("day" to day, "month" to month, "year" to year, "account" to account))
     /**
      * Translate this conversation automatically (Premium) into language, or stop.
      */
@@ -919,10 +982,34 @@ class TGApi(private val client: TGClient) {
         client.call("set_default_reaction", params("value" to value, "account" to account))
     suspend fun setDiscussion(peer: Any?, group: Any? = Unset, expected: Any? = Unset, expose: Any? = Unset, migrate: Any? = Unset, account: Any? = Unset): Any? =
         client.call("set_discussion", params("peer" to peer, "group" to group, "expected" to expected, "expose" to expose, "migrate" to migrate, "account" to account))
+    /**
+     * An emoji or a sticker over one of the gradients, as Telegram's «Use an emoji» and its «Stickers»
+     * tab. A sticker goes with the pack it belongs to (VideoSizeStickerMarkup): one that is in no pack
+     * cannot be used. Telegram has no such markup for gifts, so they are not offered.
+     */
+    suspend fun setEmojiPhoto(emoji: Any?, background: Any?, sticker: Any? = Unset, account: Any? = Unset): Any? =
+        client.call("set_emoji_photo", params("emoji" to emoji, "background" to background, "sticker" to sticker, "account" to account))
     suspend fun setEmojiStatus(id: Any? = Unset, duration: Any? = Unset): Any? =
         client.call("set_emoji_status", params("id" to id, "duration" to duration))
     suspend fun setLogoPhoto(key: Any?, account: Any? = Unset): Any? =
         client.call("set_logo_photo", params("key" to key, "account" to account))
+    /**
+     * A picture from the library or the camera (staged by /upload) as your profile photo.
+     */
+    suspend fun setMyPhoto(key: Any?, account: Any? = Unset): Any? =
+        client.call("set_my_photo", params("key" to key, "account" to account))
+    suspend fun setPersonalChannel(peer: Any? = Unset, account: Any? = Unset): Any? =
+        client.call("set_personal_channel", params("peer" to peer, "account" to account))
+    /**
+     * Who sees the bio or the birthday; its exceptions stay.
+     */
+    suspend fun setProfilePrivacy(field: Any?, base: Any?, account: Any? = Unset): Any? =
+        client.call("set_profile_privacy", params("field" to field, "base" to base, "account" to account))
+    /**
+     * A colour with its background icons, or a collectible gift's style, or none (reset).
+     */
+    suspend fun setStyle(field: Any?, color: Any? = Unset, backgroundEmoji: Any? = Unset, collectible: Any? = Unset, account: Any? = Unset): Any? =
+        client.call("set_style", params("field" to field, "color" to color, "background_emoji" to backgroundEmoji, "collectible" to collectible, "account" to account))
     suspend fun settings(values: Any? = Unset): Any? =
         client.call("settings", params("values" to values))
     /**
@@ -974,6 +1061,16 @@ class TGApi(private val client: TGClient) {
         client.call("story_viewers", params("account" to account, "id" to id, "offset" to offset))
     suspend fun strings(keys: Any? = Unset, includeWeb: Any? = Unset): Any? =
         client.call("strings", params("keys" to keys, "include_web" to includeWeb))
+    /**
+     * «Use a gift»: your collectible gifts that carry a style (StarGiftUnique.peer_color).
+     */
+    suspend fun styleGifts(account: Any? = Unset): Any? =
+        client.call("style_gifts", params("account" to account))
+    /**
+     * «Add icons»: the custom emoji Telegram offers as background icons of a profile or of replies.
+     */
+    suspend fun styleIcons(account: Any? = Unset): Any? =
+        client.call("style_icons", params("account" to account))
     suspend fun suggestBirthday(peer: Any?, day: Any?, month: Any?, year: Any? = Unset): Any? =
         client.call("suggest_birthday", params("peer" to peer, "day" to day, "month" to month, "year" to year))
     suspend fun summarize(peer: Any?, id: Any?, language: Any?): Any? =
@@ -1022,12 +1119,18 @@ class TGApi(private val client: TGClient) {
     /**
      * Stop recording: the voice message waits (staged) to be listened to and sent.
      */
-    suspend fun voiceStop(capture: Any? = Unset): Any? =
-        client.call("voice_stop", params("capture" to capture))
+    suspend fun voiceStop(capture: Any? = Unset, previous: Any? = Unset): Any? =
+        client.call("voice_stop", params("capture" to capture, "previous" to previous))
     suspend fun vote(peer: Any?, id: Any?, options: Any?, account: Any? = Unset): Any? =
         client.call("vote", params("peer" to peer, "id" to id, "options" to options, "account" to account))
     suspend fun wallpaperGallery(account: Any?): Any? =
         client.call("wallpaper_gallery", params("account" to account))
+    /**
+     * 4.1: a small picture of one «Fondos de Telegram» entry, drawn once and kept: its name for
+     * /chat-wallpaper (preview), or None when Telegram has no picture of it.
+     */
+    suspend fun wallpaperPreview(account: Any?, id: Any?): Any? =
+        client.call("wallpaper_preview", params("account" to account, "id" to id))
     suspend fun watch(request: Any?): Any? =
         client.call("watch", params("request" to request))
     /**

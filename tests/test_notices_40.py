@@ -144,8 +144,8 @@ class ParityTexts(unittest.TestCase):
     def test_classic_lists_name_saved_messages_and_use_the_apps_weekdays(self):
         ios = (APP / 'ios' / 'App' / 'TGChatListView.swift').read_text('utf-8')
         android = (APP / 'android' / 'App' / 'TGChatList.kt').read_text('utf-8')
-        self.assertIn('Text(chat.isSelf ? store.t("Saved Messages") : chat.name)', ios)
-        self.assertIn('Text(if (chat.isSelf) store.t("Saved Messages") else chat.name,', android)
+        self.assertIn('TGInlineLabel(store: store, text: chat.isSelf ? store.t("Saved Messages") : chat.name, emoji: chat.nameEmoji, status: chat.emojiStatus)', ios)
+        self.assertIn('TGInlineLabel(store, if (chat.isSelf) store.t("Saved Messages") else chat.name, chat.nameEmoji, chat.emojiStatus,', android)
         self.assertIn('.weekday(.abbreviated).locale(locale)', ios)
         for name in ('TGChatList.kt', 'TGModernChatList.kt'):
             source = (APP / 'android' / 'App' / name).read_text('utf-8')

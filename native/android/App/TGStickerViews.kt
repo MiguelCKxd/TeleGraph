@@ -81,10 +81,9 @@ internal fun TGStickerImage(store: TGStore, id: String, emoji: String, side: Dp,
     val url = client.resource("/sticker", mapOf("id" to id))
     val failed = remember(url) { mutableStateOf(false) }
     val picture by produceState(stickerCache.get(url), url) {
-        if (value == null) {
-            value = fetchImage(url)?.also { stickerCache.put(url, it) }
-            if (value == null) failed.value = true
-        }
+        // A new id must not keep the last picture (produceState's first value is only used once).
+        value = stickerCache.get(url) ?: fetchImage(url)?.also { stickerCache.put(url, it) }
+        if (value == null) failed.value = true
     }
     val size = with(LocalDensity.current) { (side * 0.6f).toSp() }
     Box(modifier.size(side).semantics { contentDescription = emoji }, contentAlignment = Alignment.Center) {
@@ -123,12 +122,14 @@ private fun TGStickerCell(store: TGStore, doc: TGStickerDoc, side: Dp, use: () -
 /** The documents in a grid that scrolls, at most [share] of the screen's height. */
 @Composable
 private fun TGStickerGrid(store: TGStore, docs: List<TGStickerDoc>, side: Dp, share: Float, use: (TGStickerDoc) -> Unit,
-                          hold: ((TGStickerDoc) -> Unit)?) {
+                          hold: ((TGStickerDoc) -> Unit)?, chosen: Set<String> = emptySet()) {
     LazyVerticalGrid(GridCells.Adaptive(side + 8.dp),
         Modifier.fillMaxWidth().heightIn(max = LocalConfiguration.current.screenHeightDp.dp * share),
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         itemsIndexed(docs) { _, doc ->
-            Box(contentAlignment = Alignment.Center) {
+            val selectedValue = (doc.docId ?: doc.emoji) in chosen
+            Box(Modifier.background(if (selectedValue) LocalTGTheme.current.strong.copy(alpha = 0.22f) else Color.Transparent,
+                CircleShape).semantics { selected = selectedValue }, contentAlignment = Alignment.Center) {
                 TGStickerCell(store, doc, side, { use(doc) }, hold?.takeIf { !doc.standard && doc.docId != null }?.let { open -> { open(doc) } })
             }
         }
@@ -181,18 +182,25 @@ private fun TGStickerSearchField(store: TGStore, value: String, onChange: (Strin
 internal fun TGStickerSheet(
     store: TGStore, sheet: SheetState, modern: Boolean, tool: TGMessageTool.Stickers,
     then: (() -> Unit) -> Unit, run: (suspend () -> Unit) -> Unit, gone: () -> Unit,
-    pick: ((String) -> Unit)? = null, pickTitle: String? = null,
+    pick: ((String) -> Unit)? = null, pickTitle: String? = null, reactions: TGMessageTool.Reactions? = null,
 ) {
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
-    // Only custom emoji count: reacting with one or choosing one.
+    // Only custom emoji count when reacting, or choosing one; choosing from the stickers (4.1, a profile photo) keeps them.
     val only = tool.reactTo != null || pick != null
-    val picker = remember { TGStickerPicker(store, tool.custom || only, scope) }
+    val picker = remember {
+        val docs = reactions?.let { row ->
+            row.custom.map { TGStickerDoc(it, "◆") } + row.values.map { TGStickerDoc(null, it, true) }
+        }
+        TGStickerPicker(store, tool.custom || tool.reactTo != null, scope, docs)
+    }
     val state by picker.state.collectAsState()
     var text by remember { mutableStateOf("") }
     var choosing by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { picker.start() }
     DisposableEffect(Unit) { onDispose { picker.stop() } }
+    val chosen = tool.reactTo?.let { store.conversation.state.value.message(it)?.reactions }
+        ?.filter { it.chosen }?.map { it.value }?.toSet().orEmpty()
     val side = if (state.custom) 44.dp else 72.dp
     val title = pickTitle ?: store.t(if (state.custom) "Custom emoji" else "Stickers")
     val close: () -> Unit = {
@@ -207,7 +215,10 @@ internal fun TGStickerSheet(
         val reactTo = tool.reactTo
         when {
             pick != null -> if (id != null && !doc.standard) then { pick(id) }
-            reactTo != null -> if (id != null && !doc.standard) then { run { store.conversation.react(reactTo, id) } }
+            reactTo != null -> {
+                val value = if (doc.standard) doc.emoji.takeIf { reactions?.values?.contains(it) == true } else id
+                if (value != null) then { run { store.conversation.react(reactTo, value) } }
+            }
             doc.standard || id == null || state.custom -> choose {
                 store.conversation.insertEmoji(doc.emoji, id.takeUnless { doc.standard }, cursor)
                 cursor = store.conversation.state.value.composerCaret?.second
@@ -266,7 +277,7 @@ internal fun TGStickerSheet(
                     }
                 }
                 Text(state.status, style = theme.small(0.82f, theme.muted))
-                TGStickerGrid(store, state.documents, side, 0.36f, use, hold)
+                TGStickerGrid(store, state.documents, side, 0.36f, use, hold, chosen)
                 if (state.more) TGButton(store.t("More"), { scope.launch { picker.runSearch(page = true) } })
                 if (state.custom) Text(store.t("Some emoji require Telegram Premium."), style = theme.small(0.82f, theme.muted))
             }
@@ -301,7 +312,7 @@ internal fun TGStickerSheet(
                     }
                 }
                 Text(state.status, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.muted))
-                TGStickerGrid(store, state.documents, side, 0.5f, use, hold)
+                TGStickerGrid(store, state.documents, side, 0.5f, use, hold, chosen)
                 if (state.more) {
                     TextButton({ scope.launch { picker.runSearch(page = true) } }, Modifier.fillMaxWidth()) {
                         Text(store.t("More"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))

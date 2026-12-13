@@ -10,6 +10,9 @@ import SwiftUI
 public struct TGContact: Identifiable, Hashable, Sendable {
     public let id: Int64
     public let name: String
+    let peerStyle: TGPeerStyle
+    let emojiStatus: TGEmojiStatus?
+    let nameEmoji: [TGDraftEmoji]
     public let first: String
     public let last: String
     public let phone: String
@@ -20,6 +23,9 @@ public struct TGContact: Identifiable, Hashable, Sendable {
         guard let id = value["id"]?.int else { return nil }
         self.id = id
         name = value["name"]?.string ?? String(id)
+        peerStyle = TGPeerStyle(value["peer_style"])
+        emojiStatus = TGEmojiStatus(value)
+        nameEmoji = TGDraftEmoji.placed(value["name_emojis"], in: name)
         first = value["first"]?.string ?? ""
         last = value["last"]?.string ?? ""
         phone = value["phone"]?.string ?? ""
@@ -31,6 +37,9 @@ public struct TGContact: Identifiable, Hashable, Sendable {
     var chat: TGChat {
         var chat = TGChat(id: id, name: name)
         chat.kind = "user"
+        chat.peerStyle = peerStyle
+        chat.emojiStatus = emojiStatus
+        chat.nameEmoji = nameEmoji
         return chat
     }
 
@@ -445,7 +454,7 @@ struct TGContactsScreen: View {
                 TGChatAvatar(store: store, chat: chats.chat(contact.id) ?? contact.chat, size: theme.emLength(2.4))
             }
             VStack(alignment: .leading, spacing: theme.emLength(0.15)) {
-                Text(contact.name).font(theme.ems(1, weight: theme.presentation.titleWeight)).foregroundStyle(theme.title).lineLimit(1)
+                TGInlineLabel(store: store, text: contact.name, emoji: contact.nameEmoji, status: contact.emojiStatus).font(theme.ems(1, weight: theme.presentation.titleWeight)).foregroundStyle(store.peerPalette.apply(contact.peerStyle).nameColor(dark: theme.dark) ?? theme.title).lineLimit(1)
                 if !contact.detail.isEmpty {
                     Text(contact.detail).font(theme.ems(0.9)).foregroundStyle(theme.secondary).lineLimit(1)
                 }
@@ -573,7 +582,7 @@ struct TGModernContactsScreen: View {
                 TGModernChatAvatar(store: store, chat: chats.chat(contact.id) ?? contact.chat, size: 42)
                     .tgHeroSource(hero, contact.id)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(contact.name).font(theme.font(.body, bold: true)).foregroundStyle(theme.title).lineLimit(1)
+                    TGInlineLabel(store: store, text: contact.name, emoji: contact.nameEmoji, status: contact.emojiStatus).font(theme.font(.body, bold: true)).foregroundStyle(store.peerPalette.apply(contact.peerStyle).nameColor(dark: theme.dark) ?? theme.title).lineLimit(1)
                     if !contact.detail.isEmpty {
                         Text(contact.detail).font(theme.font(.subheadline)).foregroundStyle(theme.secondary).lineLimit(1)
                     }

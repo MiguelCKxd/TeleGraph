@@ -28,6 +28,7 @@ def watch_texts():
 def table_text():
     sys.path.insert(0, str(ROOT / 'src'))
     from tg_ascii import i18n
+    from tg_ascii.translations import CATALOGUES
     from tg_ascii_mobile import strings
     strings.install()
     previous = i18n.get_language()
@@ -38,7 +39,9 @@ def table_text():
                 continue  # The watch writes Spanish and English in place.
             i18n.set_language(code)
             row = {text: i18n.tr(text) for text in watch_texts()}
-            table[code] = {text: value for text, value in row.items() if value != text}
+            # Keep intentional matches (e.g. "Video") distinct from a missing translation.
+            table[code] = {text: value for text, value in row.items()
+                           if value != text or CATALOGUES[code].get(i18n.TRANSLATIONS.get(text, text)) == value}
     finally:
         i18n.set_language(previous)
     return json.dumps(table, ensure_ascii=False, indent=0, sort_keys=True) + '\n'

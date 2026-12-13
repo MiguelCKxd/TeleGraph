@@ -32,7 +32,10 @@ struct TGMediaPreview: View {
         } else if failed {
             Text("[" + (message.filename ?? message.kind ?? "") + "]").font(theme.ems(0.85)).foregroundStyle(ink)
         } else {
-            let url = store.client.resource("/media", ["peer": String(peer), "id": String(message.id), "thumb": "1"])
+            // 4.0.2: an edited message may carry another photo (replaced in place): its address changes with the edit.
+            var query = ["peer": String(peer), "id": String(message.id), "thumb": "1"]
+            let _ = message.editedAt.map { query["v"] = String(Int64($0)) }
+            let url = store.client.resource("/media", query)
             AsyncImage(url: url, transaction: Transaction(animation: theme.reduceMotion ? nil : .easeOut(duration: 0.15))) { phase in
                 switch phase {
                 case .success(let image): image.resizable().scaledToFill()

@@ -152,19 +152,21 @@ sealed class TGStickerChoice {
     data object Results : TGStickerChoice()
     data object Recent : TGStickerChoice()
     data object Favourites : TGStickerChoice()
+    data object Reactions : TGStickerChoice()
     data object RecentEmoji : TGStickerChoice()
     data class Pack(val pack: TGStickerPack) : TGStickerChoice()
 
     /** What `sticker_documents` asks for (nothing: the recent stickers). */
     val request: Any
         get() = when (this) {
-            Results, Recent -> Unset
+            Results, Reactions, Recent -> Unset
             Favourites -> "favourites"
             RecentEmoji -> "recent_emoji"
             is Pack -> pack.id
         }
 
     fun label(store: TGStore): String = when (this) {
+        Reactions -> store.t("Reactions")
         Results -> store.t("Search results")
         Recent, RecentEmoji -> store.t("Recent")
         Favourites -> store.t("Favorites")
@@ -188,7 +190,8 @@ data class TGStickerPickerState(
 
 /** The picker's state (app.js stickerPicker): the tab, the chooser, what shows and the search. [scope]
  *  waits for typing to pause; the sheet's own, so it ends with it. */
-class TGStickerPicker(private val store: TGStore, custom: Boolean, private val scope: CoroutineScope) {
+class TGStickerPicker(private val store: TGStore, custom: Boolean, private val scope: CoroutineScope,
+                      private val reactions: List<TGStickerDoc>? = null) {
     private val mutable = MutableStateFlow(TGStickerPickerState(custom, status = store.t("Cargando...")))
     val state: StateFlow<TGStickerPickerState> = mutable.asStateFlow()
     private var packs: List<TGStickerPack> = emptyList()
@@ -205,6 +208,10 @@ class TGStickerPicker(private val store: TGStore, custom: Boolean, private val s
         val mine = version.incrementAndGet()
         val custom = mutable.value.custom
         mutable.update { it.copy(status = store.t("Cargando...")) }
+        if (reactions != null) {
+            options(emptyList(), searching = false)
+            display(reactions)
+        }
         val list = runCatching { api.stickerPacks(custom = custom) }.getOrElse {
             if (it is kotlinx.coroutines.CancellationException) throw it
             if (mine == version.get()) mutable.update { s -> s.copy(status = store.t("Search failed.")) }
@@ -230,6 +237,7 @@ class TGStickerPicker(private val store: TGStore, custom: Boolean, private val s
         val custom = mutable.value.custom
         val first = when {
             searching -> listOf(TGStickerChoice.Results)
+            reactions != null -> listOf(TGStickerChoice.Reactions, TGStickerChoice.RecentEmoji)
             custom -> listOf(TGStickerChoice.RecentEmoji)
             else -> listOf(TGStickerChoice.Recent, TGStickerChoice.Favourites)
         }
@@ -237,8 +245,9 @@ class TGStickerPicker(private val store: TGStore, custom: Boolean, private val s
     }
 
     private fun display(docs: List<TGStickerDoc>, more: Boolean = false) = mutable.update {
-        it.copy(documents = docs, more = more,
-            status = "${docs.size} · " + store.t(if (it.custom) "Custom emoji" else "Stickers"))
+        val values = if (reactions == null) docs else docs.filter { !it.standard || it in reactions }
+        val key = if (reactions != null) "Reactions" else if (it.custom) "Custom emoji" else "Stickers"
+        it.copy(documents = values, more = more, status = values.size.toString() + " · " + store.t(key))
     }
 
     suspend fun choose(index: Int) {
@@ -250,6 +259,10 @@ class TGStickerPicker(private val store: TGStore, custom: Boolean, private val s
     private suspend fun change() {
         val now = mutable.value
         val choice = now.choice ?: return display(emptyList())
+        if (choice == TGStickerChoice.Reactions) {
+            version.incrementAndGet()
+            return display(reactions.orEmpty())
+        }
         if (choice == TGStickerChoice.Results && now.query.isNotBlank()) return display(results, more = next != null)
         val mine = version.incrementAndGet()
         mutable.update { it.copy(status = store.t("Cargando..."), more = false) }
@@ -261,7 +274,7 @@ class TGStickerPicker(private val store: TGStore, custom: Boolean, private val s
         if (mine != version.get()) return
         val docs = TGStickerDoc.list(answer)
         // Nothing used yet: the first pack instead of an empty page.
-        if (docs.isEmpty() && choice == TGStickerChoice.RecentEmoji && now.choices.size > 1) {
+        if (reactions == null && docs.isEmpty() && choice == TGStickerChoice.RecentEmoji && now.choices.size > 1) {
             mutable.update { it.copy(chosen = 1) }
             return change()
         }

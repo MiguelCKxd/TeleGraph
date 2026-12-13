@@ -128,15 +128,17 @@ internal fun TGModernProfileScreen(store: TGStore, chats: TGChatsState, seed: TG
     val width = (profile?.card?.optInt("contact_card_width", 620) ?: 620).coerceIn(320, 1200).dp
     val name = if (chat.isSelf) store.t("Saved Messages") else profile?.name ?: chat.name
     val copy: (String) -> Unit = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); tgCopy(store, clipboard, it) }
-    val colors = profile?.banner.orEmpty().map { TGTheme.hex(it) }
-    val ink = profile?.ink()
+    val band = profileBand(profile, chat, shell.peerPalette, theme.dark)
+    val colors = band.colors
+    val ink = band.ink
 
     TGModernMaterial {
         Box(Modifier.fillMaxSize().background(theme.background)) {
-            AnimatedVisibility(colors.isNotEmpty(), Modifier.align(Alignment.TopCenter).widthIn(max = width),
+            AnimatedVisibility(colors.isNotEmpty(), Modifier.align(Alignment.TopCenter),
                 enter = fadeIn(theme.spring()), exit = fadeOut(theme.spring())) {
-                Box(Modifier.fillMaxWidth().height(360.dp)
-                    .background(Brush.linearGradient(if (colors.size == 1) colors + colors else colors.ifEmpty { listOf(theme.background, theme.background) }))
+                val avatar = profile?.card?.optInt("contact_avatar_size", 96) ?: 96
+                Box(Modifier.fillMaxWidth().height((264 + avatar.coerceIn(96, 192)).dp)
+                    .background(Brush.linearGradient(colors.ifEmpty { listOf(theme.background, theme.background) }))
                     .background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to theme.background)))
             }
             Column(Modifier.fillMaxSize()) {
@@ -146,7 +148,7 @@ internal fun TGModernProfileScreen(store: TGStore, chats: TGChatsState, seed: TG
                 PullToRefreshBox(refreshing, { scope.launch { refreshing = true; model.load(); refreshing = false } }, Modifier.fillMaxSize()) {
                     LazyColumn(Modifier.align(Alignment.TopCenter).widthIn(max = width).fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        item("head") { TGCardHead(store, chat, profile, name, true, tools, copy) }
+                        item("head") { TGCardHead(store, chat, profile, name, true, tools, copy, band) }
                         if (profile != null) {
                             item("actions") {
                                 TGProfileActions(store, model, profile, tools, true, !fromChat && !chat.isSelf,
@@ -331,7 +333,7 @@ private fun TGModernProfileInfo(store: TGStore, profile: TGProfile, copy: (Strin
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Text(value, style = theme.style(TGTextStyle.BODY, color = if (copies) theme.controlStrong else theme.text))
+                TGInlineLabel(store, value, if (value == profile.about) profile.aboutEmoji else emptyList(), style = theme.style(TGTextStyle.BODY, color = if (copies) theme.controlStrong else theme.text))
                 Text(label, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
             }
             if (index < rows.lastIndex) TGModernDivider()

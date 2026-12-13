@@ -37,9 +37,33 @@ NATIVE_COMPOSE_AI_KEYS = (
     "Telegram AI", "Proofread", "Add emojis", "Use in draft", "Draft changed. The result was not applied.",
 )
 
-NATIVE_CHAT_KEYS = ("Close picker after choosing an emoji or sticker",
+NATIVE_CHAT_KEYS = ("Continue recording", "Read at", "Edited at", "Read today at", "Edited today at", "Close picker after choosing an emoji or sticker",
                     "Free crop", "Rotate", "Pencil", "Undo", "Green",
-                    "Choose Text, then click the image to place it. Undo removes the last edit.")
+                    "Choose Text, then click the image to place it. Undo removes the last edit.",
+                    # 4.0.2: one's own photo edited again, in its message or as a new one.
+                    "Replace it in the message", "Send it as a new photo",
+                    "New call", "Hide tab", "Show hidden tabs", "Light", "Dark",
+                    # 4.1: «Edit profile», «Change photo» and «Use an emoji».
+                    "Edit profile", "Enter your name and add an optional profile photo.", "Number",
+                    "Chat automation", "Add a bot to reply to messages on your behalf.",
+                    "Add another account", "Choose photo", "Take photo", "Use an emoji",
+                    "You have no public channels", "Remove", "Add",
+                    "Everyone can see your bio.", "Only your contacts can see your bio.", "Nobody can see your bio.",
+                    "Everyone can see your birthday.", "Only your contacts can see your birthday.", "Nobody can see your birthday.",
+                    "(with exceptions)", "Change", "Nobody",
+                    "Show the year", "Remove birthday", "Remove bot", "Bot username", "More emoji", "Set",
+                    "You can choose a username on Telegram. People will be able to find you by it and contact you without knowing your phone number. You can use a–z, 0–9 and underscores; minimum length is 5 characters.",
+                    "Background")
+
+NATIVE_CHAT_KEYS += (
+    "Name", "Add icons to profile", "Add icons to replies", "Reset profile color",
+    "Reset name color", "Use a gift", "My gifts", "Apply style", "Reply to your message",
+    "Your name and replies to your messages will be shown in the selected color.",
+    "Link preview", "Previews of links you send will also use this color.",
+    "You can change your name color and customize replies to your messages.", "Change",
+    "This color will be used for your name, links you send and replies to your messages.",
+    "No gifts with a style yet.", "No icons available.", "Remove icon", "No colors available.",
+)
 
 NATIVE_ACCESSIBILITY_KEYS = ("Move to next corner",)
 
@@ -463,7 +487,20 @@ def install():
     translations_mobile_5.install(CATALOGUES)
     from . import translations_mobile_401b
     translations_mobile_401b.install(CATALOGUES)
+    from . import translations_mobile_402b
+    translations_mobile_402b.install(CATALOGUES)
+    from . import translations_mobile_41b
+    translations_mobile_41b.install(CATALOGUES)
     # 4.0.1 (points 3–6): activity in the list, folder tags, bottom tabs and transparent mode.
     from . import translations_mobile_401a
     translations_mobile_401a.install(CATALOGUES)
+    # 4.0.2 (Claude's points): editing one's own photo again.
+    from . import translations_mobile_402a
+    translations_mobile_402a.install(CATALOGUES)
+    # 4.1 (points 15 and 16): «Edit profile», «Change photo» and «Use an emoji».
+    from . import translations_mobile_41a
+    translations_mobile_41a.install(CATALOGUES)
+    # 4.1 (Codex): the 80 languages; last, after every layer above.
+    from . import languages
+    languages.install(i18n, CATALOGUES)
     _installed = True

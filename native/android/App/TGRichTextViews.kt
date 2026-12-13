@@ -54,8 +54,14 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Size
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
@@ -136,7 +142,7 @@ internal fun TGTextLinksProvider(store: TGStore, openChat: (TGChat) -> Unit, con
 @Composable
 internal fun TGRichText(theme: TGTheme, text: String, formats: List<TGFormat>, style: TextStyle, modifier: Modifier = Modifier,
                         linkColor: Color? = null, store: TGStore? = null, emoji: List<TGDraftEmoji> = emptyList(),
-                        client: TGClient? = store?.client) {
+                        client: TGClient? = store?.client, quoteStyle: TGPeerStyle = TGPeerStyle()) {
     val context = LocalTGTextLinks.current
     val shown = if (context.formats) formats else emptyList()
     val blocks = remember(text, shown, context.links) { TGRichText.blocks(text, shown, context.links) }
@@ -177,10 +183,9 @@ internal fun TGRichText(theme: TGTheme, text: String, formats: List<TGFormat>, s
             if (!block.quote) TGEffectText(theme, words, style, said, inlineContent = inline)
             else {
                 val open = !block.collapsed || opened[index] == true
-                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(ink.copy(alpha = 0.07f))
-                    .drawBehind { drawRect(ink.copy(alpha = 0.55f), size = Size(3.dp.toPx(), size.height)) }
-                    .then(if (block.collapsed) Modifier.clickable(role = Role.Button) { opened[index] = !open } else Modifier)
-                    .padding(start = 9.dp, end = 6.dp, top = 3.dp, bottom = 3.dp)) {
+                TGPeerBlock(store, quoteStyle, tint, modern = true,
+                    modifier = Modifier.fillMaxWidth().then(if (block.collapsed)
+                        Modifier.clickable(role = Role.Button) { opened[index] = !open } else Modifier)) {
                     TGEffectText(theme, words, style, said, maxLines = if (open) Int.MAX_VALUE else 3, inlineContent = inline)
                 }
             }
@@ -421,7 +426,7 @@ internal fun TGChatSearchSheet(store: TGStore, sheet: SheetState, modern: Boolea
                 modifier = Modifier.padding(horizontal = theme.emDp(0.4f), vertical = theme.emDp(0.3f)))
             Column(Modifier.weight(1f, fill = false).tgSheetCap(0.5f).verticalScroll(rememberScrollState())) {
                 found.forEach { message ->
-                    TGSheetItem(stamp(message) + " " + (if (message.out) store.t("Tú") else message.sender) + ": " + message.quote().take(120)) {
+                    TGSheetItem(stamp(message) + " " + (if (message.out) store.t("Tú") else message.sender) + ": " + message.quote().take(120), store = store, emoji = message.emoji) {
                         goTo(message.id)
                     }
                 }
@@ -452,10 +457,10 @@ internal fun TGChatSearchSheet(store: TGStore, sheet: SheetState, modern: Boolea
                             .padding(horizontal = 4.dp, vertical = 8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(if (message.out) store.t("Tú") else message.sender, style = theme.style(TGTextStyle.SUBHEADLINE, bold = true,
-                                    color = theme.strong), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    color = message.peerStyle.nameColor(theme.dark) ?: theme.strong), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                 Text(stamp(message), style = theme.style(TGTextStyle.CAPTION, color = theme.secondary))
                             }
-                            Text(message.quote(), style = theme.style(TGTextStyle.BODY), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            TGInlineLabel(store, message.quote(), message.emoji, style = theme.style(TGTextStyle.BODY), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -499,6 +504,122 @@ internal fun TGChatSearchSheet(store: TGStore, sheet: SheetState, modern: Boolea
                                 colors = DatePickerDefaults.colors(containerColor = theme.fill(theme.panel)))
                         }
                     }
+            }
+        }
+    }
+}
+
+/** One shared rail and emoji pattern for a reply, quote, or preview. Decorations don't affect measurement. */
+@Composable
+private fun TGPeerBlock(
+    store: TGStore?, style: TGPeerStyle, fallback: Color, modern: Boolean, panel: Boolean = false,
+    modifier: Modifier = Modifier, content: @Composable (Color) -> Unit,
+) {
+    val theme = LocalTGTheme.current
+    val colors = style.nameColors(theme.dark)
+    val accent = colors.firstOrNull() ?: fallback
+    Box(modifier.clip(RoundedCornerShape(if (modern) 6.dp else 2.dp))
+        .then(if (panel) Modifier.background(theme.panel) else Modifier)
+        .background(accent.copy(alpha = 0.10f))) {
+        if (store != null && style.icon != null) TGPeerPattern(store, style.icon, accent, Modifier.matchParentSize())
+        Box(Modifier.matchParentSize()) {
+            TGPeerStripe(colors.ifEmpty { listOf(fallback) }, Modifier.fillMaxHeight())
+        }
+        val vertical = if (modern) 4.dp else 3.dp
+        Box(Modifier.padding(start = 10.dp, end = 7.dp, top = vertical, bottom = vertical)) { content(accent) }
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun TGReplyPreview(
+    store: TGStore, chat: TGChat, original: TGMessage?, reply: TGMessage, modern: Boolean,
+    fallback: Color, quiet: Color, jump: (() -> Unit)?, menu: (() -> Unit)?,
+) {
+    val theme = LocalTGTheme.current
+    val source = original?.authorStyle(chat)?.takeUnless { it.isEmpty } ?: reply.replyStyle
+    val style = store.peerPalette.apply(source)
+    val name = original?.who(store, chat) ?: reply.replySender ?: "↩"
+    val custom = !style.isEmpty
+    val textColor = if (custom) theme.text else quiet
+    val action = if (jump == null) Modifier else Modifier.combinedClickable(role = Role.Button,
+        onClickLabel = store.t("Go to message"), onClick = jump, onLongClick = menu)
+    TGPeerBlock(store, style, if (custom) theme.strong else fallback, modern, panel = custom, modifier = action) { accent ->
+        if (modern) {
+            Column {
+                Text(name, style = theme.style(TGTextStyle.FOOTNOTE, bold = true, color = accent), maxLines = tgReadableLines())
+                if (original != null) TGInlineLabel(store, original.quote(), original.emoji,
+                    style = theme.style(TGTextStyle.FOOTNOTE, color = textColor), maxLines = tgReadableLines(),
+                    overflow = TextOverflow.Ellipsis)
+            }
+        } else {
+            val label = buildAnnotatedString {
+                withStyle(SpanStyle(color = accent)) { append(name); if (original != null) append(": ") }
+                if (original != null) append(original.quote())
+            }
+            TGInlineLabel(store, label, original?.emoji.orEmpty(), style = theme.small(0.82f, textColor),
+                maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** The composer's reply bar follows the same author as a reply in the conversation. */
+@Composable
+internal fun TGReplyTarget(
+    store: TGStore, chat: TGChat, target: TGMessage, editing: Boolean, modern: Boolean, modifier: Modifier,
+) {
+    val theme = LocalTGTheme.current
+    val style = if (editing) TGPeerStyle() else store.peerPalette.apply(target.authorStyle(chat))
+    val name = if (editing) store.t("Editando mensaje") else target.who(store, chat)
+    TGPeerBlock(store, style, theme.strong, modern, modifier = modifier) { accent ->
+        if (modern) {
+            Column {
+                Text(name, style = theme.style(TGTextStyle.FOOTNOTE, bold = true, color = accent), maxLines = tgReadableLines())
+                TGInlineLabel(store, target.quote(), target.emoji, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.muted),
+                    maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
+            }
+        } else {
+            val label = buildAnnotatedString {
+                withStyle(SpanStyle(color = accent)) {
+                    if (!editing) append(store.t("Respondiendo a") + " ")
+                    append(name + ": ")
+                }
+                append(target.quote())
+            }
+            TGInlineLabel(store, label, target.emoji, style = theme.small(0.82f, theme.muted),
+                maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun TGLinkPreviewCard(
+    store: TGStore, chat: TGChat, message: TGMessage, page: TGLinkPreview, author: TGPeerStyle, modern: Boolean,
+    fallback: Color, ink: Color, menu: (() -> Unit)?,
+) {
+    val theme = LocalTGTheme.current
+    val context = LocalTGTextLinks.current
+    val custom = !author.isEmpty
+    val textColor = if (custom) theme.text else ink
+    val action = if (!context.links || context.follow == null) Modifier else Modifier.combinedClickable(
+        onClick = { context.follow.invoke(TGTextLink(TGTextLink.Kind.WEB, page.url)) }, onLongClick = menu)
+    TGPeerBlock(store, author, if (custom) theme.strong else fallback, modern, panel = custom, modifier = action) { accent ->
+        val heading = if (modern) theme.style(TGTextStyle.FOOTNOTE, bold = true, color = textColor)
+            else theme.small(0.85f, textColor, bold = true)
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(page.site, style = heading.copy(color = accent), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (page.title.isNotEmpty()) Text(page.title, style = heading, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (page.summary.isNotEmpty()) Text(page.summary, style = heading.copy(fontWeight = FontWeight.Normal),
+                maxLines = 4, overflow = TextOverflow.Ellipsis)
+            if (page.photo && store.state.value.inlineMedia) {
+                val url = store.client.resource("/media", mapOf("peer" to chat.id.toString(), "id" to message.id.toString(),
+                    "thumb" to "1"))
+                key(url) {
+                    val photo by produceState<ImageBitmap?>(null) { value = fetchImage(url) }
+                    photo?.let { Image(it, null, modifier = Modifier.widthIn(max = 268.dp).heightIn(max = 160.dp)
+                        .clip(RoundedCornerShape(4.dp)), contentScale = ContentScale.Fit) }
+                }
             }
         }
     }

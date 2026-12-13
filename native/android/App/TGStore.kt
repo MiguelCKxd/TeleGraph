@@ -105,6 +105,7 @@ data class TGState(
     val texts: Int = 0,
     /** Bumped on every account, stage or lock change: answers that arrive later are dropped. */
     val revision: Int = 0,
+    val peerPalette: TGPeerPalette = TGPeerPalette(),
 )
 
 class TGStore(
@@ -120,6 +121,7 @@ class TGStore(
     private var events: Job? = null
 
     /** The chat list (phase 2a): follows the account and the lock of this store. */
+    val peerPalette: TGPeerPalette get() = state.value.peerPalette
     val chats = TGChats(this, scope)
     val windows = TGWindows(this)
 
@@ -250,6 +252,7 @@ class TGStore(
                 version = snapshot.optString("version"),
                 qr = if (stage == TGStage.QR) old.qr else null,
                 revision = if (changed) old.revision + 1 else old.revision,
+                peerPalette = if (locked || account != old.account) TGPeerPalette() else old.peerPalette,
             )
         }
         tgDateLocale = tgLocaleOf(state.value.language)
@@ -352,6 +355,14 @@ class TGStore(
                 scope.launch { exports.companion(event, revision) }
             }
             "chat_export" -> if (event.account == null || event.account == state.value.account) exports.update(event.data)
+            "peer_palettes" -> {
+                val current = state.value
+                if (current.locked || current.account == null || event.account != current.account) return
+                val palette = TGPeerPalette(event.data as? JSONObject ?: return)
+                mutable.update { it.copy(peerPalette = palette) }
+                chats.applyPeerPalette(palette)
+                conversation.applyPeerPalette(palette)
+            }
             "forum_topics" -> (event.data as? JSONObject)?.let { data ->
                 if (event.account != null && event.account != state.value.account) return
                 val peer = data.optLong("peer")
@@ -772,10 +783,29 @@ class TGStore(
             "Resize", "Close a window before opening another.", "Todos los temas", "Copiar", "The active account changed.",
             // Phase 3v: Telegram AI.
             "Telegram AI", "Proofread", "Add emojis", "Use in draft", "Draft changed. The result was not applied.",
+            // 4.1: Premium styles for the profile and replies.
+            "Name", "Add icons to profile", "Add icons to replies", "Reset profile color",
+            "Reset name color", "Use a gift", "My gifts", "Apply style", "Reply to your message",
+            "Your name and replies to your messages will be shown in the selected color.",
+            "Link preview", "Previews of links you send will also use this color.",
+            "You can change your name color and customize replies to your messages.", "Change",
+            "This color will be used for your name, links you send and replies to your messages.",
+            "No gifts with a style yet.", "No icons available.", "Remove icon", "No colors available.",
             // 4.0.1: native chat and photo editor.
-            "Close picker after choosing an emoji or sticker",
+            "Continue recording", "Read at", "Edited at", "Read today at", "Edited today at", "Close picker after choosing an emoji or sticker",
             "Free crop", "Rotate", "Pencil", "Undo", "Red", "Blue", "Green",
             "Choose Text, then click the image to place it. Undo removes the last edit.",
+            "Replace it in the message", "Send it as a new photo", "New call", "Hide tab", "Show hidden tabs", "Light", "Dark",
+            // 4.1: «Edit profile», «Change photo» and «Use an emoji».
+            "Edit profile", "Enter your name and add an optional profile photo.", "Number",
+            "Chat automation", "Add a bot to reply to messages on your behalf.", "Add another account",
+            "Choose photo", "Take photo", "Use an emoji", "You have no public channels", "Remove", "Add",
+            "Everyone can see your bio.", "Only your contacts can see your bio.", "Nobody can see your bio.",
+            "Everyone can see your birthday.", "Only your contacts can see your birthday.", "Nobody can see your birthday.",
+            "(with exceptions)", "Change", "Nobody", "Show the year",
+            "Remove birthday", "Remove bot", "Bot username", "More emoji", "Set",
+            "You can choose a username on Telegram. People will be able to find you by it and contact you without knowing your phone number. You can use a–z, 0–9 and underscores; minimum length is 5 characters.",
+            "Background",
             // Phase 4b: accessibility.
             "Move to next corner",
             // 4.0.1: strings.NATIVE_LIST_KEYS.

@@ -173,8 +173,8 @@ class FolderTags(unittest.TestCase):
 
     def test_both_platforms_read_the_colour_and_draw_the_tags(self):
         swift, kotlin = read(IOS / 'TGChats.swift'), read(ANDROID / 'TGChats.kt')
-        self.assertIn('color: item["color"]?.int', swift)
-        self.assertIn('item.optInt("color", -1)', kotlin)
+        self.assertIn('raw: item["color"]?.int', swift)
+        self.assertIn('item.optInt("color")', kotlin)
         self.assertIn('func tags(', swift)
         self.assertIn('fun tags(', kotlin)
         for text in (swift, kotlin):

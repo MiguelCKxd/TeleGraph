@@ -3,6 +3,8 @@
 // native/ios/App/TGSettingsViews.swift.
 package org.tgas.nativeui
 
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -46,6 +48,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -560,6 +564,13 @@ private fun TGSettingsSheets(store: TGStore, settings: TGSettings, modern: Boole
         is TGSettingsSheet.Palette -> key(sheet) { TGSettingPaletteSheet(store, settings, sheet.palette, modern, gone) }
         is TGSettingsSheet.Siri -> key(sheet) { TGSettingSiriSheet(store, settings, sheet.chats, modern, gone) }
         TGSettingsSheet.EmojiStatus -> key(sheet) { TGSettingEmojiStatus(store, settings, modern, gone) }
+        TGSettingsSheet.AccountEditor -> key(sheet) {
+            TGAccountEditScreen(store, modern, addAccount = { store.launch { settings.accountAct("a:account_add") } }, onGone = gone)
+        }
+        is TGSettingsSheet.ProfileStyle -> key(sheet) {
+            val close = { gone(); store.launch { settings.refreshPremium() }; Unit }
+            Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) { TGProfileStyleScreen(store, modern, sheet.field, close) }
+        }
     }
 }
 
@@ -825,11 +836,19 @@ private fun TGSettingHistory(store: TGStore, settings: TGSettings, sheet: TGSett
                         .semantics { selected = chosen } else Modifier)
                     .padding(if (modern) 12.dp else theme.emDp(0.4f)),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (sheet.selecting && id != null) {
                             Text(if (chosen) "[x] " else "[ ] ", style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
                         }
-                        Text(row.title, style = theme.style(TGTextStyle.BODY, bold = true), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        // 4.1: what the entry was, at a glance: the picture, or the kind of file or a bell.
+                        if (row.thumbnail != null || row.symbol != null) TGHistoryPicture(row, modern)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(row.title, style = theme.style(TGTextStyle.BODY, bold = true), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (row.content.isNotEmpty()) {
+                                Text(row.content, style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.text.copy(alpha = 0.85f)),
+                                    maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                     if (row.line.isNotEmpty()) Text(row.line, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
                     if (!sheet.selecting) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -852,6 +871,32 @@ private fun TGSettingHistory(store: TGStore, settings: TGSettings, sheet: TGSett
     } else {
         TGToolModernSheet(state, title, store.t("Close"), close, onGone) {
             Box(Modifier.weight(1f, fill = false).tgSheetCap(0.75f).padding(horizontal = 16.dp).padding(bottom = 24.dp)) { content() }
+        }
+    }
+}
+
+/** 4.1: a history entry's picture: the downloaded photo or video, or a symbol for the file or the notification. */
+@Composable
+private fun TGHistoryPicture(row: TGHistoryRow, modern: Boolean) {
+    val theme = LocalTGTheme.current
+    val shape = RoundedCornerShape(if (modern) 8.dp else 2.dp)
+    val url = row.thumbnail
+    val picture by produceState(url?.let { mediaCache.get(it) }, url) {
+        if (value == null && url != null) value = fetchImage(url)?.also { mediaCache.put(url, it) }
+    }
+    Box(Modifier.size(44.dp).clip(shape).background(theme.text.copy(alpha = 0.08f)), contentAlignment = Alignment.Center) {
+        val image = picture
+        if (image != null) {
+            Image(image, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else {
+            // A notification gets a bell; a file its extension («PDF», «ZIP»), as Telegram marks documents.
+            val extension = row.title.substringAfterLast('.', "").take(4).uppercase()
+            if (row.symbol == "bell" || extension.isEmpty()) {
+                Icon(if (row.symbol == "bell") Icons.Filled.Notifications else Icons.Filled.Create, null,
+                    tint = theme.controlStrong, modifier = Modifier.size(22.dp))
+            } else {
+                Text(extension, style = theme.style(TGTextStyle.CAPTION, bold = true, color = theme.controlStrong), maxLines = 1)
+            }
         }
     }
 }

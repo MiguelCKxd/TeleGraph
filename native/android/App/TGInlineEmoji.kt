@@ -1,5 +1,15 @@
 package org.tgas.nativeui
 
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.material3.Text
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
@@ -79,4 +89,54 @@ internal fun tgComposerArt(store: TGStore, state: TGConversationState, field: Te
             }
         }) { inner() }
     }
+}
+
+/** Text, including its original styles, stays selectable and readable by TalkBack. */
+@Composable
+internal fun TGInlineLabel(
+    store: TGStore?, text: String, emoji: List<TGDraftEmoji> = emptyList(), status: TGEmojiStatus? = null,
+    style: TextStyle, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip, account: String? = null,
+) = TGInlineLabel(store, AnnotatedString(text), emoji, status, style, modifier, maxLines, overflow, account)
+
+@Composable
+internal fun TGInlineLabel(
+    store: TGStore?, text: AnnotatedString, emoji: List<TGDraftEmoji> = emptyList(), status: TGEmojiStatus? = null,
+    style: TextStyle, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip, account: String? = null,
+) {
+    if (store == null || (emoji.isEmpty() && status == null) || store.state.value.asciiText) {
+        Text(text, style = style, modifier = modifier, maxLines = maxLines, overflow = overflow)
+        return
+    }
+    val client = account?.let { store.client.forAccount(it) } ?: store.client
+    val badge by produceState(status?.active(), status) {
+        value = status?.active()
+        status?.until?.let { until ->
+            kotlinx.coroutines.delay((until * 1000 - System.currentTimeMillis()).coerceAtLeast(0))
+            value = null
+        }
+    }
+    val content = mutableMapOf<String, InlineTextContent>()
+    val words = buildAnnotatedString {
+        fun glyph(id: String, alt: String) {
+            content[id] = InlineTextContent(Placeholder(1.em, 1.em, PlaceholderVerticalAlign.TextCenter)) { fallback ->
+                TGStickerImage(store, id, fallback, 48.dp, client = client)
+            }
+            appendInlineContent(id, alt)
+        }
+        var start = 0
+        for (item in emoji) {
+            if (item.alt.isEmpty()) continue
+            val at = if (item.at >= start && text.text.startsWith(item.alt, item.at)) item.at
+                else text.text.indexOf(item.alt, start)
+            if (at < 0) continue
+            append(text.subSequence(start, at))
+            glyph(item.id, item.alt)
+            start = at + item.alt.length
+        }
+        append(text.subSequence(start, text.length))
+        badge?.let { append(" "); glyph(it.id, "★") }
+    }
+    Text(words, style = style, inlineContent = content, modifier = modifier, maxLines = maxLines, overflow = overflow)
 }

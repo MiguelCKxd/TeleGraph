@@ -2,7 +2,7 @@
 /* TeleGraph mobile interface. All Telegram work happens in the Python core
    (the desktop's tg_ascii package); this file only draws it and forwards
    taps. Interface texts are the desktop's Spanish keys, translated by the
-   core's i18n (34 languages) through /api/strings. */
+   core's i18n through /api/strings. */
 
 const Q = new URLSearchParams(location.search);
 const TOKEN = Q.get('t') || '';
@@ -873,6 +873,7 @@ function adopt(snapshot) {
     state.drafts = {}; state.formats = {}; state.customEmoji = {};
     state.view = 'chats';
   }
+  if (state.language !== snapshot.language) state.languages = null;
   Object.assign(state, {
     stage: snapshot.stage, error: snapshot.error, connection: snapshot.connection,
     accounts: snapshot.accounts, settings: snapshot.settings, version: snapshot.version,
@@ -2518,7 +2519,7 @@ function messageText(message, open = state.open) {
 
 // translation and Telegram AI (desktop: Message tools, Telegram AI) -------------------
 const TRANSLATE_LANGS = [['es', 'Español'], ['en', 'English'], ['ca', 'Català'], ['gl', 'Galego'], ['eu', 'Euskara'], ['pt', 'Português'],
-  ['fr', 'Français'], ['de', 'Deutsch'], ['it', 'Italiano'], ['nl', 'Nederlands'], ['pl', 'Polski'], ['ru', 'Русский'], ['uk', 'Українська'],
+  ['fr', 'Français'], ['it', 'Italiano'], ['nl', 'Nederlands'], ['pl', 'Polski'], ['ru', 'Русский'], ['uk', 'Українська'],
   ['ro', 'Română'], ['el', 'Ελληνικά'], ['tr', 'Türkçe'], ['ar', 'العربية'], ['he', 'עברית'], ['hi', 'हिन्दी'], ['zh', '中文'],
   ['ja', '日本語'], ['ko', '한국어'], ['vi', 'Tiếng Việt'], ['th', 'ไทย'], ['id', 'Bahasa Indonesia']];
 const interfaceLanguage = () => (state.language || 'en').split('-')[0].replace('oc', 'ca').replace('an', 'es');
@@ -7053,7 +7054,14 @@ function welcomeView() {
     attempt(() => api('settings', {values: {theme: value}}), result => { state.settings = result; applySettings(); render(); });
   }}, [['dark', t('Oscuro')], ['light', t('Claro')], ['system', t('Sistema')]].map(([value, text]) =>
     h('option', {value, selected: (state.settings?.theme || 'dark') === value}, text)));
-  if (!state.languages) api('languages').then(list => { state.languages = list; if (state.welcome) render(); }).catch(() => {});
+  if (!state.languages) {
+    const language = state.language;
+    api('languages').then(list => {
+      if (language !== state.language) return;
+      state.languages = list;
+      if (state.welcome) render();
+    }).catch(() => {});
+  }
   const choices = h('div', {class: 'design-choices', role: 'radiogroup', 'aria-label': t('Diseños')}, designs.map(design =>
     h('button', {class: 'design-choice', role: 'radio', 'aria-checked': String(design === chosen), 'aria-label': t(design.name),
       onclick: () => { welcome.choice = design.id; render(); }},

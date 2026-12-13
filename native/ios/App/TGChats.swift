@@ -4,6 +4,94 @@
 import Foundation
 import SwiftUI
 
+/// Telegram identifiers are decimal strings, including those too large for JSON doubles.
+public struct TGEmojiStatus: Hashable, Sendable {
+    let id: String
+    let until: Double?
+
+    init?(_ value: JSONValue?, event: Bool = false) {
+        guard let id = value?[event ? "status" : "emoji_status"]?.string,
+              let number = Int64(id), number > 0 else { return nil }
+        self.id = id
+        until = value?[event ? "until" : "emoji_status_until"]?.double
+    }
+}
+
+/// A peer's name/reply accent and profile background are two independent Telegram palettes.
+/// Documents travel as decimal strings. They cannot be round-tripped through a JSON double.
+public struct TGPeerStyle: Hashable, Sendable {
+    public var color: Int?
+    public var icon: String?
+    public var profileColor: Int?
+    public var profileIcon: String?
+    public var light: [String] = []
+    public var dark: [String] = []
+    public var profileLight: [String] = []
+    public var profileDark: [String] = []
+
+    var isEmpty: Bool {
+        color == nil && icon == nil && profileColor == nil && profileIcon == nil
+            && light.isEmpty && dark.isEmpty && profileLight.isEmpty && profileDark.isEmpty
+    }
+}
+
+extension TGPeerStyle {
+    init(_ value: JSONValue?) {
+        func id(_ key: String) -> Int? {
+            guard let n = value?[key]?.double, n >= 0 else { return nil }
+            return Int(exactly: n)
+        }
+        func document(_ key: String) -> String? {
+            guard let text = value?[key]?.string, let number = Int64(text), number > 0 else { return nil }
+            return text
+        }
+        func colors(_ key: String) -> [String] {
+            value?[key]?.array?.prefix(3).compactMap(\.string).filter {
+                $0.count == 7 && $0.first == "#" && $0.dropFirst().allSatisfy(\.isHexDigit)
+            } ?? []
+        }
+        self.init(color: id("color"), icon: document("icon"), profileColor: id("profile_color"),
+                  profileIcon: document("profile_icon"), light: colors("light"), dark: colors("dark"),
+                  profileLight: colors("profile_light"), profileDark: colors("profile_dark"))
+    }
+}
+
+/// Palettes received after the first page apply in place, without reopening the conversation.
+struct TGPeerPalette {
+    private var names: [Int: TGPeerStyle] = [:]
+    private var profiles: [Int: TGPeerStyle] = [:]
+
+    init(_ value: JSONValue? = nil) {
+        for entry in value?["styles"]?.array ?? [] {
+            let style = TGPeerStyle(entry)
+            if let id = style.color { names[id] = style }
+        }
+        for entry in value?["profiles"]?.array ?? [] {
+            let style = TGPeerStyle(entry)
+            if let id = style.profileColor { profiles[id] = style }
+        }
+    }
+
+    func apply(_ original: TGPeerStyle) -> TGPeerStyle {
+        var style = original
+        if let id = style.color, let name = names[id] {
+            style.light = name.light
+            style.dark = name.dark
+        }
+        if let id = style.profileColor, let profile = profiles[id] {
+            style.profileLight = profile.profileLight
+            style.profileDark = profile.profileDark
+        }
+        return style
+    }
+
+    func apply(_ original: TGChat) -> TGChat {
+        var chat = original
+        chat.peerStyle = apply(original.peerStyle)
+        return chat
+    }
+}
+
 /// One row of the list: the fields of `Core.chat_json` the native screens show.
 public struct TGChat: Identifiable, Hashable, Sendable {
     public var id: Int64
@@ -15,9 +103,14 @@ public struct TGChat: Identifiable, Hashable, Sendable {
     public var archived = false
     public var forum = false
     public var color: Int?
+    public var peerStyle = TGPeerStyle()
     public var photo: String?
     public var online = false
     public var unreadMark = false
+    public var emojiStatus: TGEmojiStatus?
+    public var nameEmoji: [TGDraftEmoji] = []
+    public var draftEmoji: [TGDraftEmoji] = []
+    public var previewEmoji: [TGDraftEmoji] = []
     public var preview = ""
     public var out = false
     /// Seconds since 1970 of the last message, or nil.
@@ -72,15 +165,20 @@ public struct TGChat: Identifiable, Hashable, Sendable {
         archived = value["archived"]?.bool ?? false
         forum = value["forum"]?.bool ?? false
         color = value["color"]?.int.map { Int($0) }
+        peerStyle = TGPeerStyle(value["peer_style"])
         photo = value["photo"]?.string
         online = value["online"]?.bool ?? false
         unreadMark = value["unread_mark"]?.bool ?? false
         preview = value["preview"]?.string ?? ""
+        emojiStatus = TGEmojiStatus(value)
+        nameEmoji = TGDraftEmoji.placed(value["name_emojis"], in: name)
+        previewEmoji = TGDraftEmoji.placed(value["emojis"], in: preview)
         out = value["out"]?.bool ?? false
         date = value["date"]?.double
         status = value["status"]?.string ?? ""
         isSelf = value["self"]?.bool ?? false
         draft = value["draft"]?.string ?? ""
+        draftEmoji = TGDraftEmoji.placed(value["draft_emojis"], in: draft)
         deleteLocal = value["delete_local"]?.bool ?? true
         deleteReceived = value["delete_received"]?.bool ?? false
         hasLink = value["has_link"]?.bool ?? false
@@ -95,8 +193,12 @@ public struct TGFolder: Identifiable, Hashable, Sendable {
     public let title: String
     public let chats: Set<Int64>
     public var pins: [Int64]
+    /// The custom emoji in the title, drawn with their own design.
+    public var emoji: [TGDraftEmoji] = []
     /// 4.0.1: the folder's tag colour, 0-6 (Telegram's peer colours), or nil when it has none.
     public var color: Int? = nil
+    /// 4.0.2: «No colour» chosen in Telegram (-1): the folder shows no tag in the list.
+    public var hidesTag = false
 
     /// 4.0.1: the tag colours (red, orange, violet, green, cyan, blue, pink), as Telegram draws folder tags.
     public static let tagColors: [UInt32] = [0xE15052, 0xE0802B, 0xA05FF3, 0x27A910, 0x27ACCE, 0x3391D4, 0xDD4371]
@@ -114,8 +216,18 @@ public struct TGFolder: Identifiable, Hashable, Sendable {
             return TGFolder(id: id, title: item["title"]?.string ?? "",
                             chats: Set(item["chats"]?.array?.compactMap(\.int) ?? []),
                             pins: item["pins"]?.array?.compactMap(\.int) ?? [],
-                            color: item["color"]?.int.map(Int.init).flatMap { (0..<7).contains($0) ? $0 : nil })
+                            emoji: TGDraftEmoji.placed(item["emojis"], in: item["title"]?.string ?? ""),
+                            color: tagColor(id: id, raw: item["color"]?.int.map(Int.init)),
+                            hidesTag: item["color"]?.int == -1)
         } ?? []
+    }
+
+    /// 4.0.2: a folder that never had a tag colour (Telegram leaves it unset without Premium) still gets one,
+    /// always the same for that folder, so every chat shows its folders in colour as the Telegram app does.
+    static func tagColor(id: Int64, raw: Int?) -> Int? {
+        if let raw, (0..<tagColors.count).contains(raw) { return raw }
+        if raw == -1 { return nil }
+        return Int(UInt64(bitPattern: id) % UInt64(tagColors.count))
     }
 }
 
@@ -125,6 +237,7 @@ public struct TGFoundMessage: Identifiable, Hashable, Sendable {
     public let name: String
     public let text: String
     public let date: Double?
+    public let emoji: [TGDraftEmoji]
     public let index: Int
     public var id: String { "\(peer)-\(index)" }
 }
@@ -226,11 +339,16 @@ public final class TGChatList: ObservableObject {
         searching = false
     }
 
+    func applyPeerPalette(_ palette: TGPeerPalette) {
+        chats = chats.map(palette.apply)
+        archived = archived?.map(palette.apply)
+    }
+
     private func load(_ account: String) async {
         let rows = try? await api.chats()
         guard current(account) else { return }
         if let rows, rows.array != nil {
-            chats = TGChat.list(rows)
+            chats = TGChat.list(rows).map(store.peerPalette.apply)
             loaded = true
         }
         await refreshFolders(account, refresh: true)
@@ -252,7 +370,7 @@ public final class TGChatList: ObservableObject {
 
     public func loadArchived() async {
         guard let account else { return }
-        if let rows = try? await api.archived(), current(account), rows.array != nil { archived = TGChat.list(rows) }
+        if let rows = try? await api.archived(), current(account), rows.array != nil { archived = TGChat.list(rows).map(store.peerPalette.apply) }
     }
 
     public func closeArchive() { archived = nil }
@@ -260,17 +378,22 @@ public final class TGChatList: ObservableObject {
     /// The list's events. True when the event was one of them.
     @discardableResult
     func receive(_ event: TGEvent) -> Bool {
-        guard ["chats", "chat", "chat_patch", "typing"].contains(event.type) else { return false }
+        guard ["chats", "chat", "chat_patch", "typing", "emoji_status"].contains(event.type) else { return false }
         guard let account, event.account == nil || event.account == account else { return true }
         switch event.type {
         case "chats":
             guard event.data.array != nil else { return true }
-            chats = TGChat.list(event.data)
+            chats = TGChat.list(event.data).map(store.peerPalette.apply)
             loaded = true
             if archived != nil { Task { await loadArchived() } }
             if !folders.isEmpty, Date().timeIntervalSince(foldersAt) > 4 {
                 Task { await refreshFolders(account, refresh: false) }
             }
+        case "emoji_status":
+            guard let peer = event.data["peer"]?.int else { return true }
+            let status = TGEmojiStatus(event.data, event: true)
+            if let index = chats.firstIndex(where: { $0.id == peer }) { chats[index].emojiStatus = status }
+            if let index = archived?.firstIndex(where: { $0.id == peer }) { archived?[index].emojiStatus = status }
         case "chat_patch":
             // A chat changed without moving (read receipts, pending messages).
             guard let chat = TGChat(event.data) else { return true }
@@ -338,7 +461,7 @@ public final class TGChatList: ObservableObject {
 
     /// 4.0.1: the folders `peer` is in, as Telegram's folder tags show them: not the folder open, three at most.
     public func tags(_ peer: Int64) -> [TGFolder] {
-        Array(folders.lazy.filter { $0.id != self.folder && $0.chats.contains(peer) && !$0.tag.isEmpty }.prefix(3))
+        Array(folders.lazy.filter { $0.id != self.folder && !$0.hidesTag && $0.chats.contains(peer) && !$0.tag.isEmpty }.prefix(3))
     }
 
     /// The translation key of a chat_activity.py code.
@@ -385,8 +508,9 @@ public final class TGChatList: ObservableObject {
             guard self.current(account), self.query.trimmingCharacters(in: .whitespaces).lowercased() == needle else { return }
             let messages = (found?["messages"]?.array ?? []).enumerated().compactMap { index, item -> TGFoundMessage? in
                 guard let peer = item["peer"]?.int else { return nil }
-                return TGFoundMessage(peer: peer, name: item["name"]?.string ?? "", text: item["message"]?["text"]?.string ?? "",
-                                      date: item["message"]?["date"]?.double, index: index)
+                guard let message = TGMessage(item["message"]) else { return nil }
+                return TGFoundMessage(peer: peer, name: item["name"]?.string ?? "", text: message.body,
+                                      date: message.date, emoji: message.emoji, index: index)
             }
             self.searching = false
             self.global = TGSearchResults(query: needle, chats: TGChat.list(found?["chats"]), messages: messages)
