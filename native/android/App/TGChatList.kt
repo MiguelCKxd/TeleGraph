@@ -351,7 +351,8 @@ fun TGHome(store: TGStore, state: TGState) {
         // 4.0.1: the bottom tabs: over the base of a tab, without a search or the keyboard up.
         val atRoot = if (nowWide) layers.none { !it.route.beside } else layers.isEmpty()
         val showsBar = tabs.size > 1 && atRoot && !searching && !keyboard
-        val barSpace = if (showsBar) tgTabBarHeight(modern = false) else 0.dp
+        var measuredBar by remember { mutableStateOf(0.dp) }
+        val barSpace = if (showsBar) tgTabBarSpace(modern = false, measuredBar) else 0.dp
         // The tab's base: the list, or the screen the tab names, without its «<».
         val root: @Composable () -> Unit = {
             val route = when (shownTab) {
@@ -368,7 +369,7 @@ fun TGHome(store: TGStore, state: TGState) {
             }
         }
         val bar: @Composable () -> Unit = {
-            TGTabBarHost(store, showsBar, tabs, shownTab, unread, modern = false) { tab = it }
+            TGTabBarHost(store, showsBar, tabs, shownTab, unread, modern = false, onHeight = { measuredBar = it }) { tab = it }
         }
         val fab = shownTab == TGTab.Chats && !searching
         if (nowWide) {
@@ -541,7 +542,7 @@ private fun TGChatListScreen(
                 LaunchedEffect(pager, ids) {
                     snapshotFlow { pager.currentPage }.collect { store.chats.selectFolder(ids.getOrNull(it)) }
                 }
-                TGFolderTabs(ids.map { id -> if (id == null) store.t("Todos los chats") else chats.folders.first { it.id == id }.title },
+                TGFolderTabs(store, ids.map { id -> chats.folders.firstOrNull { it.id == id }?.emoji.orEmpty() }, ids.map { id -> if (id == null) store.t("Todos los chats") else chats.folders.first { it.id == id }.title },
                     pager) { scope.launch { pager.animateScrollToPage(it) } }
                 HorizontalPager(pager, Modifier.fillMaxSize(), key = { ids.getOrNull(it) ?: -1L }, beyondViewportPageCount = 1) { page ->
                     TGChatRows(store, state, chats, chats.rows(folderId = ids.getOrNull(page)), archive, ::openResult, selection) { menu = it }
@@ -583,7 +584,7 @@ private fun TGSearchBox(store: TGStore, query: String, changeQuery: (String) -> 
 /** The folders (`.tabs`): the chosen one is framed in the text colour, and the frame follows the
  *  finger while the pages are swiped. */
 @Composable
-private fun TGFolderTabs(titles: List<String>, pager: PagerState, select: (Int) -> Unit) {
+private fun TGFolderTabs(store: TGStore, emoji: List<List<TGDraftEmoji>>, titles: List<String>, pager: PagerState, select: (Int) -> Unit) {
     val theme = LocalTGTheme.current
     val scroll = rememberScrollState()
     val bounds = remember { mutableStateMapOf<Int, Triple<Int, Int, Int>>() }  // x, width, height in px
@@ -624,7 +625,7 @@ private fun TGFolderTabs(titles: List<String>, pager: PagerState, select: (Int) 
                         .padding(horizontal = theme.emDp(0.6f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(title, style = theme.style(TGTextStyle.BODY, bold = on, color = if (on) theme.strong else theme.muted), maxLines = 1)
+                    TGInlineLabel(store, title, emoji[index], style = theme.style(TGTextStyle.BODY, bold = on, color = if (on) theme.strong else theme.muted), maxLines = 1)
                 }
             }
         }
@@ -841,7 +842,7 @@ private fun TGChatRows(
                         }
                         items(found.messages.size, key = { "m-$it" }) { index ->
                             val item = found.messages[index]
-                            val chat = TGChat(id = item.peer, name = item.name, preview = item.text, date = item.date)
+                            val chat = TGChat(id = item.peer, name = item.name, preview = item.text, date = item.date, previewEmoji = item.emoji)
                             TGChatRowView(store, chat, typing = false, modifier = Modifier.clickable { if (selection.ids.isNotEmpty()) selection.toggle(chat.id) else open(TGRoute.Chat(chat)) })
                         }
                     }
@@ -951,8 +952,8 @@ fun TGChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier: Modif
             online = theme.listActivity && chat.online)
         Column(Modifier.weight(1f)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (chat.isSelf) store.t("Saved Messages") else chat.name,
-                    style = theme.style(TGTextStyle.BODY, color = theme.title).copy(fontWeight = theme.titleWeight,
+                TGInlineLabel(store, if (chat.isSelf) store.t("Saved Messages") else chat.name, chat.nameEmoji, chat.emojiStatus,
+                    style = theme.style(TGTextStyle.BODY, color = if (chat.isSelf) theme.title else store.peerPalette.apply(chat.peerStyle).nameColor(theme.dark) ?: theme.title).copy(fontWeight = theme.titleWeight,
                     fontSize = theme.sized(look.nameFontSize, theme.ems(1f))),
                     maxLines = if (largeText) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 // 4.0.1: the action goes in place of the last message and online is a dot on the photo; «●» stays
@@ -987,7 +988,7 @@ fun TGChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier: Modif
                 }
             }
             if (!compact) Row(Modifier.fillMaxWidth().padding(top = theme.emDp(0.15f)), verticalAlignment = Alignment.CenterVertically) {
-                Text(
+                TGInlineLabel(store,
                     when {
                         theme.listActivity && doing != null -> buildAnnotatedString {
                             withStyle(SpanStyle(color = theme.strong)) { append(doing) }
@@ -1000,6 +1001,7 @@ fun TGChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier: Modif
                             append(chat.preview)
                         }
                     },
+                    emoji = if ((theme.listActivity && doing != null)) emptyList() else if (chat.draft.isNotEmpty()) chat.draftEmoji else chat.previewEmoji,
                     style = theme.style(TGTextStyle.BODY, color = theme.secondary)
                         .copy(fontSize = theme.sized(look.previewFontSize, theme.ems(1f))),
                     maxLines = if (largeText) Int.MAX_VALUE else look.previewLines, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
@@ -1025,9 +1027,10 @@ fun TGChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier: Modif
 
 /** 4.0.1: «en línea» on a chat's photo: a green dot ringed with the list's background, as Telegram draws it. */
 @Composable
-internal fun TGOnlineDot(size: Dp, ring: Color, modifier: Modifier = Modifier) {
-    val side = maxOf(10.dp, size * 0.26f)
-    Box(modifier.size(side).clip(CircleShape).background(ring).padding(maxOf(2.dp, side * 0.2f))
+internal fun TGOnlineDot(size: Dp, ring: Color, label: String, modifier: Modifier = Modifier) {
+    val side = maxOf(13.dp, size * 0.32f)
+    Box(modifier.size(side).semantics { contentDescription = label }
+        .clip(CircleShape).background(ring).padding(maxOf(2.dp, side * 0.14f))
         .clip(CircleShape).background(Color(0xFF33C759)))
 }
 
@@ -1092,7 +1095,7 @@ fun TGChatAvatar(store: TGStore, chat: TGChat, size: Dp, online: Boolean = false
                 // A share of the circle, not of the text size: large text does not spill out of it.
                 .copy(fontWeight = FontWeight.SemiBold, fontSize = with(LocalDensity.current) { (size * 0.36f).toSp() }), maxLines = 1)
         }
-        if (online) TGOnlineDot(size, theme.background, Modifier.align(Alignment.BottomEnd))
+        if (online && !chat.isSelf) TGOnlineDot(size, theme.background, store.t("Online"), Modifier.align(Alignment.BottomEnd))
     }
 }
 
@@ -1180,11 +1183,12 @@ private fun TGMessage(chat: TGChat, store: TGStore, modifier: Modifier = Modifie
             .padding(horizontal = theme.emDp(0.45f), vertical = theme.emDp(0.35f)),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.6f))) {
-            Text(if (chat.out) store.t("Tú") else chat.name, style = theme.small(0.82f, theme.strong, bold = true),
+            Text(if (chat.out) store.t("Tú") else chat.name, style = theme.small(0.82f,
+                if (chat.out) theme.strong else chat.peerStyle.nameColor(theme.dark) ?: theme.strong, bold = true),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             Text(TGChatTime.clock(chat.date), style = theme.small(0.82f, theme.muted))
         }
-        TGMessageText(theme, chat.preview, theme.style(TGTextStyle.BODY))
+        TGInlineLabel(store, chat.preview, chat.previewEmoji, style = theme.style(TGTextStyle.BODY))
     }
 }
 

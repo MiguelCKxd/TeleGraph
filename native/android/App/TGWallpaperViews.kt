@@ -4,6 +4,13 @@
 // TGWallpapers.kt and TGConversation.kt do the work.
 package org.tgas.nativeui
 
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import android.content.Context
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -106,19 +113,20 @@ internal fun TGTranslationProvider(store: TGStore, content: @Composable () -> Un
  * turns it back to its own words («Traducción · Mostrar original») and again («Traducción»).
  */
 @Composable
-internal fun TGMessageBody(store: TGStore, message: TGMessage, style: TextStyle, linkColor: Color?, quiet: Color) {
+internal fun TGMessageBody(store: TGStore, message: TGMessage, style: TextStyle, linkColor: Color?, quiet: Color,
+                           quoteStyle: TGPeerStyle) {
     val theme = LocalTGTheme.current
     val look = LocalTGTranslation.current
     val translation = if (look.translate == null || message.service) null
         else look.translated[message.id]?.takeIf { it.text.isNotBlank() }
     if (translation == null) {
-        TGRichText(theme, message.body, message.formats, style, linkColor = linkColor, store = store, emoji = message.emoji)
+        TGRichText(theme, message.body, message.formats, style, linkColor = linkColor, store = store, emoji = message.emoji, quoteStyle = quoteStyle)
         return
     }
     val original = message.id in look.originals
     Column {
-        if (original) TGRichText(theme, message.body, message.formats, style, linkColor = linkColor, store = store, emoji = message.emoji)
-        else TGRichText(theme, translation.text, translation.formats, style, linkColor = linkColor)
+        if (original) TGRichText(theme, message.body, message.formats, style, linkColor = linkColor, store = store, emoji = message.emoji, quoteStyle = quoteStyle)
+        else TGRichText(theme, translation.text, translation.formats, style, linkColor = linkColor, store = store, quoteStyle = quoteStyle)
         Text(if (original) store.t("Translation") else store.t("Translation") + " · " + store.t("Show original"),
             style = theme.small(0.78f, quiet),
             modifier = Modifier.padding(top = 2.dp).clickable(role = Role.Button) { store.conversation.toggleOriginal(message.id) })
@@ -344,9 +352,9 @@ internal fun TGWallpaperHost(store: TGStore, modern: Boolean) {
     }
     wallpapers.gallery?.let { (chat, records) ->
         key("gallery", chat.id) {
-            TGWallpaperChoices(store, modern, store.t("Telegram backgrounds"), records.map { record ->
-                record.name to suspend { store.wallpapers.pick(chat, record) }
-            }) { store.wallpapers.dismissGallery() }
+            TGWallpaperGallery(store, modern, records, { record -> store.wallpapers.pick(chat, record) }) {
+                store.wallpapers.dismissGallery()
+            }
         }
     }
     wallpapers.restoring?.let { chat ->
@@ -359,6 +367,69 @@ internal fun TGWallpaperHost(store: TGStore, modern: Boolean) {
         }
     }
     wallpapers.editor?.let { editor -> key("editor", editor.chat.id, editor.source, editor.key, editor.record?.id) { TGWallpaperEditorSheet(store, editor, modern) } }
+}
+
+/** 4.1: «Fondos de Telegram» as Telegram shows them: a grid of small pictures, the light ones and the dark ones. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TGWallpaperGallery(store: TGStore, modern: Boolean, records: List<TGGalleryWallpaper>,
+                               pick: (TGGalleryWallpaper) -> Unit, onGone: () -> Unit) {
+    val theme = LocalTGTheme.current
+    val scope = rememberCoroutineScope()
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var dark by remember { mutableStateOf(false) }
+    val shown = records.filter { it.dark == dark }
+    val close: () -> Unit = { scope.launch { sheet.hide() }.invokeOnCompletion { onGone() } }
+    val choose: (TGGalleryWallpaper) -> Unit = { record -> scope.launch { sheet.hide() }.invokeOnCompletion { pick(record) } }
+    val title = store.t("Telegram backgrounds")
+    val content: @Composable ColumnScope.() -> Unit = {
+        if (records.any { it.dark }) {
+            val sections = listOf(false to "Light", true to "Dark")
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                sections.forEachIndexed { index, (value, label) ->
+                    SegmentedButton(dark == value, { dark = value }, SegmentedButtonDefaults.itemShape(index, sections.size),
+                        colors = SegmentedButtonDefaults.colors(activeContainerColor = theme.strong.copy(alpha = 0.18f),
+                            activeContentColor = theme.strong, inactiveContainerColor = Color.Transparent,
+                            inactiveContentColor = theme.text, activeBorderColor = theme.line, inactiveBorderColor = theme.line)) {
+                        Text(store.t(label), style = theme.style(TGTextStyle.SUBHEADLINE), maxLines = 1)
+                    }
+                }
+            }
+        }
+        LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxWidth().tgSheetCap(0.7f),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(shown, key = { it.id }) { record -> TGGalleryTile(store, record, modern) { choose(record) } }
+        }
+    }
+    if (modern) TGToolModernSheet(sheet, title, store.t("Cancelar"), close, onGone, content = content)
+    else TGSheet(close, sheet, title) {
+        content()
+        TGButton(store.t("Cancelar"), close)
+    }
+}
+
+/** One background of the gallery: its colours at once, then the picture the core drew of it. */
+@Composable
+private fun TGGalleryTile(store: TGStore, record: TGGalleryWallpaper, modern: Boolean, choose: () -> Unit) {
+    val theme = LocalTGTheme.current
+    val shape = RoundedCornerShape(if (modern) 10.dp else 2.dp)
+    val picture by produceState<ImageBitmap?>(null, record.id) {
+        val file = store.wallpapers.preview(record) ?: return@produceState
+        val url = store.wallpaperUrl(file, preview = true)
+        value = mediaCache.get(url) ?: fetchImage(url)?.also { mediaCache.put(url, it) }
+    }
+    val colors = record.colors.mapNotNull { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() }
+    val fill = when {
+        colors.size > 1 -> Modifier.background(Brush.linearGradient(colors))
+        colors.size == 1 -> Modifier.background(colors[0])
+        else -> Modifier.background(theme.panel)
+    }
+    Box(Modifier.fillMaxWidth().aspectRatio(9f / 16f).clip(shape).then(fill).border(1.dp, theme.text.copy(alpha = 0.12f), shape)
+        .clickable(role = Role.Button, onClickLabel = record.name) { choose() }
+        .semantics { contentDescription = record.name }) {
+        picture?.let { Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+    }
 }
 
 /** A list of choices in a sheet; a choice closes it, then starts its work. */

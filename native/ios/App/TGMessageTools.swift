@@ -36,7 +36,7 @@ public enum TGMessageTool: Identifiable, Hashable, Sendable {
     /// The languages Telegram translates to (app.js TRANSLATE_LANGS), each in its own words.
     static let languages: [(code: String, name: String)] = [
         ("es", "Español"), ("en", "English"), ("ca", "Català"), ("gl", "Galego"), ("eu", "Euskara"), ("pt", "Português"),
-        ("fr", "Français"), ("de", "Deutsch"), ("it", "Italiano"), ("nl", "Nederlands"), ("pl", "Polski"), ("ru", "Русский"),
+        ("fr", "Français"), ("it", "Italiano"), ("nl", "Nederlands"), ("pl", "Polski"), ("ru", "Русский"),
         ("uk", "Українська"), ("ro", "Română"), ("el", "Ελληνικά"), ("tr", "Türkçe"), ("ar", "العربية"), ("he", "עברית"),
         ("hi", "हिन्दी"), ("zh", "中文"), ("ja", "日本語"), ("ko", "한국어"), ("vi", "Tiếng Việt"), ("th", "ไทย"),
         ("id", "Bahasa Indonesia"),
@@ -120,7 +120,8 @@ struct TGMessageToolSheet: View {
                 TGComposeField(label: store.t("Comentario"), text: $written, modern: modern, lines: 3...6)
             }
         case .reactions(let id, let values, let custom):
-            reactions(id, values, custom)
+            TGStickerSheet(store: store, conversation: conversation, custom: true, reactTo: id, modern: modern,
+                           then: then, pickTitle: store.t("Reactions"), reactionValues: custom + values)
         case .stickers(let custom, let reactTo):
             TGStickerSheet(store: store, conversation: conversation, custom: custom, reactTo: reactTo, modern: modern, then: then)
         case .pack(let id, let custom):
@@ -223,94 +224,6 @@ struct TGMessageToolSheet: View {
                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in TGSheetItem(item.0, action: item.1) }
                 }
                 TGSheetItem(store.t("Cancelar"), action: close)
-            }
-        }
-    }
-
-    // MARK: every reaction (reactionPicker)
-
-    /// Phase 3h: the custom emoji reactions used lately and «+» for any custom emoji (Telegram Premium).
-    @ViewBuilder
-    private func customReactions(_ id: Int64, _ custom: [String], chosen: Set<String>, side: CGFloat,
-                                 react: @escaping (String) -> Void) -> some View {
-        let conversation = conversation
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: modern ? 8 : theme.emLength(0.3)) {
-                ForEach(custom, id: \.self) { value in
-                    Button { react(value) } label: {
-                        TGStickerImage(store: store, id: value, emoji: "◆", side: side)
-                            .padding(4)
-                            .background(chosen.contains(value) ? theme.strong.opacity(0.25) : .clear,
-                                        in: modern ? AnyShape(Circle()) : AnyShape(Rectangle()))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(store.t("Custom emoji"))
-                    .accessibilityAddTraits(chosen.contains(value) ? .isSelected : [])
-                }
-                if modern {
-                    Button { then { conversation.tool = .stickers(custom: true, reactTo: id) } } label: {
-                        Image(systemName: "plus").font(.title3).frame(width: side + 8, height: side + 8)
-                            .background(theme.text.opacity(0.08), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(theme.controlStrong)
-                    .accessibilityLabel(store.t("Custom emoji"))
-                } else {
-                    TGButton("+", label: store.t("Custom emoji")) { then { conversation.tool = .stickers(custom: true, reactTo: id) } }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func reactions(_ id: Int64, _ values: [String], _ custom: [String]) -> some View {
-        let chosen = Set(conversation.message(id)?.reactions.filter(\.chosen).map(\.value) ?? [])
-        let react = { (value: String) in go { await conversation.react(id, value) }() }
-        if modern {
-            NavigationStack {
-                ScrollView {
-                    customReactions(id, custom, chosen: chosen, side: 36, react: react)
-                        .padding(.horizontal, 16).padding(.top, 12)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 52), spacing: 8)], spacing: 8) {
-                        ForEach(values, id: \.self) { value in
-                            Button { react(value) } label: {
-                                Text(value).font(.system(size: 30)).frame(width: 52, height: 52)
-                                    .background(chosen.contains(value) ? theme.strong.opacity(0.25) : .clear, in: Circle())
-                            }
-                            .accessibilityLabel(value)
-                            .accessibilityAddTraits(chosen.contains(value) ? .isSelected : [])
-                        }
-                    }
-                    .padding(16)
-                }
-                .background(theme.fill(theme.background))
-                .navigationTitle(store.t("Reactions"))
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrong)
-                    }
-                }
-            }
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-            .presentationBackground(theme.translucent ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(theme.background))
-            .presentationCornerRadius(theme.modernSheetRadius)
-        } else {
-            TGSheet(title: store.t("Reactions")) {
-                TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.5) {
-                    TGFlow(spacing: theme.emLength(0.3)) {
-                        ForEach(values, id: \.self) { value in
-                            TGButton(value, label: value) { react(value) }
-                                .background(chosen.contains(value) ? theme.strong.opacity(0.22) : .clear)
-                                .accessibilityAddTraits(chosen.contains(value) ? .isSelected : [])
-                        }
-                    }
-                    .padding(.horizontal, theme.emLength(0.4))
-                }
-                customReactions(id, custom, chosen: chosen, side: theme.emLength(1.6), react: react)
-                    .padding(.horizontal, theme.emLength(0.4)).padding(.top, theme.emLength(0.4))
-                TGSheetItem(store.t("Cancelar"), action: close).padding(.top, theme.emLength(0.4))
             }
         }
     }

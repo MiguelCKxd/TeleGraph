@@ -93,6 +93,8 @@ data class TGGalleryWallpaper(
     val blur: Boolean = false,
     val intensity: Int? = null,
     val rotation: Int? = null,
+    /** 4.1: made for dark mode (Telegram's own dark ones and those of its themes' night versions). */
+    val dark: Boolean = false,
 ) {
     companion object {
         fun list(value: Any?): List<TGGalleryWallpaper> {
@@ -105,7 +107,8 @@ data class TGGalleryWallpaper(
                     name = item.optString("name").ifEmpty { item.optString("id") },
                     colors = (0 until (colors?.length() ?: 0)).map { colors!!.optString(it) }.filter { TG_COLOR.matches(it) },
                     hasFile = item.optBoolean("has_file"), pattern = item.optBoolean("pattern"), motion = item.optBoolean("motion"),
-                    blur = item.optBoolean("blur"), intensity = number("intensity"), rotation = number("rotation"))
+                    blur = item.optBoolean("blur"), intensity = number("intensity"), rotation = number("rotation"),
+                    dark = item.optBoolean("dark"))
             }
         }
     }
@@ -520,6 +523,19 @@ class TGWallpapers(private val store: TGStore) {
     } catch (error: Exception) {
         failed(error, owner)
         null
+    }
+
+    /** 4.1: the file of a «Fondos de Telegram» entry's small picture, drawn by the core once; null when it has none. */
+    suspend fun preview(record: TGGalleryWallpaper): String? {
+        val owner = account ?: return null
+        if (!current(owner)) return null
+        val name = try {
+            api.wallpaperPreview(account = owner, id = record.id) as? String
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            null
+        }
+        return if (current(owner)) name else null
     }
 
     /** A Telegram background chosen from «Fondos de Telegram»: its editor. */

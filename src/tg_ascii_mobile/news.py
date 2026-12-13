@@ -1,5 +1,8 @@
 """One Telegram feed page at a time, scoped to the current mobile account."""
 import asyncio
+import base64
+import json
+import os
 
 
 class MobileNews:
@@ -7,6 +10,42 @@ class MobileNews:
         self._news_epoch = getattr(self, '_news_epoch', 0) + 1
         self._news_owner = None
         self._news_ads = {}
+
+    # 4.1: the newest posts of each section stay on the device, with the account's data, so «Noticias» shows
+    # them at once next time while Telegram answers. They go with the account (logout) and with the app's data.
+    KEPT_NEWS = 20
+
+    def _news_kept(self, account, section):
+        if not isinstance(account, str) or not account or '/' in account or section not in ('added', 'for_you'):
+            raise ValueError('Invalid news page')
+        return self.root / 'mobile' / f'news-{account}-{section}.json'
+
+    def _keep_news(self, account, section, rows):
+        path = self._news_kept(account, section)
+        partial = path.with_name(path.name + '.partial')
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            partial.write_text(json.dumps(list(rows)[:self.KEPT_NEWS]), encoding='utf-8')
+            os.replace(partial, path)
+        except (OSError, TypeError, ValueError):
+            partial.unlink(missing_ok=True)
+
+    async def api_news_kept(self, account, section):
+        """The posts kept from the last first page of a section, or none."""
+        self._news_backend(account)
+        path = self._news_kept(account, section)
+        try:
+            rows = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return {'rows': []}
+        return {'rows': [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []}
+
+    def forget_news(self, account):
+        for section in ('added', 'for_you'):
+            try:
+                self._news_kept(account, section).unlink(missing_ok=True)
+            except (OSError, ValueError):
+                pass
 
     def _news_backend(self, account):
         if (not account or account != self.account or self.locked or self.in_background
@@ -24,7 +63,10 @@ class MobileNews:
         if getattr(self, '_news_owner', None) != owner:
             self._news_ads = {}
             self._news_owner = owner
-        result = await asyncio.wait_for(news_page(backend.client, section, cursor, limit, first), 45)
+        # 4.1: each post brings its blurred preview (a tiny JPEG Telegram already sends), so the feed shows
+        # its pictures at once instead of waiting for one download per post.
+        result = await asyncio.wait_for(news_page(backend.client, section, cursor, limit, first,
+                                                  embedded_previews=True), 45)
         if (self._news_backend(account) is not backend or self._push_generation != generation
                 or getattr(self, '_news_epoch', 0) != epoch):
             raise PermissionError('News view changed')
@@ -42,6 +84,11 @@ class MobileNews:
             row.pop('restrictions', None)
             row['text'] = self.text(row['text'])
             row['channel'] = self.text(row['channel'])
+            preview = row.pop('thumbnail', None)
+            if isinstance(preview, (bytes, bytearray)) and len(preview) <= 8192:
+                row['preview'] = base64.b64encode(preview).decode('ascii')
+        if first and cursor is None and result.get('status') == 'ok':
+            self._keep_news(account, section, result.get('rows', ()))
         return result
 
     async def api_news_ad_event(self, account, section, ad_id, clicked=False):

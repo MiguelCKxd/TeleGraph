@@ -28,7 +28,7 @@ class StoriesOneNew(TestCase):
         for language in i18n.LANGUAGES:
             i18n.set_language(language)
             text = i18n.tr('1 new')
-            self.assertTrue('1' in text or '১' in text, (language, text))
+            self.assertEqual([int(digit) for digit in text if digit.isdecimal()], [1], (language, text))
             self.assertNotIn('{count}', text, language)
         i18n.set_language('es')
         self.assertEqual((i18n.tr('1 new'), i18n.tr('{count} new')), ('1 nueva', '{count} nuevas'))

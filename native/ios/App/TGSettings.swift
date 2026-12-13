@@ -136,6 +136,11 @@ public struct TGHistoryRow: Identifiable, Hashable, Sendable {
     var available = false
     var located = false
     var saved = ""
+    /// 4.1: what the entry was: the message of a notification, or the chat a file came from.
+    var content = ""
+    /// 4.1: the downloaded photo or video's thumbnail, or a symbol for the kind of file.
+    var thumbnail: URL?
+    var symbol: String?
     public var id: String { key.map(String.init) ?? title + "|" + line }
 }
 
@@ -192,6 +197,10 @@ public enum TGSettingsSheet: Identifiable {
     case siri([TGSiriChat])
     /// Phase 3o: the custom emoji of «Emoji status».
     case emojiStatus
+    /// 4.1: «Edit profile», as Telegram's.
+    case accountEditor
+    /// 4.1 (point 16): Telegram Premium's «Profile / Name» screen, open on `field` (profile_color or name_color).
+    case profileStyle(String)
 
     /// The same sheet while its contents change (a history selecting, a check that answered).
     public var id: String {
@@ -208,6 +217,8 @@ public enum TGSettingsSheet: Identifiable {
         case .palette(let palette): "palette-" + palette.field
         case .siri: "siri"
         case .emojiStatus: "emoji-status"
+        case .accountEditor: "account-editor"
+        case .profileStyle(let field): "profile-style-" + field
         }
     }
 }
@@ -396,10 +407,15 @@ public final class TGSettings: ObservableObject {
         self.look = look?.object != nil ? look! : .object([:])
         loaded = true
         await loadTab(self.tab)
-        if let list = try? await api.languages().array, current() {
+        await refreshLanguages()
+        await refreshCache()
+    }
+
+    private func refreshLanguages() async {
+        let language = text("language")
+        if let list = try? await api.languages().array, current(), language == text("language") {
             languages = list.compactMap { pair in pair.array.map { TGSettingOption(value: tgText($0.first), label: tgText($0.dropFirst().first)) } }
         }
-        await refreshCache()
     }
 
     private func refreshCache() async {
@@ -677,7 +693,10 @@ public final class TGSettings: ObservableObject {
         let before = text("language")
         guard let result = await call({ try await api.settings(values: changes) }), result.object != nil else { return false }
         values = result
-        if changes["language"] != nil, result["language"]?.string != before { await store.relocalize() }
+        if changes["language"] != nil, result["language"]?.string != before {
+            await store.relocalize()
+            await refreshLanguages()
+        }
         return true
     }
 
@@ -822,7 +841,10 @@ public final class TGSettings: ObservableObject {
             logoDraft = nil
             TGHaptics.success()
             await store.refreshLook()
-            if text("language") != before { await store.relocalize() }
+            if text("language") != before {
+                await store.relocalize()
+                await refreshLanguages()
+            }
         })
     }
 
@@ -990,15 +1012,48 @@ public final class TGSettings: ObservableObject {
                 let name = row["name"]?.string ?? ""
                 let line = [states[state].map(t) ?? state, total > 0 ? ByteCountFormatter.string(fromByteCount: total, countStyle: .file) : "",
                             date(row["stamp"])].filter { !$0.isEmpty }.joined(separator: " · ")
-                return TGHistoryRow(key: key, title: name.isEmpty ? t("File") : name, line: line, peer: row["peer"]?.int ?? 0,
-                                    messageID: row["message_id"]?.int ?? 0, available: row["available"]?.bool ?? false,
-                                    located: row["located"]?.bool ?? false, saved: row["saved"]?.string ?? "")
+                let peer = row["peer"]?.int ?? 0
+                let messageID = row["message_id"]?.int ?? 0
+                var entry = TGHistoryRow(key: key, title: name.isEmpty ? t("File") : name, line: line, peer: peer,
+                                         messageID: messageID, available: row["available"]?.bool ?? false,
+                                         located: row["located"]?.bool ?? false, saved: row["saved"]?.string ?? "")
+                // 4.1: the chat it came from and what the file is.
+                entry.content = store.chats.chat(peer)?.name ?? ""
+                let kind = Self.fileKind(name)
+                entry.symbol = kind.symbol
+                if kind.visual, peer != 0, messageID > 0, store.inlineMedia {
+                    entry.thumbnail = api.resource("/media", ["peer": String(peer), "id": String(messageID), "thumb": "1"])
+                }
+                return entry
             }
             let phases = ["received": "Received", "duplicate": "Duplicate suppressed", "suppressed": "Not shown",
                           "in_app": "Shown in app", "submitted": "Submitted to system", "failed": "Delivery failed"]
             let phase = row["phase"]?.string ?? ""
-            return TGHistoryRow(key: key, title: (phases[phase].map(t) ?? phase) + " · " + (row["source"]?.string ?? ""),
-                                line: [date(row["stamp"]), row["content"]?.string ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+            let what = (phases[phase].map(t) ?? phase) + " · " + (row["source"]?.string ?? "")
+            // 4.1: a notification shown keeps «chat: message»; the entry leads with who wrote and what.
+            let content = row["content"]?.string ?? ""
+            guard !content.isEmpty else {
+                return TGHistoryRow(key: key, title: what, line: date(row["stamp"]))
+            }
+            let parts = content.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            var entry = TGHistoryRow(key: key, title: parts.count == 2 && !parts[0].isEmpty ? parts[0] : what,
+                                     line: [what, date(row["stamp"])].joined(separator: " · "))
+            entry.content = parts.count == 2 && !parts[0].isEmpty ? parts[1] : content
+            entry.symbol = "bell"
+            return entry
+        }
+    }
+
+    /// What kind of file a downloaded name is: its symbol, and whether it has a picture to show.
+    static func fileKind(_ name: String) -> (symbol: String, visual: Bool) {
+        switch (name as NSString).pathExtension.lowercased() {
+        case "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "bmp", "tif", "tiff": ("photo", true)
+        case "mp4", "mov", "m4v", "webm", "mkv", "avi", "3gp": ("film", true)
+        case "mp3", "m4a", "ogg", "oga", "opus", "wav", "flac", "aac": ("music.note", false)
+        case "zip", "rar", "7z", "tar", "gz", "xz": ("archivebox", false)
+        case "pdf": ("doc.richtext", false)
+        case "apk", "ipa": ("shippingbox", false)
+        default: ("doc", false)
         }
     }
 

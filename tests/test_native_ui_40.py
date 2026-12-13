@@ -147,7 +147,7 @@ class InterfaceLook(TestCase):
     def test_custom_colours_corners_presentation_and_swipes(self):
         from tg_ascii_mobile.native_ui import interface_look
         values = {'text_color': '#ffffff', 'background_color': '#000000', 'accent_color': '#ff0000',
-                  'button_radius': 12, 'menu_radius': 'x', 'advanced_features': {'chat_list_activity': False}}
+                  'button_radius': 12, 'menu_radius': 'x', 'mobile_features': {'chat_list_activity': False}}
         appearance = {'swipe_right': 'archive', 'swipe_left': 'bogus', 'effects': {'text_uppercase': True},
                       'presentation': {'controls': 'icons', 'separators': 'none', 'row_height': 999}, 'background': 'b.jpg', 'dim': 40}
         look = interface_look(values, appearance, 'dark')
@@ -160,16 +160,17 @@ class InterfaceLook(TestCase):
         self.assertTrue(look['uppercase'])
         self.assertEqual(look['effects'], {'text_uppercase': True})
         self.assertFalse(look['list_activity'])
-        self.assertEqual(look['native'], {'material': 'solid', 'haptics': True, 'motion': 'normal', 'floating_button': True, 'close_picker': True, 'folder_tags': False, 'tab_bar': True, 'transparent': False})
+        # 4.1: the bottom tabs follow Appearance's «Navegación» (the menu here).
+        self.assertEqual(look['native'], {'material': 'solid', 'haptics': True, 'motion': 'normal', 'floating_button': True, 'close_picker': True, 'folder_tags': False, 'transparent': False, 'tab_bar': False})
         self.assertEqual((look['background'], look['dim']), ('b.jpg', 40))
 
 
     def test_native_options_keep_valid_choices_only(self):
         from tg_ascii_mobile.native_ui import native_options
         self.assertEqual(native_options({'material': 'translucent', 'haptics': False, 'motion': 'fast', 'floating_button': 0}),
-                         {'material': 'translucent', 'haptics': False, 'motion': 'fast', 'floating_button': True, 'close_picker': True, 'folder_tags': False, 'tab_bar': True, 'transparent': False})
+                         {'material': 'translucent', 'haptics': False, 'motion': 'fast', 'floating_button': True, 'close_picker': True, 'folder_tags': False, 'transparent': False})
         self.assertEqual(native_options({'material': 'glass', 'haptics': 'no', 'motion': None}),
-                         {'material': 'solid', 'haptics': True, 'motion': 'normal', 'floating_button': True, 'close_picker': True, 'folder_tags': False, 'tab_bar': True, 'transparent': False})
+                         {'material': 'solid', 'haptics': True, 'motion': 'normal', 'floating_button': True, 'close_picker': True, 'folder_tags': False, 'transparent': False})
         self.assertEqual(native_options(None)['motion'], 'normal')
 
 
@@ -474,14 +475,38 @@ class NativeTexts(TestCase):
             'nb': 'Administrator|Album|Alias|Bio|Bot|Chat|Format|Normal|Pause|SD · Standard|Send|Send >|Spoiler|Status|System|Type|Video',
             'fil': 'Album|Audio|Bot|Cache|Chat|Link|Menu|Normal|Spoiler|Video|Web',
             'vi': 'Album|Menu|Video|Web',
+            'af': 'Album|Alias|Bot|Open|Spoiler|Status|Stop|Stories|Video|Web|{count} stories',
+            'az': 'Audio|Bot|Format|Normal|Status|Video',
+            'bs': 'Administrator|Album|Audio|Bot|Format|Offline|Online|Spoiler|Status|Video|Web',
+            'cs': 'Album|Alias|Audio|Bot|Chat|Offline|Online|Spoiler|Text|Video|Web',
+            'cy': 'Bot|Camera|Logos|Modern|Spoiler',
+            'da': ('Administrator|Album|Alias|Bot|Cache|Chat|Chats|Design|Downloads|Format|Information|Link|Links|Menu|'
+                   'Navigation|Normal|Offline|Online|Orange|Pause|Pink|Quiz|Rotation|SD · Standard|Send|Send >|Spoiler|Status|Stop|System|Type|Version|Vibration|Video|Web'),
+            'et': 'Album|Bot|Link|Number|Spoiler|Video',
+            'ga': 'Bot|Spoiler|Stop',
+            'hr': 'Administrator|Album|Audio|Bot|Format|Spoiler|Status|Video|Web',
+            'hu': 'Album|Alias|Bot|Link|Modern|Offline|Online|Spoiler|Web',
+            'id': 'Album|Alias|Audio|Bot|Cache|Format|Menu|Modern|Normal|Spoiler|Status|Video|Volume (%)|Web',
+            'is': 'Sent.|Spoiler',
+            'lv': 'Audio|Video',
+            'ms': 'Album|Alias|Audio|Bot|Cache|Format|Menu|Normal|Spoiler|Status|Video|Web',
+            'mt': 'Album|Bot|Chat|Chats|Format|Logos|Menu|Spoiler|Status|Web',
+            'nn': 'Administrator|Album|Alias|Bot|Format|Normal|Pause|Send|Send >|Spoiler|Status|System|Type|Video',
+            'sk': 'Album|Alias|Audio|Bot|Menu|Offline|Online|Spoiler|Stop|Text|Video|Web',
+            'sl': 'Album|Bot|Spoiler|Video',
+            'sq': 'Audio|Bot|Spoiler|Video|Web',
+            'sw': 'Video',
+            'tr': 'Bot|Modern|Normal|Spoiler|Video|Web',
+            'uz': 'Administrator|Bot|Video',
         }
+        identical['ro-MD'] = identical['ro']
         identical['ca-valencia'] = identical['ca']
         identical['es-x-chileno'] = identical['es-x-andaluz'] = identical['es']
         identical['es-419'] = identical['es'] + '|Video|Videos'
         brands = {'Telegram Premium', 'Telegram AI'}
         self.addCleanup(i18n.set_language, i18n.get_language())
         strings.install()
-        self.assertEqual(len(i18n.LANGUAGES), 35)
+        self.assertEqual(len(i18n.LANGUAGES), 80)
         for language in i18n.LANGUAGES:
             i18n.set_language(language)
             allowed = set(identical.get(language, '').split('|')) | brands

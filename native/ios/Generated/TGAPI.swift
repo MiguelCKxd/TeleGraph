@@ -7,6 +7,7 @@ public let TGAPIVersion = 1
 /// Every method of the core, by its wire name.
 public enum TGMethod: String, CaseIterable, Sendable {
     case accountAdd = "account_add"
+    case accountDetails = "account_details"
     case accountReorder = "account_reorder"
     case accountSelect = "account_select"
     case addContact = "add_contact"
@@ -54,6 +55,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case deleteChat = "delete_chat"
     case deleteContact = "delete_contact"
     case deleteMany = "delete_many"
+    case deleteMyPhoto = "delete_my_photo"
     case design = "design"
     case designReturn = "design_return"
     case designSettings = "design_settings"
@@ -81,6 +83,8 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case downloadStatus = "download_status"
     case draft = "draft"
     case edit = "edit"
+    case emojiPhotoEmoji = "emoji_photo_emoji"
+    case emojiPhotoOptions = "emoji_photo_options"
     case expectExternal = "expect_external"
     case exportCancel = "export_cancel"
     case exportDiscard = "export_discard"
@@ -140,11 +144,13 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case messageReadDetails = "message_read_details"
     case movePin = "move_pin"
     case muteChat = "mute_chat"
+    case myChannels = "my_channels"
     case myProfile = "my_profile"
     case nativeDialog = "native_dialog"
     case nativeDialogCancel = "native_dialog_cancel"
     case nativeLook = "native_look"
     case newsAdEvent = "news_ad_event"
+    case newsKept = "news_kept"
     case newsPage = "news_page"
     case notificationHistory = "notification_history"
     case notificationHistoryClear = "notification_history_clear"
@@ -191,6 +197,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case restart = "restart"
     case retry = "retry"
     case ringtones = "ringtones"
+    case saveAccount = "save_account"
     case saveMyProfile = "save_my_profile"
     case saveNotifyContacts = "save_notify_contacts"
     case saveNotifyPreferences = "save_notify_preferences"
@@ -217,13 +224,20 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case sendPoll = "send_poll"
     case sendSticker = "send_sticker"
     case sendVoice = "send_voice"
+    case setAutomation = "set_automation"
     case setBackground = "set_background"
+    case setBirthday = "set_birthday"
     case setChatTranslation = "set_chat_translation"
     case setColor = "set_color"
     case setDefaultReaction = "set_default_reaction"
     case setDiscussion = "set_discussion"
+    case setEmojiPhoto = "set_emoji_photo"
     case setEmojiStatus = "set_emoji_status"
     case setLogoPhoto = "set_logo_photo"
+    case setMyPhoto = "set_my_photo"
+    case setPersonalChannel = "set_personal_channel"
+    case setProfilePrivacy = "set_profile_privacy"
+    case setStyle = "set_style"
     case settings = "settings"
     case shareContacts = "share_contacts"
     case sharedMedia = "shared_media"
@@ -245,6 +259,8 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case storyShare = "story_share"
     case storyViewers = "story_viewers"
     case strings = "strings"
+    case styleGifts = "style_gifts"
+    case styleIcons = "style_icons"
     case suggestBirthday = "suggest_birthday"
     case summarize = "summarize"
     case syncBackground = "sync_background"
@@ -264,6 +280,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case voiceStop = "voice_stop"
     case vote = "vote"
     case wallpaperGallery = "wallpaper_gallery"
+    case wallpaperPreview = "wallpaper_preview"
     case watch = "watch"
     case welcome = "welcome"
     case windowClose = "window_close"
@@ -299,8 +316,10 @@ public enum TGEventType: String, CaseIterable, Sendable {
     case noticeRevoked = "notice_revoked"
     case otherAccount = "other_account"
     case outbox = "outbox"
+    case peerPalettes = "peer_palettes"
     case qr = "qr"
     case read = "read"
+    case replyStyles = "reply_styles"
     case settings = "settings"
     case stage = "stage"
     case status = "status"
@@ -312,6 +331,13 @@ public extension TGClient {
     @discardableResult
     func accountAdd() async throws -> JSONValue {
         try await call("account_add", [:])
+    }
+    /// Everything «Edit profile» shows, read again each time the screen opens.
+    @discardableResult
+    func accountDetails(account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        if let account { params["account"] = account }
+        return try await call("account_details", params)
     }
     @discardableResult
     func accountReorder(keys: JSONValue) async throws -> JSONValue {
@@ -653,6 +679,12 @@ public extension TGClient {
         if let account { params["account"] = account }
         return try await call("delete_many", params)
     }
+    @discardableResult
+    func deleteMyPhoto(account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        if let account { params["account"] = account }
+        return try await call("delete_my_photo", params)
+    }
     /// Use another design on this device. Between the web and a native design the app shell swaps the
     /// interface at once; between two native designs the native interface follows the `appearance` event
     /// (native_look carries the design).
@@ -849,14 +881,30 @@ public extension TGClient {
         if let photoQuality { params["photo_quality"] = photoQuality }
         return try await call("draft", params)
     }
+    /// Edits a message's text; 4.0.2: ``media``, a staged file, also replaces its photo (Telegram's edit of
+    /// one's own photo), and without ``text`` its caption stays as it is, formatting included. The staged
+    /// file goes once Telegram has it; an edit stored to send later keeps it.
     @discardableResult
-    func edit(peer: JSONValue, id: JSONValue, text: JSONValue, custom: JSONValue? = nil) async throws -> JSONValue {
+    func edit(peer: JSONValue, id: JSONValue, text: JSONValue? = nil, custom: JSONValue? = nil, media: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
         params["peer"] = peer
         params["id"] = id
-        params["text"] = text
+        if let text { params["text"] = text }
         if let custom { params["custom"] = custom }
+        if let media { params["media"] = media }
         return try await call("edit", params)
+    }
+    /// The emoji Telegram suggests for a profile photo, as documents /sticker can draw.
+    @discardableResult
+    func emojiPhotoEmoji(account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        if let account { params["account"] = account }
+        return try await call("emoji_photo_emoji", params)
+    }
+    /// «Use an emoji»: its backgrounds; the emoji come from api_emoji_photo_emoji.
+    @discardableResult
+    func emojiPhotoOptions() async throws -> JSONValue {
+        try await call("emoji_photo_options", [:])
     }
     /// The page opens a picker/viewer of the system: do not lock for that.
     @discardableResult
@@ -1307,6 +1355,13 @@ public extension TGClient {
         if let duration { params["duration"] = duration }
         return try await call("mute_chat", params)
     }
+    /// The public channels you own that can be your personal channel.
+    @discardableResult
+    func myChannels(account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        if let account { params["account"] = account }
+        return try await call("my_channels", params)
+    }
     @discardableResult
     func myProfile() async throws -> JSONValue {
         try await call("my_profile", [:])
@@ -1340,6 +1395,14 @@ public extension TGClient {
         params["ad_id"] = adId
         if let clicked { params["clicked"] = clicked }
         return try await call("news_ad_event", params)
+    }
+    /// The posts kept from the last first page of a section, or none.
+    @discardableResult
+    func newsKept(account: JSONValue, section: JSONValue) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["section"] = section
+        return try await call("news_kept", params)
     }
     @discardableResult
     func newsPage(account: JSONValue, section: JSONValue, cursor: JSONValue? = nil, limit: JSONValue? = nil, first: JSONValue? = nil) async throws -> JSONValue {
@@ -1671,6 +1734,17 @@ public extension TGClient {
     func ringtones() async throws -> JSONValue {
         try await call("ringtones", [:])
     }
+    /// The name, bio and username of «Edit profile», saved together (its ✓).
+    @discardableResult
+    func saveAccount(first: JSONValue, last: JSONValue, about: JSONValue, username: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["first"] = first
+        params["last"] = last
+        params["about"] = about
+        params["username"] = username
+        if let account { params["account"] = account }
+        return try await call("save_account", params)
+    }
     @discardableResult
     func saveMyProfile(first: JSONValue, last: JSONValue, about: JSONValue, username: JSONValue) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
@@ -1923,6 +1997,14 @@ public extension TGClient {
         if let topicId { params["topic_id"] = topicId }
         return try await call("send_voice", params)
     }
+    /// «Chat automation»: a bot that replies on your behalf (Telegram Business), or none.
+    @discardableResult
+    func setAutomation(username: JSONValue? = nil, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        if let username { params["username"] = username }
+        if let account { params["account"] = account }
+        return try await call("set_automation", params)
+    }
     /// Apply the picked background only to the account that began the edit.
     @discardableResult
     func setBackground(key: JSONValue, target: JSONValue? = nil, sync: JSONValue? = nil, account: JSONValue? = nil) async throws -> JSONValue {
@@ -1932,6 +2014,15 @@ public extension TGClient {
         if let sync { params["sync"] = sync }
         if let account { params["account"] = account }
         return try await call("set_background", params)
+    }
+    @discardableResult
+    func setBirthday(day: JSONValue? = nil, month: JSONValue? = nil, year: JSONValue? = nil, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        if let day { params["day"] = day }
+        if let month { params["month"] = month }
+        if let year { params["year"] = year }
+        if let account { params["account"] = account }
+        return try await call("set_birthday", params)
     }
     /// Translate this conversation automatically (Premium) into language, or stop.
     @discardableResult
@@ -1969,6 +2060,18 @@ public extension TGClient {
         if let account { params["account"] = account }
         return try await call("set_discussion", params)
     }
+    /// An emoji or a sticker over one of the gradients, as Telegram's «Use an emoji» and its «Stickers»
+    /// tab. A sticker goes with the pack it belongs to (VideoSizeStickerMarkup): one that is in no pack
+    /// cannot be used. Telegram has no such markup for gifts, so they are not offered.
+    @discardableResult
+    func setEmojiPhoto(emoji: JSONValue, background: JSONValue, sticker: JSONValue? = nil, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["emoji"] = emoji
+        params["background"] = background
+        if let sticker { params["sticker"] = sticker }
+        if let account { params["account"] = account }
+        return try await call("set_emoji_photo", params)
+    }
     @discardableResult
     func setEmojiStatus(id: JSONValue? = nil, duration: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
@@ -1982,6 +2085,41 @@ public extension TGClient {
         params["key"] = key
         if let account { params["account"] = account }
         return try await call("set_logo_photo", params)
+    }
+    /// A picture from the library or the camera (staged by /upload) as your profile photo.
+    @discardableResult
+    func setMyPhoto(key: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["key"] = key
+        if let account { params["account"] = account }
+        return try await call("set_my_photo", params)
+    }
+    @discardableResult
+    func setPersonalChannel(peer: JSONValue? = nil, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        if let peer { params["peer"] = peer }
+        if let account { params["account"] = account }
+        return try await call("set_personal_channel", params)
+    }
+    /// Who sees the bio or the birthday; its exceptions stay.
+    @discardableResult
+    func setProfilePrivacy(field: JSONValue, base: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["field"] = field
+        params["base"] = base
+        if let account { params["account"] = account }
+        return try await call("set_profile_privacy", params)
+    }
+    /// A colour with its background icons, or a collectible gift's style, or none (reset).
+    @discardableResult
+    func setStyle(field: JSONValue, color: JSONValue? = nil, backgroundEmoji: JSONValue? = nil, collectible: JSONValue? = nil, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["field"] = field
+        if let color { params["color"] = color }
+        if let backgroundEmoji { params["background_emoji"] = backgroundEmoji }
+        if let collectible { params["collectible"] = collectible }
+        if let account { params["account"] = account }
+        return try await call("set_style", params)
     }
     @discardableResult
     func settings(values: JSONValue? = nil) async throws -> JSONValue {
@@ -2149,6 +2287,20 @@ public extension TGClient {
         if let includeWeb { params["include_web"] = includeWeb }
         return try await call("strings", params)
     }
+    /// «Use a gift»: your collectible gifts that carry a style (StarGiftUnique.peer_color).
+    @discardableResult
+    func styleGifts(account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        if let account { params["account"] = account }
+        return try await call("style_gifts", params)
+    }
+    /// «Add icons»: the custom emoji Telegram offers as background icons of a profile or of replies.
+    @discardableResult
+    func styleIcons(account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        if let account { params["account"] = account }
+        return try await call("style_icons", params)
+    }
     @discardableResult
     func suggestBirthday(peer: JSONValue, day: JSONValue, month: JSONValue, year: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
@@ -2264,9 +2416,10 @@ public extension TGClient {
     }
     /// Stop recording: the voice message waits (staged) to be listened to and sent.
     @discardableResult
-    func voiceStop(capture: JSONValue? = nil) async throws -> JSONValue {
+    func voiceStop(capture: JSONValue? = nil, previous: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
         if let capture { params["capture"] = capture }
+        if let previous { params["previous"] = previous }
         return try await call("voice_stop", params)
     }
     @discardableResult
@@ -2283,6 +2436,15 @@ public extension TGClient {
         var params: [String: JSONValue] = [:]
         params["account"] = account
         return try await call("wallpaper_gallery", params)
+    }
+    /// 4.1: a small picture of one «Fondos de Telegram» entry, drawn once and kept: its name for
+    /// /chat-wallpaper (preview), or None when Telegram has no picture of it.
+    @discardableResult
+    func wallpaperPreview(account: JSONValue, id: JSONValue) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["id"] = id
+        return try await call("wallpaper_preview", params)
     }
     @discardableResult
     func watch(request: JSONValue) async throws -> JSONValue {

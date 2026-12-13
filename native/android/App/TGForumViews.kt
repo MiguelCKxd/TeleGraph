@@ -88,7 +88,12 @@ import kotlinx.coroutines.launch
 
 /** A topic's icon: «#» on its colour (Telegram's custom emoji icons are not drawn yet). */
 @Composable
-internal fun TGTopicIcon(topic: TGForumTopic, size: Dp, square: Boolean = false) {
+internal fun TGTopicIcon(store: TGStore, topic: TGForumTopic, size: Dp, square: Boolean = false) {
+    val id = topic.iconEmoji
+    if (!id.isNullOrEmpty() && id != "0") {
+        TGStickerImage(store, id, "#", size)
+        return
+    }
     val colour = TGTheme.hex(String.format("%06x", (topic.iconColor ?: 0x6fb9f0) and 0xffffff))
     Box(Modifier.size(size).clip(if (square) RoundedCornerShape(0.dp) else CircleShape).background(colour).clearAndSetSemantics {},
         contentAlignment = Alignment.Center) {
@@ -205,7 +210,7 @@ internal fun TGForumScreen(store: TGStore, chats: TGChatsState, seed: TGChat, op
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.6f)),
                             ) {
-                                TGTopicIcon(topic, theme.emDp(1.9f), square = true)
+                                TGTopicIcon(store, topic, theme.emDp(1.9f), square = true)
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(theme.emDp(0.1f))) {
                                     Text(topic.title, style = theme.style(TGTextStyle.BODY, color = theme.title).copy(fontWeight = theme.titleWeight),
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -343,7 +348,7 @@ internal fun TGModernForumScreen(store: TGStore, chats: TGChatsState, seed: TGCh
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    TGTopicIcon(topic, 40.dp)
+                                    TGTopicIcon(store, topic, 40.dp)
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(topic.title, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.title),
                                             maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -125,6 +125,8 @@ private struct TGProfilePreviewText: View {
 struct TGProfileHeaderAvatar: View {
     @ObservedObject var model: TGProfileModel
     let chat: TGChat
+    let band: TGProfileBand
+    @Environment(\.tgTheme) private var theme
     var body: some View {
         let profile = model.profile
         let card = profile?.card ?? TGCardAppearance()
@@ -148,6 +150,14 @@ struct TGProfileHeaderAvatar: View {
         .buttonStyle(.plain)
         .disabled(profile == nil)
         .accessibilityLabel(model.store.t("Profile photo"))
+        // Centre on the avatar even when the user has left-aligned the card.
+        // The enclosing header clips the pattern without changing the tap target.
+        .background {
+            if let icon = band.icon {
+                TGPeerPattern(store: model.store, icon: icon, color: band.ink ?? theme.strong, profile: true)
+                    .frame(width: card.avatar * 4, height: card.avatar * 2.4)
+            }
+        }
     }
 }
 

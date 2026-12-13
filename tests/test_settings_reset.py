@@ -78,7 +78,7 @@ class ResetSettingsTests(IsolatedAsyncioTestCase):
         self.assertFalse(result['appearance']['native_dialogs'])
         # The native designs' own options are part of Personalization too (phase 5a)
         self.assertEqual(result['appearance']['native'],
-                         {'material': 'solid', 'haptics': True, 'motion': 'normal', 'floating_button': True, 'close_picker': True, 'folder_tags': False, 'tab_bar': True, 'transparent': False})
+                         {'material': 'solid', 'haptics': True, 'motion': 'normal', 'floating_button': True, 'close_picker': True, 'folder_tags': False, 'transparent': False})
         self.assertEqual(result['settings']['button_radius'], 0)
         self.assertFalse(result['settings']['reduce_animations'])
         self.assertFalse(any(result['appearance']['effects'].values()))
@@ -123,3 +123,47 @@ class ResetSettingsTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.core.prefs.path.read_bytes(), before)
         self.assertEqual(self.core.appearance()['icon'], icon)
         self.assert_accounts_preserved()
+
+
+class NavigationSettingTests(IsolatedAsyncioTestCase):
+    """4.1: Appearance's «Navegación» is the only switch between the list's menu and the bottom tabs."""
+
+    MENU, TABS = 'menu', 'tabs'
+
+    async def asyncSetUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.core = c = Core(Path(temp.name), 'iOS')
+        c.loop.close()
+        c.loop = asyncio.get_running_loop()
+        c.prefs = Preferences(c.root)
+        c.accounts = SimpleNamespace(current='one', services={}, entries={'one': {}})
+        c.publish_wear_appearance = Mock()
+
+    def store(self, values):
+        path = self.core.appearance_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, values)
+
+    def navigation(self):
+        return self.core.appearance()['presentation']['navigation']
+
+    async def test_a_file_of_4_0_1_keeps_what_it_showed_until_appearance_changes_it(self):
+        self.store({'native': {'tab_bar': False}, 'presentation': {'navigation': self.TABS}})
+        self.assertEqual(self.navigation(), self.MENU)
+        self.store({'native': {'tab_bar': True}, 'presentation': {'navigation': self.MENU}})
+        self.assertEqual(self.navigation(), self.TABS)
+        presentation = dict(self.core.appearance()['presentation'], navigation=self.MENU)
+        result = await self.core.api_appearance({'presentation': presentation}, account='one')
+        self.assertEqual(result['presentation']['navigation'], self.MENU)
+        self.assertEqual(self.navigation(), self.MENU)
+        self.assertNotIn('tab_bar', self.core.stored_appearance()['native'])
+
+    async def test_a_new_install_starts_with_the_tabs_and_the_native_look_follows_the_setting(self):
+        from tg_ascii_mobile.native_ui import interface_look
+        self.assertEqual(self.navigation(), self.TABS)
+        for navigation in (self.MENU, self.TABS):
+            presentation = dict(self.core.appearance()['presentation'], navigation=navigation)
+            await self.core.api_appearance({'presentation': presentation}, account='one')
+            look = interface_look(self.core.prefs.values, self.core.appearance(), 'dark')
+            self.assertEqual(look['native']['tab_bar'], navigation == self.TABS)

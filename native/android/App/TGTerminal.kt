@@ -245,7 +245,7 @@ fun TGBar(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Uni
 /** A bar's title: «Title colour», «Title weight», «Header size» and «Header alignment». */
 @Composable
 fun RowScope.TGBarTitle(text: String, sub: String? = null, subColor: Color? = null, modifier: Modifier = Modifier,
-                        leading: (@Composable () -> Unit)? = null) {
+                        labelStore: TGStore? = null, chat: TGChat? = null, titleColor: Color? = null, leading: (@Composable () -> Unit)? = null) {
     val theme = LocalTGTheme.current
     val center = theme.presentation.headerAlignment == "center"
     Row(Modifier.weight(1f).then(modifier).semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically,
@@ -255,7 +255,7 @@ fun RowScope.TGBarTitle(text: String, sub: String? = null, subColor: Color? = nu
             Spacer(Modifier.size(theme.emDp(0.55f)))
         }
         Column(horizontalAlignment = if (center) Alignment.CenterHorizontally else Alignment.Start) {
-            Text(text, style = theme.style(TGTextStyle.BODY, color = theme.title).copy(fontWeight = theme.titleWeight,
+            TGInlineLabel(labelStore, text, chat?.nameEmoji.orEmpty(), chat?.emojiStatus, style = theme.style(TGTextStyle.BODY, color = titleColor ?: theme.title).copy(fontWeight = theme.titleWeight,
                 fontSize = theme.sized(theme.presentation.headerFontSize, theme.ems(1f))),
                 maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
             if (!sub.isNullOrEmpty()) {
@@ -420,7 +420,11 @@ fun TGSheetTitle(text: String) {
 
 /** A sheet's item (`.sheet .item`): «> Text» over a dashed line; danger items in red. */
 @Composable
-fun TGSheetItem(text: String, danger: Boolean = false, onClick: () -> Unit) {
+fun TGSheetItem(text: String, danger: Boolean = false, onClick: () -> Unit) =
+    TGSheetItem(text, danger, null, emptyList(), onClick)
+
+@Composable
+fun TGSheetItem(text: String, danger: Boolean = false, store: TGStore?, emoji: List<TGDraftEmoji>, onClick: () -> Unit) {
     val theme = LocalTGTheme.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -434,10 +438,10 @@ fun TGSheetItem(text: String, danger: Boolean = false, onClick: () -> Unit) {
             .padding(horizontal = theme.emDp(0.6f), vertical = theme.emDp(0.5f)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(buildAnnotatedString {
+        TGInlineLabel(store, buildAnnotatedString {
             if (theme.decorated) withStyle(SpanStyle(color = theme.muted)) { append("> ") }
             append(text)
-        }, style = theme.style(TGTextStyle.BODY, color = if (danger) theme.danger else theme.control))
+        }, emoji, style = theme.style(TGTextStyle.BODY, color = if (danger) theme.danger else theme.control))
     }
 }
 

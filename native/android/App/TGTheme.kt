@@ -171,6 +171,8 @@ data class TGTheme(
     val floatingButton: Boolean = true,
 ) {
     val modern: Boolean get() = design == "modern"
+    /** 4.0.2: Moderno with «Transparente» and «Translúcido»: the chat's top is a pill and circles of glass. */
+    val glassChat: Boolean get() = modern && transparent && translucent
     // The presentation colours over the palette, as presentation.css does.
     val title: Color get() = presentation.titleColor ?: strong
     val secondary: Color get() = presentation.secondaryColor ?: muted
@@ -209,9 +211,10 @@ data class TGTheme(
     /** Springs for movement at the chosen speed, or none when «Disable all animations» is on. */
     fun <T> spring(): FiniteAnimationSpec<T> = when {
         reduceMotion -> snap()
-        motion == "fast" -> spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium)
-        motion == "gentle" -> spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessLow)
-        else -> spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
+        // 4.0.2: fully damped, so nothing that opens, moves or closes overshoots and bounces back.
+        motion == "fast" -> spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+        motion == "gentle" -> spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow)
+        else -> spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
     }
 
     /** The text over a chosen bubble colour: black or white by its luminance, as app.js's --bubble-*-ink. */

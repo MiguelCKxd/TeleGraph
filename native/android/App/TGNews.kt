@@ -26,8 +26,16 @@ data class TGNewsPost(
     /** Its picture may be shown (not a spoiler, not protected). */
     val previewSafe: Boolean,
     val date: Double,
+    /** 4.1: the blurred preview Telegram sends with the post (a tiny JPEG, base64), shown until its picture loads. */
+    val preview: String? = null,
 ) {
     val key: String get() = "$peer/$id"
+
+    /** 4.0.2: the photo or video as the viewer takes it (it fetches /media by the channel and the post's id). */
+    val viewable: TGMessage?
+        get() = if (!previewSafe || !(photo || video)) null else TGMessage(id = id, sender = channel,
+            kind = if (photo) "image" else "video", visual = true, caption = text,
+            date = if (date > 0) date.toLong() else null)
     val photo: Boolean get() = media == "photo" || media.startsWith("image/")
     val video: Boolean get() = media.startsWith("video/")
     /** What is attached, in words: «Foto», «Vídeo», «Audio» or «Archivo». */
@@ -54,6 +62,7 @@ data class TGNewsPost(
                 media = text("media"),
                 previewSafe = item.optBoolean("preview_safe"),
                 date = item.optDouble("date", 0.0),
+                preview = text("preview").ifEmpty { null },
             )
         }
     }
@@ -119,6 +128,8 @@ data class TGNewsPage(
     val more: Boolean = true,
     val tried: Boolean = false,
     val loading: Boolean = false,
+    /** 4.1: what is shown came from the device; Telegram's first page replaces it. */
+    val kept: Boolean = false,
     /** The line under the feed («Cargando...», «No hay publicaciones.», why it failed) and the error's own words. */
     val status: String = "",
     val detail: String? = null,
@@ -161,6 +172,21 @@ class TGNews(private val store: TGStore) {
             "unavailable" to "Noticias no está disponible en esta cuenta.",
             "unsupported" to "Esta versión no admite Noticias de Telegram.",
         )
+
+        /** 4.1: one feed per account for the whole session, so «Noticias» shows at once what it already loaded when
+         *  it is opened again instead of starting over. */
+        private val feeds = mutableMapOf<String, TGNews>()
+
+        fun feed(store: TGStore): TGNews = synchronized(feeds) {
+            feeds.getOrPut(store.state.value.account ?: "") { TGNews(store) }
+        }
+
+        /** 4.1: the feed starts loading as soon as the app is ready, before «Noticias» is opened. */
+        suspend fun warm(store: TGStore) {
+            val shell = store.state.value
+            if (shell.account == null || shell.locked) return
+            feed(store).appear()
+        }
     }
 
     private val mutable = MutableStateFlow(State())
@@ -181,7 +207,32 @@ class TGNews(private val store: TGStore) {
     /** The section shown asks for its first page once. */
     suspend fun appear() {
         val key = mutable.value.section
-        if (!page(key).tried) load(key)
+        if (page(key).tried) return
+        seed(key)
+        load(key)
+    }
+
+    /** 4.1: the posts the core kept from this section's last first page go on screen at once; Telegram's first
+     *  answer replaces them. */
+    private suspend fun seed(key: String) {
+        if (account == null || !current() || page(key).items.isNotEmpty()) return
+        val value = try {
+            api.newsKept(account = account, section = key) as? JSONObject
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            null
+        } ?: return
+        val page = page(key)
+        if (!current() || page.items.isNotEmpty() || !page.first) return
+        val rows = value.optJSONArray("rows")
+        val posts = (0 until (rows?.length() ?: 0)).mapNotNull { TGNewsPost.from(rows?.optJSONObject(it)) }
+        if (posts.isEmpty()) return
+        var seeded = page
+        for (post in posts) {
+            if (post.key in seeded.seen) continue
+            seeded = seeded.copy(seen = seeded.seen + post.key, items = seeded.items + TGNewsItem.Post(post))
+        }
+        put(key, seeded.copy(kept = true))
     }
 
     suspend fun choose(key: String) {
@@ -219,6 +270,7 @@ class TGNews(private val store: TGStore) {
                 return
             }
             if (page.first) {
+                if (page.kept) page = page.copy(items = emptyList(), seen = emptySet(), kept = false)
                 val ads = value.optJSONArray("sponsored")
                 val policy = value.optJSONObject("ad_policy")
                 page = page.copy(
@@ -258,6 +310,11 @@ class TGNews(private val store: TGStore) {
     /** The channel a post opens in. */
     fun chat(post: TGNewsPost): TGChat = store.chats.state.value.chat(post.peer)
         ?: TGChat(id = post.peer, name = post.channel.ifEmpty { t("Channel") }, kind = "channel")
+
+    /** 4.0.2: the photos and videos of a post's channel in the feed, oldest first, for the viewer to swipe through. */
+    fun channelMedia(post: TGNewsPost): List<TGMessage> =
+        state.value.page.items.mapNotNull { (it as? TGNewsItem.Post)?.post?.takeIf { other -> other.peer == post.peer }?.viewable }
+            .sortedBy { it.id }
 
     /** Its picture, when there is one to show (news.js post). */
     fun thumbnail(post: TGNewsPost): String? {

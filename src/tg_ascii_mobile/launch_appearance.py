@@ -40,6 +40,10 @@ def launch_appearance(core, system_dark):
     effects = look.get('effects')
     effects = effects if isinstance(effects, dict) else {}
     dim = look.get('dim', 55)
+    # 4.1: the background of the account that opens, not another account's.
+    entries, fallback = core.account_backgrounds(look)
+    own = entries.get(getattr(core, 'account', None))
+    wallpaper = own['name'] if own else fallback
     return {
         'title': settings.get('app_display_name') or 'TeleGraph',
         'background': settings.get('background_color') or background,
@@ -48,7 +52,7 @@ def launch_appearance(core, system_dark):
         'logo': logo or asset_path('title-short', theme),
         'font': fonts.get(selected_font, 'system') if isinstance(selected_font, str) else 'system',
         'bold': bool(effects.get('text_bold')), 'italic': bool(effects.get('text_italic')),
-        'wallpaper': core.background_file(look.get('background')) if not core.locked else None,
+        'wallpaper': core.background_file(wallpaper) if not core.locked else None,
         'opacity': 1 - max(0, min(100, dim)) / 100 if type(dim) in (float, int) else .45,
     }
 

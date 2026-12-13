@@ -483,3 +483,69 @@ class DownloadCoreIntegrationTests(IsolatedAsyncioTestCase):
         self.assertTrue(manager.closed)
         await manager.close()
         self.assertFalse(directory.exists())
+
+
+class DownloadFloodWaitTests(IsolatedAsyncioTestCase):
+    """4.0.2: Telegram's pacing (FLOOD_PREMIUM_WAIT / FLOOD_WAIT) is waited out, not reported as a failure."""
+
+    async def asyncSetUp(self):
+        from tg_ascii_mobile import download_manager
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.media = NS()
+        self.message = NS(media=self.media, file=NS(name='fixture.bin', size=8))
+        self.backend = NS(checked_message=AsyncMock(return_value=self.message),
+                          client=NS(get_entity=AsyncMock(return_value=NS())))
+        self.core = NS(root=self.root, account='a', backend=self.backend, locked=False, system='Android',
+                       emit=lambda event, payload: None, _media_index=AsyncMock(return_value={}),
+                       open_file_with_system=AsyncMock(return_value={'opened': True}))
+        self.core.accounts = NS(services={'a': NS(backend=self.backend)})
+        self.manager = DownloadManager(self.core)
+        self.addAsyncCleanup(self.manager.close)
+        margin = download_manager.FLOOD_MARGIN
+        download_manager.FLOOD_MARGIN = -0.95
+        self.addCleanup(setattr, download_manager, 'FLOOD_MARGIN', margin)
+
+    async def finished(self, value):
+        job = self.manager.jobs[value['id']]
+        await asyncio.wait_for(job.task, 5)
+        return job
+
+    async def test_a_premium_wait_in_the_middle_is_waited_out(self):
+        from telethon.errors import FloodPremiumWaitError
+        calls = []
+
+        async def transfer(media, path, *, progress, quality):
+            calls.append(path)
+            progress(4, 8)
+            if len(calls) < 3:
+                raise FloodPremiumWaitError(None, capture=1)
+            path.write_bytes(b'original')
+            progress(8, 8)
+            return path
+        self.backend.download_media = AsyncMock(side_effect=transfer)
+        job = await self.finished(self.manager.start(42, 7, 'a'))
+        self.assertEqual((job.state, job.error), ('ready', None))
+        self.assertEqual(job.path.read_bytes(), b'original')
+        self.assertEqual(len(calls), 3)
+
+    async def test_a_wait_on_the_final_check_keeps_the_finished_file(self):
+        from telethon.errors import FloodWaitError
+
+        async def transfer(media, path, *, progress, quality):
+            path.write_bytes(b'original')
+            progress(8, 8)
+            return path
+        self.backend.download_media = AsyncMock(side_effect=transfer)
+        answers = [self.message, FloodWaitError(None, capture=1), self.message, self.message]
+        self.backend.checked_message = AsyncMock(side_effect=answers)
+        job = await self.finished(self.manager.start(42, 7, 'a'))
+        self.assertEqual((job.state, job.error), ('ready', None))
+        self.backend.download_media.assert_awaited_once()
+
+    async def test_a_long_wait_still_fails_as_rate_limited(self):
+        from telethon.errors import FloodWaitError
+        self.backend.download_media = AsyncMock(side_effect=FloodWaitError(None, capture=3600))
+        job = await self.finished(self.manager.start(42, 7, 'a'))
+        self.assertEqual((job.state, job.error), ('failed', 'rate_limited'))

@@ -12,6 +12,12 @@ public struct TGStickerDoc: Hashable, Sendable {
     public var emoji: String
     public var standard: Bool
 
+    init(reaction: String) {
+        standard = !TGReaction.isCustom(reaction)
+        docID = standard ? nil : reaction
+        emoji = standard ? reaction : "◆"
+    }
+
     init?(_ value: JSONValue?) {
         guard let value, value.object != nil else { return nil }
         emoji = value["emoji"]?.string ?? ""
@@ -120,13 +126,13 @@ public struct TGDraftEmoji: Hashable, Sendable {
 /// What the picker's chooser offers (app.js stickerPicker options): the search's results, the recent
 /// stickers, the favourite ones, the recent emoji (standard and custom) and each pack.
 public enum TGStickerChoice: Hashable, Sendable {
-    case results, recent, favourites, recentEmoji
+    case results, recent, favourites, recentEmoji, reactions
     case pack(TGStickerPack)
 
     /// What `sticker_documents` asks for (nothing: the recent stickers).
     var request: JSONValue? {
         switch self {
-        case .results, .recent: return nil
+        case .results, .recent, .reactions: return nil
         case .favourites: return "favourites"
         case .recentEmoji: return "recent_emoji"
         case .pack(let pack): return .string(pack.id)
@@ -136,6 +142,7 @@ public enum TGStickerChoice: Hashable, Sendable {
     @available(iOS 17.0, *)
     @MainActor func label(_ store: TGStore) -> String {
         switch self {
+        case .reactions: return store.t("Reactions")
         case .results: return store.t("Search results")
         case .recent, .recentEmoji: return store.t("Recent")
         case .favourites: return store.t("Favorites")
@@ -164,7 +171,10 @@ public final class TGStickerPicker: ObservableObject {
     private var version = 0
     private var timer: Task<Void, Never>?
 
-    public init(store: TGStore, custom: Bool) {
+    private let reactions: [TGStickerDoc]?
+
+    public init(store: TGStore, custom: Bool, reactions: [TGStickerDoc]? = nil) {
+        self.reactions = reactions
         self.store = store
         self.custom = custom
         status = store.t("Cargando...")
@@ -177,6 +187,7 @@ public final class TGStickerPicker: ObservableObject {
         version += 1
         let mine = version, custom = custom
         status = store.t("Cargando...")
+        if let reactions { options([], searching: false); display(reactions) }
         guard let list = try? await api.stickerPacks(custom: .bool(custom)) else {
             if mine == version { status = store.t("Search failed.") }
             return
@@ -202,13 +213,15 @@ public final class TGStickerPicker: ObservableObject {
     }
 
     private func options(_ list: [TGStickerPack], searching: Bool) {
-        choices = (searching ? [.results] : custom ? [.recentEmoji] : [.recent, .favourites]) + list.map { .pack($0) }
+        let first: [TGStickerChoice] = reactions != nil ? [.reactions, .recentEmoji] : custom ? [.recentEmoji] : [.recent, .favourites]
+        choices = (searching ? [.results] : first) + list.map { .pack($0) }
         chosen = 0
     }
 
     private func display(_ docs: [TGStickerDoc]) {
-        documents = docs
-        status = "\(docs.count) · " + store.t(custom ? "Custom emoji" : "Stickers")
+        documents = reactions.map { allowed in docs.filter { !$0.standard || allowed.contains($0) } } ?? docs
+        let key = reactions != nil ? "Reactions" : custom ? "Custom emoji" : "Stickers"
+        status = "\(documents.count) · " + store.t(key)
     }
 
     public func choose(_ index: Int) async {
@@ -220,6 +233,11 @@ public final class TGStickerPicker: ObservableObject {
     private func change() async {
         guard choices.indices.contains(chosen) else { return display([]) }
         let choice = choices[chosen]
+        if choice == .reactions {
+            version += 1
+            more = false
+            return display(reactions ?? [])
+        }
         if choice == .results, !query.trimmingCharacters(in: .whitespaces).isEmpty {
             display(results)
             more = next != nil
@@ -236,7 +254,7 @@ public final class TGStickerPicker: ObservableObject {
         guard mine == version else { return }
         let docs = TGStickerDoc.list(answer)
         // Nothing used yet: the first pack instead of an empty page.
-        if docs.isEmpty, choice == .recentEmoji, choices.count > 1 {
+        if reactions == nil, docs.isEmpty, choice == .recentEmoji, choices.count > 1 {
             chosen = 1
             return await change()
         }
@@ -356,7 +374,7 @@ struct TGStickerCell: View {
 }
 
 /// The composer's picker (app.js stickerPicker), in «Clásico»'s sheet or «Moderno»'s. With
-/// `reactTo` it only chooses a custom emoji to react with (no tabs).
+/// `reactTo` its initial tab shows chat reactions alongside the account’s packs.
 @available(iOS 17.0, *)
 struct TGStickerSheet: View {
     @ObservedObject var store: TGStore
@@ -373,7 +391,7 @@ struct TGStickerSheet: View {
     @State private var text = ""
 
     init(store: TGStore, conversation: TGConversation, custom: Bool, reactTo: Int64?, modern: Bool,
-         then: @escaping (@escaping () -> Void) -> Void, pick: (@MainActor (String) -> Void)? = nil, pickTitle: String? = nil) {
+         then: @escaping (@escaping () -> Void) -> Void, pick: (@MainActor (String) -> Void)? = nil, pickTitle: String? = nil, reactionValues: [String]? = nil) {
         self.store = store
         self.conversation = conversation
         self.reactTo = reactTo
@@ -381,7 +399,8 @@ struct TGStickerSheet: View {
         self.then = then
         self.pick = pick
         self.pickTitle = pickTitle
-        _picker = StateObject(wrappedValue: TGStickerPicker(store: store, custom: custom || reactTo != nil || pick != nil))
+        _picker = StateObject(wrappedValue: TGStickerPicker(store: store, custom: custom || reactTo != nil,
+                                                            reactions: reactionValues?.map(TGStickerDoc.init(reaction:))))
     }
 
     /// Only custom emoji count: reacting with one or choosing one.
@@ -403,8 +422,8 @@ struct TGStickerSheet: View {
             guard let id = doc.docID, !doc.standard else { return }
             then { pick(id) }
         } else if let reactTo {
-            guard let id = doc.docID, !doc.standard else { return }
-            then { Task { await conversation.react(reactTo, id) } }
+            guard let value = doc.docID ?? (doc.standard ? doc.emoji : nil) else { return }
+            then { Task { await conversation.react(reactTo, value) } }
         } else if doc.standard || doc.docID == nil {
             choose { conversation.insertEmoji(doc.emoji, focus: close) }
         } else if picker.custom {
@@ -453,10 +472,13 @@ struct TGStickerSheet: View {
     }
 
     private var grid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: side + 8), spacing: 6)], spacing: 6) {
+        let chosen = Set(reactTo.flatMap { conversation.message($0) }?.reactions.filter(\.chosen).map(\.value) ?? [])
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: side + 8), spacing: 6)], spacing: 6) {
             ForEach(Array(picker.documents.enumerated()), id: \.offset) { _, doc in
                 TGStickerCell(store: store, doc: doc, side: side, use: { use(doc) },
                               hold: doc.standard || choosing ? nil : { pack(doc) })
+                    .background(chosen.contains(doc.docID ?? doc.emoji) ? theme.strong.opacity(0.22) : .clear, in: Circle())
+                    .accessibilityAddTraits(chosen.contains(doc.docID ?? doc.emoji) ? .isSelected : [])
             }
         }
     }

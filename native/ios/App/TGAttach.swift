@@ -3,6 +3,7 @@
 // videos, the camera, the files), `POST /upload` stages what was chosen, and it waits over the
 // composer until the message goes. The core records the voice message (voice_start … send_voice).
 // As native/android/App/TGAttach.kt and TGAttachViews.kt.
+import AVFoundation
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -385,6 +386,53 @@ final class TGVoiceRecorder: ObservableObject {
     private var recorded: (key: String, preview: String?, duration: Double)?
     private var meter: Task<Void, Never>?
     private var finished = false
+    private var player: AVAudioPlayer?
+    private var listening: Task<Void, Never>?
+    @Published private(set) var playing = false
+
+    func stopListening() {
+        listening?.cancel()
+        listening = nil
+        if let player {
+            player.stop()
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+        player = nil
+        playing = false
+    }
+
+    func listen() {
+        if playing { stopListening(); return }
+        guard phase == .recorded, let recorded, !finished else { return }
+        problem = nil
+        playing = true
+        let url = api.resource("staged", ["key": recorded.preview ?? recorded.key])
+        listening = Task { [weak self] in
+            do {
+                let (data, _) = try await URLSession.shared.data(from: url)
+                guard let self, !Task.isCancelled, self.phase == .recorded, !self.finished else { return }
+                let audio = try AVAudioPlayer(data: data)
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.playback)
+                try session.setActive(true)
+                self.player = audio
+                guard audio.play() else { throw TGClientError.core(self.store.t("Error")) }
+                while audio.isPlaying {
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+            } catch {
+                if !Task.isCancelled { self?.problem = self?.store.t("Error") }
+            }
+            if !Task.isCancelled { self?.stopListening() }
+        }
+    }
+
+    func resume() async {
+        guard phase == .recorded, !finished else { return }
+        stopListening()
+        capture = UUID().uuidString
+        await start()
+    }
 
     init(store: TGStore, peer: Int64, account: String?, replyTo: Int64?, topic: Int64? = nil) {
         self.store = store
@@ -407,13 +455,13 @@ final class TGVoiceRecorder: ObservableObject {
     func start() async {
         phase = .preparing
         problem = nil
-        seconds = 0
+        let base = recorded?.duration ?? 0
+        seconds = base
         level = 0
-        recorded = nil
         do {
             _ = try await api.voiceStart(capture: .string(capture), account: account.map(JSONValue.string))
         } catch {
-            if !finished { problem = message(error) ?? problem }
+            if !finished { problem = message(error) ?? problem; if recorded != nil { phase = .recorded } }
             return
         }
         guard !finished else {
@@ -427,7 +475,7 @@ final class TGVoiceRecorder: ObservableObject {
                 guard let self, self.phase == .recording, !Task.isCancelled else { return }
                 if let info = try? await self.api.voiceLevel(capture: .string(self.capture)), info["recording"]?.bool == true,
                    self.phase == .recording {
-                    self.seconds = info["seconds"]?.double ?? self.seconds
+                    self.seconds = base + (info["seconds"]?.double ?? 0)
                     self.level = min(1, max(0, info["level"]?.double ?? 0))
                 }
             }
@@ -440,13 +488,19 @@ final class TGVoiceRecorder: ObservableObject {
         meter?.cancel()
         phase = .saving
         do {
-            let result = try await api.voiceStop(capture: .string(capture))
+            let previous = recorded
+            let result = try await api.voiceStop(capture: .string(capture), previous: previous.map { .string($0.key) })
             guard let key = result["key"]?.string else { throw TGClientError.core(store.t("Error")) }
             recorded = (key, result["preview"]?.string, result["duration"]?.double ?? seconds)
             seconds = recorded?.duration ?? seconds
+            if let previous {
+                let keys = [previous.key, previous.preview].compactMap { $0 }.map(JSONValue.string)
+                Task { _ = try? await api.discardFiles(keys: .array(keys)) }
+            }
         } catch {
             if !finished { problem = message(error) ?? problem }
-            phase = .preparing
+            phase = recorded == nil ? .preparing : .recorded
+            seconds = recorded?.duration ?? 0
             return false
         }
         if finished {
@@ -464,6 +518,7 @@ final class TGVoiceRecorder: ObservableObject {
             cancel()
             return true
         }
+        stopListening()
         phase = .sending
         do {
             let thread = topic.map { JSONValue.number(Double($0)) }
@@ -501,6 +556,7 @@ final class TGVoiceRecorder: ObservableObject {
     }
 
     private func discard() {
+        stopListening()
         let keys = [recorded?.key, recorded?.preview].compactMap { $0 }.map(JSONValue.string)
         recorded = nil
         let capture = capture, api = api
@@ -574,6 +630,8 @@ struct TGVoiceSheet: View {
                         TGButton(store.t("Cancelar"), action: leave)
                     case .recorded:
                         TGButton(store.t("Enviar"), primary: true, action: sendNow)
+                        TGButton(store.t(recorder.playing ? "Stop" : "Play"), action: recorder.listen)
+                        TGButton(store.t("Continue recording")) { Task { await recorder.resume() } }
                         TGButton(store.t("Record again")) { Task { await recorder.again() } }
                         TGButton(store.t("Delete"), action: leave)
                     case .saving, .sending:
@@ -616,6 +674,17 @@ struct TGVoiceSheet: View {
             .frame(height: 6)
             .animation(.linear(duration: 0.25), value: recorder.level)
             .accessibilityHidden(true)
+            if recorder.phase == .recorded {
+                HStack {
+                    Button(action: recorder.listen) {
+                        Label(store.t(recorder.playing ? "Stop" : "Play"), systemImage: recorder.playing ? "stop.fill" : "play.fill")
+                    }
+                    Button { Task { await recorder.resume() } } label: {
+                        Label(store.t("Continue recording"), systemImage: "mic.fill")
+                    }
+                }
+                .buttonStyle(.bordered).tint(theme.controlStrong)
+            }
             HStack(spacing: 12) {
                 switch recorder.phase {
                 case .recording:
@@ -636,7 +705,7 @@ struct TGVoiceSheet: View {
         }
         .padding(20)
         .frame(maxHeight: .infinity, alignment: .top)
-        .presentationDetents([.height(320)])
+        .presentationDetents([.height(390), .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(theme.translucent ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(theme.panel))
         .presentationCornerRadius(theme.modernSheetRadius)

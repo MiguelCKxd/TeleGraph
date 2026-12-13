@@ -7,40 +7,28 @@
 package org.tgas.nativeui
 
 import androidx.compose.ui.semantics.heading
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -55,16 +43,13 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
 /**
@@ -126,7 +111,8 @@ private fun TGMessageToolSheet(store: TGStore, tool: TGMessageTool, modern: Bool
             submit = { store.conversation.report(tool.id, option = tool.option, comment = written.trim()) }, onGone = gone) {
             TGComposeField(store.t("Comentario"), written, { written = it }, modern, lines = 3)
         }
-        is TGMessageTool.Reactions -> TGToolReactions(store, sheet, modern, tool, go, then, gone, close)
+        is TGMessageTool.Reactions -> TGStickerSheet(store, sheet, modern, TGMessageTool.Stickers(custom = true, reactTo = tool.id),
+            then, run, gone, pickTitle = store.t("Reactions"), reactions = tool)
         is TGMessageTool.Stickers -> TGStickerSheet(store, sheet, modern, tool, then, run, gone)
         is TGMessageTool.Pack -> TGPackSheet(store, sheet, modern, tool, then, run, gone)
         is TGMessageTool.Search -> TGChatSearchSheet(store, sheet, modern, tool, then, run, gone, close)
@@ -238,77 +224,6 @@ internal fun TGToolChoices(
                             .clickable(role = Role.Button, onClick = action).padding(horizontal = 8.dp, vertical = 13.dp))
                 }
             }
-        }
-    }
-}
-
-/** Every reaction the chat allows (reactionPicker): the chosen ones stand out. */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-private fun TGToolReactions(
-    store: TGStore, sheet: androidx.compose.material3.SheetState, modern: Boolean, tool: TGMessageTool.Reactions,
-    go: (suspend () -> Unit) -> () -> Unit, then: (() -> Unit) -> Unit, gone: () -> Unit, close: () -> Unit,
-) {
-    val theme = LocalTGTheme.current
-    val state by store.conversation.state.collectAsState()
-    val chosen = state.message(tool.id)?.reactions?.filter { it.chosen }?.map { it.value }?.toSet().orEmpty()
-    val react: (String) -> Unit = { value -> go { store.conversation.react(tool.id, value) }() }
-    // Phase 3h: the custom emoji reactions used lately and «+» for any custom emoji (Telegram Premium).
-    val more: () -> Unit = { then { store.conversation.showTool(TGMessageTool.Stickers(custom = true, reactTo = tool.id)) } }
-    val customRow: @Composable (Dp) -> Unit = { side ->
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(if (modern) 8.dp else theme.emDp(0.3f)),
-            verticalAlignment = Alignment.CenterVertically) {
-            tool.custom.forEach { value ->
-                val picked = value in chosen
-                Box(Modifier.clip(if (modern) CircleShape else theme.buttonShape)
-                    .background(if (picked) theme.strong.copy(alpha = 0.25f) else Color.Transparent)
-                    .clickable(role = Role.Button, onClickLabel = store.t("Custom emoji")) { react(value) }
-                    .semantics { selected = picked }.padding(4.dp)) {
-                    TGStickerImage(store, value, "◆", side)
-                }
-            }
-            if (modern) {
-                Box(Modifier.size(side + 8.dp).clip(CircleShape).background(theme.text.copy(alpha = 0.08f))
-                    .clickable(role = Role.Button, onClickLabel = store.t("Custom emoji"), onClick = more),
-                    contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.Add, store.t("Custom emoji"), tint = theme.controlStrong)
-                }
-            } else {
-                TGButton("+", more, label = store.t("Custom emoji"))
-            }
-        }
-    }
-    if (!modern) {
-        TGSheet(gone, sheet, store.t("Reactions")) {
-            Column(Modifier.weight(1f, fill = false).tgSheetCap(0.5f).verticalScroll(rememberScrollState())
-                .padding(horizontal = theme.emDp(0.4f))) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.3f)), verticalArrangement = Arrangement.spacedBy(theme.emDp(0.3f))) {
-                    tool.values.forEach { value ->
-                        val picked = value in chosen
-                        TGButton(value, { react(value) }, label = value,
-                            modifier = (if (picked) Modifier.border(1.dp, theme.strong, theme.buttonShape) else Modifier)
-                                .semantics { selected = picked })
-                    }
-                }
-            }
-            Box(Modifier.padding(horizontal = theme.emDp(0.4f)).padding(top = theme.emDp(0.4f))) { customRow(theme.emDp(1.6f)) }
-            Box(Modifier.padding(top = theme.emDp(0.4f))) { TGSheetItem(store.t("Cancelar"), onClick = close) }
-        }
-    } else {
-        TGToolModernSheet(sheet, store.t("Reactions"), store.t("Cancelar"), close, gone) {
-            Box(Modifier.padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 12.dp)) { customRow(36.dp) }
-            LazyVerticalGrid(GridCells.Adaptive(52.dp), Modifier.fillMaxWidth().tgSheetCap(0.6f).padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(tool.values) { value ->
-                    val picked = value in chosen
-                    Box(Modifier.size(52.dp).clip(CircleShape).background(if (picked) theme.strong.copy(alpha = 0.25f) else Color.Transparent)
-                        .clickable(role = Role.Button, onClickLabel = value) { react(value) }.semantics { selected = picked },
-                        contentAlignment = Alignment.Center) {
-                        Text(value, fontSize = 28.sp)
-                    }
-                }
-            }
-            Spacer(Modifier.size(1.dp, 24.dp))
         }
     }
 }

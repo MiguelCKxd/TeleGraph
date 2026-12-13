@@ -121,6 +121,7 @@ extension TGSettings {
 
     func accountSections() -> [TGSettingSection] {
         var sections = [TGSettingSection(title: t("My profile"), rows: [
+            .button(key: "a:edit_account", label: t("Edit profile")),
             .field(key: "m:first", label: t("First name"), value: field("first"), placeholder: "", limit: 64),
             .field(key: "m:last", label: t("Last name"), value: field("last"), placeholder: "", limit: 64),
             .field(key: "m:username", label: t("Username"), value: field("username"), placeholder: "", limit: 32),
@@ -283,8 +284,8 @@ extension TGSettings {
             _ = await call { try await api.lockNow() }
         case "a:siri": await siri()
         case "a:emoji_status": emojiStatus()
-        case "a:name_color": palette("name_color", t("Name color"))
-        case "a:profile_color": palette("profile_color", t("Profile color"))
+        case "a:edit_account": show(.accountEditor)
+        case "a:name_color", "a:profile_color": profileStyle(String(key.dropFirst(2)))
         default:
             if key.hasPrefix("c:") { accountMenu(String(key.dropFirst(2))) }
         }
@@ -394,13 +395,14 @@ extension TGSettings {
         TGHaptics.success()
     }
 
-    /// «Name color» or «Profile color»: Telegram's choices.
-    private func palette(_ field: String, _ title: String) {
-        guard let data = premium else { return }
-        let options = (data[field + "s"]?.array ?? []).compactMap { item in
-            item["id"]?.int.map { TGPaletteOption(id: Int($0), colors: item["colors"]?.array?.compactMap(\.string) ?? []) }
+    /// 4.1 (point 16): «Name color» and «Profile color» open Telegram's «Profile / Name» screen; once it goes,
+    /// «Telegram Premium» shows what was applied there.
+    private func profileStyle(_ field: String) {
+        show(.profileStyle(field))
+        then { [weak self] in
+            guard let self, let data = await self.call({ try await self.api.premiumSettings() }), data.object != nil else { return }
+            self.premium = data
         }
-        show(.palette(TGPalette(field: field, title: title, options: options, current: data[field]?.int.map { Int($0) })))
     }
 
     /// One of them chosen, or nil for the default.
