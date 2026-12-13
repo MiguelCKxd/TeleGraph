@@ -6,6 +6,10 @@ Both give the core the text of the code, or None.
 """
 
 CAMERA_DENIED = '\x00camera-denied'
+# 4.2: the most a pinch zooms the iOS camera (a QR code does not need more), and its flashlight button.
+MAX_ZOOM = 8.0
+TORCH_SIDE = 52.0
+TORCH_OFF, TORCH_ON = 0, 1  # AVCaptureTorchMode
 
 
 def install_android(app, activity):
@@ -39,6 +43,9 @@ def install_android(app, activity):
                 intent.putExtra('SCAN_FORMATS', 'QR_CODE')
                 intent.putExtra('BEEP_ENABLED', False)
                 intent.putExtra('SCAN_ORIENTATION_LOCKED', False)
+                # 4.2: the flashlight button's spoken name.
+                from tg_ascii.i18n import tr
+                intent.putExtra('TG_TORCH_LABEL', tr('Flashlight'))
                 app._impl.start_activity(intent, on_complete=completed)
             except Exception:
                 busy = False
@@ -81,6 +88,35 @@ def install_ios(app):
         def cancel_(self, sender) -> None:
             close(self, None)
 
+        @objc_method
+        def pinch_(self, gesture) -> None:
+            # 4.2: two fingers zoom the camera, from where the last pinch left it.
+            state = current.get('state')
+            if state is None or state['delegate'] is not self:
+                return
+            device = state['device']
+            if int(gesture.state) == 1:  # began
+                state['zoom_start'] = float(device.videoZoomFactor)
+            most = min(float(device.activeFormat.videoMaxZoomFactor), MAX_ZOOM)
+            wanted = max(1.0, min(most, state.get('zoom_start', 1.0) * float(gesture.scale)))
+            if device.lockForConfiguration_(None):
+                device.videoZoomFactor = wanted
+                device.unlockForConfiguration()
+
+        @objc_method
+        def torch_(self, sender) -> None:
+            # 4.2: the flashlight on and off.
+            state = current.get('state')
+            if state is None or state['delegate'] is not self:
+                return
+            device = state['device']
+            on = int(device.torchMode) != TORCH_ON
+            if device.lockForConfiguration_(None):
+                device.torchMode = TORCH_ON if on else TORCH_OFF
+                device.unlockForConfiguration()
+            sender.setSelected_(on)
+            sender.tintColor = ObjCClass('UIColor').systemYellowColor if on else ObjCClass('UIColor').whiteColor
+
     def finish(state):
         if current.get('state') is state:
             current.pop('state')
@@ -110,6 +146,13 @@ def install_ios(app):
         if state is None or state.get('closing') or state['delegate'] is not delegate:
             return
         state.update(closing=True, text=text)
+        try:
+            device = state['device']
+            if int(device.torchMode) == TORCH_ON and device.lockForConfiguration_(None):
+                device.torchMode = TORCH_OFF
+                device.unlockForConfiguration()
+        except Exception as exc:
+            print('scan torch:', type(exc).__name__)
         try:
             state['output'].setMetadataObjectsDelegate_queue_(None, None)
         except Exception as exc:
@@ -201,9 +244,27 @@ def install_ios(app):
                 view.addSubview_(cancel)
                 cancel.centerXAnchor.constraintEqualToAnchor_(view.centerXAnchor).active = True
                 cancel.bottomAnchor.constraintEqualToAnchor_constant_(view.safeAreaLayoutGuide.bottomAnchor, -24).active = True
+                # 4.2: pinch to zoom, and the flashlight when the camera has one.
+                pinch = ObjCClass('UIPinchGestureRecognizer').alloc().initWithTarget_action_(delegate, SEL('pinch:'))
+                view.addGestureRecognizer_(pinch)
+                if device.hasTorch:
+                    torch = ObjCClass('UIButton').buttonWithType_(1)  # UIButtonTypeSystem
+                    symbol = ObjCClass('UIImage').systemImageNamed_('flashlight.on.fill')
+                    torch.setImage_forState_(symbol, 0)
+                    torch.tintColor = ObjCClass('UIColor').whiteColor
+                    torch.backgroundColor = ObjCClass('UIColor').colorWithWhite_alpha_(0.0, 0.45)
+                    torch.layer.cornerRadius = TORCH_SIDE / 2
+                    torch.accessibilityLabel = tr('Flashlight')
+                    torch.addTarget_action_forControlEvents_(delegate, SEL('torch:'), 1 << 6)  # TouchUpInside
+                    torch.translatesAutoresizingMaskIntoConstraints = False
+                    view.addSubview_(torch)
+                    torch.widthAnchor.constraintEqualToConstant_(TORCH_SIDE).active = True
+                    torch.heightAnchor.constraintEqualToConstant_(TORCH_SIDE).active = True
+                    torch.centerXAnchor.constraintEqualToAnchor_(view.centerXAnchor).active = True
+                    torch.bottomAnchor.constraintEqualToAnchor_constant_(cancel.topAnchor, -20).active = True
                 controller.modalPresentationStyle = 0  # full screen
                 state = {'session': session, 'controller': controller, 'delegate': delegate,
-                                    'output': output, 'preview': preview, 'done': done}
+                                    'output': output, 'preview': preview, 'done': done, 'device': device}
                 window = (app.qr_chat_window(window_peer, window_account) if window_peer is not None
                           else app.main_window._impl.native)
                 if window is None or window.windowScene is None or window.windowScene.activationState != 0:

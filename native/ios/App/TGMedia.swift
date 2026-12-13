@@ -17,7 +17,7 @@ struct TGMediaPreview: View {
     var ink: Color
     var modern = false
     @Environment(\.tgTheme) private var theme
-    @State private var failed = false
+    @State private var loaded: (url: URL, image: UIImage?)?
 
     private var sticker: Bool { message.kind == "sticker" }
     private var video: Bool { message.kind == "video" || message.kind == "round" }
@@ -29,26 +29,30 @@ struct TGMediaPreview: View {
     var body: some View {
         if !store.inlineMedia && !sticker, let label = message.mediaLabel {
             placeholder(label)
-        } else if failed {
-            Text("[" + (message.filename ?? message.kind ?? "") + "]").font(theme.ems(0.85)).foregroundStyle(ink)
         } else {
             // 4.0.2: an edited message may carry another photo (replaced in place): its address changes with the edit.
             var query = ["peer": String(peer), "id": String(message.id), "thumb": "1"]
             let _ = message.editedAt.map { query["v"] = String(Int64($0)) }
-            let url = store.client.resource("/media", query)
-            AsyncImage(url: url, transaction: Transaction(animation: theme.reduceMotion ? nil : .easeOut(duration: 0.15))) { phase in
-                switch phase {
-                case .success(let image): image.resizable().scaledToFill()
-                case .failure: Color.clear.onAppear { failed = true }
-                default: sticker ? Color.clear : fill
+            let client = store.account.map { store.client.bound(to: $0) } ?? store.client
+            let url = client.resource("/media", query)
+            let failed = loaded?.url == url && loaded?.image == nil
+            // The placeholder owns the layout in every state, even on a failed
+            // download. A replacement gets a new task and can recover in place.
+            (sticker ? Color.clear : fill)
+                .aspectRatio(ratio, contentMode: .fit)
+                .frame(maxWidth: side * min(1, ratio))
+                .overlay {
+                    if failed {
+                        Text("[" + (message.filename ?? message.kind ?? "") + "]")
+                            .font(theme.ems(0.85)).foregroundStyle(ink).lineLimit(3)
+                    } else if loaded?.url == url, let image = loaded?.image {
+                        Image(uiImage: image).resizable().scaledToFill()
+                    }
                 }
-            }
-            .aspectRatio(ratio, contentMode: .fit)
-            .frame(maxWidth: side * min(1, ratio))
             .clipShape(sticker ? AnyShape(Rectangle()) : shape)
             .overlay { if let border, !sticker { shape.stroke(border, lineWidth: 1) } }
             .overlay {
-                if video {
+                if video && !failed {
                     if modern {
                         Image(systemName: "play.fill").font(.title2).foregroundStyle(.white)
                             .frame(width: 48, height: 48).background(.black.opacity(0.45), in: Circle())
@@ -58,7 +62,20 @@ struct TGMediaPreview: View {
                 }
             }
             .accessibilityLabel(store.t(message.mediaLabel ?? "Foto"))
+            .task(id: url) {
+                guard loaded?.url != url || loaded?.image == nil else { return }
+                let image = await Self.thumbnail(url)
+                guard !Task.isCancelled else { return }
+                withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.15)) { loaded = (url, image) }
+            }
         }
+    }
+
+    private nonisolated static func thumbnail(_ url: URL) async -> UIImage? {
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200, !Task.isCancelled,
+              let image = UIImage(data: data) else { return nil }
+        return await image.byPreparingForDisplay() ?? image
     }
 
     @ViewBuilder private func placeholder(_ label: String) -> some View {

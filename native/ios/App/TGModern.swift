@@ -455,6 +455,8 @@ struct TGModernHomeView: View {
         }
         .animation(theme.spring, value: floating)
         .modifier(TGWindowWorkspace(store: store) { chat in router.open(chat) })
+        // 4.2: the QR code screen; a person «Scan QR code» finds opens their card.
+        .modifier(TGQRPresenter(store: store, modern: true) { chat in router.go(.profile(chat)) })
         // The floating windows push on the list's stack (the stacks set their own inside).
         .environment(\.tgNavigate) { route in router.go(route) }
         // Phase 3w: a tapped notice opens its chat in place of what was on screen (app.js openChat).
@@ -635,7 +637,7 @@ struct TGModernChatListView: View {
                 if !chats.selection.isEmpty {
                     Image(systemName: chats.selection.contains(chat.id) ? "checkmark.circle.fill" : "circle")
                 }
-                TGModernChatRow(store: store, chat: chat, typing: chats.isTyping(chat.id), doing: chats.activity(chat.id, store.t),
+                TGModernChatRow(store: store, looks: store.rowLooks, chat: chat, typing: chats.isTyping(chat.id), doing: chats.activity(chat.id, store.t),
                                 tags: theme.folderTags ? chats.tags(chat.id) : [])
             }
         }
@@ -801,13 +803,13 @@ struct TGModernChatListView: View {
                         .listRowBackground(rowFill)
                 }
                 ForEach(found.chats) { chat in
-                    Button { remember(); path.append(.chat(chat)) } label: { TGModernChatRow(store: store, chat: chat, typing: false, compact: true) }
+                    Button { remember(); path.append(.chat(chat)) } label: { TGModernChatRow(store: store, looks: store.rowLooks, chat: chat, typing: false, compact: true) }
                         .buttonStyle(TGModernRowButtonStyle())
                         .listRowBackground(rowFill)
                 }
                 ForEach(found.messages) { item in
                     let chat = TGChat(found: item)
-                    Button { remember(); path.append(.chat(chat)) } label: { TGModernChatRow(store: store, chat: chat, typing: false) }
+                    Button { remember(); path.append(.chat(chat)) } label: { TGModernChatRow(store: store, looks: store.rowLooks, chat: chat, typing: false) }
                         .buttonStyle(TGModernRowButtonStyle())
                         .listRowBackground(rowFill)
                 }
@@ -894,6 +896,10 @@ struct TGModernChatListView: View {
                         Label(store.t("New channel"), systemImage: "megaphone")
                     }
                     Button { path.append(.archive) } label: { Label(store.t("Archivados"), systemImage: "archivebox") }
+                    // 4.2: with every tab hidden the bar is gone, so they come back from here (only when one is hidden).
+                    if theme.tabBar && !store.hiddenTabs.isEmpty {
+                        Button { store.hiddenTabs = [] } label: { Label(store.t("Show hidden tabs"), systemImage: "eye") }
+                    }
                     Button { store.windows.listing = true } label: { Label(store.t("Windows"), systemImage: "macwindow.on.rectangle") }
                     if !tabs.contains(.news) {
                         Button { path.append(.news) } label: { Label(store.t("Noticias"), systemImage: "newspaper") }
@@ -947,7 +953,10 @@ struct TGModernRowButtonStyle: ButtonStyle {
 /// One chat: photo, name, time and ticks over the last message, typing or draft, and its badges.
 @available(iOS 17.0, *)
 struct TGModernChatRow: View {
-    @ObservedObject var store: TGStore
+    /// 4.2: not observed: rows draw again when their chat, `looks` (texts and name colours) or the theme
+    /// changes, not with every change of the store (a toast, a busy mark, the connection).
+    let store: TGStore
+    var looks = 0
     let chat: TGChat
     let typing: Bool
     /// 4.0.1: what someone is doing there («escribiendo…», «grabando un audio…»), said instead of the last message.
@@ -1076,7 +1085,8 @@ struct TGModernChatRow: View {
 /// The chat's photo (/avatar) over its initials on Telegram's gradient while it loads or when there is none.
 @available(iOS 17.0, *)
 struct TGModernChatAvatar: View {
-    @ObservedObject var store: TGStore
+    /// 4.2: not observed: every change of the store drew every photo of the list again (only the account is read).
+    let store: TGStore
     let chat: TGChat
     var size: CGFloat = 54
     /// 4.0.1: the online dot on the photo, as Telegram's list.
@@ -1091,9 +1101,8 @@ struct TGModernChatAvatar: View {
             if chat.isSelf {
                 Image(systemName: "bookmark.fill").font(.system(size: size * 0.4)).foregroundStyle(.white)
             } else if let photo = chat.photo, let account = store.account {
-                AsyncImage(url: store.client.resource("/avatar", ["peer": String(chat.id), "account_key": account, "p": photo])) { phase in
-                    if let image = phase.image { image.resizable().scaledToFill() } else { initials }
-                }
+                TGCachedImage(url: store.client.resource("/avatar", ["peer": String(chat.id), "account_key": account, "p": photo]),
+                              side: size) { initials }
             } else {
                 initials
             }

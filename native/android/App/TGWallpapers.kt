@@ -30,7 +30,7 @@ sealed class TGChatBackdrop {
 
     /** A chat background (/chat-wallpaper): a picture, or Telegram's drawing of a pattern ([vector], an SVG).
      *  [motion] lets it move a little with the phone. */
-    data class Wallpaper(val file: String, val motion: Boolean) : TGChatBackdrop() {
+    data class Wallpaper(val file: String, val motion: Boolean, val colors: List<String> = emptyList()) : TGChatBackdrop() {
         val vector: Boolean get() = file.endsWith(".svg")
     }
 }
@@ -114,6 +114,59 @@ data class TGGalleryWallpaper(
     }
 }
 
+/** Telegram themes have separate day and night palettes. The account can even use a different theme for each. */
+data class TGChatPalette(
+    val id: String, val accent: String?, val outbox: String?, val incoming: String?, val outgoing: List<String>,
+    val colors: List<String>, val file: String?, val motion: Boolean,
+    val animated: Boolean, val pattern: String, val intensity: Int, val rotation: Int,
+    val name: String, val creator: Boolean, val link: String,
+) {
+    companion object {
+        fun from(item: JSONObject?, theme: String): TGChatPalette? {
+            item ?: return null
+            val id = (item.opt("id") as? String)?.ifBlank { null } ?: theme.ifBlank { return null }
+            fun color(key: String) = item.optString(key).takeIf(TG_COLOR::matches)
+            fun colors(key: String): List<String> {
+                val list = item.optJSONArray(key) ?: return emptyList()
+                return (0 until minOf(list.length(), 4)).map { list.optString(it) }.filter(TG_COLOR::matches)
+            }
+            return TGChatPalette(id, color("accent"), color("outbox"), color("incoming"), colors("outgoing"),
+                colors("colors"), item.optString("file").takeIf(TG_WALLPAPER_FILE::matches), item.optBoolean("motion"),
+                item.optBoolean("animated"), (item.opt("pattern") as? String).orEmpty(),
+                item.optInt("intensity", 50).coerceIn(-100, 100), item.optInt("rotation").mod(360),
+                (item.opt("name") as? String).orEmpty(), item.optBoolean("creator"), item.themeLink())
+        }
+    }
+}
+
+private val TG_THEME_LINK = Regex("https://t\\.me/addtheme/[a-zA-Z0-9_-]+")
+private fun JSONObject.themeLink() = optString("link").takeIf(TG_THEME_LINK::matches).orEmpty()
+
+data class TGChatTheme(
+    val id: String, val name: String, val emoticon: String, val light: TGChatPalette?, val dark: TGChatPalette?,
+    val creator: Boolean, val link: String,
+) {
+    fun palette(night: Boolean) = if (night) dark else light
+
+    companion object {
+        fun from(item: JSONObject?): TGChatTheme? {
+            item ?: return null
+            val id = (item.opt("id") as? String).orEmpty()
+            val light = TGChatPalette.from(item.optJSONObject("light"), id)
+            val dark = TGChatPalette.from(item.optJSONObject("dark"), id)
+            if (light == null && dark == null) return null
+            return TGChatTheme(id, (item.opt("name") as? String).orEmpty(), (item.opt("emoticon") as? String).orEmpty(),
+                light, dark, item.optBoolean("creator"), item.themeLink())
+        }
+
+        fun list(value: Any?): List<TGChatTheme> {
+            val items = value as? JSONArray ?: return emptyList()
+            return (0 until items.length()).mapNotNull { from(items.optJSONObject(it)) }
+                .filter { it.id.isNotBlank() }.distinctBy { it.id }
+        }
+    }
+}
+
 /** What the account's appearance says of chat backgrounds (Core.appearance). */
 data class TGWallpaperLook(
     /** By chat id, and «all» for every chat. */
@@ -124,12 +177,19 @@ data class TGWallpaperLook(
     val legacy: Map<String, String> = emptyMap(),
     /** The interface's picture of Personalization. */
     val background: String = "",
+    val themes: Map<String, TGChatTheme> = emptyMap(),
 ) {
+    fun palette(peer: Long, dark: Boolean) = themes[peer.toString()]?.palette(dark) ?: themes["all"]?.palette(dark)
+
     companion object {
         fun from(appearance: JSONObject?): TGWallpaperLook {
             val walls = appearance?.optJSONObject("chat_wallpapers")
             val chats = appearance?.optJSONObject("chats")
+            val themes = appearance?.optJSONObject("chat_themes")
             return TGWallpaperLook(
+                themes = themes?.keys()?.asSequence()?.mapNotNull { key ->
+                    TGChatTheme.from(themes.optJSONObject(key))?.let { key to it }
+                }?.toMap().orEmpty(),
                 choices = walls?.keys()?.asSequence()?.filter { !it.startsWith("_") }
                     ?.mapNotNull { key -> TGWallpaperChoice.from(walls.opt(key))?.let { key to it } }?.toMap().orEmpty(),
                 follow = walls?.optBoolean("_follow") == true,
@@ -143,7 +203,7 @@ data class TGWallpaperLook(
 /** «Fondo del chat»'s choices (wallpapers.js openWallpaperMenu), in order. */
 enum class TGWallpaperAction(val key: String) {
     EDIT("Preview and edit"), IMAGE("Image"), FILL("Color / gradient"), GALLERY("Telegram backgrounds"),
-    INTERFACE("Use the interface background"), RESTORE("Restore default"),
+    THEMES("Telegram chat themes"), INTERFACE("Use the interface background"), RESTORE("Restore default"),
 }
 
 /**
@@ -217,6 +277,42 @@ data class TGWallpaperEditor(
     }
 }
 
+/** Only account themes can be edited. A new one starts from the preview without reusing another author's ID. */
+data class TGThemeDraft(
+    val id: String, val name: String, val dark: Boolean, val colors: List<String>, val rotation: Int,
+    val pattern: String, val intensity: Int, val accent: String, val outbox: String,
+    val incoming: String, val outgoing: List<String>, val animated: Boolean,
+) {
+    fun settings() = JSONObject().put("colors", JSONArray(colors)).put("rotation", rotation)
+        .put("pattern", pattern).put("intensity", intensity).put("accent", accent).put("outbox", outbox)
+        .put("outgoing", JSONArray(outgoing)).put("animated", animated && outgoing.size > 1)
+
+    /** The gallery may use a "-dN" suffix to disambiguate night versions of the same wallpaper. */
+    fun matchingPattern(patterns: List<TGGalleryWallpaper>): TGGalleryWallpaper? {
+        if (pattern.isEmpty()) return null
+        return patterns.firstOrNull { it.id == pattern } ?: patterns.firstOrNull { it.id.substringBefore("-d") == pattern }
+    }
+
+    companion object {
+        fun start(source: TGChatTheme?, dark: Boolean, edit: Boolean): TGThemeDraft {
+            val own = source?.takeIf { edit && it.creator }
+            // A one-sided theme is still editable from either tab. Keep the existing author's ID and title
+            // when adding the other variant, with the correct incoming bubble for the new base theme.
+            val palette = source?.palette(dark) ?: source?.palette(!dark)
+            val accent = palette?.accent ?: if (dark) "#64b5ef" else "#168acd"
+            return TGThemeDraft(own?.id.orEmpty(), own?.name.orEmpty(), dark,
+                palette?.colors.orEmpty().ifEmpty { if (dark) listOf("#122338", "#193348") else listOf("#d6e2d1", "#9cc3a0") },
+                palette?.rotation ?: 0, palette?.pattern.orEmpty(), palette?.intensity ?: 50, accent, palette?.outbox ?: accent,
+                source?.palette(dark)?.incoming ?: if (dark) "#182533" else "#ffffff",
+                palette?.outgoing.orEmpty().take(3).ifEmpty { listOf(if (dark) "#2b5278" else "#effdde") },
+                palette?.animated == true)
+        }
+    }
+}
+
+data class TGThemePicker(val chat: TGChat, val records: List<TGChatTheme>? = null, val saving: Boolean = false,
+                         val error: String? = null)
+
 /** The sheets of «Fondo del chat»; at most one shows at a time. */
 data class TGWallpaperState(
     val look: TGWallpaperLook = TGWallpaperLook(),
@@ -226,6 +322,7 @@ data class TGWallpaperState(
     val menu: TGChat? = null,
     /** «Fondos de Telegram» for this chat. */
     val gallery: Pair<TGChat, List<TGGalleryWallpaper>>? = null,
+    val picker: TGThemePicker? = null,
     val editor: TGWallpaperEditor? = null,
     /** «Restaurar predeterminado» of a background that is also in Telegram: where. */
     val restoring: TGChat? = null,
@@ -376,6 +473,7 @@ class TGWallpapers(private val store: TGStore) {
     private val api get() = store.client.api
     /** The account the sheets are about. */
     private var account: String? = null
+    private var lookOwner: String? = null
     /** When each chat's Telegram background may be asked for again (wallpapers.js: a minute, ten seconds after
      *  a failure), by account and chat. */
     private val asked = HashMap<String, Long>()
@@ -400,12 +498,24 @@ class TGWallpapers(private val store: TGStore) {
     /** The account's appearance (the `state` snapshot and the `appearance` event): what each chat shows. */
     fun update(appearance: Any?) {
         val look = TGWallpaperLook.from(appearance as? JSONObject)
-        asked.clear()
-        mutable.update { it.copy(look = look, remote = emptyMap()) }
+        val owner = store.state.value.account
+        val old = mutable.value.look
+        // A refresh can itself emit an appearance event. Only invalidate peers whose saved theme changed.
+        val reset = lookOwner != owner || old.follow != look.follow || old.choices != look.choices || old.legacy != look.legacy
+        val changed: Set<String> = if (reset || old.themes == look.themes) emptySet() else
+            (old.themes.keys + look.themes.keys).filterTo(mutableSetOf()) { it != "all" && old.themes[it] != look.themes[it] }
+        lookOwner = owner
+        if (reset) asked.clear() else changed.forEach { asked.remove("$owner/$it") }
+        mutable.update { it.copy(look = look, remote = when {
+            reset -> emptyMap()
+            changed.isNotEmpty() -> it.remote - changed
+            else -> it.remote
+        }) }
     }
 
     /** Follows the shell: another account, the lock or signing out closes the sheets. */
     fun follow() {
+        if (lookOwner != store.state.value.account) update(null)
         if (account == null || current(account)) return
         val editor = mutable.value.editor
         account = null
@@ -416,43 +526,52 @@ class TGWallpapers(private val store: TGStore) {
 
     /** Whether [peer] follows Telegram's backgrounds: its own background is also there, or (with none of its
      *  own) all of them follow (wallpapers.js). */
-    private fun follows(look: TGWallpaperLook, peer: String): Boolean {
+    internal fun follows(look: TGWallpaperLook, peer: String): Boolean {
         val local = look.choices[peer]
         return if (local != null) local.sync.isNotEmpty() else look.legacy[peer] == null && look.follow
     }
 
-    /** What [peer]'s screen shows behind its messages (wallpapers.js resolveChatBackdrop). */
-    fun backdrop(peer: Long, state: TGWallpaperState = mutable.value): TGChatBackdrop {
+    /** A chat's explicit wallpaper, then its theme, then the global wallpaper and the account's theme.
+     *  Bubble and accent colours are independent of any wallpaper override (TGWallpaperLook.palette). */
+    fun backdrop(peer: Long, state: TGWallpaperState = mutable.value, dark: Boolean = false): TGChatBackdrop {
         val look = state.look
         val key = peer.toString()
         val local = look.choices[key]
         val legacy = look.legacy[key]
-        var chosen = local ?: look.choices["all"]
-        if (follows(look, key) && store.state.value.connection == "online" && state.remote.containsKey(key))
-            chosen = state.remote[key] ?: look.choices["all"]
         if (local == null && legacy != null) return if (legacy == "interface") TGChatBackdrop.Interface else TGChatBackdrop.Picture(legacy)
-        if (chosen?.usesInterface == true) return TGChatBackdrop.Interface
-        val file = chosen?.file ?: return TGChatBackdrop.Interface
-        return TGChatBackdrop.Wallpaper(file, chosen.motion)
+        val chosen = if (follows(look, key) && store.state.value.connection == "online" && state.remote.containsKey(key))
+            state.remote[key] else local
+        fun TGWallpaperChoice.backdrop(): TGChatBackdrop? = if (usesInterface) TGChatBackdrop.Interface
+            else file?.let { TGChatBackdrop.Wallpaper(it, motion) }
+        fun theme(target: String) = look.themes[target]?.palette(dark)?.let { palette ->
+            palette.file?.let { TGChatBackdrop.Wallpaper(it, palette.motion, palette.colors) }
+        }
+        val fallback = if (look.palette(peer, dark) == null) look.choices["fallback"] else null
+        return chosen?.backdrop() ?: theme(key) ?: look.choices["all"]?.backdrop() ?: theme("all")
+            ?: fallback?.backdrop() ?: TGChatBackdrop.Interface
     }
 
-    /** Asks for the background Telegram keeps for [peer] when it follows Telegram's (remote_chat_wallpaper):
-     *  once a minute at most. */
+    /** Refresh the shared theme even with a local wallpaper. Only adopt the returned wallpaper when following it. */
     suspend fun refresh(peer: Long) {
         val shell = store.state.value
         val owner = shell.account ?: return
         val look = mutable.value.look
         val key = peer.toString()
-        if (!follows(look, key) || shell.connection != "online" || !current(owner)) return
+        if (shell.connection != "online" || !current(owner)) return
         val slot = "$owner/$key"
         if ((asked[slot] ?: 0) > now()) return
         asked[slot] = now() + 60_000
         try {
-            val answer = api.remoteChatWallpaper(account = owner, peer = peer)
-            if (!current(owner) || mutable.value.look != look) return
+            val answer = api.remoteChatWallpaper(account = owner, peer = peer, themes = true)
+            val latest = mutable.value.look
+            if (!current(owner) || !follows(latest, key) || latest.choices[key] != look.choices[key]
+                || latest.themes[key] != look.themes[key]) return
             mutable.update { it.copy(remote = it.remote + (key to TGWallpaperChoice.from(answer))) }
         } catch (error: Exception) {
-            if (error is kotlinx.coroutines.CancellationException) throw error
+            if (error is kotlinx.coroutines.CancellationException) {
+                asked.remove(slot)
+                throw error
+            }
             asked[slot] = now() + 10_000
         }
     }
@@ -470,6 +589,7 @@ class TGWallpapers(private val store: TGStore) {
         val has = choice != null || legacy != null
         return listOfNotNull(TGWallpaperAction.EDIT.takeIf { choice?.source != null }, TGWallpaperAction.IMAGE,
             TGWallpaperAction.FILL, TGWallpaperAction.GALLERY,
+            TGWallpaperAction.THEMES.takeIf { chat.isAll || chat.kind != "secret" && !chat.isSelf },
             TGWallpaperAction.INTERFACE.takeIf { mutable.value.look.background.isNotEmpty() && !chat.isAll },
             TGWallpaperAction.RESTORE.takeIf { has })
     }
@@ -479,12 +599,21 @@ class TGWallpapers(private val store: TGStore) {
         val owner = store.state.value.account ?: return
         if (!current(owner)) return
         account = owner
-        mutable.update { it.copy(menu = chat, gallery = null, editor = null, restoring = null) }
+        mutable.update { it.copy(menu = chat, gallery = null, picker = null, editor = null, restoring = null) }
+    }
+
+    /** Direct entry from Personalization › Backgrounds. */
+    suspend fun openThemes(chat: TGChat) {
+        val owner = store.state.value.account ?: return
+        if (!current(owner)) return
+        account = owner
+        choose(chat, TGWallpaperAction.THEMES)
     }
 
     /** One of the sheets went away. */
     fun dismissMenu() = mutable.update { it.copy(menu = null) }
     fun dismissGallery() = mutable.update { it.copy(gallery = null) }
+    fun dismissThemes() = mutable.update { it.copy(picker = null) }
     fun dismissRestore() = mutable.update { it.copy(restoring = null) }
 
     /** A choice of «Fondo del chat» (the picker of «Imagen» is the screen's: [picked] then goes on). */
@@ -510,10 +639,89 @@ class TGWallpapers(private val store: TGStore) {
                 if (records.isEmpty()) store.showToast(store.t("No backgrounds available"))
                 else mutable.update { it.copy(gallery = chat to records) }
             }
+            TGWallpaperAction.THEMES -> {
+                val request = TGThemePicker(chat)
+                mutable.update { it.copy(picker = request) }
+                try {
+                    val records = TGChatTheme.list(api.chatThemes(account = owner, target = chat.target))
+                    if (current(owner) && mutable.value.picker === request) mutable.update { it.copy(picker = request.copy(records = records)) }
+                } catch (error: Exception) {
+                    themeFailed(error, owner, request)
+                }
+            }
             TGWallpaperAction.INTERFACE -> apply(chat, "interface", "")
             TGWallpaperAction.RESTORE ->
                 if (choice?.sync?.isNotEmpty() == true) mutable.update { it.copy(restoring = chat) } else apply(chat, "reset", "")
         }
+    }
+
+    /** A shared chat theme changes both variants. A global theme changes only the previewed variant. */
+    suspend fun applyTheme(themeId: String, dark: Boolean) {
+        val picker = mutable.value.picker ?: return
+        if (themeId.isNotEmpty() && picker.records?.any { it.id == themeId && it.palette(dark) != null } != true) return
+        submitTheme(picker) { owner ->
+            api.applyChatTheme(account = owner, target = picker.chat.target, themeId = themeId, dark = dark)
+        }
+    }
+
+    suspend fun saveTheme(draft: TGThemeDraft) {
+        val picker = mutable.value.picker ?: return
+        if (!picker.chat.isAll || draft.name.isBlank()) return
+        if (draft.id.isNotEmpty() && picker.records?.any { it.id == draft.id && it.creator } != true) return
+        val source = picker.records?.firstOrNull { it.id == draft.id }
+        val original = TGThemeDraft.start(source, draft.dark, edit = true)
+        val keep = source?.palette(draft.dark) != null && draft.colors == original.colors &&
+            draft.rotation == original.rotation && draft.pattern.substringBefore("-d") == original.pattern &&
+            draft.intensity == original.intensity
+        submitTheme(picker) { owner ->
+            api.saveChatTheme(account = owner, themeId = draft.id, name = draft.name.trim(), dark = draft.dark,
+                settings = draft.settings().put("keep_background", keep))
+        }
+    }
+
+    private suspend fun submitTheme(picker: TGThemePicker, send: suspend (String) -> Any?) {
+        val owner = account ?: return
+        if (!current(owner) || picker.saving || picker.records == null) return
+        val request = picker.copy(saving = true, error = null)
+        mutable.update { it.copy(picker = request) }
+        try {
+            val look = send(owner)
+            if (!current(owner)) return
+            update(look)
+            if (mutable.value.picker === request) dismissThemes()
+            store.play(TGHaptic.SUCCESS)
+        } catch (error: Exception) {
+            themeFailed(error, owner, request)
+        }
+    }
+
+    suspend fun themePatterns(): List<TGGalleryWallpaper> {
+        val owner = account ?: return emptyList()
+        if (!current(owner)) return emptyList()
+        return gallery(owner).orEmpty().filter { it.pattern }
+    }
+
+    /** One black-on-white mask per selected pattern. All subsequent tint, opacity and angle changes are local. */
+    suspend fun themeMask(pattern: String): String? {
+        val owner = account ?: return null
+        if (!current(owner) || pattern.isBlank()) return null
+        return try {
+            val settings = JSONObject().put("colors", JSONArray().put("#ffffff")).put("intensity", 100)
+            val result = api.applyChatWallpaper(account = owner, target = "all", source = "gallery", catalogId = pattern,
+                options = settings, preview = true) as? JSONObject
+            result?.optString("file")?.takeIf { current(owner) && TG_WALLPAPER_FILE.matches(it) }
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            null
+        }
+    }
+
+    private fun themeFailed(error: Exception, owner: String, request: TGThemePicker) {
+        if (error is kotlinx.coroutines.CancellationException) throw error
+        if (!current(owner) || mutable.value.picker !== request) return
+        val message = (error as? TGClientError.Core)?.message ?: store.t("Error")
+        mutable.update { it.copy(picker = request.copy(saving = false, error = message)) }
+        store.play(TGHaptic.ERROR)
     }
 
     /** «Fondos de Telegram» (wallpaper_gallery); null when it failed (said). */

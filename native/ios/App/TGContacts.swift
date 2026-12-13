@@ -291,6 +291,8 @@ struct TGContactsScreen: View {
     @State private var menu: TGContact?
     @State private var choosing = false
     @State private var deleting: TGContact?
+    /// 4.2: a login code read by «Add with QR code», asked about first.
+    @State private var question: TGSettingQuestion?
     @State private var pressed: Int64?
     /// What a sheet's choice does once the sheet has gone.
     @State private var then: (() -> Void)?
@@ -320,10 +322,16 @@ struct TGContactsScreen: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .task { await contacts.load() }
+        .confirmationDialog(question?.text ?? "", isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }),
+                            titleVisibility: .visible, presenting: question) { asked in
+            Button(store.t("Confirm")) { Task { await asked.action() } }
+            Button(store.t("Cancelar"), role: .cancel) {}
+        }
         .sheet(isPresented: $adding, onDismiss: run) {
             TGSheet(title: store.t("Contactos")) {
                 TGSheetItem(store.t("Add contact")) { choose { contacts.form = .contact(peer: nil, first: "", last: "", phone: "", adding: true) } }
                 TGSheetItem(store.t("Add by username")) { choose { contacts.form = .username } }
+                TGSheetItem(store.t("Add with QR code")) { choose { scanPerson() } }
                 TGSheetItem(store.t("Nuevo grupo")) { choose { contacts.newGroup() } }
                 TGSheetItem(store.t("Cancelar")) { adding = false }
             }
@@ -385,6 +393,15 @@ struct TGContactsScreen: View {
 
     private func openChat(_ contact: TGContact) {
         navigate(.chat(chats.chat(contact.id) ?? contact.chat))
+    }
+
+    /// 4.2: «Add with QR code»: the camera reads a person's code and their card opens.
+    private func scanPerson() {
+        Task { await tgScanQR(store, ask: { question = $0 }) { chat in navigate(.profile(chat)) } }
+    }
+
+    private func openCard(_ contact: TGContact) {
+        navigate(.profile(chats.chat(contact.id) ?? contact.chat))
     }
 
     /// `.selection-bar`: how many, «Select all», «Desmarcar todos», «Actions» and «x».
@@ -466,7 +483,8 @@ struct TGContactsScreen: View {
         .tgSeparator(theme)
         .contentShape(Rectangle())
         .onTapGesture {
-            if contacts.selection != nil { contacts.toggle(contact.id) } else { openChat(contact) }
+            // 4.2: a tap opens the person's card, as Telegram (Miguel: «que se abra su tarjeta de contacto, no el chat»).
+            if contacts.selection != nil { contacts.toggle(contact.id) } else { openCard(contact) }
         }
         .onLongPressGesture(minimumDuration: 0.45) {
             TGHaptics.tap()
@@ -502,6 +520,8 @@ struct TGModernContactsScreen: View {
     @Environment(\.tgNavigate) private var navigate
     @Environment(\.tgHero) private var hero
     @State private var deleting: TGContact?
+    /// 4.2: a login code read by «Add with QR code», asked about first.
+    @State private var question: TGSettingQuestion?
 
     init(store: TGStore, chats: TGChatList) {
         self.store = store
@@ -522,6 +542,13 @@ struct TGModernContactsScreen: View {
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
             }
+            // 4.2: Telegram's «Add with QR code», above the contacts.
+            if contacts.selection == nil && contacts.query.isEmpty {
+                Button { scanPerson() } label: {
+                    Label(store.t("Add with QR code"), systemImage: "qrcode").foregroundStyle(theme.controlStrong)
+                }
+                .listRowBackground(Color.clear)
+            }
             ForEach(rows) { contact in row(contact) }
         }
         .listStyle(.plain)
@@ -540,6 +567,11 @@ struct TGModernContactsScreen: View {
         .animation(theme.spring, value: contacts.selection == nil)
         .refreshable { await contacts.load() }
         .task { await contacts.load() }
+        .confirmationDialog(question?.text ?? "", isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }),
+                            titleVisibility: .visible, presenting: question) { asked in
+            Button(store.t("Confirm")) { Task { await asked.action() } }
+            Button(store.t("Cancelar"), role: .cancel) {}
+        }
         .confirmationDialog(store.t("Delete contact") + ": " + (deleting?.name ?? "") + "?",
                             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible, presenting: deleting) { contact in
@@ -556,11 +588,17 @@ struct TGModernContactsScreen: View {
                     Label(store.t("Add contact"), systemImage: "person.crop.circle.badge.plus")
                 }
                 Button { contacts.form = .username } label: { Label(store.t("Add by username"), systemImage: "at") }
+                Button { scanPerson() } label: { Label(store.t("Add with QR code"), systemImage: "qrcode") }
                 Button { contacts.newGroup() } label: { Label(store.t("Nuevo grupo"), systemImage: "person.3") }
             } label: {
                 Image(systemName: "plus").accessibilityLabel(store.t("Actions"))
             }
         }
+    }
+
+    /// 4.2: «Add with QR code»: the camera reads a person's code and their card opens.
+    private func scanPerson() {
+        Task { await tgScanQR(store, ask: { question = $0 }) { chat in navigate(.profile(chat)) } }
     }
 
     private func row(_ contact: TGContact) -> some View {
@@ -570,7 +608,9 @@ struct TGModernContactsScreen: View {
                 TGHaptics.tap()
                 contacts.toggle(contact.id)
             } else {
-                navigate(.chat(chats.chat(contact.id) ?? contact.chat))
+                // 4.2: the card, zooming out of the photo (Miguel: «que se abra su tarjeta de contacto, no el chat»).
+                hero?.mark(contact.id)
+                navigate(.profile(chats.chat(contact.id) ?? contact.chat))
             }
         } label: {
             HStack(spacing: 12) {

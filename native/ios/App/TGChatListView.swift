@@ -130,6 +130,8 @@ struct TGHomeView: View {
         }
         .animation(theme.spring, value: floating)
         .modifier(TGWindowWorkspace(store: store) { chat in router.open(chat) })
+        // 4.2: the QR code screen; a person «Scan QR code» finds opens their card.
+        .modifier(TGQRPresenter(store: store, modern: false) { chat in router.go(.profile(chat)) })
         // The floating windows push on the list's stack (the stacks set their own inside).
         .environment(\.tgNavigate) { route in router.go(route) }
         // Phase 3w: a tapped notice opens its chat in place of what was on screen (app.js openChat).
@@ -387,7 +389,7 @@ struct TGChatListView: View {
         let rtl = direction == .rightToLeft
         let leading = rtl ? theme.swipeLeft : theme.swipeRight
         let trailing = rtl ? theme.swipeRight : theme.swipeLeft
-        return TGChatRow(store: store, chat: chat, typing: chats.isTyping(chat.id), doing: chats.activity(chat.id, store.t),
+        return TGChatRow(store: store, looks: store.rowLooks, chat: chat, typing: chats.isTyping(chat.id), doing: chats.activity(chat.id, store.t),
                          tags: theme.folderTags ? chats.tags(chat.id) : [])
             .padding(.leading, chats.selection.isEmpty ? 0 : theme.emLength(2.4))
             .overlay(alignment: .leading) {
@@ -480,13 +482,13 @@ struct TGChatListView: View {
                 TGEmpty(text: store.t("Sin resultados.")).plainRow(theme)
             }
             ForEach(found.chats) { chat in
-                Button { remember(); path.append(.chat(chat)) } label: { TGChatRow(store: store, chat: chat, typing: false, compact: true) }
+                Button { remember(); path.append(.chat(chat)) } label: { TGChatRow(store: store, looks: store.rowLooks, chat: chat, typing: false, compact: true) }
                     .buttonStyle(TGItemPressStyle())
                     .plainRow(theme)
             }
             ForEach(found.messages) { item in
                 let chat = TGChat(found: item)
-                Button { remember(); path.append(.chat(chat)) } label: { TGChatRow(store: store, chat: chat, typing: false) }
+                Button { remember(); path.append(.chat(chat)) } label: { TGChatRow(store: store, looks: store.rowLooks, chat: chat, typing: false) }
                     .buttonStyle(TGItemPressStyle())
                     .plainRow(theme)
             }
@@ -546,6 +548,10 @@ struct TGListMenu: View {
         TGSheetItem(store.t("Nuevo grupo")) { dismiss(); later { store.contacts.form = .community(channel: false) } }
         TGSheetItem(store.t("New channel")) { dismiss(); later { store.contacts.form = .community(channel: true) } }
         TGSheetItem(store.t("Archivados")) { open(.archive); dismiss() }
+        // 4.2: with every tab hidden the bar is gone, so they come back from here (only when one is hidden).
+        if theme.tabBar && !store.hiddenTabs.isEmpty {
+            TGSheetItem(store.t("Show hidden tabs")) { store.hiddenTabs = []; dismiss() }
+        }
         TGSheetItem(store.t("Windows")) { dismiss(); later { store.windows.listing = true } }
         if !tabs.contains(.news) { TGSheetItem(store.t("Noticias")) { open(.news); dismiss() } }
         if store.calls.historyOn && !tabs.contains(.calls) { TGSheetItem(store.t("Calls")) { open(.calls); dismiss() } }
@@ -584,7 +590,10 @@ struct TGListMenu: View {
 /// draft in red), «*» pinned, «~» muted and the counter.
 @available(iOS 17.0, *)
 struct TGChatRow: View {
-    @ObservedObject var store: TGStore
+    /// 4.2: not observed: rows draw again when their chat, `looks` (texts and name colours) or the theme
+    /// changes, not with every change of the store (a toast, a busy mark, the connection).
+    let store: TGStore
+    var looks = 0
     let chat: TGChat
     let typing: Bool
     /// 4.0.1: what someone is doing there («escribiendo…», «grabando un audio…»), said instead of the last message.
@@ -699,7 +708,8 @@ struct TGChatRow: View {
 /// gradient while it loads or when there is none, as the web's avatar().
 @available(iOS 17.0, *)
 struct TGChatAvatar: View {
-    @ObservedObject var store: TGStore
+    /// 4.2: not observed: every change of the store drew every photo of the list again (only the account is read).
+    let store: TGStore
     let chat: TGChat
     var size: CGFloat = 44
     /// 4.0.1: the online dot on the photo, as Telegram's list.
@@ -715,9 +725,9 @@ struct TGChatAvatar: View {
         .clipShape(Circle())
         Group {
             if let photo = chat.photo, let account = store.account {
-                AsyncImage(url: store.client.resource("/avatar", ["peer": String(chat.id), "account_key": account, "p": photo])) { phase in
-                    if let image = phase.image { image.resizable().scaledToFill().clipShape(theme.buttonShape) } else { initials }
-                }
+                TGCachedImage(url: store.client.resource("/avatar", ["peer": String(chat.id), "account_key": account, "p": photo]),
+                              side: size) { initials }
+                    .clipShape(theme.buttonShape)
             } else {
                 initials
             }
@@ -729,6 +739,73 @@ struct TGChatAvatar: View {
                 TGOnlineDot(size: size, ring: theme.background)
                     .accessibilityLabel(store.t("Online"))
             }
+        }
+    }
+}
+
+/// 4.2: the pictures of the lists (chat and account photos), decoded at the size they are shown and kept in
+/// memory, so a row that scrolls back in has its photo at once: `AsyncImage` keeps nothing, so each row loaded and
+/// decoded it again on the way in and showed the initials meanwhile (frames dropped, photos blinking).
+@available(iOS 17.0, *)
+@MainActor enum TGPictureCache {
+    /// Photos of about 54 points at 3× take some 100 KB each: a few hundred cover several screens of rows.
+    private static let mostPictures = 400
+    private static let pictures: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = mostPictures
+        return cache
+    }()
+    private static var loading: [NSString: Task<UIImage?, Never>] = [:]
+
+    static func key(_ url: URL, side: CGFloat) -> NSString { "\(url.absoluteString)#\(Int(side.rounded()))" as NSString }
+
+    static func cached(_ url: URL, side: CGFloat) -> UIImage? { pictures.object(forKey: key(url, side: side)) }
+
+    /// The picture, from memory or loaded once however many rows ask for it at the same time; nil when it fails.
+    static func load(_ url: URL, side: CGFloat, scale: CGFloat) async -> UIImage? {
+        let name = key(url, side: side)
+        if let image = pictures.object(forKey: name) { return image }
+        if let running = loading[name] { return await running.value }
+        let pixels = side * scale
+        let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
+            guard let (data, response) = try? await URLSession.shared.data(from: url),
+                  ((response as? HTTPURLResponse)?.statusCode ?? 200) < 400,
+                  let image = UIImage(data: data) else { return nil }
+            // Scaled and decoded here, off the main thread, so drawing it while scrolling costs nothing.
+            let smallest = min(image.size.width * image.scale, image.size.height * image.scale)
+            guard smallest > pixels, pixels > 0 else { return await image.byPreparingForDisplay() ?? image }
+            let ratio = pixels / smallest
+            let size = CGSize(width: (image.size.width * image.scale * ratio).rounded(),
+                              height: (image.size.height * image.scale * ratio).rounded())
+            return await image.byPreparingThumbnail(ofSize: size) ?? image
+        }
+        loading[name] = task
+        let image = await task.value
+        loading[name] = nil
+        if let image { pictures.setObject(image, forKey: name) }
+        return image
+    }
+}
+
+/// 4.2: a list picture through `TGPictureCache`, with `placeholder` (the initials) only while it is not loaded yet.
+@available(iOS 17.0, *)
+struct TGCachedImage<Placeholder: View>: View {
+    let url: URL
+    let side: CGFloat
+    @ViewBuilder let placeholder: () -> Placeholder
+    @State private var loaded: UIImage?
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        Group {
+            if let image = loaded ?? TGPictureCache.cached(url, side: side) {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                placeholder()
+            }
+        }
+        .task(id: TGPictureCache.key(url, side: side)) {
+            loaded = await TGPictureCache.load(url, side: side, scale: scale)
         }
     }
 }

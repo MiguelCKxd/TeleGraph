@@ -12,6 +12,43 @@ import threading
 import time
 
 
+def ask_android_permission(app, activity, permission, request_code, done):
+    """Wait for a camera or microphone request without blocking Android's UI.
+    If another permission dialog swallowed it at startup, retry once.
+    A delayed answer is delivered from the waiting thread.
+    """
+    def granted():
+        return activity.checkSelfPermission(permission) == 0
+
+    if granted():
+        done(True)
+        return
+
+    def wait():
+        for attempt in range(2):
+            app.loop.call_soon_threadsafe(lambda: activity.requestPermissions([permission], request_code))
+            began, shown = time.monotonic(), False
+            while time.monotonic() - began < 90:
+                time.sleep(0.25)
+                if granted():
+                    done(True)
+                    return
+                if not activity.hasWindowFocus():
+                    shown = True  # a dialog covers the app
+                    continue
+                if shown or time.monotonic() - began > 3:
+                    break  # a dialog closed without a yes, or none appeared
+            time.sleep(0.4)
+            if granted():
+                done(True)
+                return
+            if attempt == 0 and not activity.shouldShowRequestPermissionRationale(permission):
+                continue  # the request was dropped or the dialog belonged to another permission
+            break
+        done(granted())
+    threading.Thread(target=wait, daemon=True).start()
+
+
 def install_android(app, activity):
     from android.os import Build
     from java import jclass
@@ -20,43 +57,6 @@ def install_android(app, activity):
     permission = 'android.permission.RECORD_AUDIO'
     state = {}
     gate = threading.Lock()
-
-    def granted():
-        return activity.checkSelfPermission(permission) == 0
-
-    def ask(done):
-        """Ask for the microphone and wait for the answer. Android drops a request
-        made while another permission dialog is open (notifications on first
-        start), so a request that never showed a dialog is made once more."""
-        if granted():
-            done(True)
-            return
-
-        def wait():
-            for attempt in range(2):
-                app.loop.call_soon_threadsafe(lambda: activity.requestPermissions([permission], 7302))
-                began, shown = time.monotonic(), False
-                while time.monotonic() - began < 90:
-                    time.sleep(0.25)
-                    if granted():
-                        done(True)
-                        return
-                    if not activity.hasWindowFocus():
-                        shown = True  # a dialog covers the app
-                        continue
-                    if shown or time.monotonic() - began > 3:
-                        break  # a dialog closed without a yes, or none appeared
-                time.sleep(0.4)
-                if granted():
-                    done(True)
-                    return
-                if attempt == 0 and not activity.shouldShowRequestPermissionRationale(permission) and not shown:
-                    continue  # the request was dropped: ask again
-                if attempt == 0 and shown and not activity.shouldShowRequestPermissionRationale(permission):
-                    continue  # the dialog was another app permission's: ask again
-                break
-            done(granted())
-        threading.Thread(target=wait, daemon=True).start()
 
     def start(base, done):
         token = state['wanted'] = object()  # stop/cancel before it starts drops it
@@ -95,7 +95,7 @@ def install_android(app, activity):
                     if failed_path:
                         Path(failed_path).unlink(missing_ok=True)
                     done({'error': str(exc)})
-        ask(allowed)
+        ask_android_permission(app, activity, permission, 7302, allowed)
 
     def release():
         recorder = state.pop('recorder', None)

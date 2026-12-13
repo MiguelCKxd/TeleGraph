@@ -28,6 +28,13 @@ public struct TGTextLink: Hashable, Sendable {
     public var kind: Kind
     public var target: String
 
+    // Every alternative in LINK needs a slash, @, # or www. Check the UTF-8 bytes
+    // before allocating UTF-16 ranges, attributed runs or a regex match list.
+    static func mayContainLink(_ text: String) -> Bool {
+        text.utf8.contains { $0 == 47 || $0 == 64 || $0 == 35 } ||
+            (text.utf8.contains(46) && text.range(of: "www.", options: .caseInsensitive) != nil)
+    }
+
     /// app.js LINK, with its \w spelled out: JavaScript's is ASCII.
     private static let w = "A-Za-z0-9_"
     static let pattern = try! NSRegularExpression(pattern:
@@ -40,6 +47,7 @@ public struct TGTextLink: Hashable, Sendable {
 
     /// The links in `text` (app.js linkify) and where each one is (UTF-16).
     static func find(_ text: String) -> [(range: Range<Int>, link: TGTextLink)] {
+        guard mayContainLink(text) else { return [] }
         let ns = text as NSString
         return pattern.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { match in
             let value = ns.substring(with: match.range)
@@ -284,7 +292,7 @@ private enum TGLinkScheme {
 @available(iOS 17.0, *)
 struct TGRichTextView: View {
     @ObservedObject var store: TGStore
-    @ObservedObject var conversation: TGConversation
+    let conversation: TGConversation
     let text: String
     let formats: [TGFormat]
     let font: Font
@@ -402,6 +410,11 @@ struct TGRichTextView: View {
     private func follow(_ url: URL) -> OpenURLAction.Result {
         // Choosing messages: a tap chooses, it does not open.
         guard conversation.selection == nil else { return .handled }
+        // 4.2: a chat folder link opens «Add folder» here instead of leaving for Telegram.
+        if tgIsFolderLink(url) {
+            store.folderLink = url.absoluteString
+            return .handled
+        }
         guard url.scheme == TGLinkScheme.scheme else {
             store.expectExternal()
             return .systemAction(url)

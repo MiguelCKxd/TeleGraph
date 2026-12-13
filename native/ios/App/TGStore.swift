@@ -85,11 +85,19 @@ public final class TGStore: ObservableObject {
     /// The last failure of an action of this interface, shown under the form.
     @Published public var failure: String?
     @Published public var toast: String?
+    /// 4.2: a chat folder link (t.me/addlist/…) tapped in the app, shown as «Add folder».
+    @Published public var folderLink: String?
+    /// 4.2: the QR code screen, of a person (their id) or of this account (nil).
+    @Published public var qrCode: TGQRRequest?
     /// Phase 3n: bumped when the texts change language, so the screens draw again.
     @Published public private(set) var texts = 0
     /// Bumped on every account, stage or lock change: answers that arrive later are dropped.
     public private(set) var revision = 0
-    @Published private(set) var peerPalette = TGPeerPalette()
+    @Published private(set) var peerPalette = TGPeerPalette() { didSet { paletteRevision &+= 1 } }
+    private var paletteRevision = 0
+    /// 4.2: what the list rows (not observed, so a toast or a busy mark does not draw every row again) take
+    /// from the store besides their chat: it changes with the language's texts and the name colours.
+    var rowLooks: Int { texts &* 1_000_003 &+ paletteRevision }
 
     private var strings: [String: String] = [:]
     private var events: Task<Void, Never>?
@@ -219,6 +227,7 @@ public final class TGStore: ObservableObject {
         case "stage":
             adopt(event.data)
             windows.follow(event.data["appearance"])
+            wallpapers.update(event.data["appearance"])
             failure = nil
             chats.follow()
             conversation.follow()
@@ -364,12 +373,6 @@ public final class TGStore: ObservableObject {
             locked = false
             await synchronize()
         }
-    }
-
-    /// «Ajustes» from a native design: the web interface shows its Settings (everything of 3.5.1 and
-    /// Personalization, which applies to every design) and leads back here.
-    public func openSettings(_ tab: String? = nil) async {
-        await perform { try await self.client.designSettings(tab: tab.map { .string($0) }) }
     }
 
     /// Phase 3n: the native look again, after Settings saved the appearance (api_appearance sends no event).
@@ -703,6 +706,39 @@ public final class TGStore: ObservableObject {
         "Remove birthday", "Remove bot", "Bot username", "More emoji", "Set",
         "You can choose a username on Telegram. People will be able to find you by it and contact you without knowing your phone number. You can use a–z, 0–9 and underscores; minimum length is 5 characters.",
         "Background",
+        // 4.2: chat folders, QR codes and the scanner (strings.NATIVE_CHAT_KEYS).
+        "%d chats", "1 chat", "Add chats", "Add chats to exclude", "Add chats to folder", "Add emoji", "Add folder",
+        "Add this folder and join the checked chats?", "Add with QR code",
+        "Anyone with this link can add the folder and join the chats you choose.", "Back", "Chat types",
+        "Choose chats or types of chats that will appear in this folder.",
+        "Choose chats or types of chats that will never appear in this folder.", "Colors", "Copied",
+        "Create a folder", "Create an invite link",
+        "Create folders for different groups of chats and quickly switch between them.", "Delete link",
+        "Disable animations", "Display folder names for each chat in the chat list.", "Done", "Edit", "Edit folder",
+        "Eliminar carpeta", "Eliminar esta carpeta de Telegram? Los chats se conservan.", "Emoji",
+        "Enable animations", "Excluded chats", "Explore gifts", "Folder color", "Folder icon", "Folder name",
+        "Folders", "Gifts", "Image saved to Photos.", "Included chats", "Join chats", "Join folder link",
+        "Join the checked chats and add them to the folder?", "Leave folder", "Leave folder and its chats",
+        "Leave folder, keep the chats", "Link copied.", "Link name", "New chats in this folder", "No color",
+        "No gifts yet", "No new accessible chats in this folder.", "Not now", "Nueva carpeta",
+        "Only groups and channels you can invite others to can be shared.", "QR code", "Remove emoji", "Remove gift",
+        "Reorder", "Search", "Share access to some of this folder's groups and channels with others.",
+        "Share folder", "Share…", "Show %d more chats", "Suggested folders",
+        "Tap “Edit” to reorder or delete folders.", "The folder name must have 1 to 12 characters.",
+        "This QR code does not belong to a Telegram account.",
+        "This color will be used for the folder's tag in the chat list.",
+        "Use any collectible gift you own to design your QR code.",
+        // 4.2: chat themes and the emoji and sticker picker.
+        "Telegram chat themes", "Visible to everyone in this chat.", "Keep the emoji and sticker picker open",
+        "New theme", "Edit theme", "Theme name", "Pattern", "Accent", "Animated", "Colors", "Brightness", "Play gradient",
+        // 4.2: photo editor and video notes.
+        "Crop", "Original", "Square", "Mirror", "Straighten", "Horizontal perspective", "Vertical perspective",
+        "Draw", "Marker", "Highlighter", "Neon", "Arrow", "Eraser", "Thickness", "Clear all", "Emoji",
+        "Outline", "Font", "Alignment", "Adjust", "Enhance", "Contrast", "Exposure", "Saturation", "Warmth",
+        "Fade", "Highlights", "Shadows", "Vignette", "Grain", "Sharpen", "Tint", "Radial", "Linear", "Curves",
+        "Add a caption", "Reset", "Done", "Size", "Video message", "Switch camera", "Flash", "Lock recording",
+        "Slide to cancel", "Mute", "Unmute", "Hold to record", "Allow camera and microphone access",
+        "Trim start", "Trim end", "Playback speed", "Could not start recording.", "Nothing was recorded.",
         // Phase 4b: accessibility.
         "Move to next corner",
         // 4.0.1: strings.NATIVE_LIST_KEYS.

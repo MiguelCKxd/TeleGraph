@@ -15,7 +15,7 @@ extension TGTheme {
     /// Menus and the toast: square unless «Menu corners» says otherwise.
     var menuShape: RoundedRectangle { RoundedRectangle(cornerRadius: menuRadius, style: .continuous) }
     /// The web's em-based lengths: a multiple of the interface's text size.
-    func emLength(_ value: CGFloat) -> CGFloat { em * value }
+    func emLength(_ value: CGFloat) -> CGFloat { layoutEm * value }
     /// The system symbol standing for the web's line icon of a control («Iconos»).
     static let icons = ["<": "chevron.left", "≡": "line.3.horizontal", "⋯": "ellipsis", "+": "plus",
                         "✎": "square.and.pencil", "×": "xmark"]
@@ -71,6 +71,8 @@ struct TGControlFace: View {
 
     var body: some View {
         let icon = symbol.flatMap { TGTheme.icons[$0] }
+        let compact = symbol != nil || text.count == 1 || Int(text) != nil
+        let face = theme.ems(1, bold: bold, px: compact ? 17 * theme.barFontScale : 0)
         switch theme.presentation.controls {
         case "icons" where icon != nil:
             Image(systemName: icon!).font(.system(size: 20, weight: .regular)).foregroundStyle(color)
@@ -80,9 +82,9 @@ struct TGControlFace: View {
             (Text("[" + gap).foregroundStyle(theme.muted).fontWeight(.regular)
              + Text(text).foregroundStyle(color)
              + Text(gap + "]").foregroundStyle(theme.muted).fontWeight(.regular))
-                .font(theme.ems(1, bold: bold)).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                .font(face).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
         default:
-            Text(text).font(theme.ems(1, bold: bold)).foregroundStyle(color).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+            Text(text).font(face).foregroundStyle(color).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
         }
     }
 }
@@ -246,9 +248,13 @@ struct TGBarTitle<Leading: View>: View {
         HStack(spacing: theme.emLength(0.55)) {
             leading()
             VStack(alignment: center ? .center : .leading, spacing: 0) {
-                Group { if let label { label } else { Text(text) } }.font(theme.titleFont).foregroundStyle(titleColor ?? theme.title).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                Group { if let label { label } else { Text(text) } }
+                    .font(theme.ems(1, px: theme.presentation.headerFontSize > 0 ? theme.presentation.headerFontSize : 17 * theme.barFontScale,
+                                    weight: theme.presentation.titleWeight))
+                    .minimumScaleFactor(0.75).foregroundStyle(titleColor ?? theme.title).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 if let sub, !sub.isEmpty {
-                    Text(sub).font(theme.ems(0.75, px: theme.presentation.metadataFontSize))
+                    Text(sub).font(theme.ems(0.75, px: theme.presentation.metadataFontSize > 0
+                                              ? theme.presentation.metadataFontSize : 12.75 * theme.barFontScale))
                         .foregroundStyle(subColor ?? theme.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 }
             }

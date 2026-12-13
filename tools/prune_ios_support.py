@@ -20,6 +20,11 @@ NATIVE_TEST_MODULES = (
 )
 
 
+# Standard-library packages the phone never imports: the test suite and installers, and (4.2) Tk, which has no
+# _tkinter on iOS, the turtle demos, the removed 2to3 converter and the help topics of pydoc.
+DEVELOPMENT_PACKAGES = ('test', 'ensurepip', 'idlelib', 'tkinter', 'turtledemo', 'lib2to3', 'pydoc_data')
+
+
 def prune_native_test_slices(project, support):
     files = []
     for folder in support.glob('ios-*/lib-*/python3.12/lib-dynload'):
@@ -100,7 +105,7 @@ def prune_ios_support(project):
     for root in roots:
         if not root.resolve().is_relative_to(project):
             raise ValueError('Refusing to modify Python support outside the generated project')
-        for name in ('test', 'ensurepip', 'idlelib'):
+        for name in DEVELOPMENT_PACKAGES:
             files, size_bytes = prune_staged_directory(project, root / name)
             count += files
             size += size_bytes

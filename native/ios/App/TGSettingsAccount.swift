@@ -135,6 +135,7 @@ extension TGSettings {
             .button(key: "a:account_add", label: t("Añadir cuenta")),
             .button(key: "a:delete_account", label: t("Eliminar mi cuenta de Telegram")),
             .link(key: "a:devices", label: t("Devices"), value: ""),
+            .button(key: "a:qr_code", label: t("QR code")),
             .button(key: "a:scan_qr", label: t("Scan QR code")),
         ]
         if store.accounts.count > 1 {
@@ -263,6 +264,7 @@ extension TGSettings {
                 },
             ]))
         case "a:devices": route = .devices
+        case "a:qr_code": store.qrCode = TGQRRequest(peer: nil)
         case "a:scan_qr":
             guard let result = await call({ try await api.scanQr() }), result.object != nil else { return }
             tgApproveScanned(store, result, ask: ask)

@@ -128,6 +128,7 @@ internal fun TGSettings.accountSections(): List<TGSettingSection> {
         TGSettingRow.Button("a:account_add", t("Añadir cuenta")),
         TGSettingRow.Button("a:delete_account", t("Eliminar mi cuenta de Telegram")),
         TGSettingRow.Link("a:devices", t("Devices"), ""),
+        TGSettingRow.Button("a:qr_code", t("QR code")),
         TGSettingRow.Button("a:scan_qr", t("Scan QR code")),
     )
     if (shellState.accounts.size > 1) {
@@ -251,6 +252,7 @@ internal suspend fun TGSettings.accountAct(key: String) {
             },
         )))
         "a:devices" -> update { it.copy(route = "devices") }
+        "a:qr_code" -> shell.qrCode.value = TGQRRequest(null)
         "a:scan_qr" -> {
             val result = call { api.scanQr() as? JSONObject }?.getOrNull() ?: return
             tgApproveScanned(shell, result, { text, action -> show(TGSettingsSheet.Confirm(text, danger = false, action)) })

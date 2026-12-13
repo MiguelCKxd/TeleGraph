@@ -110,9 +110,66 @@ public struct TGGalleryWallpaper: Identifiable, Hashable, Sendable {
     }
 }
 
+/// One variant of a Telegram theme. General day/night choices may have different ids.
+public struct TGChatPalette: Hashable, Sendable {
+    let id: String
+    var accent, outbox, incoming: String
+    var outgoing, colors: [String]
+    var animated, motion: Bool
+    var pattern: String
+    var intensity, rotation: Int
+    var file: String?
+
+    init?(_ value: JSONValue?, id: String) {
+        guard let value, value.object != nil else { return nil }
+        self.id = value["id"]?.string ?? id
+        func color(_ key: String) -> String? { value[key]?.string.flatMap { tgColor($0) ? $0 : nil } }
+        func list(_ key: String) -> [String] { value[key]?.array?.prefix(4).compactMap(\.string).filter(tgColor) ?? [] }
+        guard let tint = color("accent") else { return nil }
+        accent = tint
+        outbox = color("outbox") ?? tint
+        incoming = color("incoming") ?? "#ffffff"
+        outgoing = list("outgoing")
+        if outgoing.isEmpty { outgoing = [tint] }
+        colors = list("colors")
+        animated = value["animated"]?.bool ?? false
+        motion = value["motion"]?.bool ?? false
+        pattern = value["pattern"]?.string ?? ""
+        intensity = Int(value["intensity"]?.int ?? 50)
+        rotation = Int(value["rotation"]?.int ?? 0)
+        file = value["file"]?.string.flatMap { tgWallpaperFile($0) ? $0 : nil }
+    }
+}
+
+public struct TGChatTheme: Identifiable, Hashable, Sendable {
+    public let id: String
+    let name, emoticon: String
+    let light, dark: TGChatPalette?
+    let creator: Bool
+    let link: URL?
+
+    func variant(_ night: Bool) -> TGChatPalette? { night ? dark : light }
+
+    init?(_ value: JSONValue) {
+        let key = value["id"]?.string ?? ""
+        id = key
+        name = value["name"]?.string ?? ""
+        emoticon = value["emoticon"]?.string ?? ""
+        light = TGChatPalette(value["light"], id: key)
+        dark = TGChatPalette(value["dark"], id: key)
+        creator = value["creator"]?.bool ?? false
+        link = value["link"]?.string.flatMap { $0.hasPrefix("https://t.me/addtheme/") ? URL(string: $0) : nil }
+        if light == nil && dark == nil { return nil }
+    }
+}
+
 /// What the account's appearance says of chat backgrounds (Core.appearance).
 public struct TGWallpaperLook: Hashable, Sendable {
     /// By chat id, and «all» for every chat.
+    public var themes: [String: TGChatTheme] = [:]
+    func palette(_ peer: Int64, dark: Bool) -> TGChatPalette? {
+        themes[String(peer)]?.variant(dark) ?? themes["all"]?.variant(dark)
+    }
     public var choices: [String: TGWallpaperChoice] = [:]
     /// «Usar los fondos de chat de Telegram cuando estén disponibles».
     public var follow = false
@@ -124,6 +181,7 @@ public struct TGWallpaperLook: Hashable, Sendable {
     init() {}
 
     init(_ appearance: JSONValue?) {
+        themes = appearance?["chat_themes"]?.object?.compactMapValues(TGChatTheme.init) ?? [:]
         for (key, value) in appearance?["chat_wallpapers"]?.object ?? [:] where !key.hasPrefix("_") {
             if let choice = TGWallpaperChoice(value) { choices[key] = choice }
         }
@@ -153,6 +211,7 @@ public enum TGWallpaperAction: String, CaseIterable, Sendable {
     case image = "Image"
     case fill = "Color / gradient"
     case gallery = "Telegram backgrounds"
+    case themes = "Telegram chat themes"
     case interface = "Use the interface background"
     case restore = "Restore default"
 }
@@ -621,12 +680,14 @@ private final class TGPatternReader: NSObject, XMLParserDelegate {
 public enum TGWallpaperSheet: Identifiable, Hashable {
     case menu(TGChat)
     case gallery(TGChat, [TGGalleryWallpaper])
+    case themes(TGChat)
     case restore(TGChat)
     case editor(TGChat)
 
     public var id: String {
         switch self {
         case .menu(let chat): "menu-\(chat.id)"
+        case .themes(let chat): "themes-\(chat.id)"
         case .gallery(let chat, _): "gallery-\(chat.id)"
         case .restore(let chat): "restore-\(chat.id)"
         case .editor(let chat): "editor-\(chat.id)"
@@ -654,6 +715,8 @@ public final class TGWallpapers: ObservableObject {
     /// When each chat's Telegram background may be asked for again (wallpapers.js: a minute, ten seconds after
     /// a failure), by account and chat.
     private var asked: [String: Date] = [:]
+    private var lookOwner: String?
+    private(set) var refreshRevision = 0
     private var previewing: Task<Void, Never>?
     /// What comes once the sheet up has gone (another sheet, or work).
     private var next: (() -> Void)?
@@ -681,9 +744,23 @@ public final class TGWallpapers: ObservableObject {
 
     /// The account's appearance (the `state` snapshot and the `appearance` event): what each chat shows.
     func update(_ appearance: JSONValue?) {
-        asked = [:]
-        look = TGWallpaperLook(appearance)
-        remote = [:]
+        let updated = TGWallpaperLook(appearance)
+        if lookOwner != store.account || updated.choices != look.choices || updated.follow != look.follow || updated.legacy != look.legacy {
+            lookOwner = store.account
+            asked = [:]
+            refreshRevision += 1
+            if !remote.isEmpty { remote = [:] }
+        }
+        if updated.themes != look.themes {
+            // A service message may have also changed a followed Telegram wallpaper.
+            for key in Set(look.themes.keys).union(updated.themes.keys) where key != "all" && follows(key) {
+                guard look.themes[key] != updated.themes[key] else { continue }
+                remote.removeValue(forKey: key)
+                if let owner = lookOwner { asked.removeValue(forKey: owner + "/" + key) }
+                refreshRevision += 1
+            }
+        }
+        if updated != look { look = updated }
     }
 
     /// Follows the shell: another account, the lock or signing out closes the sheets.
@@ -711,31 +788,40 @@ public final class TGWallpapers: ObservableObject {
     public func backdrop(_ peer: Int64) -> TGChatBackdrop {
         let key = String(peer)
         let local = look.choices[key], legacy = look.legacy[key]
-        var chosen = local ?? look.choices["all"]
-        if follows(key), store.connection == "online", let found = remote[key] { chosen = found ?? look.choices["all"] }
+        var chosen = local
+        if follows(key), store.connection == "online", let found = remote[key] { chosen = found }
         if local == nil, let legacy { return legacy == "interface" ? .interface : .picture(legacy) }
         if chosen?.usesInterface == true { return .interface }
-        guard let chosen, let file = chosen.file else { return .interface }
-        return .wallpaper(file: file, motion: chosen.motion)
+        if let chosen, let file = chosen.file { return .wallpaper(file: file, motion: chosen.motion) }
+        let dark = store.theme.dark
+        if let palette = look.themes[key]?.variant(dark), let file = palette.file {
+            return .wallpaper(file: file, motion: palette.motion)
+        }
+        if let global = look.choices["all"], let file = global.file { return .wallpaper(file: file, motion: global.motion) }
+        if let palette = look.themes["all"]?.variant(dark), let file = palette.file {
+            return .wallpaper(file: file, motion: palette.motion)
+        }
+        if look.palette(peer, dark: dark) == nil, let previous = look.choices["fallback"], let file = previous.file {
+            return .wallpaper(file: file, motion: previous.motion)
+        }
+        return .interface
     }
 
-    /// Asks for the background Telegram keeps for `peer` when it follows Telegram's (remote_chat_wallpaper):
-    /// once a minute at most. The question is not the screen's: leaving it (or the screen being drawn again)
-    /// does not stop it.
+    /// One profile query for theme and opt-in background, throttled independently of appearance events.
     public func refresh(_ peer: Int64) {
         guard let owner = store.account, current(owner), store.connection == "online" else { return }
-        let key = String(peer), seen = look
-        guard follows(key) else { return }
+        let key = String(peer), seen = refreshRevision
         let slot = owner + "/" + key
         if let until = asked[slot], until > Date() { return }
         asked[slot] = Date().addingTimeInterval(60)
         Task {
             do {
-                let answer = try await api.remoteChatWallpaper(account: .string(owner), peer: .number(Double(peer)))
-                guard current(owner), look == seen else { return }
-                remote.updateValue(TGWallpaperChoice(answer), forKey: key)
+                let answer = try await api.remoteChatWallpaper(account: .string(owner), peer: .number(Double(peer)), themes: .bool(true))
+                guard current(owner), refreshRevision == seen, follows(key) else { return }
+                let choice = TGWallpaperChoice(answer)
+                if remote[key] != .some(choice) { remote.updateValue(choice, forKey: key) }
             } catch {
-                if look == seen { asked[slot] = Date().addingTimeInterval(10) }
+                if refreshRevision == seen { asked[slot] = Date().addingTimeInterval(10) }
             }
         }
     }
@@ -747,16 +833,17 @@ public final class TGWallpapers: ObservableObject {
         var result: [TGWallpaperAction] = []
         if choice?.source != nil { result.append(.edit) }
         result += [.image, .fill, .gallery]
+        if chat.isAll || (!chat.isSelf && chat.kind != "secret") { result.append(.themes) }
         if !look.background.isEmpty && !chat.isAll { result.append(.interface) }
         if choice != nil || look.legacy[key] != nil { result.append(.restore) }
         return result
     }
 
     /// «Fondo del chat»: its sheet.
-    public func open(_ chat: TGChat) {
+    public func open(_ chat: TGChat, themes: Bool = false) {
         guard let owner = store.account, current(owner) else { return }
         account = owner
-        show(.menu(chat))
+        show(themes ? .themes(chat) : .menu(chat))
     }
 
     /// `wanted` once the sheet up (if any) has gone: SwiftUI shows one at a time.
@@ -805,6 +892,8 @@ public final class TGWallpapers: ObservableObject {
             picking = chat
         case .fill:
             edit(.start(chat, source: "fill"))
+        case .themes:
+            show(.themes(chat))
         case .gallery:
             guard let records = await gallery(owner) else { return }
             if records.isEmpty { store.toast = store.t("No backgrounds available") } else { show(.gallery(chat, records)) }
@@ -813,6 +902,34 @@ public final class TGWallpapers: ObservableObject {
         case .restore:
             if let sync = choice?.sync, !sync.isEmpty { show(.restore(chat)) } else { await apply(chat, source: "reset", sync: "") }
         }
+    }
+
+    func themes(_ chat: TGChat) async throws -> [TGChatTheme] {
+        guard let owner = account, current(owner) else { throw CancellationError() }
+        let answer = try await api.chatThemes(account: .string(owner), target: .string(chat.target))
+        guard current(owner) else { throw CancellationError() }
+        return answer.array?.compactMap(TGChatTheme.init) ?? []
+    }
+
+    func themePatterns() async throws -> [TGGalleryWallpaper] {
+        guard let owner = account, current(owner) else { throw CancellationError() }
+        let records = TGGalleryWallpaper.list(try await api.wallpaperGallery(account: .string(owner)))
+        guard current(owner) else { throw CancellationError() }
+        return records.filter(\.pattern)
+    }
+
+    func setTheme(_ chat: TGChat, id: String, dark: Bool, name: String = "", settings: JSONValue? = nil) async throws {
+        guard let owner = account, current(owner) else { throw CancellationError() }
+        let answer: JSONValue
+        if let settings {
+            answer = try await api.saveChatTheme(account: .string(owner), themeId: .string(id), name: .string(name),
+                                                 dark: .bool(dark), settings: settings)
+        } else {
+            answer = try await api.applyChatTheme(account: .string(owner), target: .string(chat.target),
+                                                  themeId: .string(id), dark: .bool(dark))
+        }
+        guard current(owner) else { throw CancellationError() }
+        update(answer)
     }
 
     /// «Fondos de Telegram» (wallpaper_gallery); nil when it failed (said).

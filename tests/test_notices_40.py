@@ -103,7 +103,9 @@ class NativeNotices(unittest.TestCase):
         root = (APP / 'android' / 'App' / 'TGRoot.kt').read_text('utf-8')
         self.assertRegex(root, r'store\.expectExternal\(\)\s+systemLinks\.openUri\(uri\)')
         rich = (APP / 'ios' / 'App' / 'TGRootView.swift').read_text('utf-8')
-        self.assertRegex(rich, r'OpenURLAction \{ url in\s+store\.expectExternal\(\)\s+return \.systemAction\(url\)')
+        self.assertRegex(rich, r'OpenURLAction \{ url in\s+'
+                               r'if tgIsFolderLink\(url\) \{ store\.folderLink = url\.absoluteString; return \.handled \}\s+'
+                               r'store\.expectExternal\(\)\s+return \.systemAction\(url\)')
 
 
 class ParityTexts(unittest.TestCase):

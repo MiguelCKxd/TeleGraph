@@ -88,6 +88,7 @@ data class TGState(
     val featuresOff: Set<String> = emptySet(),
     /** Phase 3i: «Texto ASCII» (`ascii_text`): messages without their formatting. */
     val asciiText: Boolean = false,
+    val showSeconds: Boolean = false,
     val rtl: Boolean = false,
     /** The app's language (an app code such as es or zh-Hans), for dates the platform formats. */
     val language: String = "",
@@ -115,6 +116,10 @@ class TGStore(
     private val haptic: (TGHaptic) -> Unit = {},
 ) {
     private val mutable = MutableStateFlow(TGState())
+    /** 4.2: a chat folder link (t.me/addlist/…) tapped in the app, shown as «Add folder»; null: none. */
+    val folderLink = MutableStateFlow<String?>(null)
+    /** 4.2: the QR code screen shown over everything (a person's or this account's); null: none. */
+    val qrCode = MutableStateFlow<TGQRRequest?>(null)
     val state: StateFlow<TGState> = mutable.asStateFlow()
     private val api get() = client.api
     @Volatile private var strings: Map<String, String> = emptyMap()
@@ -247,6 +252,7 @@ class TGStore(
                     features.keys().asSequence().filter { features.opt(it) == false }.toSet()
                 } ?: emptySet(),
                 asciiText = settings?.optBoolean("ascii_text") ?: false,
+                showSeconds = settings?.optBoolean("show_seconds") ?: false,
                 rtl = snapshot.optBoolean("rtl"),
                 language = snapshot.optString("language"),
                 version = snapshot.optString("version"),
@@ -265,6 +271,7 @@ class TGStore(
                 (event.data as? JSONObject)?.let { snapshot ->
                     adopt(snapshot)
                     windows.follow(snapshot.optJSONObject("appearance"))
+                    wallpapers.update(snapshot.opt("appearance"))
                 }
                 mutable.update { it.copy(failure = null) }
                 chats.follow()
@@ -316,7 +323,8 @@ class TGStore(
                             featuresOff = settings.optJSONObject("advanced_features")?.let { features ->
                                 features.keys().asSequence().filter { features.opt(it) == false }.toSet()
                             } ?: it.featuresOff,
-                            asciiText = settings.optBoolean("ascii_text"))
+                            asciiText = settings.optBoolean("ascii_text"),
+                            showSeconds = settings.optBoolean("show_seconds"))
                     }
                 }
                 chats.follow()
@@ -408,8 +416,6 @@ class TGStore(
     fun dismissToast(text: String? = null) =
         mutable.update { if (text == null || it.toast == text) it.copy(toast = null) else it }
 
-    fun clearFailure() = mutable.update { it.copy(failure = null) }
-
     /** A short note over the screens (the chat list's actions report here). */
     fun showToast(text: String) = mutable.update { it.copy(toast = text) }
 
@@ -460,12 +466,6 @@ class TGStore(
      * interface; classic and modern arrive as a new look through the appearance event.
      */
     suspend fun setDesign(id: String) { perform { api.design(design = id) } }
-
-    /**
-     * «Ajustes» from a native design: the core shows the web interface on its Settings (where every
-     * option of every design lives), with a button that brings this design back.
-     */
-    suspend fun openSettings(tab: String? = null) { perform { if (tab == null) api.designSettings() else api.designSettings(tab = tab) } }
 
     /** Phase 3n: the native look again, after Settings saved the appearance (api_appearance sends no event). */
     suspend fun refreshLook() = loadLook()
@@ -806,6 +806,39 @@ class TGStore(
             "Remove birthday", "Remove bot", "Bot username", "More emoji", "Set",
             "You can choose a username on Telegram. People will be able to find you by it and contact you without knowing your phone number. You can use a–z, 0–9 and underscores; minimum length is 5 characters.",
             "Background",
+            // 4.2: chat folders, QR codes and the scanner (strings.NATIVE_CHAT_KEYS).
+            "%d chats", "1 chat", "Add chats", "Add chats to exclude", "Add chats to folder", "Add emoji",
+            "Add folder", "Add this folder and join the checked chats?", "Add with QR code",
+            "Anyone with this link can add the folder and join the chats you choose.", "Back", "Chat types",
+            "Choose chats or types of chats that will appear in this folder.",
+            "Choose chats or types of chats that will never appear in this folder.", "Colors", "Copied",
+            "Create a folder", "Create an invite link",
+            "Create folders for different groups of chats and quickly switch between them.", "Delete link",
+            "Disable animations", "Display folder names for each chat in the chat list.", "Done", "Edit",
+            "Edit folder", "Eliminar carpeta", "Eliminar esta carpeta de Telegram? Los chats se conservan.", "Emoji",
+            "Enable animations", "Excluded chats", "Explore gifts", "Folder color", "Folder icon", "Folder name",
+            "Folders", "Gifts", "Image saved to Photos.", "Included chats", "Join chats", "Join folder link",
+            "Join the checked chats and add them to the folder?", "Leave folder", "Leave folder and its chats",
+            "Leave folder, keep the chats", "Link copied.", "Link name", "New chats in this folder", "No color",
+            "No gifts yet", "No new accessible chats in this folder.", "Not now", "Nueva carpeta",
+            "Only groups and channels you can invite others to can be shared.", "QR code", "Remove emoji",
+            "Remove gift", "Reorder", "Search",
+            "Share access to some of this folder's groups and channels with others.", "Share folder", "Share…",
+            "Show %d more chats", "Suggested folders", "Tap “Edit” to reorder or delete folders.",
+            "The folder name must have 1 to 12 characters.", "This QR code does not belong to a Telegram account.",
+            "This color will be used for the folder's tag in the chat list.",
+            "Use any collectible gift you own to design your QR code.",
+            // 4.2: chat themes and the emoji and sticker picker.
+            "Telegram chat themes", "Visible to everyone in this chat.", "Keep the emoji and sticker picker open",
+            "New theme", "Edit theme", "Theme name", "Pattern", "Accent", "Animated", "Colors", "Brightness", "Play gradient",
+            // 4.2: photo editor and video notes.
+            "Crop", "Original", "Square", "Mirror", "Straighten", "Horizontal perspective",
+            "Vertical perspective", "Draw", "Marker", "Highlighter", "Neon", "Arrow", "Eraser", "Thickness",
+            "Clear all", "Emoji", "Outline", "Font", "Alignment", "Adjust", "Enhance", "Contrast", "Exposure",
+            "Saturation", "Warmth", "Fade", "Highlights", "Shadows", "Vignette", "Grain", "Sharpen", "Tint",
+            "Radial", "Linear", "Curves", "Add a caption", "Reset", "Done", "Size", "Video message",
+            "Switch camera", "Flash", "Lock recording", "Slide to cancel", "Mute", "Unmute", "Hold to record",
+            "Allow camera and microphone access", "Trim start", "Trim end", "Playback speed", "Could not start recording.", "Nothing was recorded.",
             // Phase 4b: accessibility.
             "Move to next corner",
             // 4.0.1: strings.NATIVE_LIST_KEYS.

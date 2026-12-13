@@ -13,9 +13,11 @@ val TG_METHODS: List<String> = listOf(
     "account_select",
     "add_contact",
     "alias",
+    "answer_folder_updates",
     "app_hidden",
     "app_visible",
     "appearance",
+    "apply_chat_theme",
     "apply_chat_wallpaper",
     "approve_login",
     "archive_chat",
@@ -29,6 +31,7 @@ val TG_METHODS: List<String> = listOf(
     "call_pip",
     "call_state",
     "calls",
+    "chat_themes",
     "chats",
     "chats_batch",
     "choose_account",
@@ -55,6 +58,8 @@ val TG_METHODS: List<String> = listOf(
     "delete_all",
     "delete_chat",
     "delete_contact",
+    "delete_folder",
+    "delete_folder_link",
     "delete_many",
     "delete_my_photo",
     "design",
@@ -93,8 +98,14 @@ val TG_METHODS: List<String> = listOf(
     "export_open",
     "export_start",
     "export_status",
+    "folder_details",
+    "folder_leave_suggestions",
+    "folder_link_preview",
+    "folder_links",
     "folder_membership",
+    "folder_overview",
     "folder_pin",
+    "folder_updates",
     "folders",
     "follow_chat_wallpapers",
     "forum_manage",
@@ -117,6 +128,7 @@ val TG_METHODS: List<String> = listOf(
     "group_change",
     "install_pack",
     "join",
+    "join_folder_link",
     "languages",
     "launch_ready",
     "leave_chat",
@@ -183,6 +195,10 @@ val TG_METHODS: List<String> = listOf(
     "profile_photos",
     "profile_tab",
     "publish_story",
+    "qr_code",
+    "qr_export",
+    "qr_gifts",
+    "qr_person",
     "quit",
     "react",
     "reactions",
@@ -191,6 +207,7 @@ val TG_METHODS: List<String> = listOf(
     "recent_searches",
     "reconnect",
     "remote_chat_wallpaper",
+    "reorder_folders",
     "reply_to_notice",
     "report_message",
     "reset_settings",
@@ -199,6 +216,9 @@ val TG_METHODS: List<String> = listOf(
     "retry",
     "ringtones",
     "save_account",
+    "save_chat_theme",
+    "save_folder",
+    "save_folder_link",
     "save_my_profile",
     "save_notify_contacts",
     "save_notify_preferences",
@@ -224,6 +244,7 @@ val TG_METHODS: List<String> = listOf(
     "send_files",
     "send_poll",
     "send_sticker",
+    "send_video_note",
     "send_voice",
     "set_automation",
     "set_background",
@@ -234,10 +255,12 @@ val TG_METHODS: List<String> = listOf(
     "set_discussion",
     "set_emoji_photo",
     "set_emoji_status",
+    "set_folder_tags",
     "set_logo_photo",
     "set_my_photo",
     "set_personal_channel",
     "set_profile_privacy",
+    "set_qr_style",
     "set_style",
     "settings",
     "share_contacts",
@@ -263,6 +286,7 @@ val TG_METHODS: List<String> = listOf(
     "style_gifts",
     "style_icons",
     "suggest_birthday",
+    "suggested_folders",
     "summarize",
     "sync_background",
     "system_window",
@@ -305,6 +329,7 @@ val TG_EVENT_TYPES: List<String> = listOf(
     "draft",
     "edit",
     "emoji_status",
+    "folders",
     "forum_topics",
     "group_call",
     "header",
@@ -349,6 +374,11 @@ class TGApi(private val client: TGClient) {
     suspend fun alias(key: Any?, alias: Any?): Any? =
         client.call("alias", params("key" to key, "alias" to alias))
     /**
+     * Join the shared folder's new chats in ``peers``; none: hide the banner. The folders.
+     */
+    suspend fun answerFolderUpdates(folder: Any?, peers: Any? = Unset, account: Any? = Unset): Any? =
+        client.call("answer_folder_updates", params("folder" to folder, "peers" to peers, "account" to account))
+    /**
      * The app went to the background (keep: a picker of ours is open).
      */
     suspend fun appHidden(keep: Any? = Unset): Any? =
@@ -357,6 +387,11 @@ class TGApi(private val client: TGClient) {
         client.call("app_visible", params())
     suspend fun appearance(values: Any? = Unset, account: Any? = Unset): Any? =
         client.call("appearance", params("values" to values, "account" to account))
+    /**
+     * Install one day/night variant for the account, or both for a chat. Empty id restores the default.
+     */
+    suspend fun applyChatTheme(account: Any?, target: Any?, themeId: Any?, dark: Any? = Unset): Any? =
+        client.call("apply_chat_theme", params("account" to account, "target" to target, "theme_id" to themeId, "dark" to dark))
     suspend fun applyChatWallpaper(account: Any?, target: Any? = Unset, source: Any? = Unset, options: Any? = Unset, sync: Any? = Unset, key: Any? = Unset, catalogId: Any? = Unset, preview: Any? = Unset): Any? =
         client.call("apply_chat_wallpaper", params("account" to account, "target" to target, "source" to source, "options" to options, "sync" to sync, "key" to key, "catalog_id" to catalogId, "preview" to preview))
     /**
@@ -391,6 +426,11 @@ class TGApi(private val client: TGClient) {
         client.call("call_state", params())
     suspend fun calls(offset: Any? = Unset, missed: Any? = Unset): Any? =
         client.call("calls", params("offset" to offset, "missed" to missed))
+    /**
+     * List Telegram colour themes. Only shared emoji themes can be applied to a conversation.
+     */
+    suspend fun chatThemes(account: Any?, target: Any? = Unset): Any? =
+        client.call("chat_themes", params("account" to account, "target" to target))
     suspend fun chats(): Any? =
         client.call("chats", params())
     /**
@@ -468,6 +508,17 @@ class TGApi(private val client: TGClient) {
         client.call("delete_chat", params("peer" to peer, "everyone" to everyone))
     suspend fun deleteContact(peer: Any?): Any? =
         client.call("delete_contact", params("peer" to peer))
+    /**
+     * Delete a folder in Telegram (its chats stay); a shared folder is left, and with it the chats in
+     * ``leave`` (Telegram's «Leave chats» of a chat folder link). The folders left.
+     */
+    suspend fun deleteFolder(folder: Any?, leave: Any? = Unset, account: Any? = Unset): Any? =
+        client.call("delete_folder", params("folder" to folder, "leave" to leave, "account" to account))
+    /**
+     * Delete a folder's invite link; the links left.
+     */
+    suspend fun deleteFolderLink(folder: Any?, url: Any?, account: Any? = Unset): Any? =
+        client.call("delete_folder_link", params("folder" to folder, "url" to url, "account" to account))
     suspend fun deleteMany(peer: Any?, ids: Any?, everyone: Any? = Unset, account: Any? = Unset): Any? =
         client.call("delete_many", params("peer" to peer, "ids" to ids, "everyone" to everyone, "account" to account))
     suspend fun deleteMyPhoto(account: Any? = Unset): Any? =
@@ -586,10 +637,44 @@ class TGApi(private val client: TGClient) {
         client.call("export_start", params("peer" to peer, "account" to account, "format" to format, "include_media" to includeMedia, "max_file_bytes" to maxFileBytes))
     suspend fun exportStatus(peer: Any?, account: Any?, id: Any?): Any? =
         client.call("export_status", params("peer" to peer, "account" to account, "id" to id))
+    /**
+     * One folder as the editor shows it: name (and its emoji), icon, colour, chat types, chosen and
+     * excluded chats; ``folder`` None: a new, empty one. Also the icons Telegram offers.
+     */
+    suspend fun folderDetails(folder: Any? = Unset, account: Any? = Unset): Any? =
+        client.call("folder_details", params("folder" to folder, "account" to account))
+    /**
+     * The chats Telegram suggests leaving with a shared folder (those you joined through it).
+     */
+    suspend fun folderLeaveSuggestions(folder: Any?, account: Any? = Unset): Any? =
+        client.call("folder_leave_suggestions", params("folder" to folder, "account" to account))
+    /**
+     * What a t.me/addlist link adds: its folder's name and chats, or for a folder already added, the chats
+     * new to it (``folder`` its id).
+     */
+    suspend fun folderLinkPreview(url: Any?, account: Any? = Unset): Any? =
+        client.call("folder_link_preview", params("url" to url, "account" to account))
+    /**
+     * A folder's invite links (each with its name and chats) and the chats that can go in one: the
+     * folder's groups and channels.
+     */
+    suspend fun folderLinks(folder: Any?, account: Any? = Unset): Any? =
+        client.call("folder_links", params("folder" to folder, "account" to account))
     suspend fun folderMembership(folder: Any?, peer: Any?, include: Any? = Unset, account: Any? = Unset): Any? =
         client.call("folder_membership", params("folder" to folder, "peer" to peer, "include" to include, "account" to account))
+    /**
+     * The «Chat folders» screen: the folders in Telegram's order with where «All chats» goes, whether
+     * Telegram shows folder tags, and the recommended folders.
+     */
+    suspend fun folderOverview(account: Any? = Unset): Any? =
+        client.call("folder_overview", params("account" to account))
     suspend fun folderPin(folder: Any?, peer: Any?, account: Any?, pinned: Any? = Unset, direction: Any? = Unset): Any? =
         client.call("folder_pin", params("folder" to folder, "peer" to peer, "account" to account, "pinned" to pinned, "direction" to direction))
+    /**
+     * Chats the owner of a shared folder added since you joined it (Telegram's «New chats» banner).
+     */
+    suspend fun folderUpdates(folder: Any?, account: Any? = Unset): Any? =
+        client.call("folder_updates", params("folder" to folder, "account" to account))
     /**
      * Telegram chat folders and which chats each one shows (refresh asks Telegram again; otherwise the
      * last folders are matched to the list).
@@ -655,6 +740,11 @@ class TGApi(private val client: TGClient) {
         client.call("install_pack", params("id" to id))
     suspend fun join(peer: Any?): Any? =
         client.call("join", params("peer" to peer))
+    /**
+     * Add a shared folder (or its new chats) from its link, joining the chats in ``peers``; the folders.
+     */
+    suspend fun joinFolderLink(url: Any?, peers: Any?, account: Any? = Unset): Any? =
+        client.call("join_folder_link", params("url" to url, "peers" to peers, "account" to account))
     suspend fun languages(): Any? =
         client.call("languages", params())
     suspend fun launchReady(): Any? =
@@ -841,6 +931,27 @@ class TGApi(private val client: TGClient) {
     suspend fun publishStory(account: Any?, key: Any?, caption: Any? = Unset, audience: Any? = Unset): Any? =
         client.call("publish_story", params("account" to account, "key" to key, "caption" to caption, "audience" to audience))
     /**
+     * The code of a person (peer) or of this account (no peer): its link, the label under it, its modules
+     * and, for your own, the look you chose and the colours to choose from.
+     */
+    suspend fun qrCode(peer: Any? = Unset, account: Any? = Unset): Any? =
+        client.call("qr_code", params("peer" to peer, "account" to account))
+    /**
+     * The finished picture of a code (staged by the interface), saved to the gallery or shared.
+     */
+    suspend fun qrExport(key: Any?, action: Any?, account: Any? = Unset): Any? =
+        client.call("qr_export", params("key" to key, "action" to action, "account" to account))
+    /**
+     * Your collectible gifts that can dress the code (Telegram's «Gifts» tab).
+     */
+    suspend fun qrGifts(account: Any? = Unset): Any? =
+        client.call("qr_gifts", params("account" to account))
+    /**
+     * A scanned code: the person it opens ({'chat'}), or {'link'} when it is another link.
+     */
+    suspend fun qrPerson(text: Any?, account: Any? = Unset): Any? =
+        client.call("qr_person", params("text" to text, "account" to account))
+    /**
      * Android: close the app completely (iOS does not allow apps to quit).
      */
     suspend fun quit(): Any? =
@@ -863,8 +974,13 @@ class TGApi(private val client: TGClient) {
      */
     suspend fun reconnect(): Any? =
         client.call("reconnect", params())
-    suspend fun remoteChatWallpaper(account: Any?, peer: Any?): Any? =
-        client.call("remote_chat_wallpaper", params("account" to account, "peer" to peer))
+    suspend fun remoteChatWallpaper(account: Any?, peer: Any?, themes: Any? = Unset): Any? =
+        client.call("remote_chat_wallpaper", params("account" to account, "peer" to peer, "themes" to themes))
+    /**
+     * Put the folders in ``order`` (their ids) in Telegram; «All chats» keeps its place.
+     */
+    suspend fun reorderFolders(order: Any?, account: Any? = Unset): Any? =
+        client.call("reorder_folders", params("order" to order, "account" to account))
     suspend fun replyToNotice(token: Any?, text: Any?): Any? =
         client.call("reply_to_notice", params("token" to token, "text" to text))
     suspend fun reportMessage(account: Any?, peer: Any?, id: Any?, option: Any? = Unset, comment: Any? = Unset): Any? =
@@ -890,6 +1006,24 @@ class TGApi(private val client: TGClient) {
      */
     suspend fun saveAccount(first: Any?, last: Any?, about: Any?, username: Any?, account: Any? = Unset): Any? =
         client.call("save_account", params("first" to first, "last" to last, "about" to about, "username" to username, "account" to account))
+    /**
+     * Create or edit a cloud theme and install the edited day/night variant.
+     */
+    suspend fun saveChatTheme(account: Any?, themeId: Any?, name: Any?, dark: Any?, settings: Any?): Any? =
+        client.call("save_chat_theme", params("account" to account, "theme_id" to themeId, "name" to name, "dark" to dark, "settings" to settings))
+    /**
+     * Create (``folder`` None) or change a folder in Telegram; the folders as ``folders`` returns them,
+     * and the saved folder's id. ``emojis``: the custom emoji of the name, [[document id, alt]] in order;
+     * ``still``: Telegram's «Disable animations» of those emoji.
+     */
+    suspend fun saveFolder(title: Any?, include: Any? = Unset, exclude: Any? = Unset, rules: Any? = Unset, icon: Any? = Unset, color: Any? = Unset, folder: Any? = Unset, emojis: Any? = Unset, still: Any? = Unset, account: Any? = Unset): Any? =
+        client.call("save_folder", params("title" to title, "include" to include, "exclude" to exclude, "rules" to rules, "icon" to icon, "color" to color, "folder" to folder, "emojis" to emojis, "still" to still, "account" to account))
+    /**
+     * Create a folder's invite link for ``peers``, or change the link ``url`` (its name and chats);
+     * Telegram turns the folder into a shared one with the first link. The folder's links.
+     */
+    suspend fun saveFolderLink(folder: Any?, peers: Any?, title: Any? = Unset, url: Any? = Unset, account: Any? = Unset): Any? =
+        client.call("save_folder_link", params("folder" to folder, "peers" to peers, "title" to title, "url" to url, "account" to account))
     suspend fun saveMyProfile(first: Any?, last: Any?, about: Any?, username: Any?): Any? =
         client.call("save_my_profile", params("first" to first, "last" to last, "about" to about, "username" to username))
     suspend fun saveNotifyContacts(enabled: Any?, account: Any?): Any? =
@@ -954,6 +1088,11 @@ class TGApi(private val client: TGClient) {
         client.call("send_poll", params("peer" to peer, "question" to question, "answers" to answers, "multiple" to multiple, "quiz" to quiz, "correct" to correct, "anonymous" to anonymous, "reply_to" to replyTo, "thread_root" to threadRoot, "account" to account, "solution" to solution, "open_answers" to openAnswers, "revoting" to revoting, "shuffle" to shuffle, "hidden_results" to hiddenResults, "subscribers_only" to subscribersOnly, "countries" to countries, "close_period" to closePeriod, "files" to files, "topic_id" to topicId))
     suspend fun sendSticker(peer: Any?, id: Any?, replyTo: Any? = Unset, threadRoot: Any? = Unset, account: Any? = Unset, topicId: Any? = Unset): Any? =
         client.call("send_sticker", params("peer" to peer, "id" to id, "reply_to" to replyTo, "thread_root" to threadRoot, "account" to account, "topic_id" to topicId))
+    /**
+     * Queue a square H.264 recording as a round Telegram video message.
+     */
+    suspend fun sendVideoNote(peer: Any?, key: Any?, duration: Any?, replyTo: Any? = Unset, silent: Any? = Unset, threadRoot: Any? = Unset, account: Any? = Unset, topicId: Any? = Unset): Any? =
+        client.call("send_video_note", params("peer" to peer, "key" to key, "duration" to duration, "reply_to" to replyTo, "silent" to silent, "thread_root" to threadRoot, "account" to account, "topic_id" to topicId))
     suspend fun sendVoice(peer: Any?, key: Any?, duration: Any?, preview: Any? = Unset, replyTo: Any? = Unset, silent: Any? = Unset, threadRoot: Any? = Unset, account: Any? = Unset, topicId: Any? = Unset): Any? =
         client.call("send_voice", params("peer" to peer, "key" to key, "duration" to duration, "preview" to preview, "reply_to" to replyTo, "silent" to silent, "thread_root" to threadRoot, "account" to account, "topic_id" to topicId))
     /**
@@ -991,6 +1130,11 @@ class TGApi(private val client: TGClient) {
         client.call("set_emoji_photo", params("emoji" to emoji, "background" to background, "sticker" to sticker, "account" to account))
     suspend fun setEmojiStatus(id: Any? = Unset, duration: Any? = Unset): Any? =
         client.call("set_emoji_status", params("id" to id, "duration" to duration))
+    /**
+     * Telegram Premium's «Show folder tags» on all the account's devices.
+     */
+    suspend fun setFolderTags(enabled: Any?, account: Any? = Unset): Any? =
+        client.call("set_folder_tags", params("enabled" to enabled, "account" to account))
     suspend fun setLogoPhoto(key: Any?, account: Any? = Unset): Any? =
         client.call("set_logo_photo", params("key" to key, "account" to account))
     /**
@@ -1005,6 +1149,11 @@ class TGApi(private val client: TGClient) {
      */
     suspend fun setProfilePrivacy(field: Any?, base: Any?, account: Any? = Unset): Any? =
         client.call("set_profile_privacy", params("field" to field, "base" to base, "account" to account))
+    /**
+     * Keep the look of this account's own code (None: Telegram's default).
+     */
+    suspend fun setQrStyle(style: Any? = Unset, account: Any? = Unset): Any? =
+        client.call("set_qr_style", params("style" to style, "account" to account))
     /**
      * A colour with its background icons, or a collectible gift's style, or none (reset).
      */
@@ -1073,6 +1222,11 @@ class TGApi(private val client: TGClient) {
         client.call("style_icons", params("account" to account))
     suspend fun suggestBirthday(peer: Any?, day: Any?, month: Any?, year: Any? = Unset): Any? =
         client.call("suggest_birthday", params("peer" to peer, "day" to day, "month" to month, "year" to year))
+    /**
+     * Telegram's recommended folders, each ready for ``save_folder`` (name, icon, chat types, chats).
+     */
+    suspend fun suggestedFolders(account: Any? = Unset): Any? =
+        client.call("suggested_folders", params("account" to account))
     suspend fun summarize(peer: Any?, id: Any?, language: Any?): Any? =
         client.call("summarize", params("peer" to peer, "id" to id, "language" to language))
     /**

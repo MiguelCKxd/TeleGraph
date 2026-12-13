@@ -1,0 +1,583 @@
+// Telegram colour themes for native conversations. The app's own design, palette and effects stay intact.
+import SwiftUI
+
+@available(iOS 17.0, *)
+extension View {
+    /// Only gradient bubbles track position, locally. Scrolling never changes the conversation's state.
+    @ViewBuilder func tgChatBubble<S: Shape>(_ theme: TGTheme, out: Bool, fill: Color, shape: S) -> some View {
+        if out && theme.bubbles && theme.outgoingGradient.count > 1 {
+            background {
+                TGMessageGradient(colors: theme.outgoingGradient, animated: theme.animateGradient && !theme.reduceMotion)
+                    .clipShape(shape)
+            }
+        } else {
+            background(fill, in: shape)
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGMessageGradient: View {
+    let colors: [Color]
+    let animated: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        if animated && !reduced {
+            GeometryReader { proxy in
+                let y = proxy.frame(in: .scrollView).midY
+                let x = 0.5 + 0.5 * sin(y / 155)
+                LinearGradient(colors: colors, startPoint: UnitPoint(x: x, y: 0), endPoint: UnitPoint(x: 1 - x, y: 1))
+            }
+        } else {
+            LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGChatThemeViews: View {
+    @ObservedObject var store: TGStore
+    @ObservedObject var wallpapers: TGWallpapers
+    let chat: TGChat
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+    @State private var choices: [TGChatTheme] = []
+    @State private var loaded = false
+    @State private var selected = ""
+    @State private var dark = false
+    @State private var loading = true
+    @State private var saving = false
+    @State private var problem: String?
+    @State private var editing: TGThemeDraft?
+
+    private var choice: TGChatTheme? { choices.first { $0.id == selected } }
+
+    private func selection(_ night: Bool) -> String {
+        wallpapers.look.themes[chat.target]?.variant(night)?.id ?? ""
+    }
+
+    private func tile(_ entry: TGChatTheme?) -> some View {
+        let id = entry?.id ?? ""
+        let chosen = selected == id
+        let palette = entry?.variant(dark) ?? entry?.variant(!dark)
+        let background = palette?.colors.map { Color(hex: $0) } ?? []
+        let shape = RoundedRectangle(cornerRadius: modern ? 15 : theme.buttonRadius)
+        return Button { selected = id } label: {
+            VStack(spacing: 5) {
+                ZStack {
+                    LinearGradient(colors: background.isEmpty ? [theme.panel, theme.background] : background,
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    VStack(spacing: 8) {
+                        Capsule().fill(palette.map { Color(hex: $0.incoming) } ?? theme.panel)
+                            .frame(width: 46, height: 18).frame(maxWidth: .infinity, alignment: .leading)
+                        Capsule().fill(LinearGradient(colors: palette?.outgoing.map { Color(hex: $0) } ?? [theme.strong],
+                                                      startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .frame(width: 61, height: 22).frame(maxWidth: .infinity, alignment: .trailing)
+                        Text(entry?.emoticon ?? "").font(.title2).frame(height: 28)
+                    }.padding(12)
+                }
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(chosen ? theme.strong : theme.line, lineWidth: chosen ? 3 : 1))
+                .overlay(alignment: .topTrailing) {
+                    if chosen {
+                        Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.palette)
+                            .foregroundStyle(theme.background, theme.strong).padding(5)
+                    }
+                }
+                Text(entry?.name ?? store.t("Default")).font(theme.font(.caption, bold: chosen))
+                    .foregroundStyle(chosen ? theme.strong : theme.text).lineLimit(1).minimumScaleFactor(0.7)
+            }
+        }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    private var browser: some View {
+        VStack(spacing: 14) {
+            Picker(store.t("Preview"), selection: $dark) {
+                Text(store.t("Light")).tag(false)
+                Text(store.t("Dark")).tag(true)
+            }.pickerStyle(.segmented)
+            .onChange(of: dark) { _, value in
+                if chat.isAll || choice?.variant(value) == nil { selected = selection(value) }
+            }
+            if loading { ProgressView() }
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 94), spacing: 10)], spacing: 14) {
+                    tile(nil)
+                    ForEach(choices.filter { $0.variant(dark) != nil || (chat.isAll && $0.creator) }) { item in tile(item) }
+                }
+            }
+            if let problem { Text(problem).font(.footnote).foregroundStyle(theme.danger) }
+            if chat.isAll {
+                HStack {
+                    Button { editing = TGThemeDraft(choice, dark: dark, copy: true) } label: {
+                        Label(store.t("New theme"), systemImage: "plus")
+                    }
+                    Spacer()
+                    if let choice, choice.creator {
+                        Button { editing = TGThemeDraft(choice, dark: dark, copy: false) } label: {
+                            Label(store.t("Edit theme"), systemImage: "pencil")
+                        }
+                    }
+                    if let link = choice?.link {
+                        ShareLink(item: link) { Label(store.t("Share"), systemImage: "square.and.arrow.up").labelStyle(.iconOnly) }
+                    }
+                }.font(theme.font(.subheadline))
+            } else {
+                Text(store.t("Visible to everyone in this chat.")).font(.footnote).foregroundStyle(theme.secondary)
+            }
+            HStack {
+                Button(store.t("Cancelar")) { wallpapers.sheet = nil }
+                Spacer()
+                if saving { ProgressView() }
+                Button(store.t("Apply")) {
+                    saving = true
+                    Task {
+                        defer { saving = false }
+                        do {
+                            try await wallpapers.setTheme(chat, id: selected, dark: dark)
+                            wallpapers.sheet = nil
+                        } catch { problem = store.failureText(error) }
+                    }
+                }.bold().disabled(!loaded || loading || (selected != "" && choice?.variant(dark) == nil))
+            }.frame(minHeight: 44)
+        }
+        .padding(.horizontal, 16)
+        .disabled(saving)
+        .navigationTitle(store.t("Telegram chat themes"))
+        .navigationBarTitleDisplayMode(.inline)
+        .background(theme.background)
+    }
+
+    var body: some View {
+        NavigationStack {
+            browser
+                .navigationDestination(item: $editing) { draft in
+                    TGCloudThemeEditor(store: store, wallpapers: wallpapers, chat: chat, modern: modern, draft: draft) {
+                        editing = nil
+                        await reload()
+                    }
+                }
+        }
+        .tint(theme.controlStrong)
+        .presentationDetents([.large])
+        .interactiveDismissDisabled(saving || editing != nil)
+        .presentationBackground(theme.background)
+        .task {
+            dark = theme.dark
+            await reload()
+        }
+    }
+
+    private func reload() async {
+        loading = true
+        loaded = false
+        defer { loading = false }
+        do {
+            choices = try await wallpapers.themes(chat)
+            selected = selection(dark)
+            loaded = true
+            problem = nil
+        } catch { problem = store.failureText(error) }
+    }
+}
+
+private struct TGThemeDraft: Hashable {
+    let id: String
+    let dark: Bool
+    var name: String
+    private let original: TGChatPalette?
+    private let initialColors: [String]
+    var colors, outgoing: [String]
+    var accent, outbox, pattern: String
+    var intensity, rotation: Int
+    var animated: Bool
+
+    init(_ choice: TGChatTheme?, dark: Bool, copy: Bool) {
+        let palette = choice?.variant(dark) ?? choice?.variant(!dark)
+        self.dark = dark
+        original = copy ? nil : choice?.variant(dark)
+        id = copy ? "" : choice?.id ?? ""
+        name = copy ? "" : choice?.name ?? ""
+        let background = palette?.colors ?? []
+        colors = background.isEmpty ? (dark ? ["#18293e", "#353150"] : ["#b6d59f", "#e7e5b7"]) : background
+        initialColors = colors
+        outgoing = Array((palette?.outgoing ?? (dark ? ["#4057ad", "#754abb"] : ["#95e19d", "#a9e3ca"])).prefix(3))
+        accent = palette?.accent ?? (dark ? "#78bdff" : "#1884cb")
+        outbox = palette?.outbox ?? (dark ? "#dfedff" : "#166141")
+        pattern = palette?.pattern ?? ""
+        intensity = palette?.intensity ?? (dark ? -50 : 50)
+        rotation = palette?.rotation ?? 0
+        animated = palette?.animated ?? false
+    }
+
+    var settings: JSONValue {
+        let sameBackground = initialColors == colors && original?.rotation == rotation && original?.intensity == intensity
+            && original?.pattern == pattern.components(separatedBy: "-d")[0]
+        return .object(["keep_background": .bool(sameBackground), "colors": .array(colors.map(JSONValue.string)),
+                 "outgoing": .array(outgoing.map(JSONValue.string)),
+                 "accent": .string(accent), "outbox": .string(outbox), "pattern": .string(pattern),
+                 "rotation": .number(Double(rotation)), "intensity": .number(Double(intensity)),
+                 "animated": .bool(animated && outgoing.count > 1)])
+    }
+}
+
+/// Keep the pattern and chat content still while the gradient plays. Plain multicolour
+/// wallpapers blend the four corners, matching the core's wallpaper renderer.
+@available(iOS 17.0, *)
+private struct TGThemeBackground: View, Animatable {
+    let colors: [Color]
+    let corners: Bool
+    var degrees: Double
+    nonisolated var animatableData: Double {
+        get { degrees }
+        set { degrees = newValue }
+    }
+
+    var body: some View {
+        let angle = degrees * .pi / 180
+        let x = -sin(angle) / 2, y = cos(angle) / 2
+        let start = UnitPoint(x: 0.5 - x, y: 0.5 - y)
+        let end = UnitPoint(x: 0.5 + x, y: 0.5 + y)
+        if corners && colors.count >= 3 {
+            let left = UnitPoint(x: 0.5 - y, y: 0.5 + x)
+            let right = UnitPoint(x: 0.5 + y, y: 0.5 - x)
+            LinearGradient(colors: [colors[0], colors[1]], startPoint: left, endPoint: right)
+                .overlay {
+                    LinearGradient(colors: [colors.count == 4 ? colors[3] : colors[0], colors[2]], startPoint: left, endPoint: right)
+                        .mask(LinearGradient(colors: [.clear, .white], startPoint: start, endPoint: end))
+                }
+        } else {
+            LinearGradient(colors: colors, startPoint: start, endPoint: end)
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGCloudThemeEditor: View {
+    @ObservedObject var store: TGStore
+    @ObservedObject var wallpapers: TGWallpapers
+    let chat: TGChat
+    let modern: Bool
+    @State var draft: TGThemeDraft
+    let saved: () async -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.tgTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var tab = 0
+    @State private var index = 0
+    @State private var page = 0
+    @State private var patterns: [TGGalleryWallpaper] = []
+    @State private var preview: String?
+    @State private var showPatterns = false
+    @State private var turn: Double = 0
+    @State private var saving = false
+    @State private var problem: String?
+    @State private var hexValid = true
+
+    private var swatches: [String] {
+        switch tab {
+        case 0: draft.colors
+        case 1: [page == 0 ? draft.accent : draft.outbox]
+        default: draft.outgoing
+        }
+    }
+    private var position: Int { min(index, swatches.count - 1) }
+    private var currentColor: Binding<String> {
+        Binding(get: { swatches[position] }, set: { value in
+            switch tab {
+            case 0: draft.colors[position] = value
+            case 1: if page == 0 { draft.accent = value } else { draft.outbox = value }
+            default: draft.outgoing[position] = value
+            }
+        })
+    }
+
+    private var previewKey: String { draft.pattern + "/" + String(patterns.count) }
+
+    private func refreshPattern() async {
+        guard !draft.pattern.isEmpty, !patterns.isEmpty, let owner = store.account else {
+            preview = nil
+            return
+        }
+        do {
+            // Avoid rendering intermediate masks when moving quickly between tiles.
+            try await Task.sleep(for: .milliseconds(90))
+            preview = nil
+            let mask: JSONValue = .object(["colors": .array([.string("#ffffff")]), "intensity": .number(100)])
+            let answer = try await store.client.applyChatWallpaper(account: .string(owner), target: .string("all"),
+                source: .string("gallery"), options: mask, catalogId: .string(draft.pattern), preview: .bool(true))
+            guard !Task.isCancelled, store.account == owner, let file = answer["file"]?.string else { return }
+            preview = file
+        } catch { if !Task.isCancelled { problem = store.failureText(error) } }
+    }
+
+    private var sample: some View {
+        let corners = draft.colors.count >= 3 && draft.pattern.isEmpty
+        let bubble = RoundedRectangle(cornerRadius: modern ? 15 : theme.bubbleRadius)
+        return ZStack {
+            TGThemeBackground(colors: draft.colors.map { Color(hex: $0) }, corners: corners,
+                              degrees: turn + (corners ? 0 : Double(draft.rotation)))
+            if let preview {
+                // A single mask per pattern. Colour and intensity drags are local to the preview.
+                TGWallpaperPicture(url: store.wallpaperURL(preview, preview: true), vector: preview.hasSuffix(".svg"), motion: false)
+                    .id(preview)
+                    .colorInvert().luminanceToAlpha()
+                    .overlay { (draft.intensity < 0 ? Color.white : .black).blendMode(.sourceAtop) }
+                    .compositingGroup()
+                    .opacity(Double(abs(draft.intensity)) / 100)
+            }
+            VStack(spacing: 7) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("TeleGraph").bold().foregroundStyle(Color(hex: draft.accent))
+                        Text(store.t("Preview"))
+                    }.foregroundStyle(draft.dark ? Color.white : .black)
+                        .padding(.horizontal, 13).padding(.vertical, 7)
+                        .background(draft.dark ? Color(hex: "#182533") : .white, in: bubble)
+                    Spacer()
+                }
+                HStack {
+                    Spacer()
+                    HStack {
+                        Text(store.t("Reply to your message"))
+                        Image(systemName: "checkmark").foregroundStyle(Color(hex: draft.outbox))
+                    }.foregroundStyle(TGTheme.gradientInk(draft.outgoing))
+                        .padding(.horizontal, 13).padding(.vertical, 10)
+                        .background { TGMessageGradient(colors: draft.outgoing.map { Color(hex: $0) }, animated: draft.animated).clipShape(bubble) }
+                }
+            }.font(theme.font(.subheadline)).padding(14)
+        }.frame(minHeight: 148).clipped()
+    }
+
+    private var colorRow: some View {
+        HStack(spacing: 8) {
+            Text(store.t("Colors")).font(.subheadline)
+            Spacer()
+            ForEach(swatches.indices, id: \.self) { i in
+                Button {
+                    if position == i && swatches.count > 1 {
+                        index = max(0, i - 1)
+                        if tab == 0 { draft.colors.remove(at: i) } else { draft.outgoing.remove(at: i) }
+                    } else { index = i }
+                } label: {
+                    Circle().fill(Color(hex: swatches[i])).frame(width: 31, height: 31)
+                        .overlay {
+                            if position == i && swatches.count > 1 {
+                                Image(systemName: "xmark").font(.caption.bold()).foregroundStyle(Color.luminance(hex: swatches[i]) > 0.5 ? Color.black : .white)
+                            }
+                        }
+                        .padding(3).overlay(Circle().stroke(position == i ? theme.strong : theme.line, lineWidth: 2))
+                }.accessibilityLabel(store.t(position == i && swatches.count > 1 ? "Remove" : "Color") + " " + swatches[i])
+            }
+            if swatches.count < (tab == 0 ? 4 : 3) {
+                Button {
+                    let next = ["#41a7e8", "#9658d7", "#f79a78", "#83caa2"][swatches.count]
+                    index = swatches.count
+                    if tab == 0 { draft.colors.append(next) } else { draft.outgoing.append(next) }
+                } label: { Label(store.t("Add"), systemImage: "plus.circle.fill").labelStyle(.iconOnly).font(.title) }
+            }
+        }
+    }
+
+    private var patternControls: some View {
+        VStack {
+            HStack {
+                Button {
+                    if draft.pattern.isEmpty, let first = patterns.first {
+                        draft.pattern = first.id
+                        showPatterns = true
+                    } else if showPatterns {
+                        draft.pattern = ""
+                        showPatterns = false
+                    } else { showPatterns = true }
+                } label: {
+                    Label(store.t("Pattern"), systemImage: draft.pattern.isEmpty ? "circle" : "checkmark.circle.fill")
+                }
+                if patterns.isEmpty { Text(store.t("No backgrounds available")).font(.caption) }
+                Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 1.8)) { turn += 360 }
+                } label: { Label(store.t("Play gradient"), systemImage: "play.circle.fill").labelStyle(.iconOnly).font(.title2) }
+                .disabled(draft.colors.count < 2 || reduced || theme.reduceMotion)
+            }
+            if draft.colors.count >= 2 && (draft.colors.count == 2 || !draft.pattern.isEmpty) {
+                HStack {
+                    Text(store.t("Rotation")).font(.subheadline)
+                    Slider(value: Binding(get: { Double(draft.rotation) }, set: { draft.rotation = Int($0) }), in: 0...315, step: 45)
+                    Text("\(draft.rotation)°").font(.caption.monospacedDigit())
+                }
+            }
+            if showPatterns {
+                ScrollView(.horizontal) {
+                    HStack {
+                        Button { draft.pattern = "" } label: { Image(systemName: "nosign").frame(width: 60, height: 60) }
+                            .accessibilityLabel(store.t("Remove"))
+                        ForEach(patterns) { pattern in
+                            Button {
+                                draft.pattern = pattern.id
+                                if draft.intensity == 0 { draft.intensity = draft.dark ? -50 : 50 }
+                            } label: {
+                                TGGalleryTile(wallpapers: wallpapers, record: pattern, modern: modern)
+                                    .frame(width: 60, height: 65).clipped()
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(pattern.id == draft.pattern ? theme.strong : .clear, lineWidth: 3))
+                            }.buttonStyle(.plain).accessibilityLabel(pattern.name)
+                        }
+                    }
+                }
+                if !draft.pattern.isEmpty {
+                    Slider(value: Binding(get: { Double(draft.intensity) }, set: { draft.intensity = Int($0) }), in: -100...100, step: 1) {
+                        Text(store.t("Intensity"))
+                    }
+                }
+            }
+        }
+    }
+
+    private var controls: some View {
+        VStack(spacing: 12) {
+            TextField(store.t("Theme name"), text: $draft.name, prompt: Text(store.t("Theme name")).foregroundStyle(theme.secondary))
+                .padding(11).background(theme.panel, in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityLabel(store.t("Theme name"))
+            if tab == 0 { patternControls }
+            if tab == 2 { Toggle(store.t("Animated"), isOn: $draft.animated).disabled(draft.outgoing.count < 2) }
+            if tab == 1 {
+                TabView(selection: $page) {
+                    Text(store.t("Accent")).tag(0).offset(y: -14)
+                    Text(store.t("Messages")).tag(1).offset(y: -14)
+                }.tabViewStyle(.page).indexViewStyle(.page(backgroundDisplayMode: .always)).frame(height: 68)
+            } else { colorRow }
+            TGThemeColorField(store: store, hex: currentColor, valid: $hexValid)
+                .id("\(tab)-\(position)-\(page)-\(swatches.count)")
+            if let problem { Text(problem).foregroundStyle(theme.danger) }
+        }.padding(.horizontal, 16).padding(.vertical, 10)
+    }
+
+    private func apply() {
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                try await wallpapers.setTheme(chat, id: draft.id, dark: draft.dark, name: draft.name, settings: draft.settings)
+                await saved()
+            } catch { problem = store.failureText(error) }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker(store.t("Edit theme"), selection: $tab) {
+                Text(store.t("Background")).tag(0)
+                Text(store.t("Accent")).tag(1)
+                Text(store.t("Messages")).tag(2)
+            }.pickerStyle(.segmented).padding(12).onChange(of: tab) { _, _ in index = 0 }
+            ScrollView {
+                VStack(spacing: 0) { sample; controls }
+            }.scrollDismissesKeyboard(.interactively)
+            HStack {
+                Button(store.t("Cancelar")) { dismiss() }
+                Spacer()
+                if saving { ProgressView() }
+                Button(store.t("Set"), action: apply).bold()
+                    .disabled(!hexValid || (!draft.pattern.isEmpty && patterns.isEmpty) || draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.name.count > 128)
+            }.frame(minHeight: 50).padding(.horizontal, 20).background(theme.panel)
+        }
+        .disabled(saving)
+        .background(theme.background)
+        .foregroundStyle(theme.text)
+        .navigationBarBackButtonHidden()
+        .navigationTitle(store.t(draft.id.isEmpty ? "New theme" : "Edit theme"))
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            do {
+                patterns = try await wallpapers.themePatterns()
+                if let original = patterns.first(where: { $0.id == draft.pattern || $0.id.hasPrefix(draft.pattern + "-") }) {
+                    draft.pattern = original.id
+                }
+            } catch { problem = store.failureText(error) }
+        }
+        .task(id: previewKey) { await refreshPattern() }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGThemeColorField: View {
+    let store: TGStore
+    @Binding var hex: String
+    @Binding var valid: Bool
+    @State private var text = ""
+    @State private var hue: CGFloat = 0
+    @State private var saturation: CGFloat = 0
+    @State private var brightness: CGFloat = 1
+
+    private func read(_ value: String) {
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0
+        UIColor(Color(hex: value)).getHue(&h, saturation: &s, brightness: &b, alpha: nil)
+        if s > 0 { hue = h }
+        saturation = s
+        brightness = b
+    }
+
+    private func apply() {
+        let color = UIColor(hue: hue, saturation: saturation, brightness: brightness, alpha: 1)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+        color.getRed(&r, green: &g, blue: &b, alpha: nil)
+        text = String(format: "%02X%02X%02X", Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
+        hex = "#" + text
+        valid = true
+    }
+
+    private var spectrum: some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            LinearGradient(colors: (0...12).map { Color(hue: Double($0) / 12, saturation: 1, brightness: 1) },
+                           startPoint: .leading, endPoint: .trailing)
+                .overlay(LinearGradient(colors: [.clear, .white], startPoint: .top, endPoint: .bottom))
+                .overlay(Color.black.opacity(1 - brightness))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(alignment: .topLeading) {
+                    Circle().fill(Color(hex: hex)).frame(width: 24, height: 24)
+                        .overlay(Circle().strokeBorder(.white, lineWidth: 3)).shadow(radius: 2)
+                        .offset(x: hue * (size.width - 24), y: (1 - saturation) * (size.height - 24))
+                }
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0).onChanged { event in
+                    hue = min(1, max(0, (event.location.x - 12) / max(1, size.width - 24)))
+                    saturation = 1 - min(1, max(0, (event.location.y - 12) / max(1, size.height - 24)))
+                    apply()
+                })
+        }
+        .frame(height: 130)
+        .environment(\.layoutDirection, .leftToRight)
+        .accessibilityHidden(true)
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Circle().fill(Color(hex: hex)).frame(width: 24, height: 24)
+                Text("#")
+                TextField("RRGGBB", text: Binding(get: { text }, set: { input in
+                    let value = input.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                    text = value.hasPrefix("#") ? String(value.dropFirst()) : value
+                    valid = text.utf8.count == 6 && text.allSatisfy(\.isHexDigit)
+                    if valid { hex = "#" + text; read(hex) }
+                }))
+                .font(.body.monospaced()).textInputAutocapitalization(.characters)
+                .autocorrectionDisabled().keyboardType(.asciiCapable).accessibilityLabel(store.t("Color"))
+                Button { text = ""; valid = false } label: { Image(systemName: "xmark.circle.fill") }
+                    .accessibilityLabel(store.t("Remove"))
+            }.padding(10).background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 11))
+                .environment(\.layoutDirection, .leftToRight)
+            spectrum
+            HStack {
+                Image(systemName: "sun.min")
+                Slider(value: Binding(get: { brightness }, set: { brightness = $0; apply() }), in: 0...1) {
+                    Text(store.t("Brightness"))
+                }.tint(Color(hue: hue, saturation: saturation, brightness: 1))
+                Image(systemName: "sun.max.fill")
+            }
+        }
+        .onAppear { text = hex.dropFirst().uppercased(); read(hex); valid = true }
+    }
+}

@@ -194,6 +194,7 @@ internal fun TGChatAudioProvider(store: TGStore, content: @Composable () -> Unit
 internal fun TGChatAudioControls(store: TGStore, peer: Long, message: TGMessage, ink: Color, modern: Boolean) {
     val theme = LocalTGTheme.current
     val audio = LocalTGChatAudio.current
+    val video = LocalTGVideo.current
     val track = TGChatAudio.Track(peer, message.id)
     val active = audio.track == track
     val failed = active && audio.failed
@@ -208,6 +209,7 @@ internal fun TGChatAudioControls(store: TGStore, peer: Long, message: TGMessage,
             val url = store.client.resource("/media", mapOf(
                 "peer" to "$peer", "id" to "${message.id}", "thumb" to "0", "window_account" to account,
             ))
+            video.stopPlayback()
             audio.toggle(track, url, message)
         }
     }

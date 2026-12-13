@@ -4,13 +4,13 @@
 package org.tgas.nativeui
 
 import android.util.LruCache
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,10 +21,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -44,9 +45,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,12 +57,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -71,20 +84,46 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
-/** The pictures of stickers and custom emoji already shown (a grid asks for many). */
-internal val stickerCache = LruCache<String, ImageBitmap>(160)
+/** Cache at most 160 small emoji. A full-size 512 px sticker uses about 1 MiB decoded. */
+private const val STICKER_CACHE_BYTES = 32 * 1024 * 1024
+internal val stickerCache = object : LruCache<String, ImageBitmap>(STICKER_CACHE_BYTES) {
+    override fun sizeOf(key: String, value: ImageBitmap): Int =
+        maxOf(STICKER_CACHE_BYTES / 160, value.width * value.height * 4)
+}
+
+// Composition effects run on the UI dispatcher. A reply, a reaction and the picker can
+// request the very same document at once. Wait for its download, then recheck the cache.
+private val stickerLoads = mutableMapOf<String, Mutex>()
+
+@Composable
+internal fun rememberStickerPicture(url: String, onFailure: () -> Unit = {}): ImageBitmap? {
+    var value by remember(url) { mutableStateOf(stickerCache.get(url)) }
+    if (value == null) LaunchedEffect(url) {
+        val gate = stickerLoads.getOrPut(url) { Mutex() }
+        gate.withLock {
+            try {
+                value = stickerCache.get(url) ?: fetchImage(url)?.also { stickerCache.put(url, it) }
+                if (value == null) onFailure()
+            } finally {
+                if (stickerLoads[url] === gate) stickerLoads.remove(url)
+            }
+        }
+    }
+    return value
+}
 
 /** A sticker's or custom emoji's picture (/sticker, the still one); its emoji while it comes or if it cannot. */
 @Composable
 internal fun TGStickerImage(store: TGStore, id: String, emoji: String, side: Dp, modifier: Modifier = Modifier, client: TGClient = store.client) {
-    val url = client.resource("/sticker", mapOf("id" to id))
-    val failed = remember(url) { mutableStateOf(false) }
-    val picture by produceState(stickerCache.get(url), url) {
-        // A new id must not keep the last picture (produceState's first value is only used once).
-        value = stickerCache.get(url) ?: fetchImage(url)?.also { stickerCache.put(url, it) }
-        if (value == null) failed.value = true
+    val owner = client.windowAccount ?: store.state.value.account
+    val url = remember(client, owner, id) {
+        (owner?.let(client::forAccount) ?: client).resource("/sticker", mapOf("id" to id))
     }
+    val failed = remember(url) { mutableStateOf(false) }
+    val picture = rememberStickerPicture(url) { failed.value = true }
     val size = with(LocalDensity.current) { (side * 0.6f).toSp() }
     Box(modifier.size(side).semantics { contentDescription = emoji }, contentAlignment = Alignment.Center) {
         picture?.let { Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.matchParentSize()) }
@@ -98,16 +137,48 @@ internal fun TGReactionEmoji(store: TGStore, value: String, style: TextStyle, si
     if (tgCustomReaction(value)) TGStickerImage(store, value, "◆", side) else Text(value, style = style)
 }
 
+/** Observe after the grid. A second finger, a drag or an event taken by a scroll cancels the cell
+ *  even if the finger comes back to the same sticker. No down or move is consumed here. */
+private suspend fun AwaitPointerEventScope.stickerReleased(down: PointerInputChange): Boolean {
+    val slop = viewConfiguration.touchSlop
+    while (true) {
+        val change = awaitPointerEvent(PointerEventPass.Final).changes.singleOrNull() ?: return false
+        if (change.id != down.id || change.isConsumed || (change.position - down.position).getDistance() > slop) return false
+        if (!change.pressed) return true
+    }
+}
+
 /** One cell of a grid of stickers or emoji: a tap uses it, holding it opens its pack. */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TGStickerCell(store: TGStore, doc: TGStickerDoc, side: Dp, use: () -> Unit, hold: (() -> Unit)?) {
     val haptic = LocalHapticFeedback.current
-    val touch = Modifier.clip(RoundedCornerShape(8.dp)).combinedClickable(
-        role = Role.Button, onClickLabel = doc.emoji,
-        onLongClickLabel = if (hold != null) store.t("View pack") else null,
-        onLongClick = hold?.let { open -> { haptic.performHapticFeedback(HapticFeedbackType.LongPress); open() } },
-        onClick = use)
+    val currentUse by rememberUpdatedState(use)
+    val currentHold by rememberUpdatedState(hold)
+    val touch = Modifier
+        .semantics(mergeDescendants = true) {
+            role = Role.Button
+            onClick(doc.emoji) { use(); true }
+            if (hold != null) onLongClick(store.t("View pack")) { hold(); true }
+        }
+        .onKeyEvent { event ->
+            if (event.key != Key.Enter && event.key != Key.NumPadEnter && event.key != Key.DirectionCenter &&
+                event.key != Key.Spacebar) return@onKeyEvent false
+            if (event.type == KeyEventType.KeyUp) use()
+            true
+        }
+        .focusable()
+        .pointerInput(doc, hold != null) {
+            awaitEachGesture {
+                val down = awaitFirstDown(pass = PointerEventPass.Final)
+                val tap = if (currentHold == null) stickerReleased(down)
+                    else withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { stickerReleased(down) }
+                if (tap == true) currentUse()
+                if (tap == null) currentHold?.let { open ->
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    open()
+                }
+            }
+        }
     val id = doc.docId
     if (doc.standard || id == null) {
         val size = with(LocalDensity.current) { (side * 0.7f).toSp() }
@@ -126,10 +197,10 @@ private fun TGStickerGrid(store: TGStore, docs: List<TGStickerDoc>, side: Dp, sh
     LazyVerticalGrid(GridCells.Adaptive(side + 8.dp),
         Modifier.fillMaxWidth().heightIn(max = LocalConfiguration.current.screenHeightDp.dp * share),
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        itemsIndexed(docs) { _, doc ->
+        itemsIndexed(docs, contentType = { _, doc -> doc.standard || doc.docId == null }) { _, doc ->
             val selectedValue = (doc.docId ?: doc.emoji) in chosen
-            Box(Modifier.background(if (selectedValue) LocalTGTheme.current.strong.copy(alpha = 0.22f) else Color.Transparent,
-                CircleShape).semantics { selected = selectedValue }, contentAlignment = Alignment.Center) {
+            val mark = if (selectedValue) Modifier.background(LocalTGTheme.current.strong.copy(alpha = 0.22f), CircleShape) else Modifier
+            Box(mark.semantics { selected = selectedValue }, contentAlignment = Alignment.Center) {
                 TGStickerCell(store, doc, side, { use(doc) }, hold?.takeIf { !doc.standard && doc.docId != null }?.let { open -> { open(doc) } })
             }
         }
@@ -183,11 +254,13 @@ internal fun TGStickerSheet(
     store: TGStore, sheet: SheetState, modern: Boolean, tool: TGMessageTool.Stickers,
     then: (() -> Unit) -> Unit, run: (suspend () -> Unit) -> Unit, gone: () -> Unit,
     pick: ((String) -> Unit)? = null, pickTitle: String? = null, reactions: TGMessageTool.Reactions? = null,
+    /** 4.2: an emoji chosen with the text it stands for (a folder's name): its document id ("" for a standard one) and it. */
+    pickEmoji: ((String, String) -> Unit)? = null,
 ) {
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     // Only custom emoji count when reacting, or choosing one; choosing from the stickers (4.1, a profile photo) keeps them.
-    val only = tool.reactTo != null || pick != null
+    val only = tool.reactTo != null || pick != null || pickEmoji != null
     val picker = remember {
         val docs = reactions?.let { row ->
             row.custom.map { TGStickerDoc(it, "◆") } + row.values.map { TGStickerDoc(null, it, true) }
@@ -214,6 +287,7 @@ internal fun TGStickerSheet(
         val id = doc.docId
         val reactTo = tool.reactTo
         when {
+            pickEmoji != null -> then { pickEmoji(if (doc.standard) "" else id.orEmpty(), doc.emoji) }
             pick != null -> if (id != null && !doc.standard) then { pick(id) }
             reactTo != null -> {
                 val value = if (doc.standard) doc.emoji.takeIf { reactions?.values?.contains(it) == true } else id
@@ -301,8 +375,8 @@ internal fun TGStickerSheet(
                     }
                 }
                 TGStickerSearchField(store, text, search, modern = true)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    state.choices.forEachIndexed { index, choice ->
+                LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(state.choices) { index, choice ->
                         val on = index == state.chosen
                         Text(choice.label(store), style = theme.style(TGTextStyle.SUBHEADLINE, bold = on,
                             color = if (on) theme.background else theme.text), maxLines = 1,

@@ -43,28 +43,33 @@ internal class TGComposerArt(
 internal fun tgComposerArt(store: TGStore, state: TGConversationState, field: TextFieldValue): TGComposerArt {
     val theme = LocalTGTheme.current
     val emoji = state.visibleEmoji(field.text)
-    val formats = if (state.editing == null) tgFormatTransformation(theme, state.composerFormats, theme.text)
+    val formats = remember(theme, state.editing, state.composerFormats) {
+        if (state.editing == null) tgFormatTransformation(theme, state.composerFormats, theme.text)
         else VisualTransformation.None
-    if (emoji.isEmpty() || store.state.value.asciiText) return TGComposerArt(formats)
-    val images = mutableMapOf<String, ImageBitmap>()
-    for (id in emoji.map { it.id }.distinct()) {
-        val url = store.client.resource("/sticker", mapOf("id" to id))
-        key(url) {
-            val image by produceState(stickerCache.get(url), url) {
-                if (value == null) value = fetchImage(url)?.also { stickerCache.put(url, it) }
-            }
-            image?.let { images[id] = it }
-        }
     }
-    val spans = emoji.filter { it.id in images && field.text.startsWith(it.alt, it.at) }
-    if (spans.isEmpty()) return TGComposerArt(formats)
-    val transform = VisualTransformation { input ->
-        val styled = formats.filter(input)
-        val words = AnnotatedString.Builder(styled.text)
-        for (span in spans) if (input.text.startsWith(span.alt, span.at)) {
-            words.addStyle(SpanStyle(color = Color.Transparent), span.at, span.at + span.alt.length)
+    val plain = remember(formats) { TGComposerArt(formats) }
+    if (emoji.isEmpty() || store.state.value.asciiText) return plain
+    val images = mutableMapOf<String, ImageBitmap>()
+    val ids = remember(emoji) { emoji.mapTo(linkedSetOf()) { it.id } }
+    val owner = store.state.value.account
+    val client = remember(store.client, owner) { owner?.let(store.client::forAccount) ?: store.client }
+    for (id in ids) key(id) {
+        val url = remember(client) { client.resource("/sticker", mapOf("id" to id)) }
+        rememberStickerPicture(url)?.let { images[id] = it }
+    }
+    val spans = remember(emoji, images, field.text) {
+        emoji.filter { it.id in images && field.text.startsWith(it.alt, it.at) }
+    }
+    if (spans.isEmpty()) return plain
+    val transform = remember(formats, spans) {
+        VisualTransformation { input ->
+            val styled = formats.filter(input)
+            val words = AnnotatedString.Builder(styled.text)
+            for (span in spans) if (input.text.startsWith(span.alt, span.at)) {
+                words.addStyle(SpanStyle(color = Color.Transparent), span.at, span.at + span.alt.length)
+            }
+            TransformedText(words.toAnnotatedString(), styled.offsetMapping)
         }
-        TransformedText(words.toAnnotatedString(), styled.offsetMapping)
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val scroll = rememberScrollState()

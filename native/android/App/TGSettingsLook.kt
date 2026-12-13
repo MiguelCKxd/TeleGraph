@@ -29,7 +29,6 @@ private val NATIVE_CHOICES = listOf(
     Triple("motion", "Velocidad de los movimientos", listOf("normal" to "Normal", "fast" to "Rápida", "gentle" to "Suave")),
 )
 private val NATIVE_FLAGS = listOf(Triple("haptics", "Vibración", true), Triple("floating_button", "Botón flotante", true),
-    Triple("close_picker", "Close picker after choosing an emoji or sticker", true),
     // 4.0.1: Telegram's folder tags and Modern's transparent bars. The bottom tabs are Appearance's «Navegación»
     // since 4.1 (one setting for every design).
     Triple("folder_tags", "Folder tags in the chat list", false),
@@ -92,6 +91,7 @@ internal fun TGSettings.customizationSections(): List<TGSettingSection> {
 /** «Fondos»: every chat's background, following Telegram's, and the interface's picture with its brightness. */
 private fun TGSettings.backgrounds(): List<TGSettingRow> {
     val rows = mutableListOf<TGSettingRow>(
+        TGSettingRow.Link("a:chat_themes", t("Telegram chat themes"), ""),
         TGSettingRow.Link("a:wallpaper_all", t("All chats in this app"), ""),
         TGSettingRow.Toggle("b:follow", t("Use Telegram chat backgrounds when available"),
             part("chat_wallpapers").opt("_follow") == true),
@@ -191,7 +191,9 @@ internal suspend fun TGSettings.lookSet(prefix: String, name: String, value: Any
         }
         true
     }
-    "n" -> saveLook(JSONObject().put("native", JSONObject().put(name, value)))
+    // Chats presents the inverse of the native preference shared with earlier versions.
+    "n" -> saveLook(JSONObject().put("native", if (name == "keep_picker") JSONObject().put("close_picker", value != true)
+        else JSONObject().put(name, value)))
     "e" -> saveLook(JSONObject().put("effects", JSONObject().put(name, value)))
     "b" -> when (name) {
         "brightness" -> saveLook(JSONObject().put("dim", 100 - ((value as? kotlin.Number)?.toInt() ?: 45)))
@@ -215,6 +217,7 @@ internal suspend fun TGSettings.lookAct(key: String): Boolean {
     when (key) {
         "a:logos" -> select(TGSettingsTab.LOGOS)
         "a:logo_retry" -> loadLogos()
+        "a:chat_themes" -> shell.wallpapers.openThemes(tgAllChats(t("All chats in this app")))
         "a:wallpaper_all" -> shell.wallpapers.open(tgAllChats(t("All chats in this app")))
         "a:background_image" -> show(TGSettingsSheet.Actions("background", t("Background"), listOf(
             TGSettingItem(t("Only on this device")) { pick("background:") },

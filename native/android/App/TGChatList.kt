@@ -158,6 +158,8 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /** Where the stack can go from the list. */
 sealed interface TGRoute {
@@ -665,6 +667,8 @@ private fun TGListMenu(store: TGStore, open: (TGRoute) -> Unit, compose: () -> U
             TGSheetItem(store.t("Nuevo grupo")) { finish { delay(250); store.contacts.show(TGContactForm.Community(channel = false)) } }
             TGSheetItem(store.t("New channel")) { finish { delay(250); store.contacts.show(TGContactForm.Community(channel = true)) } }
             TGSheetItem(store.t("Archivados")) { finish { open(TGRoute.Archive) } }
+            // 4.2: with every tab hidden the bar is gone, so they come back from here (only when one is hidden).
+            if (theme.tabBar && TGHiddenTabs.names.isNotEmpty()) TGSheetItem(store.t("Show hidden tabs")) { finish { TGHiddenTabs.set(emptySet()) } }
             TGSheetItem(store.t("Windows")) { finish { store.windows.listing(true) } }
             if (TGTab.News !in tabs) TGSheetItem(store.t("Noticias")) { finish { open(TGRoute.News) } }
             if (store.calls.historyOn && TGTab.Calls !in tabs) TGSheetItem(store.t("Calls")) { finish { open(TGRoute.Calls) } }
@@ -733,7 +737,7 @@ private fun TGChatRows(
                     TGEmpty(store.t(if (loading) "Cargando..." else "No hay chats."), busy = loading)
                 }
             }
-            items(shown, key = { it.id }) { chat ->
+            items(shown, key = { it.id }, contentType = { "chat" }) { chat ->
                 val carried = chat.id == dragging
                 val selecting = selection.ids.isNotEmpty()
                 val canDrag = chat.pinned && !searching && !selecting
@@ -836,11 +840,11 @@ private fun TGChatRows(
                         Box(Modifier.fillMaxWidth().height(64.dp)) { TGEmpty(store.t("Sin resultados.")) }
                     }
                     else -> {
-                        items(found.chats, key = { "g-${it.id}" }) { chat ->
+                        items(found.chats, key = { "g-${it.id}" }, contentType = { "chat" }) { chat ->
                             TGChatRowView(store, chat, typing = false, compact = true,
                                 modifier = Modifier.clickable { if (selection.ids.isNotEmpty()) selection.toggle(chat.id) else open(TGRoute.Chat(chat)) })
                         }
-                        items(found.messages.size, key = { "m-$it" }) { index ->
+                        items(found.messages.size, key = { "m-$it" }, contentType = { "found" }) { index ->
                             val item = found.messages[index]
                             val chat = TGChat(id = item.peer, name = item.name, preview = item.text, date = item.date, previewEmoji = item.emoji)
                             TGChatRowView(store, chat, typing = false, modifier = Modifier.clickable { if (selection.ids.isNotEmpty()) selection.toggle(chat.id) else open(TGRoute.Chat(chat)) })
@@ -1062,6 +1066,7 @@ internal suspend fun fetchImage(url: String): ImageBitmap? = withContext(Dispatc
     runCatching {
         (java.net.URI(url).toURL().openConnection() as java.net.HttpURLConnection).run {
             connectTimeout = 5_000
+            readTimeout = 15_000
             try {
                 if (responseCode == 200) inputStream.use { BitmapFactory.decodeStream(it) }?.asImageBitmap() else null
             } finally {
@@ -1077,7 +1082,8 @@ internal suspend fun fetchImage(url: String): ImageBitmap? = withContext(Dispatc
 fun TGChatAvatar(store: TGStore, chat: TGChat, size: Dp, online: Boolean = false) {
     val theme = LocalTGTheme.current
     val (top, bottom) = TGChat.PALETTE[chat.palette]
-    val account = store.state.collectAsState().value.account
+    // 4.2: only the account: a photo does not draw again with every change of the store (a toast, the connection).
+    val account = remember(store) { store.state.map { it.account }.distinctUntilChanged() }.collectAsState(store.state.value.account).value
     val url = if (chat.photo != null && account != null)
         store.client.resource("/avatar", mapOf("peer" to chat.id.toString(), "account_key" to account, "p" to chat.photo)) else null
     val photo by produceState(url?.let { avatarCache.get(it) }, url) {

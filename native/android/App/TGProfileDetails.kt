@@ -252,7 +252,7 @@ internal fun TGProfileMoreTools(store: TGStore, profile: TGProfile, tools: TGPro
 }
 
 internal val profileActions = linkedMapOf("message" to "Abrir chat", "call" to "Call", "video_call" to "Video call",
-    "notifications" to "Notifications", "edit_contact" to "Edit contact", "share" to "Share contact",
+    "notifications" to "Notifications", "edit_contact" to "Edit contact", "share" to "Share contact", "qr_code" to "QR code",
     "add_username" to "Add by username", "membership" to "Unirse / salir", "edit_self" to "Editar mi perfil",
     "profile_design" to "Diseño del perfil", "refresh" to "Actualizar", "manage" to "Ajustes")
 internal val profileSections = linkedMapOf("info" to "Informacion", "photos" to "Photos", "files" to "Files",
@@ -293,6 +293,8 @@ internal fun TGProfileActions(store: TGStore, model: TGProfileModel, profile: TG
         keyLabels["edit_contact"] = if (profile.contact) "Edit contact" else "Add contact"
         clicks["edit_contact"] = model::contactForm
         clicks["share"] = { store.sharing.show(TGShareRequest.Contacts(listOf(profile.id))) }
+        // 4.2: the person's QR code (yours from your own profile).
+        clicks["qr_code"] = { store.qrCode.value = TGQRRequest(if (profile.isSelf) null else profile.id) }
     }
     clicks["add_username"] = { store.contacts.show(TGContactForm.Username) }
     if (profile.community && (profile.canJoin || !profile.member)) {

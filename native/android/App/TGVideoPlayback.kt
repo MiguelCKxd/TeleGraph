@@ -1,0 +1,313 @@
+package org.tgas.nativeui
+
+import android.content.Context
+import android.graphics.Matrix
+import android.view.TextureView
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.ExoPlayer
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** The active player belongs to the chat, not a row, so the top controls keep working when scrolled away.
+ * Muted loops and the trim preview are discarded as soon as their own surfaces leave composition. */
+internal class TGVideoPlayback(context: Context, items: List<MediaItem>, audible: Boolean, loop: Boolean) {
+    var playing by mutableStateOf(true)
+        private set
+    var loading by mutableStateOf(true)
+        private set
+    var failed by mutableStateOf(false)
+        private set
+    var speed by mutableFloatStateOf(1f)
+        private set
+    private var frame by mutableStateOf(VideoSize.UNKNOWN)
+    private var index by mutableIntStateOf(0)
+    private var released = false
+    private val player = ExoPlayer.Builder(context.applicationContext)
+        .setAudioAttributes(AudioAttributes.DEFAULT, audible)
+        .setHandleAudioBecomingNoisy(audible).build()
+
+    init {
+        player.addListener(object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) { frame = videoSize }
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { index = player.currentMediaItemIndex }
+            override fun onPlaybackStateChanged(state: Int) {
+                loading = state == Player.STATE_BUFFERING
+                if (state == Player.STATE_ENDED) player.pause()
+            }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { playing = playWhenReady }
+            override fun onPlayerError(error: PlaybackException) {
+                failed = true
+                loading = false
+                playing = false
+            }
+        })
+        player.repeatMode = if (loop) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+        // The muted loop never becomes the audible player. Avoid allocating an audio decoder for it.
+        if (!audible) player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
+        playItems(items)
+    }
+
+    fun playItems(items: List<MediaItem>) {
+        if (released) return
+        failed = false
+        index = 0
+        player.setMediaItems(items)
+        player.prepare()
+        player.play()
+    }
+
+    fun pause() { if (!released) player.pause() }
+
+    fun mute(muted: Boolean) { if (!released) player.volume = if (muted) 0f else 1f }
+
+    fun toggle() {
+        if (released) return
+        if (playing) player.pause() else {
+            if (failed) {
+                failed = false
+                player.prepare()
+            }
+            if (player.playbackState == Player.STATE_ENDED) player.seekTo(0L)
+            player.play()
+        }
+    }
+
+    fun faster() {
+        if (released) return
+        speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; 2f -> 0.5f; else -> 1f }
+        player.setPlaybackSpeed(speed)
+    }
+
+    val progress: Float get() = if (released || player.duration <= 0L) 0f
+        else (player.currentPosition.toFloat() / player.duration).coerceIn(0f, 1f)
+
+    fun seek(fraction: Float) {
+        if (!released && player.duration > 0) player.seekTo((player.duration * fraction.coerceIn(0f, 1f)).toLong())
+    }
+
+    fun release() {
+        if (!released) {
+            released = true
+            player.release()
+        }
+    }
+
+    /** TextureView participates in Compose clipping and scrolling. Restore the source aspect ratio
+     * before the square centre crop, also for the portrait takes in the recorder. */
+    @Composable
+    fun Picture(clips: List<TGVideoClip> = emptyList()) {
+        val aspect = if (frame.height > 0) frame.width * frame.pixelWidthHeightRatio / frame.height else 1f
+        val mirror = clips.getOrNull(index)?.mirror == true
+        val transform = remember { Matrix() }
+        fun fit(view: TextureView) {
+            if (view.width == 0 || view.height == 0 || aspect <= 0f) return
+            val relative = aspect * view.height / view.width
+            val sx = maxOf(1f, relative) * if (mirror) -1 else 1
+            view.setTransform(transform.apply {
+                setScale(sx, maxOf(1f, 1f / relative), view.width / 2f, view.height / 2f)
+            })
+        }
+        val update by rememberUpdatedState<(TextureView) -> Unit> { fit(it) }
+        key(this) {
+            AndroidView(factory = { host ->
+                TextureView(host).apply {
+                    addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> update(this) }
+                    if (!released) player.setVideoTextureView(this)
+                }
+            }, modifier = Modifier.fillMaxSize(), update = { fit(it) },
+                onRelease = { if (!released) player.clearVideoTextureView(it) })
+        }
+    }
+}
+
+internal data class TGAudibleVideo(val message: TGMessage, val url: String, val player: TGVideoPlayback)
+
+@Composable
+internal fun TGVideoBar(store: TGStore, chat: TGChat) {
+    val hub = LocalTGVideo.current
+    val current = hub.audible ?: return
+    val playback = current.player
+    val theme = LocalTGTheme.current
+    val scope = rememberCoroutineScope()
+    Row(Modifier.fillMaxWidth().background(theme.fill(theme.panel)).heightIn(min = 46.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        IconButton(playback::toggle) {
+            Icon(if (playback.playing) TGModernIcons.Pause else TGModernIcons.Play,
+                store.t(if (playback.playing) "Pause" else "Play"), tint = theme.controlStrong)
+        }
+        Text(store.t(if (playback.failed) "Media unavailable." else "Video message"), Modifier.weight(1f),
+            style = theme.small(0.9f, theme.text, bold = true), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (chat.kind != "secret") {
+            IconButton({ scope.launch { store.conversation.transcribe(current.message) } }) {
+                Icon(TGModernIcons.Waveform, store.t("Transcribe audio"), tint = theme.controlStrong)
+            }
+        }
+        val label = store.t("Playback speed")
+        TextButton(playback::faster, Modifier.semantics { contentDescription = label }) {
+            Text(playback.speed.toString().removeSuffix(".0") + "×", color = theme.controlStrong)
+        }
+        IconButton(hub::stopPlayback) { Icon(Icons.Filled.Close, store.t("Cerrar"), tint = theme.controlStrong) }
+    }
+}
+
+@Composable
+private fun TGVideoProgress(playback: TGVideoPlayback) {
+    var played by remember(playback) { mutableFloatStateOf(0f) }
+    var seeking by remember(playback) { mutableStateOf<Float?>(null) }
+    val dragging by remember(playback) { derivedStateOf { seeking != null } }
+    LaunchedEffect(playback, playback.playing, playback.loading, dragging) {
+        if (playback.loading || dragging) return@LaunchedEffect
+        played = playback.progress
+        while (playback.playing) {
+            delay(40)
+            played = playback.progress
+        }
+    }
+    val accent = LocalTGTheme.current.controlStrong
+    // Only the middle of the expanded ring reaches the screen edges. Leave Back available
+    // above and below it, even on a narrow phone with the keyboard open.
+    val protectedRadius = with(LocalDensity.current) { 66.dp.toPx() }
+    Canvas(Modifier.fillMaxSize().systemGestureExclusion { layout ->
+        val centre = layout.size.height / 2f
+        val radius = minOf(centre, protectedRadius)
+        Rect(0f, centre - radius, layout.size.width.toFloat(), centre + radius)
+    }.semantics {
+        progressBarRangeInfo = ProgressBarRangeInfo(seeking ?: played, 0f..1f)
+        setProgress { value -> playback.seek(value); played = value; true }
+    }.pointerInput(playback) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val centre = Offset(size.width / 2f, size.height / 2f)
+            if ((down.position - centre).getDistance() !in (centre.x - 22.dp.toPx())..centre.x) return@awaitEachGesture
+            down.consume()
+            var last = videoAngle(down.position.x - centre.x, down.position.y - centre.y)
+            seeking = last
+            try {
+                while (true) {
+                    val point = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                    val delta = point.position - centre
+                    point.consume()
+                    last = videoAngle(delta.x, delta.y)
+                    seeking = last
+                    // Coalesce decoder seeks while the finger moves. Commit the exact position on release.
+                    if (!point.pressed) {
+                        playback.seek(last)
+                        played = last
+                        break
+                    }
+                }
+            } finally { seeking = null }
+        }
+    }) {
+        val shown = seeking ?: played
+        val width = 4.dp.toPx()
+        val path = Stroke(width, cap = StrokeCap.Round)
+        val r = size.minDimension / 2f - width
+        drawCircle(Color.White.copy(alpha = 0.45f), r, style = path)
+        drawArc(accent, -90f, shown * 360f, false, topLeft = Offset(width, width),
+            size = androidx.compose.ui.geometry.Size(r * 2, r * 2), style = path)
+        val angle = shown * (Math.PI * 2)
+        drawCircle(Color.White, width * 1.6f, center + Offset(kotlin.math.sin(angle).toFloat() * r, -kotlin.math.cos(angle).toFloat() * r))
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun TGVideoNote(store: TGStore, chat: TGChat, message: TGMessage, menu: (() -> Unit)?, quickReact: () -> Unit) {
+    val theme = LocalTGTheme.current
+    val context = LocalContext.current
+    val hub = LocalTGVideo.current
+    val audio = LocalTGChatAudio.current
+    val shell by store.state.collectAsState()
+    val url = remember(shell.account, chat.id, message.id) {
+        store.client.resource("/media", mapOf("peer" to chat.id.toString(), "id" to message.id.toString(),
+            "thumb" to "0", "window_account" to shell.account.orEmpty()))
+    }
+    val active = hub.audible?.takeIf { it.url == url && menu != null }?.player
+    val size by animateDpAsState(if (active != null) 292.dp else 196.dp, theme.spring(), label = "video-note")
+    var visible by remember(url) { mutableStateOf(false) }
+    var loop by remember(url) { mutableStateOf<TGVideoPlayback?>(null) }
+    val autoplay = visible && active == null && hub.foreground && hub.capture == null &&
+        shell.inlineMedia && LocalTGChatActive.current
+    LaunchedEffect(url, autoplay) {
+        if (autoplay) {
+            delay(160) // Skip prefetched rows and those moving quickly past the viewport.
+            val idle = TGVideoPlayback(context, listOf(MediaItem.fromUri(url)), audible = false, loop = true)
+            loop = idle
+            try { kotlinx.coroutines.awaitCancellation() } finally { loop = null; idle.release() }
+        }
+    }
+    val playback = active ?: loop
+    val toggle = {
+        if (active == null) {
+            audio.stop()
+            hub.stopPlayback()
+            hub.audible = TGAudibleVideo(message, url,
+                TGVideoPlayback(context, listOf(MediaItem.fromUri(url)), audible = true, loop = false))
+        } else active.toggle()
+    }
+    Box(Modifier.widthIn(max = size).fillMaxWidth().aspectRatio(1f)
+        .onGloballyPositioned { visible = it.boundsInWindow().height >= it.size.height * 0.35f }
+        .then(if (menu == null) Modifier else Modifier.combinedClickable(role = Role.Button, onClick = toggle,
+            onLongClick = menu, onDoubleClick = quickReact, onLongClickLabel = store.t("More options"),
+            onClickLabel = store.t(if (active?.playing == true) "Pause" else "Play")))) {
+        Box(Modifier.fillMaxSize().padding(4.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.65f)),
+            contentAlignment = Alignment.Center) {
+            if (playback != null && !playback.failed) playback.Picture()
+            if (active != null && playback?.loading == true) CircularProgressIndicator(color = Color.White)
+            else if (active?.playing == false || playback == null || playback.failed) {
+                Icon(TGModernIcons.Play, store.t("Play"), Modifier.size(44.dp), tint = Color.White)
+            }
+        }
+        if (active != null && menu != null) TGVideoProgress(active)
+        Row(Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha = 0.64f), CircleShape)
+            .padding(horizontal = 8.dp, vertical = 3.dp).semantics { contentDescription = store.t("Video message") },
+            verticalAlignment = Alignment.CenterVertically) {
+            if (active == null) Icon(TGModernIcons.Muted, null, Modifier.size(15.dp), tint = Color.White)
+            val duration = remember(message.duration) { videoClock((message.duration ?: 0) * 1000L, precise = false) }
+            Text(duration, style = theme.small(0.78f, Color.White))
+        }
+    }
+}
