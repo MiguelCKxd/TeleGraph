@@ -410,7 +410,7 @@ struct TGAccountPortrait: View {
 
 /// Clásico's colours and font on the system's form; Moderno keeps the system's look.
 @available(iOS 17.0, *)
-private extension View {
+extension View {
     @ViewBuilder func tgAccountFormLook(modern: Bool, theme: TGTheme) -> some View {
         if modern {
             self

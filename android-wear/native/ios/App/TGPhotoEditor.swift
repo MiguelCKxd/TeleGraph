@@ -1,243 +1,637 @@
 import SwiftUI
-import ImageIO
-
-/// Normalized gestures are replayed on export. Undo keeps commands, never copies of the bitmap.
-private enum TGPhotoEdit: Sendable {
-    case crop(CGRect), rotate, line([CGPoint], Int), label(CGPoint, String, Int)
-
-    static let colors: [UIColor] = [.systemRed, .systemBlue, .systemGreen, .white, .black]
-
-    static func decode(_ data: Data, limit: Int) -> UIImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: limit
-              ] as CFDictionary) else { return nil }
-        return UIImage(cgImage: image)
-    }
-
-    static func render(_ source: UIImage, _ edits: [Self]) -> UIImage {
-        var size = source.size
-        var transform = CGAffineTransform.identity
-        var marks: [(Self, CGSize)] = []
-        for edit in edits {
-            switch edit {
-            case .rotate:
-                let turn = CGAffineTransform(translationX: size.height, y: 0).rotated(by: .pi / 2)
-                transform = transform.concatenating(turn)
-                size = CGSize(width: size.height, height: size.width)
-            case .crop(let box):
-                transform = transform.concatenating(CGAffineTransform(translationX: -box.minX * size.width, y: -box.minY * size.height))
-                size = CGSize(width: max(1, round(box.width * size.width)), height: max(1, round(box.height * size.height)))
-            default: break
-            }
-            marks.append((edit, size))
-        }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: size, format: format).image { renderer in
-            let ctx = renderer.cgContext
-            ctx.concatenate(transform)
-            source.draw(at: .zero)
-            var current = source.size
-            for (edit, next) in marks {
-                func point(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * current.width, y: p.y * current.height) }
-                let unit = min(current.width, current.height)
-                switch edit {
-                case .rotate:
-                    ctx.rotate(by: -.pi / 2)
-                    ctx.translateBy(x: -current.height, y: 0)
-                case .crop(let box):
-                    ctx.translateBy(x: box.minX * current.width, y: box.minY * current.height)
-                case .line(let points, let color):
-                    let path = UIBezierPath()
-                    path.lineWidth = max(1, unit / 85)
-                    path.lineCapStyle = .round
-                    path.lineJoinStyle = .round
-                    path.move(to: point(points[0]))
-                    for p in points { path.addLine(to: point(p)) }
-                    colors[color].setStroke()
-                    path.stroke()
-                case .label(let p, let text, let color):
-                    let label = text as NSString
-                    let font = UIFont.boldSystemFont(ofSize: unit * 0.09)
-                    let ratio = min(1, current.width * 0.96 / max(1, label.size(withAttributes: [.font: font]).width))
-                    let attributes: [NSAttributedString.Key: Any] = [
-                        .font: font.withSize(font.pointSize * ratio), .foregroundColor: colors[color],
-                        .strokeWidth: -2, .strokeColor: color == 4 ? UIColor.white : UIColor.black
-                    ]
-                    let bounds = label.size(withAttributes: attributes)
-                    label.draw(at: CGPoint(x: min(max(0, point(p).x - bounds.width / 2), current.width - bounds.width),
-                                           y: min(max(0, point(p).y - bounds.height / 2), current.height - bounds.height)),
-                               withAttributes: attributes)
-                }
-                current = next
-            }
-        }
-    }
-}
 
 @available(iOS 17.0, *)
 struct TGPhotoEditor: View {
-    let store: TGStore
-    /// The picture to edit: a staged attachment, or (4.0.2) the original of a photo already in a chat.
+    private enum Panel: String {
+        case photo = "Preview and edit", crop = "Crop", draw = "Draw", adjust = "Adjust"
+    }
+    private enum Adjustment: String, CaseIterable {
+        case controls = "Adjust", tint = "Tint", blur = "Blur", curves = "Curves"
+    }
+
+    @ObservedObject private var store: TGStore
     let source: URL
-    /// Takes the edited PNG; true when it was used (the editor then closes).
     let apply: (URL) async -> Bool
+    private let staged: TGAttachment?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.tgTheme) private var theme
     @State private var data: Data?
     @State private var base: UIImage?
     @State private var preview: UIImage?
-    @State private var edits: [TGPhotoEdit] = []
-    @State private var points: [CGPoint] = []
-    @State private var tool = "Pencil"
-    @State private var color = 0
-    @State private var text = ""
+    @State private var redraw: AsyncStream<Void>.Continuation?
     @State private var busy = false
     @State private var failed = false
+    @State private var caption = ""
+    @State private var quality = "sd"
+    @State private var document = TGPhotoDocument()
+    @State private var history: [TGPhotoDocument] = []
+    @State private var panel = Panel.photo
+    @State private var saved = TGPhotoDocument()
+    @State private var savedHistory: [TGPhotoDocument] = []
+    @State private var crop = TGPhotoCrop()
+    @State private var axis = 0
+    @State private var aspect: CGFloat?
+    @State private var tool = TGPhotoPen.pencil
+    @State private var ink: Color = .white
+    @State private var thickness: Double = 1.5
+    @State private var selected: UUID?
+    @State private var stickerSheet = false
+    @State private var textSheet = false
+    @State private var editing: TGPhotoDecal?
+    @State private var adjustment = Adjustment.controls
+    @State private var knob = TGPhotoKnob.enhance
+    @State private var tintSlot = 0
+    @State private var channel = 0
+    @State private var movingFocus = false
     @FocusState private var writing: Bool
 
-    /// A photo staged over the composer: the edit replaces it in its place.
     init(store: TGStore, photo: TGAttachment) {
         self.store = store
+        staged = photo
         source = store.client.resource("staged", ["key": photo.key])
         apply = { await store.conversation.replacePhoto(photo, file: $0) }
+        _caption = State(initialValue: store.conversation.composerText)
+        _quality = State(initialValue: store.conversation.photoQuality)
     }
 
-    /// 4.0.2: any picture (a photo already sent, opened in the viewer); `apply` decides where the edit goes.
+    /// The viewer decides whether the edit replaces the original or is staged as a new message.
     init(store: TGStore, source: URL, apply: @escaping (URL) async -> Bool) {
         self.store = store
         self.source = source
         self.apply = apply
+        staged = nil
+    }
+
+    private var accent: Color { theme.modern ? Color(red: 0.18, green: 0.64, blue: 1) : theme.controlStrong }
+    private var sendInk: Color { TGTheme.gradientInk([String(format: "#%06X", TGPhotoColors.rgb(accent))]) }
+    private var chosen: TGPhotoDecal? { document.marks.decals.first { $0.id == selected } }
+
+    private func checkpoint() {
+        if history.count == 32 { history.removeFirst() }
+        history.append(document)
+    }
+
+    private func undo() {
+        guard let last = history.popLast() else { return }
+        document = last
+        selected = nil
+    }
+
+    private func open(_ next: Panel) {
+        writing = false
+        saved = document
+        savedHistory = history
+        history = []
+        panel = next
+        if next == .crop {
+            crop = TGPhotoCrop()
+            aspect = nil
+            axis = 0
+        }
+    }
+
+    private func finish(_ accept: Bool) {
+        if panel == .photo { dismiss(); return }
+        if accept {
+            if panel == .crop, crop != TGPhotoCrop() {
+                checkpoint()
+                document.crop(crop)
+            }
+            history = Array((savedHistory + history).suffix(32))
+        } else {
+            document = saved
+            history = savedHistory
+        }
+        saved = TGPhotoDocument()
+        savedHistory = []
+        selected = nil
+        panel = .photo
+    }
+
+    private func load() async {
+        guard let (bytes, response) = try? await URLSession.shared.data(from: source),
+              (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
+              let image = await Task.detached(operation: { TGPhotoRender.decode(bytes, limit: 1280) }).value else {
+            if !Task.isCancelled { failed = true }
+            return
+        }
+        guard !Task.isCancelled else { return }
+        failed = false
+        data = bytes
+        base = image
+        preview = image
+    }
+
+    private var previewKey: TGPhotoDocument.PreviewKey {
+        document.previewKey(cropping: panel == .crop ? crop : nil)
+    }
+
+    /// Render continuously while scrubbing. A slow filter keeps one pending update, with
+    /// the newest settings, instead of starving until the user lets go of the slider.
+    private func previews() async {
+        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        redraw = continuation
+        defer { continuation.finish() }
+        if base == nil {
+            await load()
+        } else {
+            // A previous view task may have been cancelled with the last edit still pending.
+            continuation.yield(())
+        }
+        guard let base else { return }
+        for await _ in stream {
+            let next = ContinuousClock.now.advanced(by: .milliseconds(16))
+            var copy = document
+            let transform = previewKey.crop
+            if let transform { copy.crop(transform) }
+            let rendered = await TGPhotoRender.shared.render(base, copy, export: transform != nil)
+            guard !Task.isCancelled else { return }
+            if let rendered { preview = rendered } else { failed = true }
+            do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
+        }
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            HStack {
-                Button(store.t("Cancelar")) { dismiss() }
-                Spacer()
-                Button { commit(nil) } label: { Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44) }
-                    .accessibilityLabel(store.t("Undo")).disabled(edits.isEmpty)
-                Spacer()
-                Button(store.t("Save")) { save() }.bold().disabled(edits.isEmpty)
-            }
-            if failed { Text(store.t("Error")).foregroundStyle(theme.danger) }
+        VStack(spacing: 6) {
+            header
+            if failed { Text(store.t("Error")).foregroundStyle(.red) }
             if let preview { canvas(preview) }
             else { Spacer(); if !failed { ProgressView() }; Spacer() }
-            if tool == "Text" {
-                TextField(store.t("Text"), text: $text).textFieldStyle(.roundedBorder)
-                    .focused($writing).onSubmit { writing = false }
-                Text(store.t("Choose Text, then click the image to place it. Undo removes the last edit."))
-                    .font(.caption).foregroundStyle(theme.secondary)
-            }
-            if tool != "Free crop" && !writing {
-                HStack {
-                    ForEach(0..<5, id: \.self) { index in
-                        Button { color = index } label: {
-                            Circle().fill(Color(uiColor: TGPhotoEdit.colors[index])).frame(width: 26, height: 26)
-                                .overlay(Circle().stroke(theme.muted))
-                                .padding(4).overlay(Circle().stroke(index == color ? theme.strong : .clear, lineWidth: 2))
-                                .frame(width: 44, height: 44)
-                        }
-                        .accessibilityLabel(index < 3 ? store.t(["Red", "Blue", "Green"][index]) : (index == 3 ? "⚪" : "⚫"))
-                        .accessibilityAddTraits(index == color ? .isSelected : [])
-                    }
-                }
-            }
-            HStack(spacing: 0) {
-                ForEach([("Free crop", "crop"), ("Rotate", "rotate.right"), ("Pencil", "pencil"), ("Text", "textformat")], id: \.0) { name, icon in
-                    Button {
-                        writing = name == "Text"
-                        if name == "Rotate" { commit(.rotate) } else { tool = name }
-                    } label: {
-                        VStack { Image(systemName: icon); Text(store.t(name)).font(.caption) }
-                            .frame(maxWidth: .infinity, minHeight: 52)
-                            .background(name == tool ? theme.selected : Color.clear, in: RoundedRectangle(cornerRadius: 12))
-                    }
-                    .accessibilityAddTraits(name == tool ? .isSelected : [])
-                }
-            }
+            controls.disabled(preview == nil)
         }
-        .padding(.horizontal, 14).tint(theme.controlStrong)
-        .background(theme.background.ignoresSafeArea())
-        .preferredColorScheme(theme.dark ? .dark : .light)
-        .disabled(busy).overlay { if busy { ProgressView() } }
+        .padding(.horizontal, 12)
+        .foregroundStyle(.white).tint(accent).buttonStyle(.plain)
+        .background(Color.black.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        .disabled(busy).overlay { if busy { ProgressView().padding(20).background(.ultraThinMaterial, in: Circle()) } }
         .interactiveDismissDisabled(busy)
-        .task {
-            guard let (bytes, response) = try? await URLSession.shared.data(from: source),
-                  (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
-                  let image = await Task.detached(operation: { TGPhotoEdit.decode(bytes, limit: 1280) }).value else {
-                failed = true
-                return
+        .task { await previews() }
+        .onChange(of: previewKey) { redraw?.yield(()) }
+        .onChange(of: store.locked) { if store.locked { dismiss() } }
+        .onChange(of: store.account) { dismiss() }
+        .sheet(isPresented: $stickerSheet) {
+            TGPhotoStickers(store: store) { image in add(TGPhotoDecal(image: image)) }
+        }
+        .sheet(isPresented: $textSheet) {
+            TGPhotoTextSheet(store: store, caption: editing?.caption ?? TGPhotoText(color: UIColor(ink))) { text in
+                let image = text.image()
+                var item = editing ?? TGPhotoDecal(image: image)
+                item.image = image
+                item.caption = text
+                add(item)
             }
-            data = bytes
-            base = image
-            preview = image
         }
     }
 
-    private func canvas(_ image: UIImage) -> some View {
-        Image(uiImage: image).resizable().scaledToFit()
-            .overlay {
-                GeometryReader { proxy in
-                    let size = proxy.size
-                    Canvas { ctx, _ in
-                        let path = points.map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
-                        guard let first = path.first, let last = path.last else { return }
-                        if tool == "Free crop" {
-                            let box = CGRect(x: first.x, y: first.y, width: last.x - first.x, height: last.y - first.y).standardized
-                            ctx.fill(Path(box), with: .color(.white.opacity(0.25)))
-                            ctx.stroke(Path(box), with: .color(.white), lineWidth: 2)
-                        } else if tool == "Pencil" {
-                            var stroke = Path()
-                            stroke.addLines(path)
-                            ctx.stroke(stroke, with: .color(Color(uiColor: TGPhotoEdit.colors[color])), lineWidth: min(size.width, size.height) / 85)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
-                        guard size.width > 0, size.height > 0 else { return }
-                        points.append(CGPoint(x: min(1, max(0, drag.location.x / size.width)),
-                                              y: min(1, max(0, drag.location.y / size.height))))
-                    }.onEnded { _ in
-                        defer { points = [] }
-                        guard let first = points.first, let last = points.last else { return }
-                        if tool == "Free crop" {
-                            let box = CGRect(x: first.x, y: first.y, width: last.x - first.x, height: last.y - first.y).standardized
-                            if box.width * image.size.width >= 8 && box.height * image.size.height >= 8 { commit(.crop(box)) }
-                        } else if tool == "Text" {
-                            writing = false
-                            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { commit(.label(last, text, color)); text = "" }
-                        } else { commit(.line(points, color)) }
-                    })
+    @ViewBuilder private var controls: some View {
+        switch panel {
+        case .photo: sendBar
+        case .draw: drawBar
+        case .crop: cropBar
+        case .adjust: adjustmentsBar
+        }
+    }
+
+    private func symbol(_ image: String, _ key: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: image).font(.system(size: 21, weight: .medium))
+                .foregroundStyle(selected ? .yellow : .white)
+                .frame(minWidth: 42, minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel(store.t(key)).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            if panel == .photo {
+                symbol("chevron.backward", "Cancelar") { dismiss() }
+            } else {
+                Button(store.t("Cancelar")) { finish(false) }.frame(minHeight: 44)
+            }
+            Spacer()
+            if panel != .crop {
+                symbol("arrow.uturn.backward", "Undo", action: undo).disabled(history.isEmpty)
+                    .opacity(history.isEmpty ? 0.4 : 1)
+            }
+            if panel == .draw {
+                Button(store.t("Clear all")) {
+                    checkpoint()
+                    document.clearMarks()
+                    selected = nil
+                }.disabled(!document.hasMarks).opacity(document.hasMarks ? 1 : 0.4)
+            }
+            if panel == .adjust {
+                Button(store.t("Reset")) { checkpoint(); document.adjustments = TGPhotoAdjustments() }
+            }
+            if panel == .crop {
+                Button(store.t("Reset")) { crop = TGPhotoCrop(); aspect = nil }
+            }
+            Spacer()
+            Button(store.t(panel == .photo ? "Save" : "Done")) {
+                if panel == .photo { save(send: false) } else { finish(true) }
+            }
+            .fontWeight(.bold).foregroundStyle(accent).frame(minHeight: 44).contentShape(Rectangle())
+            .disabled(preview == nil)
+        }
+        .font(.subheadline).lineLimit(1).minimumScaleFactor(0.7)
+    }
+
+    private var qualityMenu: some View {
+        Menu {
+            ForEach(TGAttachment.qualities, id: \.0) { value, name in
+                Button { quality = value } label: {
+                    if quality == value { Label(store.t(name), systemImage: "checkmark") }
+                    else { Text(store.t(name)) }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } label: {
+            Text("HD").font(.headline.weight(.heavy))
+                .foregroundStyle(quality == "sd" ? .white : .yellow)
+                .padding(.horizontal, 5).padding(.vertical, 1)
+                .overlay(RoundedRectangle(cornerRadius: 5).stroke(lineWidth: 2)).frame(height: 44)
+        }
+        .accessibilityLabel(store.t("Photo quality"))
+        .accessibilityValue(store.t(TGAttachment.qualities.first { $0.0 == quality }?.1 ?? ""))
     }
 
-    private func commit(_ edit: TGPhotoEdit?) {
-        guard let base else { return }
-        if let edit { edits.append(edit) } else { _ = edits.popLast() }
-        preview = TGPhotoEdit.render(base, edits)
+    private var sendBar: some View {
+        VStack(spacing: 6) {
+            if staged != nil {
+                TextField(store.t("Add a caption"), text: $caption, axis: .vertical)
+                    .focused($writing).lineLimit(1...4).padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(.white.opacity(0.13), in: RoundedRectangle(cornerRadius: 20))
+            }
+            HStack {
+                symbol("crop", "Crop") { open(.crop) }
+                Spacer()
+                symbol("paintbrush", "Draw") { open(.draw) }
+                Spacer()
+                symbol("slider.horizontal.3", "Adjust") { open(.adjust) }
+                if let staged {
+                    Spacer()
+                    qualityMenu
+                    Spacer()
+                    Button { save(send: true) } label: {
+                        Image(systemName: "arrow.up").font(.title2.bold()).frame(width: 44, height: 44)
+                            .foregroundStyle(sendInk)
+                            .background(accent, in: Circle())
+                            .overlay(alignment: .topTrailing) {
+                                if store.conversation.attachments.count > 1 {
+                                    Text(String(store.conversation.attachments.count)).font(.caption2.bold())
+                                        .padding(4).background(.gray, in: Circle())
+                                }
+                            }
+                    }
+                    .accessibilityLabel(store.t("Enviar")).disabled(!store.conversation.attachments.contains(staged))
+                }
+            }
+        }.padding(.bottom, 5)
     }
 
-    private func save() {
+    /// Saving an untouched photo keeps the original bytes. Sending goes through the normal composer
+    /// so replies, topics, formatting, quality and recovery on upload failure remain identical.
+    private func save(send: Bool) {
         guard let data, !busy else { return }
+        let conversation = store.conversation
+        let peer = conversation.peer, account = store.account, attachment = staged
+        let index = conversation.attachments.firstIndex { $0.key == attachment?.key }
+        let original = conversation.attachments
+        let changes = !history.isEmpty
+        let snapshot = document
         busy = true
-        let edits = edits
+        failed = false
+        writing = false
         Task {
             defer { busy = false }
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
             defer { try? FileManager.default.removeItem(at: url) }
-            let written = await Task.detached {
-                guard let image = TGPhotoEdit.decode(data, limit: 4096),
-                      let bytes = TGPhotoEdit.render(image, edits).pngData() else { return false }
-                return (try? bytes.write(to: url)) != nil
-            }.value
-            if written, await apply(url) { dismiss() }
-            else { failed = true }
+            let written = !changes && attachment != nil ? true : await TGPhotoRender.shared.write(data, snapshot, to: url)
+            guard !store.locked, account == store.account, peer == conversation.peer else { return }
+            if attachment == nil {
+                if written, await apply(url) { dismiss() }
+                else { failed = true }
+                return
+            }
+            guard written, let index, conversation.editing == nil, conversation.uploading == 0,
+                  conversation.attachments == original else { failed = true; return }
+            if changes, !(await apply(url)) { failed = true; return }
+            guard !store.locked, account == store.account, peer == conversation.peer, conversation.editing == nil,
+                  original.count == conversation.attachments.count, original.indices.allSatisfy({
+                      $0 == index || conversation.attachments[$0] == original[$0]
+                  }) else { failed = true; return }
+            conversation.setPhotoCaption(caption)
+            conversation.setPhotoQuality(quality)
+            if send { await conversation.submit() }
+            dismiss()
+        }
+    }
+}
+
+// MARK: Artwork and interaction
+
+/// Keep the in-flight stroke in this view. The photo editor and its controls only
+/// observe a new brush stroke on release, not every input sample.
+@available(iOS 17.0, *)
+private struct TGPhotoDrawing: View {
+    let lines: [TGPhotoStroke]
+    let tool: TGPhotoPen
+    let ink: UIColor
+    let thickness: Double
+    let begin: () -> Void
+    let commit: (TGPhotoStroke) -> Void
+    let size: CGSize
+    @State private var points: [CGPoint] = []
+
+    private var stroke: TGPhotoStroke {
+        TGPhotoStroke(points: points, pen: tool, color: ink, thickness: thickness)
+    }
+
+    var body: some View {
+        let active = stroke
+        Canvas { renderer, frame in
+            renderer.withCGContext { context in
+                for line in lines { line.draw(context, in: frame) }
+                active.draw(context, in: frame)
+            }
+        }
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+            if points.isEmpty { begin() }
+            let point = TGPhotoEditor.point(drag.location, size)
+            if points.last != point { points.append(point) }
+        }.onEnded { _ in
+            guard !points.isEmpty else { return }
+            commit(stroke)
+            points = []
+        })
+    }
+}
+
+@available(iOS 17.0, *)
+private extension TGPhotoEditor {
+    func add(_ decal: TGPhotoDecal) {
+        checkpoint()
+        document.marks.decals.removeAll { $0.id == decal.id }
+        document.marks.decals.append(decal)
+        selected = decal.id
+    }
+
+    static func point(_ location: CGPoint, _ size: CGSize) -> CGPoint {
+        CGPoint(x: min(1, max(0, location.x / max(1, size.width))),
+                y: min(1, max(0, location.y / max(1, size.height))))
+    }
+
+    func marks(_ size: CGSize) -> some View {
+        ZStack {
+            TGPhotoDrawing(lines: document.marks.ink, tool: tool, ink: UIColor(ink), thickness: thickness,
+                           begin: { selected = nil }, commit: { stroke in
+                               checkpoint()
+                               document.marks.ink.append(stroke)
+                           }, size: size)
+            ForEach(document.marks.decals) { item in
+                TGPhotoObject(decal: item, size: size, selected: item.id == selected,
+                              select: { selected = item.id }, update: add)
+            }
+        }
+        .coordinateSpace(name: "photo")
+        .clipped().allowsHitTesting(panel == .draw)
+    }
+
+    @ViewBuilder func blurGuide(_ size: CGSize) -> some View {
+        let options = document.adjustments
+        let radius = min(size.width, size.height) * options.radius / 100
+        let centre = CGPoint(x: size.width * options.center.x, y: size.height * options.center.y)
+        let guide = StrokeStyle(lineWidth: 1.2, dash: [5, 5])
+        ZStack {
+            Color.clear
+            if options.focus == .radial {
+                Circle().stroke(.white, style: guide).frame(width: radius * 2, height: radius * 2).position(centre)
+            } else {
+                Rectangle().stroke(.white, style: guide)
+                    .frame(width: hypot(size.width, size.height) * 3, height: radius * 2)
+                    .rotationEffect(.degrees(options.rotation)).position(centre)
+            }
+        }.clipped().contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+            if !movingFocus { checkpoint(); movingFocus = true }
+            document.adjustments.center = Self.point(drag.location, size)
+        }.onEnded { _ in movingFocus = false })
+    }
+
+    func canvas(_ image: UIImage) -> some View {
+        Image(uiImage: image).resizable().scaledToFit()
+            .overlay {
+                GeometryReader { proxy in
+                    if panel == .crop {
+                        TGPhotoCropOverlay(rect: $crop.rect, aspect: aspect)
+                    } else {
+                        marks(proxy.size)
+                        if panel == .adjust, adjustment == .blur, document.adjustments.focus != .off {
+                            blurGuide(proxy.size)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .leading) {
+                if panel == .draw && selected == nil {
+                    GeometryReader { geo in
+                        let length = min(180, max(42, geo.size.height - 16))
+                        Slider(value: $thickness, in: 0.3...7)
+                            .accessibilityLabel(store.t("Thickness"))
+                            .frame(width: length).rotationEffect(.degrees(-90))
+                            .position(x: 12, y: geo.size.height / 2)
+                    }
+                    .frame(width: 28)
+                }
+            }
+            .simultaneousGesture(TapGesture().onEnded { writing = false })
+    }
+
+    var drawBar: some View {
+        VStack(spacing: 4) {
+            if let chosen {
+                HStack {
+                    if chosen.caption != nil {
+                        symbol("pencil", "Editar") { editing = chosen; textSheet = true }
+                    }
+                    symbol("rotate.right", "Rotate") {
+                        var next = chosen
+                        next.angle += .pi / 4
+                        add(next)
+                    }
+                    Slider(value: Binding(get: { chosen.scale }, set: { value in
+                        if let index = document.marks.decals.firstIndex(where: { $0.id == chosen.id }) {
+                            document.marks.decals[index].scale = value
+                        }
+                    }), in: 0.15...5, onEditingChanged: { if $0 { checkpoint() } })
+                    .accessibilityLabel(store.t("Size"))
+                    symbol("trash", "Delete") {
+                        checkpoint()
+                        document.marks.decals.removeAll { $0.id == selected }
+                        selected = nil
+                    }
+                }
+            } else {
+                TGPhotoColors(store: store, color: $ink)
+            }
+            HStack(spacing: 0) {
+                ForEach(TGPhotoPen.allCases, id: \.self) { pen in
+                    symbol(pen.icon, pen.rawValue, selected: selected == nil && tool == pen) { tool = pen; selected = nil }
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            HStack {
+                Button { selected = nil } label: { Label(store.t("Draw"), systemImage: "pencil") }
+                Spacer()
+                Button { stickerSheet = true } label: { Label(store.t("Stickers"), systemImage: "face.smiling") }
+                Spacer()
+                Button { editing = nil; textSheet = true } label: { Label(store.t("Text"), systemImage: "textformat") }
+            }
+            .lineLimit(1).minimumScaleFactor(0.6).font(.subheadline.weight(.medium)).frame(minHeight: 40)
+        }
+    }
+}
+
+// MARK: Geometry, adjustments and channel curves
+
+@available(iOS 17.0, *)
+private extension TGPhotoEditor {
+    var angles: [String] { ["Straighten", "Horizontal perspective", "Vertical perspective"] }
+    var degrees: Binding<Double> {
+        switch axis {
+        case 0: $crop.angle
+        case 1: $crop.horizontal
+        default: $crop.vertical
+        }
+    }
+
+    var cropBar: some View {
+        VStack(spacing: 4) {
+            HStack {
+                symbol("rotate.right", "Rotate") {
+                    crop.turns = (crop.turns + 1) % 4
+                    crop.rect = TGPhotoCrop.full
+                    aspect = nil
+                }
+                symbol("arrow.left.and.right.righttriangle.left.righttriangle.right", "Mirror", selected: crop.mirror) {
+                    crop.mirror.toggle()
+                }
+                Spacer()
+                let size = preview?.size ?? CGSize(width: 1, height: 1)
+                let choices: [(String, CGFloat?)] = [
+                    ("Free crop", nil), ("Original", size.width / size.height), ("Square", 1),
+                    ("3:2", 3/2), ("4:3", 4/3), ("16:9", 16/9), ("2:3", 2/3), ("3:4", 3/4), ("9:16", 9/16)
+                ]
+                Menu {
+                    ForEach(choices, id: \.0) { choice in
+                        Button(store.t(choice.0)) {
+                            aspect = choice.1
+                            crop.rect = TGPhotoCrop.fit(aspect, in: TGPhotoCrop.full, image: size)
+                        }
+                    }
+                } label: { Label(store.t("Crop"), systemImage: "aspectratio").frame(minHeight: 44) }
+            }
+            Picker(store.t("Crop"), selection: $axis) {
+                ForEach(angles.indices, id: \.self) { i in
+                    Image(systemName: ["dial.medium", "arrow.left.and.right", "arrow.up.and.down"][i])
+                        .tag(i).accessibilityLabel(store.t(angles[i]))
+                }
+            }.pickerStyle(.segmented)
+            Text(store.t(angles[axis])).font(.footnote.weight(.medium))
+            TGPhotoRuler(title: store.t(angles[axis]), degrees: degrees, range: axis == 0 ? -45...45 : -30...30)
+        }
+    }
+
+    func slider(_ label: String, _ value: Binding<Double>, in range: ClosedRange<Double>) -> some View {
+        HStack {
+            Text(store.t(label)).font(.caption).lineLimit(1).minimumScaleFactor(0.65)
+            Slider(value: value, in: range, step: 1, onEditingChanged: { if $0 { checkpoint() } })
+                .accessibilityLabel(store.t(label))
+            Text(String(Int(value.wrappedValue))).font(.caption.monospacedDigit()).frame(minWidth: 29)
+        }
+    }
+
+    var effects: some View {
+        VStack(spacing: 6) {
+            let value = Binding(get: { document.adjustments[knob] }, set: { document.adjustments[knob] = $0 })
+            slider(knob.rawValue, value, in: knob.range)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(TGPhotoKnob.allCases, id: \.self) { choice in
+                        Button { knob = choice } label: {
+                            VStack(spacing: 3) {
+                                Text(String(Int(document.adjustments[choice]))).font(.footnote.weight(.bold)).monospacedDigit()
+                                Text(store.t(choice.rawValue)).font(.caption)
+                            }.padding(.horizontal, 12).frame(minHeight: 52)
+                            .foregroundStyle(knob == choice ? .yellow : .white)
+                            .background(.white.opacity(knob == choice ? 0.19 : 0.09), in: RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    var tintControls: some View {
+        VStack(spacing: 5) {
+            Picker(store.t("Tint"), selection: $tintSlot) {
+                Text(store.t("Shadows")).tag(0)
+                Text(store.t("Highlights")).tag(1)
+            }.pickerStyle(.segmented)
+            TGPhotoColors(store: store, color: Binding(get: {
+                TGPhotoColors.color(document.adjustments.tints[tintSlot])
+            }, set: { color in
+                checkpoint()
+                document.adjustments.tints[tintSlot] = TGPhotoColors.rgb(color)
+                if document.adjustments.strengths[tintSlot] == 0 { document.adjustments.strengths[tintSlot] = 45 }
+            }))
+            slider("Intensity", $document.adjustments.strengths[tintSlot], in: 0...100)
+        }
+    }
+
+    var focusControls: some View {
+        VStack(spacing: 3) {
+            let focus = Binding(get: { document.adjustments.focus }, set: { value in
+                checkpoint()
+                document.adjustments.focus = value
+            })
+            Picker(store.t("Blur"), selection: focus) {
+                ForEach(TGPhotoAdjustments.Focus.allCases, id: \.self) { mode in Text(store.t(mode.rawValue)).tag(mode) }
+            }.pickerStyle(.segmented)
+            if document.adjustments.focus != .off {
+                slider("Intensity", $document.adjustments.blur, in: 0...100)
+                slider("Size", $document.adjustments.radius, in: 1...100)
+                if document.adjustments.focus == .linear {
+                    slider("Rotation", $document.adjustments.rotation, in: -90...90)
+                }
+            }
+        }
+    }
+
+    var curves: some View {
+        VStack {
+            Picker(store.t("Curves"), selection: $channel) {
+                ForEach(TGPhotoAdjustments.channels.indices, id: \.self) { index in
+                    Text(store.t(TGPhotoAdjustments.channels[index])).tag(index)
+                }
+            }.pickerStyle(.segmented)
+            TGPhotoCurves(store: store, points: $document.adjustments.curves[channel], channel: channel, before: checkpoint)
+                .frame(minHeight: 86, idealHeight: 134, maxHeight: 174)
+        }
+    }
+
+    var adjustmentsBar: some View {
+        VStack(spacing: 8) {
+            switch adjustment {
+            case .controls: effects
+            case .tint: tintControls
+            case .blur: focusControls
+            case .curves: curves
+            }
+            Picker(store.t("Adjust"), selection: $adjustment) {
+                ForEach(Adjustment.allCases, id: \.self) { tab in Text(store.t(tab.rawValue)).tag(tab) }
+            }.pickerStyle(.segmented)
         }
     }
 }

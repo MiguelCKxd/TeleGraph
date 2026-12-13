@@ -108,7 +108,8 @@ val TGTheme.sheetShape: Shape
 
 /** The web's em-based sizes: a multiple of the interface's text size. */
 fun TGTheme.ems(value: Float): TextUnit = (em * value).sp
-fun TGTheme.emDp(value: Float): Dp = (em * value).dp
+/** Hit targets and gaps stay within the original layout range, even with very large text. */
+fun TGTheme.emDp(value: Float): Dp = (TGTextStyle.BODY.size * scale.coerceIn(0.8f, 1.25f) * value).dp
 
 /** A size from «Composición de la interfaz» in px, or the default when it is zero. */
 fun TGTheme.sized(px: Int, fallback: TextUnit): TextUnit = if (px > 0) px.sp else fallback
@@ -138,7 +139,9 @@ fun Modifier.tgTopLine(color: Color): Modifier = drawBehind {
 @Composable
 fun TGControlFace(text: String, color: Color, symbol: String? = null, bold: Boolean = false, size: TextUnit? = null) {
     val theme = LocalTGTheme.current
-    val style = theme.style(TGTextStyle.BODY, bold = bold, color = color).let { if (size != null) it.copy(fontSize = size) else it }
+    val compact = symbol != null || text.length == 1 || text.toIntOrNull() != null
+    val style = theme.style(TGTextStyle.BODY, bold = bold, color = color)
+        .copy(fontSize = size ?: (if (compact) theme.barEm else theme.em).sp)
     val icon = symbol?.let(TGIcons::of)
     when {
         theme.presentation.controls == "icons" && icon != null ->
@@ -256,11 +259,11 @@ fun RowScope.TGBarTitle(text: String, sub: String? = null, subColor: Color? = nu
         }
         Column(horizontalAlignment = if (center) Alignment.CenterHorizontally else Alignment.Start) {
             TGInlineLabel(labelStore, text, chat?.nameEmoji.orEmpty(), chat?.emojiStatus, style = theme.style(TGTextStyle.BODY, color = titleColor ?: theme.title).copy(fontWeight = theme.titleWeight,
-                fontSize = theme.sized(theme.presentation.headerFontSize, theme.ems(1f))),
+                fontSize = theme.sized(theme.presentation.headerFontSize, theme.barEm.sp)),
                 maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
             if (!sub.isNullOrEmpty()) {
                 Text(sub, style = theme.style(TGTextStyle.BODY, color = subColor ?: theme.secondary)
-                    .copy(fontSize = theme.sized(theme.presentation.metadataFontSize, theme.ems(0.75f))), maxLines = tgReadableLines())
+                    .copy(fontSize = theme.sized(theme.presentation.metadataFontSize, (theme.barEm * 0.75f).sp)), maxLines = tgReadableLines())
             }
         }
     }
@@ -487,6 +490,7 @@ fun TGLogo(store: TGStore, modifier: Modifier = Modifier) {
             runCatching {
                 (java.net.URI(url).toURL().openConnection() as java.net.HttpURLConnection).run {
                     connectTimeout = 5_000
+                    readTimeout = 15_000
                     try {
                         if (responseCode == 200) inputStream.use { BitmapFactory.decodeStream(it) }?.asImageBitmap() else null
                     } finally {

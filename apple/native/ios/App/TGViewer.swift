@@ -3,6 +3,7 @@
 // pages load at the start), pinch or double tap to zoom, a tap hides the bars, drag down to close with the
 // screen below showing through; videos play in place. Save and share fetch the file through the downloads.
 import AVKit
+import Combine
 import SwiftUI
 
 /// What the viewer opens: the photos and videos a chat or a shared media list knows, at one of them.
@@ -100,6 +101,7 @@ struct TGViewer: View {
     @Environment(\.tgTheme) private var theme
     @Environment(\.tgNavigate) private var navigate
     @State private var entries: [TGMessage] = []
+    @State private var positions: [Int64: Int] = [:]
     @State private var current: Int64 = 0
     @State private var chrome = true
     /// 4.0.2: the photo open in the editor, to send again edited.
@@ -130,7 +132,7 @@ struct TGViewer: View {
         self.close = close
     }
 
-    private var index: Int? { entries.firstIndex { $0.id == current } }
+    private var index: Int? { positions[current] }
     private var item: TGMessage? { index.map { entries[$0] } }
     /// How far the drag down has gone, 0…1: the black fades and the picture shrinks a little.
     private var fall: CGFloat { min(1, abs(drag) / 400) }
@@ -148,7 +150,8 @@ struct TGViewer: View {
         .preferredColorScheme(.dark)
         .presentationBackground(.clear)
         .onAppear {
-            if openedRevision == nil { openedRevision = store.revision }
+            guard openedRevision == nil else { return }
+            openedRevision = store.revision
             collect()
             current = request.selected.id
             withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.2)) { shown = true }
@@ -273,10 +276,20 @@ struct TGViewer: View {
 
     /// Everything the source knows, oldest first; what is already here stays.
     private func collect() {
-        var known = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        known[request.selected.id] = known[request.selected.id] ?? request.selected
-        for item in request.items() where item.viewable { known[item.id] = item }
-        entries = known.values.sorted { $0.id < $1.id }
+        let source = request.items()
+        var known = positions
+        var pages = entries
+        func include(_ item: TGMessage) {
+            if let index = known[item.id] { pages[index] = item }
+            else { known[item.id] = pages.count; pages.append(item) }
+        }
+        for item in source where item.viewable { include(item) }
+        if known[request.selected.id] == nil { include(request.selected) }
+        pages.sort { $0.id < $1.id }
+        // The toolbar and every thumbnail need a position on each redraw. Index once per page load.
+        for index in pages.indices { known[pages[index].id] = index }
+        positions = known
+        entries = pages
     }
 
     /// At the oldest one, the page before it.
@@ -373,9 +386,12 @@ struct TGViewer: View {
     /// The edited photo waits over the chat's composer, for a caption and «Send», or replaces the photo in its
     /// own message; the viewer steps aside.
     private func editor(_ item: TGMessage) -> some View {
-        let original = store.client.resource("/media", ["peer": String(request.peer), "id": String(item.id), "thumb": "0"])
+        var query = ["peer": String(request.peer), "id": String(item.id), "thumb": "0"]
+        if let edited = item.editedAt { query["v"] = String(Int64(edited)) }
+        let original = store.client.resource("/media", query)
         let replace = replacing
         return TGPhotoEditor(store: store, source: original) { file in
+            guard store.conversation.peer == request.peer, !store.locked else { return false }
             if replace {
                 guard await store.conversation.replaceMedia(item, file: file) else { return false }
                 leave()
@@ -448,7 +464,7 @@ struct TGViewer: View {
     /// The thumbnails of the neighbourhood (`.gallery-strip`); the current one framed and centred.
     private var strip: some View {
         let start = max(0, (index ?? 0) - 15)
-        let visible = Array(entries[start..<min(entries.count, max(start + 31, (index ?? 0) + 16))])
+        let visible = entries[start..<min(entries.count, start + 31)]
         return ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 4) {
@@ -467,7 +483,7 @@ struct TGViewer: View {
                         }
                         .buttonStyle(.plain)
                         .id(entry.id)
-                        .accessibilityLabel(store.t(entry.kind == "video" ? "Vídeo" : "Foto") + " \((entries.firstIndex { $0.id == entry.id } ?? 0) + 1)")
+                        .accessibilityLabel(store.t(entry.kind == "video" ? "Vídeo" : "Foto") + " \((positions[entry.id] ?? 0) + 1)")
                         .accessibilityAddTraits(entry.id == current ? .isSelected : [])
                     }
                 }
@@ -512,14 +528,15 @@ struct TGViewerPhoto: View {
     var body: some View {
         GeometryReader { box in
             ZStack {
-                if store.inlineMedia {
-                    AsyncImage(url: thumb) { phase in phase.image?.resizable().scaledToFit() }
-                }
                 AsyncImage(url: full, transaction: Transaction(animation: theme.reduceMotion ? nil : .easeOut(duration: 0.15))) { phase in
                     switch phase {
                     case .success(let image): image.resizable().scaledToFit()
-                    case .failure: Color.clear.onAppear { failed = true }
-                    default: ProgressView().tint(.white)
+                    default:
+                        if store.inlineMedia {
+                            AsyncImage(url: thumb) { phase in phase.image?.resizable().scaledToFit() }
+                        }
+                        if phase.error != nil { Color.clear.onAppear { failed = true } }
+                        else { ProgressView().tint(.white) }
                     }
                 }
                 .id(attempt)
@@ -613,6 +630,8 @@ struct TGViewerVideo: View {
     let external: (() -> Void)?
     let toggle: () -> Void
     @Environment(\.tgTheme) private var theme
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var resumeWhenActive = false
     @State private var player: AVPlayer?
     @State private var broken = false
 
@@ -621,8 +640,23 @@ struct TGViewerVideo: View {
             if let poster, player == nil || broken {
                 AsyncImage(url: poster) { phase in phase.image?.resizable().scaledToFit() }
             }
-            if let player, !broken {
+            if let player, let item = player.currentItem, !broken {
                 VideoPlayer(player: player)
+                    .onReceive(item.publisher(for: \.status).removeDuplicates().receive(on: RunLoop.main)) { status in
+                        guard status == .failed, self.player?.currentItem === item else { return }
+                        stop(); broken = true
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime, object: item)
+                        .receive(on: RunLoop.main)) { _ in
+                        guard self.player?.currentItem === item else { return }
+                        stop(); broken = true
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime, object: item)
+                        .receive(on: RunLoop.main)) { _ in
+                        guard active, loop, scenePhase == .active, self.player?.currentItem === item else { return }
+                        player.seek(to: .zero)
+                        player.play()
+                    }
             } else if !broken {
                 ProgressView().tint(.white)
             }
@@ -645,11 +679,14 @@ struct TGViewerVideo: View {
         .onTapGesture(perform: toggle)
         .onChange(of: active, initial: true) { _, now in now ? begin() : stop() }
         .onDisappear { stop() }
-        .task(id: player.map(ObjectIdentifier.init)) { await watch() }
-        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { note in
-            guard loop, let item = player?.currentItem, note.object as? AVPlayerItem === item else { return }
-            player?.seek(to: .zero)
-            player?.play()
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, active, resumeWhenActive {
+                resumeWhenActive = false
+                player?.play()
+            } else if phase != .active, let player, player.rate > 0 {
+                resumeWhenActive = true
+                player.pause()
+            }
         }
         .accessibilityLabel(store.t("Vídeo"))
     }
@@ -661,23 +698,14 @@ struct TGViewerVideo: View {
         let player = AVPlayer(url: url)
         player.isMuted = loop  // GIFs are silent loops
         self.player = player
-        player.play()
+        resumeWhenActive = scenePhase != .active
+        if !resumeWhenActive { player.play() }
     }
 
     private func stop() {
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         player = nil
-    }
-
-    /// Fails when the item does: the stream could not start or broke off.
-    private func watch() async {
-        while let item = player?.currentItem, !Task.isCancelled {
-            if item.status == .failed {
-                broken = true
-                return
-            }
-            try? await Task.sleep(nanoseconds: 400_000_000)
-        }
+        resumeWhenActive = false
     }
 }

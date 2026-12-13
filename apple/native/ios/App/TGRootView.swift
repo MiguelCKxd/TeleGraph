@@ -63,9 +63,17 @@ public struct TGRootView: View {
         }
         // Phase 3w: a link that leaves for another app does not lock TeleGraph meanwhile.
         .environment(\.openURL, OpenURLAction { url in
+            if tgIsFolderLink(url) { store.folderLink = url.absoluteString; return .handled }
             store.expectExternal()
             return .systemAction(url)
         })
+        // 4.2: a chat folder link, from a message, a profile or another app.
+        .sheet(isPresented: Binding(get: { store.folderLink != nil }, set: { if !$0 { store.folderLink = nil } })) {
+            if let link = store.folderLink {
+                TGFolderJoinSheet(store: store, url: link, modern: store.theme.modern).environment(\.tgTheme, store.theme)
+            }
+        }
+        .onOpenURL { url in if tgIsFolderLink(url) { store.folderLink = url.absoluteString } }
         .onAppear { store.start() }
     }
 }

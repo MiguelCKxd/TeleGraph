@@ -39,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -154,6 +155,8 @@ fun TGRoot(store: TGStore) {
     val links = remember(store, systemLinks) {
         object : UriHandler {
             override fun openUri(uri: String) {
+                // 4.2: a chat folder link opens «Add folder» here instead of leaving for Telegram.
+                if (tgIsFolderLink(uri)) { store.folderLink.value = uri; return }
                 store.expectExternal()
                 systemLinks.openUri(uri)
             }
@@ -205,6 +208,11 @@ fun TGRoot(store: TGStore) {
             else TGToast(store, state.toast, Modifier.align(Alignment.BottomCenter))
             // Phase 3w: a new message while the app is open, over every screen of the app in use.
             TGNoticeLayer(store, Modifier.align(Alignment.TopCenter))
+            val folderLink by store.folderLink.collectAsState()
+            folderLink?.let { link -> key(link) { TGFolderJoinSheet(store, link, theme.modern) { store.folderLink.value = null } } }
+            // 4.2: the QR code screen (Settings › Account, a contact card), over everything.
+            val qrCode by store.qrCode.collectAsState()
+            qrCode?.let { request -> key(request.id) { TGQRScreen(store, request, theme.modern) { store.qrCode.value = null } } }
         }
     }
 }

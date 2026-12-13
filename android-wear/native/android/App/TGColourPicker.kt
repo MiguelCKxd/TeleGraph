@@ -10,6 +10,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,9 +60,13 @@ private fun tgHexHsv(value: String): FloatArray? =
  * shows [fallback] (the theme's own), and a [value] from outside («Restablecer») moves the marks.
  */
 @Composable
-internal fun TGColourSpectrum(value: String, fallback: Color, modern: Boolean, label: String, onChange: (String) -> Unit) {
+internal fun TGColourSpectrum(value: String, fallback: Color, modern: Boolean, label: String, brightnessLabel: String? = null,
+                              clearLabel: String? = null, onValid: (Boolean) -> Unit = {}, onChange: (String) -> Unit) {
     val theme = LocalTGTheme.current
+    // The theme editor uses hue/saturation in the square, with brightness on its own rail.
+    val editing = brightnessLabel != null
     val changed by rememberUpdatedState(onChange)
+    val valid by rememberUpdatedState(onValid)
     val start = remember { tgHexHsv(value) ?: tgHsv(fallback.toArgb()) }
     var hue by remember { mutableFloatStateOf(start[0]) }
     var saturation by remember { mutableFloatStateOf(start[1]) }
@@ -78,23 +84,46 @@ internal fun TGColourSpectrum(value: String, fallback: Color, modern: Boolean, l
         val hex = tgHsvHex(hue, saturation, brightness)
         typed = hex
         sent = hex
+        valid(true)
         changed(hex)
     }
     val shown = tgHsvHex(hue, saturation, brightness)
     val shape = RoundedCornerShape(if (modern) 12.dp else theme.buttonRadius.dp)
     val square = { offset: Offset, size: IntSize ->
-        saturation = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-        brightness = 1f - (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+        val x = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+        val y = 1f - (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+        if (editing) { hue = x * 360f; saturation = y }
+        else { saturation = x; brightness = y }
         send()
     }
     val bar = { offset: Offset, size: IntSize ->
-        hue = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f) * 360f
+        val position = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+        if (editing) brightness = position else hue = position * 360f
         send()
     }
+    val spectrum = remember { Brush.horizontalGradient((0..6).map { Color.hsv((it * 60f) % 360f, 1f, 1f) }) }
+    val field: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                TGComposeField("#rrggbb", typed, { text ->
+                    typed = if (editing) "#" + text.removePrefix("#").take(6) else text.take(7)
+                    val hsv = tgHexHsv(typed)
+                    valid(hsv != null)
+                    if (hsv != null) {
+                        hue = hsv[0]; saturation = hsv[1]; brightness = hsv[2]
+                        sent = typed.trim().lowercase()
+                        changed(sent)
+                    }
+                }, modern, capitalize = false)
+            }
+            if (clearLabel != null) TGSymbolButton("×", clearLabel, { typed = ""; valid(false) })
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.fillMaxWidth().height(180.dp).clip(shape)
-            .background(Brush.horizontalGradient(listOf(Color.White, Color.hsv(hue.coerceIn(0f, 360f) % 360f, 1f, 1f))))
-            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black)))
+        if (editing) field()
+        Box(Modifier.fillMaxWidth().height(if (editing) 128.dp else 180.dp).clip(shape)
+            .background(if (editing) spectrum else Brush.horizontalGradient(listOf(Color.White, Color.hsv(hue % 360f, 1f, 1f))))
+            .background(Brush.verticalGradient(listOf(Color.Transparent, if (editing) Color.White else Color.Black)))
             .border(1.dp, theme.line, shape)
             .pointerInput(Unit) { detectTapGestures { square(it, size) } }
             .pointerInput(Unit) {
@@ -105,13 +134,14 @@ internal fun TGColourSpectrum(value: String, fallback: Color, modern: Boolean, l
             }
             .drawWithContent {
                 drawContent()
-                val at = Offset(saturation * size.width, (1f - brightness) * size.height)
+                val at = if (editing) Offset(hue / 360f * size.width, (1f - saturation) * size.height)
+                    else Offset(saturation * size.width, (1f - brightness) * size.height)
                 drawCircle(Color.Black, radius = 11.dp.toPx(), center = at, style = Stroke(4.dp.toPx()))
                 drawCircle(Color.White, radius = 11.dp.toPx(), center = at, style = Stroke(2.dp.toPx()))
             }
             .semantics { contentDescription = label; stateDescription = shown })
         Box(Modifier.fillMaxWidth().height(28.dp).clip(shape)
-            .background(Brush.horizontalGradient((0..6).map { Color.hsv((it * 60f) % 360f, 1f, 1f) }))
+            .background(if (editing) Brush.horizontalGradient(listOf(Color.Black, Color.hsv(hue % 360f, saturation, 1f))) else spectrum)
             .border(1.dp, theme.line, shape)
             .pointerInput(Unit) { detectTapGestures { bar(it, size) } }
             .pointerInput(Unit) {
@@ -122,28 +152,22 @@ internal fun TGColourSpectrum(value: String, fallback: Color, modern: Boolean, l
             }
             .drawWithContent {
                 drawContent()
-                val x = hue / 360f * size.width
+                val x = (if (editing) brightness else hue / 360f) * size.width
                 drawLine(Color.Black, Offset(x, 0f), Offset(x, size.height), strokeWidth = 5.dp.toPx())
                 drawLine(Color.White, Offset(x, 0f), Offset(x, size.height), strokeWidth = 3.dp.toPx())
             }
-            // TalkBack moves the hue with its volume keys or swipes (the field takes any colour typed).
+            // TalkBack moves the rail with its volume keys or swipes (the field takes any colour typed).
             .semantics {
-                contentDescription = label
+                contentDescription = brightnessLabel ?: label
                 stateDescription = shown
-                progressBarRangeInfo = ProgressBarRangeInfo(hue, 0f..360f, steps = 35)
+                progressBarRangeInfo = if (editing) ProgressBarRangeInfo(brightness, 0f..1f, steps = 99)
+                    else ProgressBarRangeInfo(hue, 0f..360f, steps = 35)
                 setProgress { target ->
-                    hue = target.coerceIn(0f, 360f)
+                    if (editing) brightness = target.coerceIn(0f, 1f) else hue = target.coerceIn(0f, 360f)
                     send()
                     true
                 }
             })
-        TGComposeField("#rrggbb", typed, { text ->
-            typed = text.take(7)
-            tgHexHsv(typed)?.let { hsv ->
-                hue = hsv[0]; saturation = hsv[1]; brightness = hsv[2]
-                sent = typed.trim().lowercase()
-                changed(sent)
-            }
-        }, modern, capitalize = false)
+        if (!editing) field()
     }
 }

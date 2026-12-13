@@ -95,7 +95,15 @@ def interface_look(values, appearance, theme):
     # Raw preferences also contain the desktop defaults, which turn list activity off.
     from .core import mobile_features
     presentation = validated(appearance.get('presentation'))
+    # The watch clamps its type to fit a tiny display. Phones and tablets honour
+    # every step. Keep the existing default and the 12 → 17 pt/sp reference.
+    # Above that reference each step adds one point to the body.
+    from tg_ascii.preferences import DEFAULT_FONT_SIZE, FONT_SIZE_RANGE
+    size = values.get('font_size')
+    if type(size) is not int or not FONT_SIZE_RANGE[0] <= size <= FONT_SIZE_RANGE[1]:
+        size = DEFAULT_FONT_SIZE
     return {
+        'scale': size / 12 if size <= 12 else (17 + size - 12) / 17,
         'line': palette['line'], 'selected': palette['selected'], 'danger': palette['danger'], 'accent': accent,
         'button_radius': radius('button_radius'), 'menu_radius': radius('menu_radius'),
         'bubble_radius': radius('bubble_radius'),

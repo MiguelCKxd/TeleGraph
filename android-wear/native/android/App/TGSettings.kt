@@ -171,6 +171,9 @@ sealed class TGSettingsSheet {
 
     /** 4.1 (point 16): Telegram Premium's «Profile / Name» screen, open on [field] (profile_color or name_color). */
     data class ProfileStyle(val field: String) : TGSettingsSheet()
+
+    /** 4.2 (point 3): Telegram's «Chat folders». */
+    data object Folders : TGSettingsSheet()
 }
 
 /** A choice of a sheet: its text, red when it cannot be undone, ticked when chosen; [work] starts once the sheet has gone. */
@@ -469,12 +472,16 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
         "profile" to "Profile", "none" to "Sin acción").map { TGSettingOption(it.first, t(it.second)) }
 
     private fun chats(): List<TGSettingRow> = listOf(
+        // 4.2: Telegram's folder editor, first, as Telegram's «Chat folders».
+        TGSettingRow.Button("a:chat_folders", t("Folders"), ""),
         TGSettingRow.Button("a:default_reaction", t("Default reaction"), text("quick_reaction").ifEmpty { "👍" }),
         toggle("bubbles", "Burbujas"),
         toggle("ascii_text", "Mostrar el texto solo en ASCII"),
         toggle("local_pins", "Unlimited local pins (device only)"),
         toggle("show_seconds", "Mostrar segundos en la hora"),
         toggle("animated_emoji", "Animated emoji"),
+        TGSettingRow.Toggle("n:keep_picker", t("Keep the emoji and sticker picker open"),
+            mutable.value.look.optJSONObject("native")?.optBoolean("close_picker", true) == false),
         toggle("inline_media", "Show media previews inside chats"),
         toggle("photo_previews", "Previsualizar las fotos"),
         TGSettingRow.Choice("l:swipe_right", t("Al deslizar un chat hacia la derecha"), (look("swipe_right") as? String) ?: "read", swipes()),
@@ -532,7 +539,9 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             val tabLabel = t(tab.label)
             sections(tab, searching = true).mapNotNull { section ->
                 val rows = section.rows.filter { row ->
-                    val haystack = tgSearchWords(listOf(tabLabel, section.title, row.label, row.note, row.shown).joinToString(" ")).joinToString(" ")
+                    // The wording used before 4.2 (including «pegatina») still finds the switch.
+                    val alias = if (row.key == "n:keep_picker") t("Close picker after choosing an emoji or sticker") else ""
+                    val haystack = tgSearchWords(listOf(tabLabel, section.title, row.label, row.note, row.shown, alias).joinToString(" ")).joinToString(" ")
                     words.all { it in haystack }
                 }
                 if (rows.isEmpty()) null else TGSettingMatch(tab, section.copy(rows = rows))
@@ -665,6 +674,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             "a:reset_presentation" -> saveLook(JSONObject().put("presentation", JSONObject()))
             "a:reset:appearance", "a:reset:customization", "a:reset:all" -> reset(key.substringAfterLast(':'))
             "a:default_reaction" -> reactions()
+            "a:chat_folders" -> show(TGSettingsSheet.Folders)
             "a:check_notifications" -> checkNotifications()
             "a:notification_history" -> history("notifications")
             "a:download_history" -> history("downloads")

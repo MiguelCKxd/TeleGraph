@@ -226,8 +226,11 @@ private fun TGWindowPane(store: TGStore, item: TGWindow, modern: Boolean, wide: 
             }
             else -> {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    TGChatBackdropView(store, peer)
-                    TGWindowMessages(store, item, modern)
+                    val shell by store.state.collectAsState()
+                    if (item.account == shell.account) TGChatThemeProvider(store, peer) {
+                        TGChatBackdropView(store, peer)
+                        TGWindowMessages(store, item, modern)
+                    } else TGWindowMessages(store, item, modern)
                 }
                 item.draft.reply?.let { id ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -296,9 +299,16 @@ private fun TGWindowMessages(store: TGStore, item: TGWindow, modern: Boolean) {
     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(6.dp)) {
         if (messages.isEmpty()) item { Text(store.t("No hay mensajes en este chat."), style = theme.small(0.9f, theme.muted)) }
         items(messages, key = { it.id }) { msg ->
-            Column(Modifier.fillMaxWidth().clickable(enabled = !msg.service, role = Role.Button) { selected = msg }.padding(5.dp)) {
+            val bubble = theme.chatColors != null && theme.bubbles && !msg.service
+            val ink = if (bubble) theme.bubbleInk(msg.out) else null
+            val accent = if (msg.out) theme.chatColors?.outbox else theme.chatColors?.accent
+            val fill = if (msg.out) theme.bubbleOut ?: theme.strong else theme.bubbleIn ?: theme.panel
+            Column(Modifier.fillMaxWidth().then(if (bubble) Modifier.padding(vertical = 2.dp)
+                .clip(if (modern) theme.modernBubbleShape else RoundedCornerShape(theme.bubbleRadius.dp))
+                .tgChatBubble(theme, msg.out, fill) else Modifier)
+                .clickable(enabled = !msg.service, role = Role.Button) { selected = msg }.padding(5.dp)) {
                 if (!msg.service) Text(listOf(msg.sender, msg.time).filter(String::isNotBlank).joinToString(" · "),
-                    style = theme.small(0.8f, theme.muted))
+                    style = theme.small(0.8f, accent ?: ink ?: theme.muted))
                 if (msg.visual && msg.viewable) {
                     val thumb = store.client.forAccount(item.account).resource("/media", mapOf("peer" to item.peer.toString(),
                         "id" to msg.id.toString(), "thumb" to "1"))
@@ -314,9 +324,10 @@ private fun TGWindowMessages(store: TGStore, item: TGWindow, modern: Boolean) {
                     val translation = item.translations[msg.id]?.takeIf { item.language != null && it.text.isNotBlank() }
                     var original by remember(item.language, msg.body) { mutableStateOf(false) }
                     val shown = translation?.takeUnless { original }
-                    TGRichText(theme, shown?.text ?: msg.body, shown?.formats ?: msg.formats, theme.style(TGTextStyle.BODY),
+                    TGRichText(theme, shown?.text ?: msg.body, shown?.formats ?: msg.formats,
+                        theme.style(TGTextStyle.BODY, color = ink ?: theme.text), linkColor = accent ?: ink,
                         store = store, client = store.client.forAccount(item.account), emoji = if (shown == null) msg.emoji else emptyList())
-                    if (translation != null) Text(store.t(if (original) "Translation" else "Show original"), style = theme.small(0.8f, theme.muted),
+                    if (translation != null) Text(store.t(if (original) "Translation" else "Show original"), style = theme.small(0.8f, ink ?: theme.muted),
                         modifier = Modifier.clickable(role = Role.Button) { original = !original })
                 }
                 if (!msg.visual && msg.fileBox) ProfileButton(store, "Open", modern) {
@@ -324,7 +335,7 @@ private fun TGWindowMessages(store: TGStore, item: TGWindow, modern: Boolean) {
                 }
                 // Phase 3w: «Join call» under a conference invitation, as in the chat (calls are the active account's).
                 if (msg.kind == "conference" && item.account == store.state.value.account) TGConferenceButton(store, item.peer, msg.id, modern)
-                if (msg.reactions.isNotEmpty()) Text(msg.reactions.joinToString(" · ") { it.value + " " + it.count }, style = theme.small(0.8f, theme.strong))
+                if (msg.reactions.isNotEmpty()) Text(msg.reactions.joinToString(" · ") { it.value + " " + it.count }, style = theme.small(0.8f, accent ?: ink ?: theme.strong))
             }
         }
     }

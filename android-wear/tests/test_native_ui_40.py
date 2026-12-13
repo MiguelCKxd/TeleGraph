@@ -72,6 +72,29 @@ class CoreSide(IsolatedAsyncioTestCase):
         marker.touch()
         self.assertEqual(self.core.design(), 'classic')
 
+    async def test_native_size_is_independent_of_watch_limits_and_message_override(self):
+        from tg_ascii.preferences import DEFAULT_FONT_SIZE, FONT_SIZE_RANGE
+        self.core.watch_appearance = lambda: {'scale': 1.6}
+        default = (await self.core.api_native_look())['scale']
+        low, high = FONT_SIZE_RANGE
+        scales = {}
+        for step in range(low, high + 1):
+            self.core.prefs.values['font_size'] = step
+            look = await self.core.api_native_look()
+            scales[step] = look['scale']
+            self.assertEqual(look['presentation']['message_font_size'], 0)
+            if step > low:
+                self.assertGreater(scales[step], scales[step - 1])
+        self.assertEqual(scales[DEFAULT_FONT_SIZE], default)
+        self.assertEqual(scales[12], 1)
+        self.assertLess(scales[8], .8)
+        self.assertGreater(scales[40], 1.6)
+        for override in (8, 24, 72, 0):
+            self.core.looks = {'presentation': {'message_font_size': override}}
+            look = await self.core.api_native_look()
+            self.assertEqual(look['scale'], scales[high])
+            self.assertEqual(look['presentation']['message_font_size'], override)
+
     async def test_products_without_native_designs_offer_only_what_they_draw(self):
         for system in ('macOS', 'Linux', 'watchOS', 'tvOS', 'Wear OS'):
             core = Core(self.folder.name, system)
@@ -454,51 +477,69 @@ class NativeTexts(TestCase):
         # Exact English spellings also used in these languages: cognates (e.g. French
         # "message"), units and established UI loanwords. A match in a different locale fails.
         identical = {
-            'es': 'Alias|Audio|Bot|Chat|Chats|Color|Error|Normal|Spoiler|Stickers|Web',
-            'pl': 'Administrator|Album|Alias|Audio|Bot|Link|Menu|Offline|Online|Quiz|Spoiler|Status|Web',
-            'ca': 'Article|Articles|Bot|Color|Error|Format|Modern|Normal|Participants|Text|Web',
-            'it': 'Account|Album|Alias|Audio|Bot|Cache|Chat|File|Menu|Privacy|Quiz|SD · Standard|Spoiler|Video|Volume (%)|Web',
+            'es': 'Alias|Audio|Bot|Chat|Chats|Color|Error|Normal|Spoiler|Stickers|Web|%d chats|1 chat',
+            'pl': 'Administrator|Album|Alias|Audio|Bot|Link|Menu|Offline|Online|Quiz|Spoiler|Status|Web|Emoji',
+            'ca': 'Article|Articles|Bot|Color|Error|Format|Modern|Normal|Participants|Text|Web|Colors',
+            'it': 'Account|Album|Alias|Audio|Bot|Cache|Chat|File|Menu|Privacy|Quiz|SD · Standard|Spoiler|Video|Volume (%)|Web|1 chat|Emoji',
             'pt': 'Bot|Cache|Menu|Normal|Offline|Online|Spoiler|Stickers|Volume (%)|Web',
-            'el': 'Bot', 'gl': 'Bot|Chat|Normal|Spoiler|Volume (%)|Web',
-            'oc-aran': 'Album|Article|Articles|Automatic|Bot|Chat|Chats|Classic|Color|Error|Format|Participants|Version|Web',
-            'an': 'Album|Alias|Audio|Bot|Chat|Chats|Color|Error|Normal|Video|Videos|Web',
+            'el': 'Bot|Emoji', 'gl': 'Bot|Chat|Normal|Spoiler|Volume (%)|Web',
+            'oc-aran': 'Album|Article|Articles|Automatic|Bot|Chat|Chats|Classic|Color|Error|Format|Participants|Version|Web|%d chats|1 chat|Colors',
+            'an': 'Album|Alias|Audio|Bot|Chat|Chats|Color|Error|Normal|Video|Videos|Web|%d chats|1 chat|Colors',
             'fr': ('1 minute|5 minutes|Actions|Album|Alias|Article|Articles|Audience|Audio|Bio|Bot|Cache|Contact|'
                    'Contacts|Date|Description|Exceptions|Format|Image|Menu|Message|Messages|Monochrome|Navigation|'
                    'Notifications|Opaque|Orange|Participants|Pause|Photo|Photos|Question|Quiz|Rotation|SD · Standard|'
-                   'Sections|Spoiler|Stickers|Type|Version|Vibration|Volume (%)|Web'),
+                   'Sections|Spoiler|Stickers|Type|Version|Vibration|Volume (%)|Web|Emoji'),
             'nl': ('1 week|Account|Accounts|Album|Alias|Audio|Bio|Bot|Cache|Camera|Chat|Chats|Code: {code}.|Compact|'
                    'Contact|Downloads|Link|Links|Menu|Modern|Monospace|Offline|Online|Privacy|Quiz|Recent|Spoiler|'
-                   'Status|Stickers|Type|Video|Web'),
-            'fi': 'Alias|Video', 'ro': 'Administrator|Album|Alias|Audio|Bio|Bot|Cache|Contact|Format|Link|Modern|Offline|Online|Recent|Spoiler|Text|Video|Web',
+                   'Status|Stickers|Type|Video|Web|%d chats|1 chat|Emoji'),
+            'fi': 'Alias|Video|Emoji', 'ro': 'Administrator|Album|Alias|Audio|Bio|Bot|Cache|Contact|Format|Link|Modern|Offline|Online|Recent|Spoiler|Text|Video|Web|1 chat|Emoji',
             'sv': ('Album|Alias|Bio|Bot|Cache|Format|Information|Modern|Normal|Online|Orange|Rotation|SD · Standard|'
-                   'Spoiler|Status|System|Text|Version|Vibration|Video'),
-            'nb': 'Administrator|Album|Alias|Bio|Bot|Chat|Format|Normal|Pause|SD · Standard|Send|Send >|Spoiler|Status|System|Type|Video',
-            'fil': 'Album|Audio|Bot|Cache|Chat|Link|Menu|Normal|Spoiler|Video|Web',
+                   'Spoiler|Status|System|Text|Version|Vibration|Video|Emoji'),
+            'nb': 'Administrator|Album|Alias|Bio|Bot|Chat|Format|Normal|Pause|SD · Standard|Send|Send >|Spoiler|Status|System|Type|Video|1 chat|Emoji',
+            'fil': 'Album|Audio|Bot|Cache|Chat|Link|Menu|Normal|Spoiler|Video|Web|1 chat|QR code|Emoji',
             'vi': 'Album|Menu|Video|Web',
-            'af': 'Album|Alias|Bot|Open|Spoiler|Status|Stop|Stories|Video|Web|{count} stories',
+            'af': 'Album|Alias|Bot|Open|Spoiler|Status|Stop|Stories|Video|Web|{count} stories|Emoji',
             'az': 'Audio|Bot|Format|Normal|Status|Video',
             'bs': 'Administrator|Album|Audio|Bot|Format|Offline|Online|Spoiler|Status|Video|Web',
-            'cs': 'Album|Alias|Audio|Bot|Chat|Offline|Online|Spoiler|Text|Video|Web',
+            'cs': 'Album|Alias|Audio|Bot|Chat|Offline|Online|Spoiler|Text|Video|Web|1 chat',
             'cy': 'Bot|Camera|Logos|Modern|Spoiler',
             'da': ('Administrator|Album|Alias|Bot|Cache|Chat|Chats|Design|Downloads|Format|Information|Link|Links|Menu|'
-                   'Navigation|Normal|Offline|Online|Orange|Pause|Pink|Quiz|Rotation|SD · Standard|Send|Send >|Spoiler|Status|Stop|System|Type|Version|Vibration|Video|Web'),
+                   'Navigation|Normal|Offline|Online|Orange|Pause|Pink|Quiz|Rotation|SD · Standard|Send|Send >|Spoiler|Status|Stop|System|Type|Version|Vibration|Video|Web|%d chats|1 chat|Emoji'),
             'et': 'Album|Bot|Link|Number|Spoiler|Video',
             'ga': 'Bot|Spoiler|Stop',
             'hr': 'Administrator|Album|Audio|Bot|Format|Spoiler|Status|Video|Web',
-            'hu': 'Album|Alias|Bot|Link|Modern|Offline|Online|Spoiler|Web',
-            'id': 'Album|Alias|Audio|Bot|Cache|Format|Menu|Modern|Normal|Spoiler|Status|Video|Volume (%)|Web',
+            'hu': 'Album|Alias|Bot|Link|Modern|Offline|Online|Spoiler|Web|Emoji',
+            'id': 'Album|Alias|Audio|Bot|Cache|Format|Menu|Modern|Normal|Spoiler|Status|Video|Volume (%)|Web|Emoji',
             'is': 'Sent.|Spoiler',
             'lv': 'Audio|Video',
-            'ms': 'Album|Alias|Audio|Bot|Cache|Format|Menu|Normal|Spoiler|Status|Video|Web',
+            'ms': 'Album|Alias|Audio|Bot|Cache|Format|Menu|Normal|Spoiler|Status|Video|Web|Emoji',
             'mt': 'Album|Bot|Chat|Chats|Format|Logos|Menu|Spoiler|Status|Web',
             'nn': 'Administrator|Album|Alias|Bot|Format|Normal|Pause|Send|Send >|Spoiler|Status|System|Type|Video',
             'sk': 'Album|Alias|Audio|Bot|Menu|Offline|Online|Spoiler|Stop|Text|Video|Web',
             'sl': 'Album|Bot|Spoiler|Video',
-            'sq': 'Audio|Bot|Spoiler|Video|Web',
-            'sw': 'Video',
-            'tr': 'Bot|Modern|Normal|Spoiler|Video|Web',
+            'sq': 'Audio|Bot|Spoiler|Video|Web|Emoji',
+            'sw': 'Video|Emoji',
+            'tr': 'Bot|Modern|Normal|Spoiler|Video|Web|Emoji',
             'uz': 'Administrator|Bot|Video',
         }
+        # Exact cognates and established camera/editor terms in the new native tools.
+        for term, locales in {
+            'Original': 'es ca pt fr da nn',
+            'Radial': 'es ca pt gl an fr da id nn',
+            'Flash': 'es it pt gl fr mt',
+            'Neon': 'pl it pt oc-aran nl fi da ga hr hu id is ms mt nn',
+            'Marker': 'pl ro az bs cs et mt sq sw tr uz',
+            'Emoji': 'pl it el fr nl fi ro sv nb fil af da hu id ms sq sw tr',
+            'Tint': 'ca oc-aran nl',
+            'Contrast': 'ca oc-aran nl ro fil',
+            'Linear': 'pt id ms',
+            'Vignette': 'fr',
+            'Grain': 'fr',
+            'Saturation': 'fr fil',
+            'Font': 'et hr',
+        }.items():
+            for language in locales.split():
+                identical[language] = identical.get(language, '') + '|' + term
         identical['ro-MD'] = identical['ro']
         identical['ca-valencia'] = identical['ca']
         identical['es-x-chileno'] = identical['es-x-andaluz'] = identical['es']

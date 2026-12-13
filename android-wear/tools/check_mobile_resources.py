@@ -37,8 +37,9 @@ def check_apple(phone):
         for name in NATIVE_TEST_MODULES:
             if (phone / 'Frameworks' / f'{name}.framework').exists() or any((stdlib / 'lib-dynload').glob(f'{name}.*')):
                 raise ValueError(f'Native CPython test or sample in iOS bundle: {name}')
+    from prune_ios_support import DEVELOPMENT_PACKAGES
     excluded = ('test', 'idlelib', 'ensurepip')
-    if any((stdlib / name).exists() for name in excluded) or (phone / 'app_packages/qrcode/tests').exists():
+    if any((stdlib / name).exists() for name in DEVELOPMENT_PACKAGES) or (phone / 'app_packages/qrcode/tests').exists():
         raise ValueError('Development resources in the phone runtime')
     watch = phone / 'Watch/TGASCIIWatch.app'
     with ZipFile(watch / 'python-stdlib.zip') as std, ZipFile(watch / 'app_packages.zip') as packages:

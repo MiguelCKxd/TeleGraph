@@ -9,14 +9,28 @@ import SwiftUI
 
 // MARK: shared by both designs
 
-/// 4.1: tells when the finger moves a scroll view (from iOS 18; before, never). A drag gesture over the list would
-/// keep the drags that begin on a message from the scroll view.
-private struct TGScrollTouched: ViewModifier {
-    let touched: () -> Void
+/// LazyVStack may prepare rows before they are visible. Observe only crossings of the two edges,
+/// not each point of a drag, and never install a gesture over the conversation.
+private struct TGScrollEdges: Equatable {
+    let top: Bool
+    let bottom: Bool
+}
+
+private struct TGScrollTracking: ViewModifier {
+    let edges: (TGScrollEdges) -> Void
+    let moving: (Bool) -> Void
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content.onScrollPhaseChange { _, phase in if phase == .interacting { touched() } }
+            content
+                .onScrollGeometryChange(for: TGScrollEdges.self) { geometry in
+                    TGScrollEdges(top: geometry.visibleRect.minY <= 8,
+                                  bottom: geometry.contentSize.height - geometry.visibleRect.maxY <= 16)
+                } action: { _, next in edges(next) }
+                .onScrollPhaseChange { _, phase in
+                    if phase == .interacting { moving(true) }
+                    if phase == .idle { moving(false) }
+                }
         } else {
             content
         }
@@ -33,107 +47,122 @@ struct TGConversationList<Row: View>: View {
     @ViewBuilder let row: (TGChatLine) -> Row
     @Environment(\.tgTheme) private var theme
     @State private var atBottom = true
-    /// Earlier pages only once the newest messages were shown (the top is in view while it lays out).
     @State private var settled = false
-    /// The message that was gone to, lit for a moment; no earlier page is asked for while going there.
     @State private var lit: Int64?
     @State private var going = false
-    /// The top of the list is in view: a short page (a post's first comments) asks for the one before by itself.
     @State private var topInView = false
-    /// The finger moved the list while it opened: it is no longer brought down to the newest message.
-    @State private var touched = false
+    @State private var moving = false
 
-    /// The page before; again while the top stays in view (the screen is not full yet).
-    private func earlier(_ proxy: ScrollViewProxy) {
-        guard settled, !going, !conversation.loadingOlder, !conversation.reachedStart,
-              let first = conversation.messages.first?.id else { return }
-        Task {
+    // Start at the edge, including while decelerating. Waiting for idle here
+    // would cancel the same page each time the next swipe begins. Leaving the
+    // edge or jumping elsewhere supersedes the request and its anchor.
+    private func earlier() async {
+        while !Task.isCancelled, topInView, !going, settled, !conversation.loadingOlder,
+              !conversation.reachedStart, let first = conversation.messages.first?.id {
             await conversation.older()
-            // Keep the message that was at the top where it was.
-            proxy.scrollTo("m\(first)", anchor: .top)
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            if topInView, conversation.messages.first?.id != first { earlier(proxy) }
+            guard !Task.isCancelled, topInView, !going, conversation.messages.first?.id != first else { return }
+            // Only fill another page when the current history still fits
+            // entirely on screen. A long chat must not drain at the edge.
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+            if !atBottom { return }
         }
     }
 
+    private func jump(_ proxy: ScrollViewProxy) async {
+        lit = nil
+        guard let id = conversation.focus else {
+            going = false
+            if settled { proxy.scrollTo("bottom", anchor: .bottom) }
+            return
+        }
+        going = true
+        // Allow the newly installed page to lay out. A second request or a drag supersedes this one.
+        await Task.yield()
+        guard !Task.isCancelled, going else { return }
+        withAnimation(theme.reduceMotion ? nil : .easeInOut(duration: 0.25)) { proxy.scrollTo("m\(id)", anchor: .center) }
+        lit = id
+        do { try await Task.sleep(nanoseconds: 1_500_000_000) } catch { return }
+        going = false
+        if lit == id { withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.4)) { lit = nil } }
+    }
+
     var body: some View {
-        let lines = Array(conversation.lines.reversed())
+        let lines = conversation.rows
+        let highlighted = lit.map { "m\($0)" }
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: spacing) {
-                    if conversation.loadingOlder { TGSpinner().padding(8) }
-                    Color.clear.frame(height: 1)
-                        .onAppear {
-                            topInView = true
-                            earlier(proxy)
-                        }
-                        .onDisappear { topInView = false }
-                    ForEach(lines) { line in
-                        row(line).id(line.id)
-                            .background(lit.map { "m\($0)" } == line.id ? theme.selected : .clear)
+                    if #unavailable(iOS 18.0) {
+                        Color.clear.frame(height: 1)
+                            .onAppear { topInView = true }
+                            .onDisappear { topInView = false }
+                    }
+                    ForEach(lines) { item in
+                        // Give LazyVStack one child per message, including during selection.
+                        VStack(spacing: 0) { row(lines.line(item)) }
+                            .id(item.id)
+                            .background(highlighted == item.id ? theme.selected : .clear)
                     }
                     Color.clear.frame(height: 1).id("bottom")
-                        .onAppear { atBottom = true }
-                        .onDisappear { atBottom = false }
+                        .onAppear { if #unavailable(iOS 18.0) { atBottom = true } }
+                        .onDisappear { if #unavailable(iOS 18.0) { atBottom = false } }
                 }
                 .padding(padding)
             }
             .defaultScrollAnchor(.bottom)
             .modifier(TGScrollBoundary())
-            .scrollDismissesKeyboard(.interactively)
-            .modifier(TGScrollTouched { if !settled { touched = true } })
-            .task {
-                if conversation.focus == nil { proxy.scrollTo("bottom", anchor: .bottom) }
-                // 4.1: rows whose height the list only guessed (replies, reactions) and the composer under it take
-                // their room after the first frame; on a wide iPad that left the newest message under the composer.
-                for wait: UInt64 in [150_000_000, 300_000_000] {
-                    try? await Task.sleep(nanoseconds: wait)
-                    if conversation.focus == nil, !touched, !going { proxy.scrollTo("bottom", anchor: .bottom) }
-                }
-                try? await Task.sleep(nanoseconds: 150_000_000)
-                settled = true
-                if topInView { earlier(proxy) }
+            .overlay(alignment: .top) {
+                if conversation.loadingOlder { TGSpinner().padding(8).allowsHitTesting(false) }
             }
-            .onChange(of: lines.last?.id) { _, _ in
-                // What I just sent always comes into view (a sheet over the chat may have left it elsewhere);
-                // what others write, only when the list was already at the bottom.
-                let mine: Bool
-                switch lines.last {
-                case .pending: mine = true
-                case .message(let message): mine = message.out
-                case nil: mine = false
+            .scrollDismissesKeyboard(.interactively)
+            .modifier(TGScrollTracking(edges: { position in
+                topInView = position.top
+                atBottom = position.bottom
+            }, moving: { active in
+                moving = active
+                if active {
+                    settled = true
+                    going = false
                 }
-                guard atBottom || mine, !going else { return }
-                withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
+            }))
+            .task {
+                // Default anchoring handles the first frame. Correct a genuinely missed end once
+                // (a delayed composer on wide iPad), never after a drag or a jump.
+                do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return }
+                if !settled, !atBottom, !going, conversation.focus == nil {
+                    if #available(iOS 18.0, *) { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
+                settled = true
+            }
+            .task(id: settled && topInView && !going) {
+                await earlier()
+            }
+            .onChange(of: conversation.messages.first?.id) { previous, current in
+                // Wait for ForEach to have the new indices. Scrolling inside
+                // older() would still resolve the old first message to index 0.
+                guard settled, topInView, !going, let previous, let current, current < previous,
+                      conversation.message(previous) != nil else { return }
+                proxy.scrollTo("m\(previous)", anchor: .top)
+            }
+            .onChange(of: lines.last?.id) { previous, _ in
+                guard !going, !moving, !conversation.detached else { return }
+                // A delivered copy replaces a pending row. Don't animate a second time or pull the
+                // reader back if they already scrolled away while the message was in flight.
+                let replacing = previous?.hasPrefix("p") == true && conversation.pending.isEmpty
+                let mine = !conversation.pending.isEmpty || conversation.messages.last?.out == true
+                guard atBottom || (mine && !replacing) else { return }
+                let animate = settled && !replacing && !theme.reduceMotion
+                withAnimation(animate ? .easeOut(duration: 0.2) : nil) { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+            .onChange(of: [theme.em, theme.presentation.messageFontSize]) { _, _ in
+                // Reflow on a settings change keeps the newest message in view only for readers at the end.
+                if atBottom, !moving, !going, !conversation.detached { proxy.scrollTo("bottom", anchor: .bottom) }
             }
             .onChange(of: conversation.pinned.isEmpty) { _, _ in
-                // The pinned messages' bar takes its room once they arrive: the newest message stays in view.
-                guard atBottom, !going else { return }
-                Task {
-                    try? await Task.sleep(nanoseconds: 60_000_000)
-                    proxy.scrollTo("bottom", anchor: .bottom)
-                }
+                if atBottom, !moving, !going { proxy.scrollTo("bottom", anchor: .bottom) }
             }
-            .onChange(of: conversation.focusRevision, initial: true) { _, revision in
-                guard revision != 0 else { return }
-                guard let id = conversation.focus else {
-                    // Back at the newest messages.
-                    proxy.scrollTo("bottom", anchor: .bottom)
-                    return
-                }
-                going = true
-                Task {
-                    // Once the rows are there: the messages around it may have just replaced the list.
-                    try? await Task.sleep(nanoseconds: 120_000_000)
-                    withAnimation(theme.reduceMotion ? nil : .easeInOut(duration: 0.25)) { proxy.scrollTo("m\(id)", anchor: .center) }
-                    lit = id
-                    // The list guesses the height of rows it has not drawn: once they are, it lands on the message.
-                    try? await Task.sleep(nanoseconds: 350_000_000)
-                    withAnimation(theme.reduceMotion ? nil : .easeInOut(duration: 0.2)) { proxy.scrollTo("m\(id)", anchor: .center) }
-                    try? await Task.sleep(nanoseconds: 1_150_000_000)
-                    going = false
-                    if lit == id { withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.4)) { lit = nil } }
-                }
+            .task(id: conversation.focusRevision) {
+                if conversation.focusRevision != 0 { await jump(proxy) }
             }
         }
     }
@@ -161,7 +190,6 @@ struct TGSwipeToReply: ViewModifier {
     let rtl: Bool
     let reply: () -> Void
     @State private var shift: CGFloat = 0
-    @State private var ready = false
 
     private var direction: CGFloat { rtl ? 1 : -1 }
 
@@ -176,21 +204,21 @@ struct TGSwipeToReply: ViewModifier {
                 .simultaneousGesture(DragGesture(minimumDistance: 14).onChanged { drag in
                     guard enabled, abs(drag.translation.width) > abs(drag.translation.height) * 1.2 || shift > 0 else { return }
                     follow(drag.translation.width)
-                }.onEnded { _ in finish() })
+                }.onEnded { _ in finish(true) })
         }
     }
 
     private func follow(_ width: CGFloat) {
-        shift = min(90, max(0, width * direction))
-        let now = shift > 60
-        if now && !ready { TGHaptics.tap() }
-        ready = now
+        let next = min(90, max(0, width * direction))
+        guard next != shift else { return }
+        if next > 60 && shift <= 60 { TGHaptics.tap() }
+        shift = next
     }
 
-    private func finish() {
-        if ready { reply() }
-        ready = false
-        withAnimation(theme.spring) { shift = 0 }
+    private func finish(_ completed: Bool) {
+        guard shift > 0 else { return }
+        if completed && enabled && shift > 60 { reply() }
+        withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.18)) { shift = 0 }
     }
 }
 
@@ -200,7 +228,7 @@ private struct TGReplyPan: UIGestureRecognizerRepresentable {
     let enabled: Bool
     let direction: CGFloat
     let changed: (CGFloat) -> Void
-    let ended: () -> Void
+    let ended: (Bool) -> Void
 
     func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
 
@@ -218,7 +246,8 @@ private struct TGReplyPan: UIGestureRecognizerRepresentable {
     func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
         switch recognizer.state {
         case .began, .changed: changed(recognizer.translation(in: recognizer.view).x)
-        case .ended, .cancelled, .failed: ended()
+        case .ended: ended(true)
+        case .cancelled, .failed: ended(false)
         default: break
         }
     }
@@ -251,9 +280,9 @@ struct TGBubbleWidth: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let child = subviews.first else { return }
-        let size = child.sizeThatFits(ProposedViewSize(width: bounds.width * fraction, height: nil))
-        child.place(at: CGPoint(x: trailing ? bounds.maxX - size.width : bounds.minX, y: bounds.minY),
-                    proposal: ProposedViewSize(size))
+        child.place(at: CGPoint(x: trailing ? bounds.maxX : bounds.minX, y: bounds.minY),
+                    anchor: trailing ? .topTrailing : .topLeading,
+                    proposal: ProposedViewSize(width: bounds.width * fraction, height: nil))
     }
 }
 
@@ -342,7 +371,9 @@ struct TGChatScreen: View {
     /// Phase 3j: the channel post whose comments are shown (`seed` is then the channel).
     var comments: Int64?
     @ObservedObject private var conversation: TGConversation
-    @Environment(\.tgTheme) private var theme
+    @ObservedObject private var wallpapers: TGWallpapers
+    @Environment(\.tgTheme) private var baseTheme
+    private var theme: TGTheme { baseTheme.conversation(wallpapers.look.palette(chat.id, dark: baseTheme.dark)) }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.tgNavigate) private var navigate
     @State private var menu: TGMessage?
@@ -367,6 +398,7 @@ struct TGChatScreen: View {
         self.topic = topic
         self.comments = comments
         conversation = store.conversation
+        wallpapers = store.wallpapers
     }
 
     /// The chat as the list knows it (the channel, for a post's comments).
@@ -383,7 +415,9 @@ struct TGChatScreen: View {
 
     var body: some View {
         screen
-            .modifier(TGChatAudioScope(revision: store.revision, active: mine && viewer == nil))
+            .environment(\.tgTheme, theme)
+            .tint(theme.controlStrong)
+            .modifier(TGChatAudioScope(store: store, revision: store.revision, active: mine && viewer == nil))
             .fullScreenCover(item: $viewer) { request in
                 TGViewer(store: store, request: request, jumpInChat: { id in
                     guard mine, conversation.peer == request.peer else { return }
@@ -607,7 +641,7 @@ struct TGChatScreen: View {
             Group {
                 if !mine || (conversation.loading && conversation.messages.isEmpty) {
                     TGEmpty(text: store.t("Cargando..."), busy: true).frame(maxHeight: .infinity)
-                } else if conversation.lines.isEmpty {
+                } else if conversation.rows.isEmpty {
                     TGEmpty(text: store.t("No hay mensajes en este chat.")).frame(maxHeight: .infinity)
                 } else {
                     TGConversationList(conversation: conversation, spacing: theme.emLength(0.45),
@@ -635,6 +669,7 @@ struct TGChatScreen: View {
                                                   quickReact: { react(message, conversation.doubleTapReaction) },
                                                   react: { react(message, $0) }, view: { view(message) },
                                                   jump: { if let id = message.replyTo { Task { await conversation.jump(id) } } })
+                                    .equatable()
                                     .tgSwipeToReply(!message.service, rtl: store.rtl) { conversation.reply(message.id) }
                                     .accessibilityActions {
                                         if !message.service {
@@ -692,7 +727,14 @@ struct TGChatScreen: View {
 
 /// A message (`.msg`), as app.js's messageNode draws it.
 @available(iOS 17.0, *)
-struct TGChatMessageView: View {
+struct TGChatMessageView: View, Equatable {
+    // Used only on interactive rows within the same conversation. Actions use
+    // the live conversation and store. Their observed and environment values
+    // still invalidate the row directly, even when its messages didn't change.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.message == rhs.message && lhs.replied == rhs.replied && lhs.chat == rhs.chat
+    }
+
     @ObservedObject var store: TGStore
     let chat: TGChat
     let message: TGMessage
@@ -728,7 +770,7 @@ struct TGChatMessageView: View {
     private var bubble: some View {
         // The chosen bubble colour's ink for the text, who and time (app.js: --bubble-in-ink, --bubble-out-ink).
         let author = store.peerPalette.apply(message.authorStyle(in: chat))
-        let ink = theme.bubbles ? theme.bubbleInk(out: message.out) : nil
+        let ink = theme.bubbles && !message.round ? theme.bubbleInk(out: message.out) : nil
         let shape = RoundedRectangle(cornerRadius: theme.bubbleRadius, style: .continuous)
         let fill = (message.out ? theme.bubbleOut : theme.bubbleIn) ?? (message.out ? theme.selected : theme.panel)
         return VStack(alignment: .trailing, spacing: theme.emLength(0.15)) {
@@ -746,7 +788,9 @@ struct TGChatMessageView: View {
                 TGReplyPreview(store: store, chat: chat, original: replied, reply: message,
                                modern: false, fallback: ink ?? theme.strong, quiet: ink ?? theme.muted, jump: jump)
             }
-            if message.visual {
+            if message.round {
+                TGNoteBubble(store: store, peer: chat.id, message: message)
+            } else if message.visual {
                 TGMediaPreview(store: store, peer: chat.id, message: message,
                                side: theme.emLength(message.kind == "sticker" ? 9 : 22),
                                shape: AnyShape(RoundedRectangle(cornerRadius: theme.bubbles ? max(0, theme.bubbleRadius - 4) : 0,
@@ -767,8 +811,8 @@ struct TGChatMessageView: View {
             } else if !message.body.isEmpty {
                 // Phase 3i: its formatting, links and quotes.
                 // Phase 3l: or its translation, while the chat is translated.
-                TGMessageBody(store: store, conversation: store.conversation, message: message, font: theme.ems(1), ink: ink ?? theme.text,
-                              linkColor: ink ?? theme.strong, quiet: ink?.opacity(0.75) ?? theme.muted, modern: false, quoteStyle: author)
+                TGMessageBody(store: store, conversation: store.conversation, message: message, font: theme.messageFont, ink: ink ?? theme.text,
+                              linkColor: theme.chatLink(out: message.out, fallback: ink ?? theme.strong), quiet: ink?.opacity(0.75) ?? theme.muted, modern: false, quoteStyle: author)
                     .textSelection(.disabled)
             }
             if let page = message.webpage {
@@ -789,7 +833,8 @@ struct TGChatMessageView: View {
             let footer = said + [message.out ? (message.read ? "✓✓" : "✓") : nil].compactMap { $0 }
             if !footer.isEmpty {
                 // Phase 4b: a screen reader does not read the ticks as marks (the menu has the read time).
-                Text(footer.joined(separator: " ")).font(theme.ems(0.78)).foregroundStyle(ink ?? theme.muted)
+                Text(footer.joined(separator: " ")).font(theme.ems(0.78))
+                    .foregroundStyle(message.out ? theme.chatLink(out: true, fallback: ink ?? theme.muted) : ink ?? theme.muted)
                     .accessibilityLabel(said.joined(separator: " "))
                     .accessibilityHidden(said.isEmpty)
             }
@@ -797,9 +842,9 @@ struct TGChatMessageView: View {
         .padding(.horizontal, theme.emLength(0.45))
         .padding(.vertical, theme.emLength(0.35))
         .frame(maxWidth: theme.bubbles ? nil : .infinity, alignment: .leading)
-        .background(theme.bubbles ? fill : .clear, in: shape)
-        .overlay { if theme.bubbles { shape.stroke(theme.line, lineWidth: 1) } }
-        .overlay(alignment: .leading) { if message.out && !theme.bubbles { Rectangle().fill(theme.line).frame(width: 2) } }
+        .tgChatBubble(theme, out: message.out && !message.round, fill: theme.bubbles && !message.round ? fill : .clear, shape: shape)
+        .overlay { if theme.bubbles && !message.round { shape.stroke(theme.line, lineWidth: 1) } }
+        .overlay(alignment: .leading) { if message.out && !theme.bubbles && !message.round { Rectangle().fill(theme.line).frame(width: 2) } }
         .contentShape(Rectangle())
         .onTapGesture(count: 2, perform: quickReact)
         .onLongPressGesture(minimumDuration: 0.45) {
@@ -858,7 +903,7 @@ struct TGPendingView: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: theme.emLength(0.2)) {
-            Text((pending.failed ? "⚠ " : "◷ ") + (pending.files ? "📎 " : "") + pending.text).font(theme.ems(0.95))
+            Text((pending.failed ? "⚠ " : "◷ ") + (pending.files ? "📎 " : "") + pending.text).font(theme.messageFont)
                 .foregroundStyle(pending.failed ? theme.danger : theme.muted)
             Text(pending.note(store)).font(theme.ems(0.8)).foregroundStyle(pending.failed ? theme.danger : theme.muted)
             if pending.settled {
@@ -1125,7 +1170,7 @@ struct TGChatComposer: View {
     /// «>»: a tap sends, a hold offers the other ways (without sound, for later).
     @ViewBuilder private var send: some View {
         if conversation.editing == nil && conversation.attachments.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            TGSymbolButton("🎙", label: store.t("Voice message")) { attaching = .voice }
+            TGNoteControl(store: store, modern: false, secret: chat.kind == "secret") { attaching = .voice }
                 .disabled(conversation.uploading > 0)
         } else {
             submitButton
@@ -1251,7 +1296,7 @@ extension TGMessage {
 
     /// It carries buttons of its own (a poll's answers, «Read article», a bot's buttons, «Comments»):
     /// for VoiceOver they stay apart from the message.
-    var ownButtons: Bool { webpage != nil || poll != nil || kind == "article" || kind == "conference" || !keyboard.isEmpty || comments != nil }
+    var ownButtons: Bool { round || webpage != nil || poll != nil || kind == "article" || kind == "conference" || !keyboard.isEmpty || comments != nil }
 
     /// What the box says: «Voice message · 0:08», «Performer – Title», or «name · 1,2 MB».
     @MainActor func fileLabel(_ store: TGStore) -> String {
@@ -1268,7 +1313,7 @@ extension TGMessage {
 /// Playback belongs to the conversation so recycling a message row does not stop it.
 @available(iOS 17.0, *)
 @MainActor @Observable
-private final class TGChatAudio {
+final class TGChatAudio {
     struct Track: Equatable {
         let peer: Int64
         let message: Int64
@@ -1281,22 +1326,34 @@ private final class TGChatAudio {
     private(set) var failed = false
     private(set) var elapsed: Double = 0
     private(set) var duration: Double = 0
-    private var player: AVPlayer?
+    private(set) var player: AVPlayer?
+    private(set) var round = false
+    private(set) var rate: Float = 1
 
-    func toggle(_ track: Track, url: URL, duration: Int?) {
+    func nextSpeed() {
+        rate = rate == 1 ? 1.5 : rate == 1.5 ? 2 : rate == 2 ? 0.5 : 1
+        if playing { player?.rate = rate }
+    }
+
+    func toggle(_ track: Track, url: URL, duration: Int?, round: Bool = false) {
         if self.track != track || failed {
             stop()
             self.duration = Double(duration ?? 0)
             self.track = track
+            self.round = round
             player = AVPlayer(url: url)
             generation = UUID()
         }
+        pauseOrResume()
+    }
+
+    func pauseOrResume() {
         guard let player else { return }
         playing.toggle()
         if playing {
             if durationAtEnd { seek(0) }
             waiting = player.currentItem?.status != .readyToPlay
-            player.play()
+            player.playImmediately(atRate: rate)
         } else {
             waiting = false
             player.pause()
@@ -1341,6 +1398,8 @@ private final class TGChatAudio {
         player?.pause()
         player = nil
         track = nil
+        round = false
+        rate = 1
         generation = nil
         playing = false
         waiting = false
@@ -1352,6 +1411,8 @@ private final class TGChatAudio {
 
 @available(iOS 17.0, *)
 struct TGChatAudioScope: ViewModifier {
+    let store: TGStore
+    @State private var video = TGNoteSession()
     let revision: Int
     let active: Bool
     @Environment(\.scenePhase) private var scenePhase
@@ -1359,6 +1420,15 @@ struct TGChatAudioScope: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .accessibilityHidden(video.active)
+            .safeAreaInset(edge: .top, spacing: 0) { TGNotePlaybackBar(store: store, audio: audio) }
+            .overlay { if video.active { TGNoteOverlay(store: store, note: video) } }
+            .environment(video)
+            .onChange(of: video.active) { if video.active { audio.stop() } }
+            .onChange(of: scenePhase) { if scenePhase == .background { video.cancel() } }
+            .onChange(of: active) { if !active { video.cancel() } }
+            .onChange(of: revision) { video.cancel() }
+            .onDisappear { video.cancel() }
             .environment(audio)
             .task(id: audio.generation) { await audio.observe() }
             .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime).receive(on: RunLoop.main)) {

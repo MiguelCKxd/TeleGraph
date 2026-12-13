@@ -698,7 +698,10 @@ struct TGProfileScreen: View {
                 case "video_call" where store.calls.dials(profile) && profile.videoCalls:
                     TGButton(store.t("Video call")) { Task { await store.calls.start(profile.id, video: true) } }
                 case "edit_contact" where profile.person: TGButton(store.t(profile.contact ? "Edit contact" : "Add contact")) { model.contactForm() }
-                case "share" where profile.person: TGButton(store.t("Share contact")) { store.sharing.show(.contacts([profile.id])) }
+                case "share" where profile.person:
+                    TGButton(store.t("Share contact")) { store.sharing.show(.contacts([profile.id])) }
+                    // 4.2: Telegram's QR code to add this person (your own, on your card).
+                    TGButton(store.t("QR code")) { store.qrCode = TGQRRequest(peer: profile.isSelf ? nil : profile.id) }
                 case "notifications": TGButton(store.t("Notifications")) { Task { await store.notifications.chat(chat.id, name: chat.name) } }
                 case "add_username": TGButton(store.t("Add by username")) { contacts.form = .username }
                 case "membership" where profile.community && (profile.canJoin || !profile.member):

@@ -624,11 +624,27 @@ class TgAsciiMobile(toga.App):
         def pick(kind, done):
             def start():
                 if kind in ('camera', 'video_camera'):
-                    try:
-                        camera(kind, done)
-                    except Exception as exc:
-                        print('camera:', exc)
-                        done([])
+                    # The round recorder declares CAMERA. Android then requires
+                    # the grant even when we launch the external camera app.
+                    from .voice_native import ask_android_permission
+
+                    def open_camera():
+                        try:
+                            if core.locked:
+                                done([])
+                            else:
+                                camera(kind, done)
+                        except Exception as exc:
+                            print('camera:', exc)
+                            done([])
+
+                    def allowed(ok):
+                        if ok:
+                            app.loop.call_soon_threadsafe(open_camera)
+                        else:
+                            done([])
+
+                    ask_android_permission(app, activity, 'android.permission.CAMERA', 7303, allowed)
                     return
                 intent = gallery_intent() if kind == 'gallery' else document_intent(kind)
 

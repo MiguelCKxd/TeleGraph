@@ -124,6 +124,8 @@ internal fun TGChoices(title: String, onDismiss: () -> Unit, choices: List<TGCho
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun TGContactsScreen(store: TGStore, chats: TGChatsState, open: (TGRoute) -> Unit, close: () -> Unit) {
+    // 4.2: «Add with QR code».
+    val scanPerson = rememberScanPerson(store)
     val theme = LocalTGTheme.current
     val model = store.contacts
     val contacts by model.state.collectAsState()
@@ -196,7 +198,7 @@ internal fun TGContactsScreen(store: TGStore, chats: TGChatsState, open: (TGRout
                     }
                     items(rows, key = { it.id }) { contact ->
                         TGContactRow(store, contact, chatOf(contact), contacts.selection?.let { contact.id in it },
-                            tap = { if (contacts.selection != null) model.toggle(contact.id) else open(TGRoute.Chat(chatOf(contact))) },
+                            tap = { if (contacts.selection != null) model.toggle(contact.id) else open(TGRoute.Profile(chatOf(contact))) },  // 4.2: the card, not the chat
                             hold = { menu = contact })
                     }
                 }
@@ -207,6 +209,7 @@ internal fun TGContactsScreen(store: TGStore, chats: TGChatsState, open: (TGRout
         TGChoices(store.t("Contactos"), { adding = false }, listOf(
             TGChoice(store.t("Add contact")) { model.show(TGContactForm.Contact(null, "", "", "", adding = true)) },
             TGChoice(store.t("Add by username")) { model.show(TGContactForm.Username) },
+            TGChoice(store.t("Add with QR code")) { scanPerson() },
             TGChoice(store.t("Nuevo grupo")) { model.newGroup() },
             TGChoice(store.t("Cancelar")) {},
         ))
@@ -284,6 +287,8 @@ private fun TGContactRow(store: TGStore, contact: TGContact, chat: TGChat, chose
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (TGModernRoute) -> Unit, close: () -> Unit) {
+    // 4.2: «Add with QR code».
+    val scanPerson = rememberScanPerson(store)
     val theme = LocalTGTheme.current
     val hero = LocalTGHero.current
     val model = store.contacts
@@ -316,6 +321,7 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                                 model.show(TGContactForm.Contact(null, "", "", "", adding = true))
                             }
                             TGModernMenuItem(store.t("Add by username"), TGModernIcons.At) { adding = false; model.show(TGContactForm.Username) }
+                            TGModernMenuItem(store.t("Add with QR code"), TGModernIcons.QrScan) { adding = false; scanPerson() }
                             TGModernMenuItem(store.t("Nuevo grupo"), TGModernIcons.Group) { adding = false; model.newGroup() }
                         }
                     }
@@ -367,14 +373,17 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                             Box {
                                 Row(
                                     Modifier.fillMaxWidth()
-                                        .tgHeroSource(hero, contact.id)
                                         .background(if (chosen == true) theme.selected else Color.Transparent)
                                         .combinedClickable(role = Role.Button, onLongClickLabel = store.t("Actions"),
                                             onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = contact.id }) {
                                             if (contacts.selection != null) {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 model.toggle(contact.id)
-                                            } else open(TGModernRoute.Chat(chatOf(contact)))
+                                            } else {
+                                                // 4.2: the card, growing from the photo (Miguel: «que se abra su tarjeta de contacto, no el chat»).
+                                                hero?.mark(contact.id)
+                                                open(TGModernRoute.Profile(chatOf(contact)))
+                                            }
                                         }
                                         .then(if (chosen != null) Modifier.semantics { selected = chosen } else Modifier)
                                         .padding(horizontal = 16.dp, vertical = 9.dp),
@@ -386,7 +395,8 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                                         if (chosen == true) Icon(Icons.Filled.CheckCircle, null, tint = theme.controlStrong, modifier = Modifier.size(24.dp))
                                         else Box(Modifier.size(24.dp).padding(2.dp).border(2.dp, theme.secondary, CircleShape))
                                     }
-                                    TGModernChatAvatar(store, chatOf(contact), 42.dp)
+                                    // 4.2: the card grows from the photo (Miguel: «que la tarjeta de contacto se abra desde donde está la foto»).
+                                    Box(Modifier.tgHeroSource(hero, contact.id)) { TGModernChatAvatar(store, chatOf(contact), 42.dp) }
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         TGInlineLabel(store, contact.name, contact.nameEmoji, contact.emojiStatus, style = theme.style(TGTextStyle.BODY, bold = true, color = store.peerPalette.apply(contact.peerStyle).nameColor(theme.dark) ?: theme.title),
                                             maxLines = 1, overflow = TextOverflow.Ellipsis)

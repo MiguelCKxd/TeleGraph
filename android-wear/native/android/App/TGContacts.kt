@@ -218,6 +218,9 @@ class TGContacts(private val store: TGStore, private val scope: CoroutineScope) 
         }
     }
 
+    /** 4.2: a person found by «Add with QR code» or «Scan QR code»: their contact card opens. */
+    fun openProfile(chat: TGChat) = mutable.update { it.copy(opening = TGContactsOpening(chat, profile = true)) }
+
     /** The person behind an @username, whose profile then opens (only people: not channels or groups). */
     suspend fun addByUsername(value: String): Boolean {
         val chat = store.chats.resolve(value) ?: return false

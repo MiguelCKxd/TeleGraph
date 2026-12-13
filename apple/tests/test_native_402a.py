@@ -148,22 +148,23 @@ class OwnPhotoReplaced(unittest.TestCase):
 
 
 class FolderTagColours(unittest.TestCase):
-    """Point 3: every folder tag has a colour, as in the Telegram app; «No colour» (-1) hides it."""
+    """Point 3, as changed in 4.2: a folder tag uses the colour chosen in Telegram; without one it is grey, and
+    «No colour» (-1) hides it."""
 
-    def test_a_folder_without_a_colour_still_gets_one(self):
+    def test_a_folder_without_a_colour_is_grey(self):
         ios = read(IOS / 'TGChats.swift')
-        self.assertIn('return Int(UInt64(bitPattern: id) % UInt64(tagColors.count))', ios)
+        self.assertIn('guard let raw, (0..<tagColors.count).contains(raw) else { return nil }', ios)
+        self.assertNotIn('UInt64(bitPattern: id) % UInt64(tagColors.count)', ios)
         self.assertIn('hidesTag: item["color"]?.int == -1', ios)
         self.assertIn('!$0.hidesTag', ios)
+        self.assertIn('folder.color.map { TGFolder.tagColor($0) } ?? theme.muted', read(IOS / 'TGChatListView.swift'))
         android = read(ANDROID / 'TGChats.kt')
-        self.assertIn('java.lang.Long.remainderUnsigned(id, tagColors.size.toLong()).toInt()', android)
+        self.assertIn('fun tagColor(id: Long, raw: Int?): Int? = raw?.takeIf { it in tagColors.indices }', android)
+        self.assertNotIn('remainderUnsigned(id, tagColors.size', android)
         self.assertIn('hidesTag = !item.isNull("color") && item.optInt("color") == -1', android)
         self.assertIn('!it.hidesTag', android)
-
-    def test_the_same_colour_in_both_apps(self):
-        # Swift's UInt64(bitPattern:) % 7 and Kotlin's remainderUnsigned agree for every id, negative ones too.
-        for ident in (2, 3, 7, -1, -1001000000301):
-            self.assertIn((ident & (2**64 - 1)) % 7, range(7))
+        self.assertIn('folder.color?.let { Color(TGFolder.tagColors[it]) } ?: theme.muted',
+                      read(ANDROID / 'TGChatList.kt'))
 
 
 class SystemTabBar(unittest.TestCase):
@@ -195,7 +196,10 @@ class NoBounce(unittest.TestCase):
         self.assertIn('adoptOutbox(TGPending.list(data, thread: threadRoot))', ios)
         self.assertIn('let key = lingering.removeFirst()', ios)
         android = read(ANDROID / 'TGConversation.kt')
-        self.assertIn('"outbox" -> if (mine) adoptOutbox(TGPending.list(data, state.threadRoot))', android)
+        self.assertRegex(android, r'"outbox" -> if \(mine\) \{\s+receivedOutbox = true\s+'
+                                  r'adoptOutbox\(TGPending.list\(data, state.threadRoot\)\)\s+\}')
+        self.assertIn('if (receivedOutbox) this else copy(pending =', android)
+        self.assertIn('if !receivedOutbox { pending = TGPending.list(', ios)
         self.assertIn('lingering.removeFirstOrNull()', android)
 
 
@@ -312,3 +316,93 @@ class StickerProfilePhoto(unittest.TestCase):
         self.assertIn('TGStickerPicker(store, tool.custom || tool.reactTo != null, scope, docs)', views)
         # A new id shows its own picture, not the last one.
         self.assertIn('value = stickerCache.get(url) ?: fetchImage(url)', views)
+
+
+class ListSmoothness(unittest.TestCase):
+    """4.2, point 5: list photos kept in memory on iOS; rows of one shape reused on Android."""
+
+    def test_ios_list_photos_come_from_the_memory_cache(self):
+        rows = read(IOS / 'TGChatListView.swift')
+        modern = read(IOS / 'TGModern.swift')
+        for source in (rows, modern):
+            self.assertIn('TGCachedImage(url: store.client.resource("/avatar"', source)
+        self.assertNotIn('AsyncImage(url: store.client.resource("/avatar"', rows + modern)
+        # Not observed: a change of the store does not draw every photo again.
+        self.assertIn('struct TGChatAvatar: View {\n    /// 4.2', rows)
+        self.assertIn('struct TGModernChatAvatar: View {\n    /// 4.2', modern)
+
+    def test_ios_failed_photo_keeps_the_initials(self):
+        rows = read(IOS / 'TGChatListView.swift')
+        # A failed download or an error status gives no picture (the initials stay) and is not kept.
+        self.assertIn('guard let (data, response) = try? await URLSession.shared.data(from: url)', rows)
+        self.assertIn('statusCode ?? 200) < 400', rows)
+        self.assertIn('if let image { pictures.setObject(image, forKey: name) }', rows)
+        # Two rows asking for one photo at the same time share one download.
+        self.assertIn('if let running = loading[name] { return await running.value }', rows)
+
+    def test_android_lists_name_their_row_types(self):
+        for name in ('TGChatList.kt', 'TGModernChatList.kt'):
+            self.assertIn('items(shown, key = { it.id }, contentType = { "chat" })', read(ANDROID / name))
+        for name in ('TGChatView.kt', 'TGModernChatView.kt'):
+            self.assertIn('items(lines.size, key = lines::key, contentType = lines::type)', read(ANDROID / name))
+        self.assertIn('if (it.service) "service" else it.kind ?: "text"', read(ANDROID / 'TGChatView.kt'))
+
+
+class FinalOptimization(unittest.TestCase):
+    """4.2, «Optimización final»: list rows that do not redraw with every change, and a smaller phone APK."""
+
+    TOOLS = ROOT / 'tools'
+    SHRUNK = ('androidx.compose', 'androidx.camera', 'androidx.media3', 'com.google.common', 'okio', 'kotlin', 'kotlinx')
+
+    def test_ios_rows_redraw_with_their_chat_texts_and_name_colours_only(self):
+        store = read(IOS / 'TGStore.swift')
+        self.assertIn('var rowLooks: Int { texts &* 1_000_003 &+ paletteRevision }', store)
+        self.assertIn('var peerPalette = TGPeerPalette() { didSet { paletteRevision &+= 1 } }', store)
+        for name, row in (('TGChatListView.swift', 'TGChatRow'), ('TGModern.swift', 'TGModernChatRow')):
+            source = read(IOS / name)
+            self.assertIn(f'struct {row}: View {{\n    /// 4.2', source)
+            self.assertNotIn(f'struct {row}: View {{\n    @ObservedObject var store', source)
+            calls = re.findall(rf'\b{row}\(store: store,[^\n]*', source)
+            self.assertTrue(calls)
+            for call in calls:
+                self.assertIn('looks: store.rowLooks', call)
+
+    def test_phone_apk_shrinks_only_the_libraries_kotlin_reaches(self):
+        rules = read(self.TOOLS / 'android' / 'phone-shrink.pro')
+        keep = next(line for line in rules.splitlines() if line.startswith('-keep class !'))
+        self.assertEqual(sorted(self.SHRUNK), sorted(part[1:-3] for part in keep.split()[2].split(',') if part.startswith('!')))
+        # Names are kept for everything Python, Toga and JNI find by name, and nothing is renamed.
+        self.assertIn('-dontobfuscate', rules)
+        self.assertIn('-keep class org.tgas.** { *; }', rules)
+        ids = read(self.TOOLS / 'patch_ids.py')
+        self.assertIn("text = text.replace(\"'proguard-rules.pro'\", \"'proguard-rules.pro', 'phone-shrink.pro'\")", ids)
+        self.assertIn("    if not WATCH:\n        # 4.2", ids)
+
+    def test_ios_release_builds_optimize_the_whole_module_and_keep_python_symbols(self):
+        source = read(self.TOOLS / 'patch_ids.py')
+        body = source[source.index('def ios_release_optimizations('):source.index('def ios_phone_privacy(')]
+        names = {'re': re}
+        exec(body, names)
+        optimize = names['ios_release_optimizations']
+        project = ('A /* Debug */ = {\n isa = XCBuildConfiguration;\n buildSettings = {\n SWIFT_VERSION = 5.0;\n'
+                   ' ENABLE_TESTABILITY = YES;\n };\n name = Debug;\n };\n'
+                   'B /* Release */ = {\n isa = XCBuildConfiguration;\n buildSettings = {\n SWIFT_VERSION = 5.0;\n'
+                   ' ENABLE_TESTABILITY = YES;\n };\n name = Release;\n };\n')
+        result = optimize(project)
+        debug, release = result.split('B /* Release */')
+        self.assertIn('ENABLE_TESTABILITY = YES;', debug)
+        self.assertNotIn('wholemodule', debug)
+        # Testability links with -rdynamic: rubicon and ctypes find the native classes and functions by name.
+        self.assertIn('ENABLE_TESTABILITY = YES;', release)
+        self.assertNotIn('ENABLE_TESTABILITY = NO;', result)
+        self.assertEqual(release.count('SWIFT_COMPILATION_MODE = wholemodule;'), 1)
+        self.assertEqual(optimize(result), result)
+        # A project an earlier 4.2 build left without testability gets it back.
+        self.assertEqual(optimize(debug + 'B /* Release */' + release.replace('YES', 'NO')), result)
+        self.assertIn('text = ios_release_optimizations(text)', source)
+
+    def test_android_pictures_cannot_hang_on_a_stalled_read(self):
+        # Codex's note (COWORKING 13/12 04:05): a connection limit alone lets a stalled photo wait forever.
+        for path in sorted(ANDROID.glob('*.kt')):
+            source = read(path)
+            self.assertEqual(source.count('connectTimeout = 5_000'), source.count('readTimeout = 15_000'), path.name)

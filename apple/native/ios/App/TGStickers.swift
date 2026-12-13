@@ -172,9 +172,13 @@ public final class TGStickerPicker: ObservableObject {
     private var timer: Task<Void, Never>?
 
     private let reactions: [TGStickerDoc]?
+    private let allowed: Set<TGStickerDoc>?
+    // Keep only the last few packs of this picker. Recents and favourites are live.
+    private var recentPacks: [(TGStickerPack, [TGStickerDoc])] = []
 
     public init(store: TGStore, custom: Bool, reactions: [TGStickerDoc]? = nil) {
         self.reactions = reactions
+        allowed = reactions.map(Set.init)
         self.store = store
         self.custom = custom
         status = store.t("Cargando...")
@@ -185,6 +189,7 @@ public final class TGStickerPicker: ObservableObject {
     /// The tab's packs, then the first choice (the recent ones).
     public func start() async {
         version += 1
+        recentPacks.removeAll()
         let mine = version, custom = custom
         status = store.t("Cargando...")
         if let reactions { options([], searching: false); display(reactions) }
@@ -219,13 +224,16 @@ public final class TGStickerPicker: ObservableObject {
     }
 
     private func display(_ docs: [TGStickerDoc]) {
-        documents = reactions.map { allowed in docs.filter { !$0.standard || allowed.contains($0) } } ?? docs
+        let visible = allowed.map { allowed in docs.filter { !$0.standard || allowed.contains($0) } } ?? docs
+        if documents != visible { documents = visible }
         let key = reactions != nil ? "Reactions" : custom ? "Custom emoji" : "Stickers"
-        status = "\(documents.count) · " + store.t(key)
+        let label = "\(documents.count) · " + store.t(key)
+        if status != label { status = label }
     }
 
     public func choose(_ index: Int) async {
         guard choices.indices.contains(index) else { return }
+        if index == chosen, status == store.t("Cargando...") { return }
         chosen = index
         await change()
     }
@@ -233,8 +241,8 @@ public final class TGStickerPicker: ObservableObject {
     private func change() async {
         guard choices.indices.contains(chosen) else { return display([]) }
         let choice = choices[chosen]
+        version += 1
         if choice == .reactions {
-            version += 1
             more = false
             return display(reactions ?? [])
         }
@@ -243,16 +251,22 @@ public final class TGStickerPicker: ObservableObject {
             more = next != nil
             return
         }
-        version += 1
         let mine = version
-        status = store.t("Cargando...")
         more = false
+        if case .pack(let pack) = choice, let saved = recentPacks.first(where: { $0.0 == pack }) {
+            return display(saved.1)
+        }
+        status = store.t("Cargando...")
         guard let answer = try? await api.stickerDocuments(pack: choice.request) else {
             if mine == version { status = store.t("Search failed.") }
             return
         }
         guard mine == version else { return }
         let docs = TGStickerDoc.list(answer)
+        if case .pack(let pack) = choice, !docs.isEmpty {
+            if recentPacks.count == 4 { recentPacks.removeFirst() }
+            recentPacks.append((pack, docs))
+        }
         // Nothing used yet: the first pack instead of an empty page.
         if reactions == nil, docs.isEmpty, choice == .recentEmoji, choices.count > 1 {
             chosen = 1
@@ -264,6 +278,9 @@ public final class TGStickerPicker: ObservableObject {
     /// The search field changed: it searches once typing pauses (app.js: 350 ms).
     public func search(_ text: String) {
         guard text != query else { return }
+        version += 1
+        more = false
+        next = nil
         query = text
         timer?.cancel()
         timer = Task { [weak self] in
@@ -275,6 +292,8 @@ public final class TGStickerPicker: ObservableObject {
 
     /// The search's first page, or (`page`) the next one after what shows.
     public func runSearch(page: Bool) async {
+        guard !page || (more && next != nil) else { return }
+        more = false
         let value = query.trimmingCharacters(in: .whitespaces)
         if value.isEmpty {
             options(packs, searching: false)
@@ -285,12 +304,15 @@ public final class TGStickerPicker: ObservableObject {
         status = store.t("Cargando...")
         guard let found = try? await api.stickerSearch(query: .string(value), custom: .bool(custom),
                                                      offset: .number(Double(page ? next ?? 0 : 0))) else {
-            if mine == version { status = store.t("Search failed.") }
+            if mine == version {
+                more = page && next != nil
+                status = store.t("Search failed.")
+            }
             return
         }
         guard mine == version else { return }
         let docs = TGStickerDoc.list(found["documents"])
-        results = page ? results + docs : docs
+        if page { results.append(contentsOf: docs) } else { results = docs }
         next = found["next"]?.int.map(Int.init)
         if !page { options(TGStickerPack.list(found["packs"]), searching: true) }
         display(results)
@@ -299,6 +321,7 @@ public final class TGStickerPicker: ObservableObject {
 
     public func stop() {
         timer?.cancel()
+        recentPacks.removeAll()
         version += 1
     }
 }
@@ -306,21 +329,29 @@ public final class TGStickerPicker: ObservableObject {
 /// A sticker's or custom emoji's picture (/sticker, the still one); its emoji while it comes or if it cannot.
 @available(iOS 17.0, *)
 struct TGStickerImage: View {
-    @ObservedObject var store: TGStore
+    let store: TGStore
     let id: String
     let emoji: String
     var side: CGFloat
+    @State private var loaded: (url: URL, image: UIImage?)?
 
     var body: some View {
-        AsyncImage(url: store.client.resource("/sticker", ["id": id])) { phase in
-            if case .success(let image) = phase {
-                image.resizable().scaledToFit()
+        let client = store.account.map { store.client.bound(to: $0) } ?? store.client
+        let url = client.resource("/sticker", ["id": id])
+        Group {
+            if let picture = loaded?.url == url ? loaded?.image : TGEmojiArt.cache.object(forKey: url as NSURL) {
+                Image(uiImage: picture).resizable().scaledToFit()
             } else {
-                Text(emoji.isEmpty ? "◆" : emoji).font(.system(size: side * 0.6)).opacity(phase.error == nil ? 0.35 : 1)
+                Text(emoji.isEmpty ? "◆" : emoji).font(.system(size: side * 0.6)).opacity(loaded?.url == url ? 1 : 0.35)
             }
         }
         .frame(width: side, height: side)
         .accessibilityLabel(emoji)
+        .task(id: url) {
+            let picture = await TGEmojiArt.source(url)
+            guard !Task.isCancelled else { return }
+            loaded = (url, picture)
+        }
     }
 }
 
@@ -346,30 +377,62 @@ extension TGReaction {
     static func isCustom(_ value: String) -> Bool { !value.isEmpty && value.allSatisfy(\.isASCII) && value.allSatisfy(\.isNumber) }
 }
 
+/// A button releases its pressed state when the scroll view takes over. Observing that state avoids
+/// competing with the grid's pan recognizer and starts a timer only for a real press on a pack item.
+@available(iOS 17.0, *)
+private struct TGStickerPressStyle: ButtonStyle {
+    let press: (Bool) -> Void
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.65 : 1)
+            .onChange(of: configuration.isPressed) { _, down in press(down) }
+    }
+}
+
 /// One cell of a grid of stickers or emoji: a tap uses it, holding it opens its pack.
 @available(iOS 17.0, *)
 struct TGStickerCell: View {
-    @ObservedObject var store: TGStore
+    let store: TGStore
     let doc: TGStickerDoc
     let side: CGFloat
     let use: () -> Void
     var hold: (() -> Void)?
+    @State private var waiting: Task<Void, Never>?
+    @State private var held = false
+
+    private func press(_ down: Bool) {
+        waiting?.cancel()
+        guard down, let hold else { return }
+        held = false
+        waiting = Task {
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            guard !Task.isCancelled else { return }
+            held = true
+            TGHaptics.tap()
+            hold()
+        }
+    }
 
     var body: some View {
-        Group {
-            if doc.standard || doc.docID == nil {
-                Text(doc.emoji).font(.system(size: side * 0.7)).frame(width: side, height: side)
-            } else {
-                TGStickerImage(store: store, id: doc.docID!, emoji: doc.emoji, side: side)
+        Button {
+            if !held { use() }
+        } label: {
+            Group {
+                if !doc.standard, let id = doc.docID {
+                    TGStickerImage(store: store, id: id, emoji: doc.emoji, side: side)
+                } else {
+                    Text(doc.emoji).font(.system(size: side * 0.7)).frame(width: side, height: side)
+                }
             }
+            .contentShape(Rectangle())
         }
-        .contentShape(Rectangle())
-        .tgTapHold(0.5, tap: use, hold: hold)
-        .accessibilityElement(children: .ignore)
+        .buttonStyle(TGStickerPressStyle(press: press))
+        .onDisappear { waiting?.cancel() }
         .accessibilityLabel(doc.emoji)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction(.default, use)
-        .accessibilityAction(named: store.t("View pack")) { hold?() }
+        .accessibilityActions {
+            if let hold { Button(store.t("View pack"), action: hold) }
+        }
     }
 }
 
@@ -386,12 +449,16 @@ struct TGStickerSheet: View {
     /// Phase 3o: a custom emoji chosen for something else than a chat (Settings' «Emoji status»), with its title.
     let pick: (@MainActor (String) -> Void)?
     let pickTitle: String?
+    /// 4.2: an emoji chosen with the text it stands for (a folder's name): its document id ("" for a standard
+    /// emoji) and that emoji.
+    let pickEmoji: (@MainActor (String, String) -> Void)?
     @StateObject private var picker: TGStickerPicker
     @Environment(\.tgTheme) private var theme
     @State private var text = ""
 
     init(store: TGStore, conversation: TGConversation, custom: Bool, reactTo: Int64?, modern: Bool,
-         then: @escaping (@escaping () -> Void) -> Void, pick: (@MainActor (String) -> Void)? = nil, pickTitle: String? = nil, reactionValues: [String]? = nil) {
+         then: @escaping (@escaping () -> Void) -> Void, pick: (@MainActor (String) -> Void)? = nil, pickTitle: String? = nil, reactionValues: [String]? = nil,
+         pickEmoji: (@MainActor (String, String) -> Void)? = nil) {
         self.store = store
         self.conversation = conversation
         self.reactTo = reactTo
@@ -399,12 +466,13 @@ struct TGStickerSheet: View {
         self.then = then
         self.pick = pick
         self.pickTitle = pickTitle
+        self.pickEmoji = pickEmoji
         _picker = StateObject(wrappedValue: TGStickerPicker(store: store, custom: custom || reactTo != nil,
                                                             reactions: reactionValues?.map(TGStickerDoc.init(reaction:))))
     }
 
     /// Only custom emoji count: reacting with one or choosing one.
-    private var choosing: Bool { reactTo != nil || pick != nil }
+    private var choosing: Bool { reactTo != nil || pick != nil || pickEmoji != nil }
 
     private var side: CGFloat { picker.custom ? 44 : 72 }
 
@@ -418,7 +486,9 @@ struct TGStickerSheet: View {
         if close { picker.stop() }
         let choose: (@escaping () -> Void) -> Void = close ? then : { $0() }
         let conversation = conversation
-        if let pick {
+        if let pickEmoji {
+            then { pickEmoji(doc.standard ? "" : doc.docID ?? "", doc.emoji) }
+        } else if let pick {
             guard let id = doc.docID, !doc.standard else { return }
             then { pick(id) }
         } else if let reactTo {
@@ -472,11 +542,14 @@ struct TGStickerSheet: View {
     }
 
     private var grid: some View {
+        let documents = picker.documents
         let chosen = Set(reactTo.flatMap { conversation.message($0) }?.reactions.filter(\.chosen).map(\.value) ?? [])
         return LazyVGrid(columns: [GridItem(.adaptive(minimum: side + 8), spacing: 6)], spacing: 6) {
-            ForEach(Array(picker.documents.enumerated()), id: \.offset) { _, doc in
+            ForEach(documents.indices, id: \.self) { index in
+                let doc = documents[index]
                 TGStickerCell(store: store, doc: doc, side: side, use: { use(doc) },
                               hold: doc.standard || choosing ? nil : { pack(doc) })
+                    .id(doc)
                     .background(chosen.contains(doc.docID ?? doc.emoji) ? theme.strong.opacity(0.22) : .clear, in: Circle())
                     .accessibilityAddTraits(chosen.contains(doc.docID ?? doc.emoji) ? .isSelected : [])
             }
@@ -487,6 +560,7 @@ struct TGStickerSheet: View {
         Group {
             if modern { modernBody } else { classicBody }
         }
+        .presentationContentInteraction(.scrolls)
         .task { await picker.start() }
         .onDisappear { picker.stop() }
     }
@@ -501,8 +575,9 @@ struct TGStickerSheet: View {
                     .background(theme.fill(theme.panel), in: theme.buttonShape)
                     .overlay(theme.buttonShape.stroke(theme.line, lineWidth: 1))
                 Menu {
-                    ForEach(Array(picker.choices.enumerated()), id: \.offset) { index, choice in
-                        Button(choice.label(store)) { Task { await picker.choose(index) } }
+                    let choices = picker.choices
+                    ForEach(choices.indices, id: \.self) { index in
+                        Button(choices[index].label(store)) { Task { await picker.choose(index) } }
                     }
                 } label: {
                     HStack {
@@ -543,8 +618,10 @@ struct TGStickerSheet: View {
                     .padding(.horizontal, 12).padding(.vertical, 9)
                     .background(theme.text.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(Array(picker.choices.enumerated()), id: \.offset) { index, choice in
+                        LazyHStack(spacing: 8) {
+                            let choices = picker.choices
+                            ForEach(choices.indices, id: \.self) { index in
+                                let choice = choices[index]
                                 let on = index == picker.chosen
                                 Button { Task { await picker.choose(index) } } label: {
                                     Text(choice.label(store)).font(theme.font(.subheadline, bold: on)).lineLimit(1)
@@ -648,8 +725,10 @@ struct TGPackSheet: View {
     }
 
     private var grid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: side + 8), spacing: 6)], spacing: 6) {
-            ForEach(Array((info?.documents ?? []).enumerated()), id: \.offset) { _, doc in
+        let documents = info?.documents ?? []
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: side + 8), spacing: 6)], spacing: 6) {
+            ForEach(documents.indices, id: \.self) { index in
+                let doc = documents[index]
                 TGStickerCell(store: store, doc: doc, side: side, use: { use(doc) })
             }
         }
@@ -661,6 +740,7 @@ struct TGPackSheet: View {
         Group {
             if modern { modernBody } else { classicBody }
         }
+        .presentationContentInteraction(.scrolls)
         .task { await load() }
     }
 

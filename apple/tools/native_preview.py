@@ -27,6 +27,12 @@ from tg_ascii_mobile import designs as catalogue
 from tg_ascii_mobile.native_ui import qr_matrix
 from tg_ascii_mobile.server import Server
 
+# 4.2: the folder editor's calls, answered by FakeCore.folder_editor_call.
+FOLDER_EDITOR_CALLS = ('folder_overview', 'suggested_folders', 'set_folder_tags', 'folder_details', 'save_folder',
+                       'delete_folder', 'reorder_folders', 'folder_links', 'save_folder_link', 'delete_folder_link',
+                       'folder_link_preview', 'join_folder_link', 'folder_updates', 'answer_folder_updates',
+                       'folder_leave_suggestions')
+
 ACCOUNTS = [{'key': 'account', 'label': '+34 600 000 001', 'alias': 'Personal', 'user_id': 101, 'current': False,
              'failure': '', 'premium': False},
             {'key': 'work', 'label': '+34 600 000 002', 'alias': '', 'user_id': 102, 'current': False,
@@ -699,6 +705,8 @@ class PreviewCore:
         # Phase 3l: the chat backgrounds (as chat-wallpapers/settings.json), the ones Telegram keeps for each chat,
         # the interface's picture (``background`` on stdin) and each chat's automatic translation with its cache.
         self.walls = {}
+        self.chat_themes = {}
+        self.cloud_themes = {}
         self.telegram_walls = {}
         self.wall_folder = None
         self.gallery_open = False
@@ -745,6 +753,19 @@ class PreviewCore:
                          'emojis': [], 'still': False, 'color': 5},
                         {'id': 3, 'title': 'Trabajo', 'chats': [-1001000000301, 201, 204, 207, 208], 'pins': [],
                          'emojis': [], 'still': False, 'color': 1}]
+        # 4.2: Ajustes › Carpetas (where «All chats» goes, Telegram's folder tags, its recommended folders).
+        self.folder_all_chats = 0
+        self.folder_tags = True
+        # 4.2 point 10: what the camera reads (the command «qrperson» switches to a person's code) and the look of
+        # this account's own QR code.
+        self.qr_scan = 'tg://login?token=AQIDBAUGBwgJCgsMDQ4PEA'
+        self.qr_style = None
+        self.folder_suggestions = [
+            {'title': 'No leídos', 'description': 'Nuevos mensajes de todos los chats.', 'icon': '✅',
+             'rules': {'contacts': True, 'non_contacts': True, 'groups': True, 'broadcasts': True, 'bots': True,
+                       'exclude_read': True}, 'include': [], 'exclude': []},
+            {'title': 'Personales', 'description': 'Solo mensajes de chats personales.', 'icon': '👤',
+             'rules': {'contacts': True, 'non_contacts': True}, 'include': [], 'exclude': []}]
         # Phase 3o: Settings › Cuenta (my profile, the app lock, Siri) and Telegram Premium, and the devices.
         self.pin = '1234'
         self.lock_state = {'enabled': True, 'biometric': False, 'delay': 0, 'biometric_available': True}
@@ -897,7 +918,7 @@ class PreviewCore:
         if values.get('accent_color'):
             look['strong'] = values['accent_color']
         effects = appearance.get('effects') or {}
-        look.update(name=values.get('app_display_name') or 'TeleGraph', scale=max(.8, min(1.6, int(values.get('font_size') or 10) / 12)),
+        look.update(name=values.get('app_display_name') or 'TeleGraph',
                     bold=bool(effects.get('text_bold')), italic=bool(effects.get('text_italic')), font=appearance.get('font', ''),
                     reduce_animations=bool(values.get('reduce_animations')), theme=values.get('theme') or 'dark')
         look.update(interface_look(values, appearance, theme))
@@ -1445,9 +1466,11 @@ class PreviewCore:
                             item[key] = bool(params[key])
             return True
         if name == 'scan_qr':
-            # The camera would read another device's login code.
+            # The camera would read another device's login code (or, after «qrperson», Bruno's QR code).
             await asyncio.sleep(.5)
-            return {'text': 'tg://login?token=AQIDBAUGBwgJCgsMDQ4PEA', 'login': True}
+            return {'text': self.qr_scan, 'login': self.qr_scan.startswith('tg://login')}
+        if name in ('qr_code', 'set_qr_style', 'qr_gifts', 'qr_export', 'qr_person'):
+            return await self.qr_call(name, params)
         if name == 'scan_qr_photo':
             return {'text': '', 'login': False}
         if name == 'approve_login':
@@ -2132,6 +2155,124 @@ class PreviewCore:
             path.write_bytes(_png(size, size, False, (int(ident) * 97) % 360))
         return path
 
+    async def qr_call(self, name, params):
+        """4.2 point 10: the QR code of a person or of this account, its look, and a scanned person."""
+        from tg_ascii_mobile import qr_card
+        if name == 'qr_code':
+            peer = params.get('peer')
+            chat = self.find(int(peer)) if peer is not None else None
+            username = 'miguel_ck' if peer is None else (chat or {}).get('name', 'contacto').split()[0].lower() + '_tg'
+            link = 'https://t.me/' + username
+            result = {'link': link, 'label': '@' + username.upper(), 'name': (chat or {}).get('name', 'Miguel'),
+                      'matrix': qr_card.qr_code_matrix(link), 'mine': peer is None}
+            if peer is None:
+                result.update(style=copy.deepcopy(self.qr_style), colors=[list(pair) for pair in qr_card.COLORS])
+            return result
+        if name == 'set_qr_style':
+            self.qr_style = qr_card.clean_style(params.get('style'))
+            # None (Telegram's default look) is an answer too.
+            return NULL if self.qr_style is None else copy.deepcopy(self.qr_style)
+        if name == 'qr_gifts':
+            return []
+        if name == 'qr_export':
+            print('qr_export: %s %s' % (params.get('action'), params.get('key')), flush=True)
+            return {'opened': True, 'name': str(params.get('key'))}
+        target = qr_card.qr_target(str(params.get('text') or ''))
+        if target is None:
+            return {'link': str(params.get('text') or '')}
+        return {'chat': copy.deepcopy(self.find(202))}
+
+    async def folder_editor_call(self, name, params):
+        """4.2: Ajustes › Carpetas over the preview's folders (their rules, icon and links kept beside them)."""
+        def peer_row(ident):
+            chat = self.find(ident) or {}
+            return {'id': ident, 'name': chat.get('name', str(ident)), 'kind': chat.get('kind', 'user'),
+                    'photo': chat.get('photo')}
+
+        def folder(ident):
+            found = next((item for item in self.folders if item['id'] == int(ident)), None)
+            if found is None:
+                raise ValueError('Folder no longer exists. Refresh and try again.')
+            return found
+
+        rules = ('contacts', 'non_contacts', 'groups', 'broadcasts', 'bots', 'exclude_muted', 'exclude_read',
+                 'exclude_archived')
+        if name == 'folder_overview':
+            return {'folders': copy.deepcopy(self.folders), 'all_chats': self.folder_all_chats,
+                    'tags': self.folder_tags, 'suggested': copy.deepcopy(self.folder_suggestions)}
+        if name == 'suggested_folders':
+            return copy.deepcopy(self.folder_suggestions)
+        if name == 'set_folder_tags':
+            self.folder_tags = bool(params['enabled'])
+            return self.folder_tags
+        if name == 'folder_details':
+            item = folder(params['folder']) if params.get('folder') is not None else {}
+            return {'id': item.get('id'), 'title': item.get('title', ''), 'emojis': copy.deepcopy(item.get('emojis', [])),
+                    'icon': item.get('icon', ''), 'color': item.get('color'), 'shared': item.get('shared', False),
+                    'rules': {key: bool(item.get('rules', {}).get(key)) for key in rules},
+                    'include': [peer_row(ident) for ident in item.get('include', item.get('chats', []))],
+                    'exclude': [peer_row(ident) for ident in item.get('exclude', [])],
+                    'icons': ['💬', '✅', '👤', '👥', '📢', '🤖', '⭐', '📁', '💼', '🏠', '❤', '🎮', '🎵', '🎨',
+                              '✈', '⚽', '🎓', '💰', '📈', '💡', '👑', '🌹', '🎭', '🍸', '🐱', '📕', '👌', '🔔'],
+                    'title_limit': 12, 'peer_limit': 100}
+        if name == 'save_folder':
+            title = str(params['title']).strip()
+            if not title or len(title) > 12:
+                raise ValueError('The folder name must have 1 to 12 characters.')
+            include = [int(ident) for ident in params.get('include') or []]
+            chosen = {key: bool((params.get('rules') or {}).get(key)) for key in rules}
+            if not include and not any(chosen[key] for key in rules[:5]):
+                raise ValueError('Choose chats or at least one chat type.')
+            if params.get('folder') is None:
+                item = {'id': max([1] + [entry['id'] for entry in self.folders]) + 1, 'pins': [], 'emojis': [],
+                        'still': False}
+                self.folders.append(item)
+            else:
+                item = folder(params['folder'])
+            exclude = [int(ident) for ident in params.get('exclude') or []]
+            kinds = {'groups': 'group', 'broadcasts': 'channel', 'bots': 'bot'}
+            typed = [chat['id'] for chat in self.chats if any(chosen[key] and chat.get('kind') == kind
+                                                              for key, kind in kinds.items())]
+            item.update(title=title, icon=params.get('icon') or '', color=params.get('color'), rules=chosen,
+                        include=include, exclude=exclude,
+                        chats=[ident for ident in dict.fromkeys(include + typed) if ident not in exclude])
+            return {'id': item['id'], 'folders': copy.deepcopy(self.folders)}
+        if name == 'delete_folder':
+            self.folders = [item for item in self.folders if item['id'] != int(params['folder'])]
+            return copy.deepcopy(self.folders)
+        if name == 'reorder_folders':
+            by_id = {item['id']: item for item in self.folders}
+            self.folders = [by_id[int(ident)] for ident in params['order']]
+            return copy.deepcopy(self.folders)
+        if name in ('folder_links', 'save_folder_link', 'delete_folder_link'):
+            item = folder(params['folder'])
+            links = item.setdefault('links', [])
+            if name == 'save_folder_link':
+                peers = [int(ident) for ident in params['peers']]
+                if not peers:
+                    raise ValueError('Selecciona al menos un chat.')
+                url = params.get('url') or 'https://t.me/addlist/preview%d%d' % (item['id'], len(links) + 1)
+                links[:] = [entry for entry in links if entry['url'] != url] + [
+                    {'url': url, 'title': params.get('title') or '', 'peers': peers, 'revoked': False}]
+                item['shared'] = True
+            if name == 'delete_folder_link':
+                links[:] = [entry for entry in links if entry['url'] != params['url']]
+            shareable = [ident for ident in item.get('include', item['chats']) if ident < 0]
+            return {'links': copy.deepcopy(links), 'shareable': [peer_row(ident) for ident in shareable]}
+        if name == 'folder_link_preview':
+            return {'folder': None, 'title': 'Lectura', 'icon': '📕', 'peers': [peer_row(-1001000000301)], 'joined': []}
+        if name == 'join_folder_link':
+            self.folders.append({'id': max([1] + [entry['id'] for entry in self.folders]) + 1, 'title': 'Lectura',
+                                 'chats': [int(ident) for ident in params['peers']], 'pins': [], 'emojis': [],
+                                 'still': False, 'color': None, 'icon': '📕', 'shared': True})
+            return copy.deepcopy(self.folders)
+        if name in ('folder_updates', 'folder_leave_suggestions'):
+            item = folder(params['folder'])
+            return [peer_row(ident) for ident in item['chats'] if ident < 0] if item.get('shared') else []
+        if name == 'answer_folder_updates':
+            return copy.deepcopy(self.folders)
+        raise ValueError('Unknown folder call: ' + name)
+
     async def profile_list_call(self, name, params):
         from tg_ascii.contact_appearance import CONTACT_DEFAULTS, validated_contact
         if 'account' in params and params['account'] != self.account:
@@ -2422,6 +2563,8 @@ class PreviewCore:
             return copy.deepcopy(self.archived)
         if name == 'folders':
             return copy.deepcopy(self.folders)
+        if name in FOLDER_EDITOR_CALLS:
+            return await self.folder_editor_call(name, params)
         if name == 'search_global':
             query = str(params.get('query') or '').strip().lower()
             if len(query) < 2:
@@ -2717,6 +2860,7 @@ class PreviewCore:
         look = self.look_values
         return {'background': self.interface_picture.name if self.interface_picture else '', 'dim': look.get('dim', 55),
                 'chats': {}, 'chat_sync': {}, 'chat_wallpapers': copy.deepcopy(self.walls),
+                'chat_themes': copy.deepcopy(self.chat_themes.get(self.account, {})),
                 'windows': copy.deepcopy(self.window_layouts.get(self.account, [])),
                 'swipe_right': look.get('swipe_right', 'read'), 'swipe_left': look.get('swipe_left', 'menu'),
                 'font': look.get('font', ''), 'layout': look.get('layout', 'auto'), 'side_width': look.get('side_width', 0),
@@ -2842,6 +2986,53 @@ class PreviewCore:
             target = folder / (name + '.jpg')
         return target, bool(settings.motion)
 
+    def theme_catalogue(self, general):
+        rows = []
+        for i, (name, emoji, accent, outgoing, colors) in enumerate((
+                ('Aurora', '🌷', '#c3377d', ['#f1888d', '#cb3e88'], ['#f8e9dc', '#f7bdd2']),
+                ('Laguna', '🐳', '#267fd1', ['#2974e3', '#6752ca'], ['#abe4e2', '#97b5ea']),
+                ('Jardín', '🌿', '#219571', ['#21c09e', '#27864b'], ['#dfeca6', '#99cda9']))):
+            day = dict(accent=accent, outbox=accent, incoming='#ffffff', outgoing=outgoing,
+                       colors=colors, pattern='7003', intensity=45, animated=True)
+            night = dict(day, incoming='#232b37', accent=outgoing[0], colors=['#162334', '#373453'], intensity=-45)
+            rows.append(dict(id=str(9000 + i), name=name, emoticon=emoji, light=day, dark=night))
+        return rows + (list(self.cloud_themes.get(self.account, {}).values()) if general else [])
+
+    async def preview_chat_theme(self, name, params):
+        target = str(params.get('target', 'all'))
+        mode = 'dark' if params.get('dark') else 'light'
+        if name == 'chat_themes':
+            return copy.deepcopy(self.theme_catalogue(target == 'all'))
+        themes = self.chat_themes.setdefault(self.account, {})
+        key = params['theme_id']
+        if name == 'save_chat_theme':
+            own = self.cloud_themes.setdefault(self.account, {})
+            key = key or uuid4().hex
+            row = own.setdefault(key, dict(id=key, emoticon='', creator=True, link='https://t.me/addtheme/' + key))
+            row['name'] = params['name']
+            row[mode] = dict(params['settings'], incoming='#232b37' if mode == 'dark' else '#ffffff')
+        if key:
+            row = copy.deepcopy(next(item for item in self.theme_catalogue(target == 'all') if item['id'] == key))
+            for variant in ([mode] if target == 'all' else ['light', 'dark']):
+                if variant not in row:
+                    continue
+                palette = row[variant]
+                record = next((item for item in WALLPAPER_GALLERY if item['id'] == palette.get('pattern')), {})
+                file, _ = await asyncio.to_thread(self.render_backdrop, 'gallery', record, palette, None)
+                palette['file'] = file.name
+            self.walls.pop(target, None)
+            if target == 'all':
+                themes.setdefault(target, {})[mode] = dict(row[mode], **{k: row[k] for k in row if k not in ('light', 'dark')})
+            else:
+                themes[target] = row
+        elif target == 'all':
+            themes.get(target, {}).pop(mode, None)
+        else:
+            themes.pop(target, None)
+        look = self.appearance_record()
+        self.emit('appearance', look)
+        return look
+
     def telegram_wall(self, peer):
         """The background Telegram has for a chat: what was synced to it, or Ana's own (the «atardecer»)."""
         if peer not in self.telegram_walls and peer == '201':
@@ -2868,9 +3059,11 @@ class PreviewCore:
         """Phase 3l's methods; None for other names."""
         from tg_ascii.i18n import tr
         if name in ('wallpaper_gallery', 'wallpaper_preview', 'apply_chat_wallpaper', 'remote_chat_wallpaper',
-                    'follow_chat_wallpapers') \
+                    'follow_chat_wallpapers', 'chat_themes', 'apply_chat_theme', 'save_chat_theme') \
                 and params.get('account') != self.account:
             raise ValueError('The active account changed.')
+        if name in ('chat_themes', 'apply_chat_theme', 'save_chat_theme'):
+            return await self.preview_chat_theme(name, params)
         if name == 'wallpaper_gallery':
             await asyncio.sleep(.3)
             self.gallery_open = True
@@ -3512,6 +3705,17 @@ class PreviewCore:
             if self.voice is not None and self.voice['capture'] == params.get('capture'):
                 self.voice = None
             return self.attachment_call('discard_files', peer, {'keys': [key for key in params.get('keys') or () if key]})
+        if name == 'send_video_note':
+            from tg_ascii_mobile.video_notes import video_duration
+            path = self.staged(params.get('key'))
+            seconds = video_duration(path)
+            thread = int(params['thread_root']) if params.get('thread_root') else None
+            self.writable(peer, thread)
+            self.next_id += 1
+            self.arrive(peer, _message(self.next_id, '', 0, out=True, read=False, reply_to=params.get('reply_to'),
+                                       kind='video', visual=True, w=384, h=384, round=True, duration=max(1, round(seconds)),
+                                       filename='video.mp4', replaced=str(path), size=path.stat().st_size, topic_id=thread))
+            return {'key': 'k%d' % self.next_id}
         if name == 'send_voice':
             record = self.staged_record(params.get('key'))
             thread = int(params['thread_root']) if params.get('thread_root') else None
@@ -3764,7 +3968,7 @@ class PreviewCore:
             if not message['read']:
                 raise ValueError(tr('Not read yet.'))
             date = time.localtime(message['date'] + 120)
-            read = time.strftime('%H:%M', date)
+            read = time.strftime('%H:%M:%S' if self.prefs.get('show_seconds') else '%H:%M', date)
             return {'read': read, 'today': read if date[:3] == time.localtime()[:3] else None}
         return None
 
@@ -4093,6 +4297,9 @@ class PreviewCore:
             options[key] = not options[key]
             look['native'] = options
             self.emit('appearance', self.appearance_record())
+        elif word == 'qrperson':
+            # 4.2: the camera reads Bruno's QR code instead of a login code.
+            self.qr_scan = 'https://t.me/bruno_preview'
         elif word == 'translucent':
             # 4.0.2: Personalization's «Translúcido» on and off (with «transparent», Modern's chat of glass).
             from tg_ascii_mobile.native_ui import native_options

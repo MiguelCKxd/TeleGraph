@@ -65,6 +65,45 @@ NATIVE_CHAT_KEYS += (
     "No gifts with a style yet.", "No icons available.", "Remove icon", "No colors available.",
 )
 
+# 4.2: chat folders, QR codes and the scanner.
+NATIVE_CHAT_KEYS += (
+    "%d chats", "1 chat", "Add chats", "Add chats to exclude", "Add chats to folder", "Add emoji", "Add folder",
+    "Add this folder and join the checked chats?", "Add with QR code",
+    "Anyone with this link can add the folder and join the chats you choose.", "Back", "Chat types",
+    "Choose chats or types of chats that will appear in this folder.",
+    "Choose chats or types of chats that will never appear in this folder.", "Colors", "Copied", "Create a folder",
+    "Create an invite link", "Create folders for different groups of chats and quickly switch between them.",
+    "Delete link", "Disable animations", "Display folder names for each chat in the chat list.", "Done", "Edit",
+    "Edit folder", "Eliminar carpeta", "Eliminar esta carpeta de Telegram? Los chats se conservan.", "Emoji",
+    "Enable animations", "Excluded chats", "Explore gifts", "Folder color", "Folder icon", "Folder name", "Folders",
+    "Gifts", "Image saved to Photos.", "Included chats", "Join chats", "Join folder link",
+    "Join the checked chats and add them to the folder?", "Leave folder", "Leave folder and its chats",
+    "Leave folder, keep the chats", "Link copied.", "Link name", "New chats in this folder", "No color",
+    "No gifts yet", "No new accessible chats in this folder.", "Not now", "Nueva carpeta",
+    "Only groups and channels you can invite others to can be shared.", "QR code", "Remove emoji", "Remove gift",
+    "Reorder", "Search", "Share access to some of this folder's groups and channels with others.", "Share folder",
+    "Share…", "Show %d more chats", "Suggested folders", "Tap “Edit” to reorder or delete folders.",
+    "The folder name must have 1 to 12 characters.", "This QR code does not belong to a Telegram account.",
+    "This color will be used for the folder's tag in the chat list.",
+    "Use any collectible gift you own to design your QR code.",
+)
+
+NATIVE_CHAT_KEYS += (
+    "Telegram chat themes", "Visible to everyone in this chat.", "Keep the emoji and sticker picker open",
+    "New theme", "Edit theme", "Theme name", "Pattern", "Accent", "Animated", "Colors", "Brightness", "Play gradient",
+)
+
+NATIVE_CHAT_KEYS += (
+    'Could not start recording.', 'Nothing was recorded.',
+    'Crop', 'Original', 'Square', 'Mirror', 'Straighten', 'Horizontal perspective', 'Vertical perspective',
+    'Draw', 'Highlighter', 'Neon', 'Arrow', 'Eraser', 'Thickness', 'Clear all', 'Outline', 'Font', 'Adjust',
+    'Enhance', 'Exposure', 'Warmth', 'Fade', 'Highlights', 'Shadows', 'Vignette', 'Grain', 'Sharpen', 'Tint',
+    'Radial', 'Linear', 'Curves', 'Add a caption', 'Video message', 'Switch camera', 'Flash', 'Lock recording',
+    'Slide to cancel', 'Hold to record', 'Allow camera and microphone access', 'Trim start', 'Trim end',
+    'Playback speed', 'Marker', 'Emoji', 'Alignment', 'Contrast', 'Saturation', 'Reset', 'Done', 'Size', 'Mute',
+    'Unmute',
+)
+
 NATIVE_ACCESSIBILITY_KEYS = ("Move to next corner",)
 
 # 4.0.1: what a chat is doing in the chat list, and the options of points 4–6.
@@ -503,4 +542,11 @@ def install():
     # 4.1 (Codex): the 80 languages; last, after every layer above.
     from . import languages
     languages.install(i18n, CATALOGUES)
+    # 4.2 (Claude's points): chat folders, the QR codes and the scanner.
+    from . import translations_mobile_42a
+    translations_mobile_42a.install(CATALOGUES)
+    from . import translations_mobile_42b
+    translations_mobile_42b.install(CATALOGUES)
+    from . import translations_mobile_42c
+    translations_mobile_42c.install(CATALOGUES)
     _installed = True

@@ -188,6 +188,8 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /** Where the stack can go from the list. */
 sealed interface TGModernRoute {
@@ -766,6 +768,10 @@ private fun TGModernListBar(
                             store.contacts.show(TGContactForm.Community(channel = true))
                         }
                         TGModernMenuItem(store.t("Archivados"), TGModernIcons.Archive) { menu = false; open(TGModernRoute.Archive) }
+                        // 4.2: with every tab hidden the bar is gone, so they come back from here (only when one is hidden).
+                        if (theme.tabBar && TGHiddenTabs.names.isNotEmpty()) {
+                            TGModernMenuItem(store.t("Show hidden tabs"), TGModernIcons.Eye) { menu = false; TGHiddenTabs.set(emptySet()) }
+                        }
                         TGModernMenuItem(store.t("Windows"), TGModernIcons.Chat) { menu = false; store.windows.listing(true) }
                         if (TGTab.News !in tabs) {
                             TGModernMenuItem(store.t("Noticias"), TGModernIcons.News) { menu = false; open(TGModernRoute.News) }
@@ -870,7 +876,7 @@ private fun TGModernChatRows(
                         Text(store.t(if (loading) "Cargando..." else "No hay chats."), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.muted))
                     }
                 }
-                items(shown, key = { it.id }) { chat ->
+                items(shown, key = { it.id }, contentType = { "chat" }) { chat ->
                     val carried = chat.id == dragging
                     val selecting = selection.ids.isNotEmpty()
                     val canDrag = chat.pinned && !searching && !selecting
@@ -966,11 +972,11 @@ private fun TGModernChatRows(
                                 modifier = Modifier.padding(16.dp))
                         }
                         else -> {
-                            items(found.chats, key = { "g-${it.id}" }) { chat ->
+                            items(found.chats, key = { "g-${it.id}" }, contentType = { "chat" }) { chat ->
                                 TGModernChatRowView(store, chat, typing = false, compact = true,
                                     modifier = Modifier.clickable { if (selection.ids.isNotEmpty()) selection.toggle(chat.id) else open(TGModernRoute.Chat(chat)) })
                             }
-                            items(found.messages.size, key = { "m-$it" }) { index ->
+                            items(found.messages.size, key = { "m-$it" }, contentType = { "found" }) { index ->
                                 val item = found.messages[index]
                                 val chat = TGChat(id = item.peer, name = item.name, preview = item.text, date = item.date, previewEmoji = item.emoji)
                                 TGModernChatRowView(store, chat, typing = false, modifier = Modifier.clickable { if (selection.ids.isNotEmpty()) selection.toggle(chat.id) else open(TGModernRoute.Chat(chat)) })
@@ -1028,7 +1034,8 @@ private fun TGModernSwipeRow(store: TGStore, chat: TGChat, enabled: Boolean, men
         positionalThreshold = { it * 0.32f },
     )
     SwipeToDismissBox(
-        modifier = Modifier.tgHeroSource(LocalTGHero.current, chat.id),
+        // 4.2: the card grows from the row's photo (TGModernChatRowView); from the row when photos are hidden.
+        modifier = if (LocalTGTheme.current.presentation.listAvatars) Modifier else Modifier.tgHeroSource(LocalTGHero.current, chat.id),
         state = swipe,
         enableDismissFromStartToEnd = enabled && toEnd != "none",
         enableDismissFromEndToStart = enabled && toStart != "none",
@@ -1100,7 +1107,9 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (look.listAvatars) {
-            TGModernChatAvatar(store, chat, avatar, online = theme.listActivity && chat.online)
+            Box(Modifier.tgHeroSource(LocalTGHero.current, chat.id)) {
+                TGModernChatAvatar(store, chat, avatar, online = theme.listActivity && chat.online)
+            }
             Spacer(Modifier.size(12.dp))
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1200,7 +1209,8 @@ private val avatarCache = LruCache<String, ImageBitmap>(160)
 @Composable
 fun TGModernChatAvatar(store: TGStore, chat: TGChat, size: Dp, online: Boolean = false) {
     val (top, bottom) = TGChat.PALETTE[chat.palette]
-    val account = store.state.collectAsState().value.account
+    // 4.2: only the account: a photo does not draw again with every change of the store (a toast, the connection).
+    val account = remember(store) { store.state.map { it.account }.distinctUntilChanged() }.collectAsState(store.state.value.account).value
     val url = if (chat.photo != null && account != null && !chat.isSelf)
         store.client.resource("/avatar", mapOf("peer" to chat.id.toString(), "account_key" to account, "p" to chat.photo)) else null
     val photo by produceState(url?.let { avatarCache.get(it) }, url) {
@@ -1209,6 +1219,7 @@ fun TGModernChatAvatar(store: TGStore, chat: TGChat, size: Dp, online: Boolean =
             runCatching {
                 (java.net.URI(url).toURL().openConnection() as java.net.HttpURLConnection).run {
                     connectTimeout = 5_000
+                    readTimeout = 15_000
                     try {
                         if (responseCode == 200) inputStream.use { BitmapFactory.decodeStream(it) }?.asImageBitmap() else null
                     } finally {

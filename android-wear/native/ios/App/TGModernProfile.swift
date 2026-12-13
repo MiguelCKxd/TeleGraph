@@ -261,6 +261,8 @@ struct TGModernProfileScreen: View {
                     tile(store.t(profile.contact ? "Edit contact" : "Add contact"), "person.crop.circle.badge.plus") { model.contactForm() }
                 case "share" where profile.person:
                     tile(store.t("Share contact"), "square.and.arrow.up") { store.sharing.show(.contacts([profile.id])) }
+                    // 4.2: Telegram's QR code to add this person (your own, on your card).
+                    tile(store.t("QR code"), "qrcode") { store.qrCode = TGQRRequest(peer: profile.isSelf ? nil : profile.id) }
                 case "notifications":
                     tile(store.t("Notifications"), "bell") { Task { await store.notifications.chat(chat.id, name: name) } }
                 case "add_username": tile(store.t("Add by username"), "at") { contacts.form = .username }

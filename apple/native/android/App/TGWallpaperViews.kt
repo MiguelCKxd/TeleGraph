@@ -54,6 +54,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
@@ -69,6 +70,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
@@ -76,6 +87,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -83,6 +95,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.PathParser
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -135,6 +150,60 @@ internal fun TGMessageBody(store: TGStore, message: TGMessage, style: TextStyle,
 
 // ---- the background behind a chat's messages
 
+/** Accents are also used for links and ticks, provided they stand out over the bubble. */
+private fun TGTheme.withPalette(palette: TGChatPalette, height: Float): TGTheme {
+    val accent = palette.accent?.let(TGTheme::hex)
+    val incoming = palette.incoming?.let(TGTheme::hex) ?: bubbleIn
+    val outgoing = palette.outgoing.map(TGTheme::hex)
+    val ink = outgoing.takeIf { it.isNotEmpty() }?.let(TGTheme::gradientInk)
+    val animated = palette.animated && !reduceMotion && outgoing.size > 1
+    val outbox = palette.outbox?.let(TGTheme::hex) ?: accent
+    return copy(strong = accent ?: strong,
+        presentation = if (accent != null) presentation.copy(controlColor = accent) else presentation,
+        bubbleIn = incoming, bubbleOut = outgoing.firstOrNull() ?: bubbleOut,
+        chatColors = TGTheme.ChatColors(
+            accent = if (bubbles && incoming != null && accent != null && !accent.readableOver(incoming))
+                TGTheme.gradientInk(listOf(incoming)) else accent,
+            outbox = outbox?.takeIf { !bubbles || outgoing.all { fill -> it.readableOver(fill) } } ?: ink,
+            gradient = when {
+                animated -> Brush.verticalGradient(outgoing, endY = height, tileMode = TileMode.Mirror)
+                outgoing.size > 1 -> Brush.verticalGradient(outgoing)
+                else -> null
+            }, animated = animated, outgoingInk = ink))
+}
+
+@Composable
+internal fun TGChatThemeProvider(store: TGStore, peer: Long, content: @Composable () -> Unit) {
+    val base = LocalTGTheme.current
+    val wallpapers by store.wallpapers.state.collectAsState()
+    val palette = wallpapers.look.palette(peer, base.dark)
+    val height = with(LocalDensity.current) { LocalConfiguration.current.screenHeightDp.dp.toPx().coerceAtLeast(1f) }
+    val theme = remember(base, palette, height) { if (palette == null) base else base.withPalette(palette, height) }
+    // Keep the content at the same slot while the theme loads, so the list and the draft are never recreated.
+    CompositionLocalProvider(LocalTGTheme.chat(theme), content = content)
+}
+
+@Composable
+internal fun Modifier.tgChatBubble(theme: TGTheme, outgoing: Boolean, color: Color): Modifier {
+    val paint = theme.chatColors
+    val gradient = paint?.gradient
+    if (!outgoing || !theme.bubbles || gradient == null) return if (color == Color.Transparent) this else background(color)
+    if (!paint.animated) return background(gradient)
+    // Sample one screen-height gradient as each outgoing bubble scrolls through it. The position is read
+    // only in the drawing pass, never during composition. There is no timer and no scroll interceptor.
+    var top by remember { mutableFloatStateOf(0f) }
+    return onGloballyPositioned { top = it.positionInRoot().y }.drawBehind {
+        val offset = top
+        translate(top = -offset) { drawRect(gradient, topLeft = Offset(0f, offset), size = size) }
+    }
+}
+
+internal fun Modifier.tgPalette(colors: List<String>, fallback: Color): Modifier = when (colors.size) {
+    0 -> background(fallback)
+    1 -> background(TGTheme.hex(colors.first()))
+    else -> background(Brush.linearGradient(colors.map(TGTheme::hex)))
+}
+
 /** The picture of a chat tool in «Moderno». */
 internal fun TGChatTool.icon(): ImageVector = when (symbol) {
     "window" -> TGModernIcons.Chat
@@ -154,18 +223,27 @@ private fun TGStore.wallpaperUrl(file: String, preview: Boolean = false): String
 
 /**
  * What [peer]'s screen shows behind its messages (wallpapers.js paintChatWallpaper): its background, or the
- * interface's picture. Telegram's background is asked for when the chat follows Telegram's.
+ * interface's picture. Telegram can also supply a new shared theme.
  */
 @Composable
 internal fun TGChatBackdropView(store: TGStore, peer: Long) {
     val wallpapers by store.wallpapers.state.collectAsState()
     val shell by store.state.collectAsState()
-    LaunchedEffect(peer, wallpapers.look, shell.connection, shell.account) { store.wallpapers.refresh(peer) }
-    when (val backdrop = remember(wallpapers, peer, shell.connection) { store.wallpapers.backdrop(peer, wallpapers) }) {
+    val theme = LocalTGTheme.current
+    val look = wallpapers.look
+    val followed = if (store.wallpapers.follows(look, peer.toString())) look.themes[peer.toString()] else null
+    LaunchedEffect(peer, followed, look.choices, look.follow, look.legacy, shell.connection, shell.account) {
+        store.wallpapers.refresh(peer)
+    }
+    when (val backdrop = remember(look, wallpapers.remote, peer, shell.connection, theme.dark) {
+        store.wallpapers.backdrop(peer, wallpapers, theme.dark)
+    }) {
         TGChatBackdrop.Interface -> TGBackdrop(store)
         is TGChatBackdrop.Picture -> TGBackdrop(store, backdrop.name)
-        is TGChatBackdrop.Wallpaper -> TGWallpaperPicture(store.wallpaperUrl(backdrop.file), backdrop.vector, backdrop.motion,
-            Modifier.fillMaxSize())
+        is TGChatBackdrop.Wallpaper -> key(shell.account, peer, backdrop.file) {
+            TGWallpaperPicture(store.wallpaperUrl(backdrop.file), backdrop.vector, backdrop.motion,
+                Modifier.fillMaxSize().tgPalette(backdrop.colors, theme.background))
+        }
     }
 }
 
@@ -178,8 +256,9 @@ private fun TGWallpaperPicture(url: String, vector: Boolean, motion: Boolean, mo
     val moving = if (tilt == null) Modifier else Modifier.graphicsLayer {
         scaleX = 1.15f
         scaleY = 1.15f
-        translationX = tilt.first * size.width * 0.07f
-        translationY = tilt.second * size.height * 0.07f
+        val position = tilt.value
+        translationX = position.x * size.width * 0.07f
+        translationY = position.y * size.height * 0.07f
     }
     Box(modifier.clipToBounds()) {
         if (vector) {
@@ -200,14 +279,46 @@ private fun TGWallpaperPicture(url: String, vector: Boolean, motion: Boolean, mo
 private val wallpaperCache = android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(3)
 private val patternCache = android.util.LruCache<String, TGPatternDrawing>(3)
 
-/** A pattern ready to draw: its paths, made once. */
-private class TGPatternDrawing(val pattern: TGPattern, val paths: List<Pair<android.graphics.Path, TGPatternShape>>)
+/** A neutral mask supplied once by the core. Live changes to colour and intensity need no new download. */
+@Composable
+internal fun TGThemePattern(store: TGStore, pattern: String, intensity: Int) {
+    val file by produceState<String?>(null, pattern) { value = store.wallpapers.themeMask(pattern) }
+    val name = file ?: return
+    val url = store.wallpaperUrl(name, preview = true)
+    val opacity = kotlin.math.abs(intensity) / 100f
+    if (name.endsWith(".svg")) {
+        val drawing by produceState(patternCache.get(url), url) {
+            value = patternCache.get(url) ?: fetchPattern(url)?.also { patternCache.put(url, it) }
+        }
+        drawing?.let { TGPatternCanvas(it, Modifier.fillMaxSize(), intensity) }
+    } else {
+        val image by produceState(wallpaperCache.get(url), url) {
+            value = wallpaperCache.get(url) ?: fetchImage(url)?.also { wallpaperCache.put(url, it) }
+        }
+        val filter = remember(intensity < 0) {
+            val c = if (intensity < 0) 255f else 0f
+            ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(0f, 0f, 0f, 0f, c, 0f, 0f, 0f, 0f, c,
+                0f, 0f, 0f, 0f, c, -1f, 0f, 0f, 0f, 255f)))
+        }
+        image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, colorFilter = filter, alpha = opacity) }
+    }
+}
+
+/** Prepare SVG geometry once on the decoder dispatcher, including every path's transform. */
+private class TGPatternDrawing(val pattern: TGPattern, val paths: List<TGPatternPath>)
+private class TGPatternPath(val path: android.graphics.Path, val shape: TGPatternShape) {
+    val transform = android.graphics.Matrix().apply {
+        val m = shape.matrix
+        setValues(floatArrayOf(m[0], m[2], m[4], m[1], m[3], m[5], 0f, 0f, 1f))
+    }
+}
 
 /** The pattern's SVG from the core, read and made into paths away from the screen (null: it could not be). */
 private suspend fun fetchPattern(url: String): TGPatternDrawing? = withContext(Dispatchers.IO) {
     runCatching {
         val data = (java.net.URI(url).toURL().openConnection() as java.net.HttpURLConnection).run {
             connectTimeout = 5_000
+            readTimeout = 15_000
             try {
                 // At most the limit and one byte more (which TGPattern then refuses); readNBytes needs Android 13.
                 if (responseCode == 200) inputStream.use { stream ->
@@ -228,7 +339,7 @@ private suspend fun fetchPattern(url: String): TGPatternDrawing? = withContext(D
         TGPatternDrawing(pattern, pattern.shapes.mapNotNull { shape ->
             runCatching { PathParser.createPathFromPathData(shape.path) }.getOrNull()?.let { path ->
                 if (shape.evenOdd) path.fillType = android.graphics.Path.FillType.EVEN_ODD
-                path to shape
+                TGPatternPath(path, shape)
             }
         })
     }.getOrNull()
@@ -237,7 +348,7 @@ private suspend fun fetchPattern(url: String): TGPatternDrawing? = withContext(D
 /** The pattern as the web draws its SVG: the colours' gradient, and over it the drawing in black or white,
  *  covering the place (xMidYMid slice). */
 @Composable
-private fun TGPatternCanvas(drawing: TGPatternDrawing, modifier: Modifier) {
+private fun TGPatternCanvas(drawing: TGPatternDrawing, modifier: Modifier, maskIntensity: Int? = null) {
     val pattern = drawing.pattern
     val (left, top, width, height) = pattern.viewBox
     val back = remember(pattern) {
@@ -253,10 +364,11 @@ private fun TGPatternCanvas(drawing: TGPatternDrawing, modifier: Modifier) {
             }
         }
     }
-    val ink = remember(pattern) { if (pattern.white) android.graphics.Color.WHITE else android.graphics.Color.BLACK }
-    val fill = remember(pattern) { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = ink } }
-    val strokes = remember(pattern) { HashMap<TGPatternShape, android.graphics.Paint>() }
-    val place = remember { android.graphics.Matrix() }
+    val white = maskIntensity?.let { it < 0 } ?: pattern.white
+    val opacity = maskIntensity?.let { kotlin.math.abs(it) / 100f } ?: pattern.opacity
+    val ink = if (white) android.graphics.Color.WHITE else android.graphics.Color.BLACK
+    val fill = remember(ink) { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = ink } }
+    val strokes = remember(pattern, ink) { HashMap<TGPatternShape, android.graphics.Paint>() }
     Canvas(modifier) {
         val scale = maxOf(size.width / width, size.height / height)
         drawIntoCanvas { canvas ->
@@ -265,14 +377,19 @@ private fun TGPatternCanvas(drawing: TGPatternDrawing, modifier: Modifier) {
             native.translate((size.width - width * scale) / 2f, (size.height - height * scale) / 2f)
             native.scale(scale, scale)
             native.translate(-left, -top)
-            native.drawRect(left, top, left + width, top + height, back)
+            if (maskIntensity == null) native.drawRect(left, top, left + width, top + height, back)
             // The whole drawing at the pattern's intensity (where paths cross it is not darker).
-            native.saveLayerAlpha(left, top, left + width, top + height, (pattern.opacity * 255).toInt().coerceIn(0, 255))
-            drawing.paths.forEach { (path, shape) ->
+            val alpha = (opacity * 255).toInt().coerceIn(0, 255)
+            if (alpha == 0) {
+                native.restore()
+                return@drawIntoCanvas
+            }
+            if (alpha < 255) native.saveLayerAlpha(left, top, left + width, top + height, alpha)
+            drawing.paths.forEach { part ->
+                val path = part.path
+                val shape = part.shape
                 native.save()
-                place.setValues(floatArrayOf(shape.matrix[0], shape.matrix[2], shape.matrix[4],
-                    shape.matrix[1], shape.matrix[3], shape.matrix[5], 0f, 0f, 1f))
-                native.concat(place)
+                native.concat(part.transform)
                 if (shape.fill) native.drawPath(path, fill)
                 if (shape.stroke) native.drawPath(path, strokes.getOrPut(shape) {
                     android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
@@ -294,39 +411,56 @@ private fun TGPatternCanvas(drawing: TGPatternDrawing, modifier: Modifier) {
                 })
                 native.restore()
             }
-            native.restore()
+            if (alpha < 255) native.restore()
             native.restore()
         }
     }
 }
 
-/** How far the phone leans from where it was when the chat opened, -1 to 1 on each side (null: no sensor). */
+/** Read tilt in the wallpaper layer, never recompose its subtree from sensor events.
+ * Pause the sensor when another chat covers this one or the activity goes into the background. */
 @Composable
-private fun rememberTilt(): Pair<Float, Float>? {
+private fun rememberTilt(): State<Offset>? {
     val context = LocalContext.current
-    var x by remember { mutableFloatStateOf(0f) }
-    var y by remember { mutableFloatStateOf(0f) }
-    var present by remember { mutableStateOf(false) }
-    DisposableEffect(context) {
-        val sensors = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        val gravity = sensors?.getDefaultSensor(Sensor.TYPE_GRAVITY) ?: sensors?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-        var start: Pair<Float, Float>? = null
+    val owner = LocalView.current.findViewTreeLifecycleOwner() ?: return null
+    if (!LocalTGChatActive.current) return null
+    val sensors = remember(context) { context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager } ?: return null
+    val gravity = remember(sensors) {
+        sensors.getDefaultSensor(Sensor.TYPE_GRAVITY) ?: sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    } ?: return null
+    val tilt = remember { mutableStateOf(Offset.Zero) }
+    DisposableEffect(owner, gravity) {
+        var base = Offset.Unspecified
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
-                val now = event.values[0] to event.values[1]
-                val base = start ?: now.also { start = it }
-                // Slowly, as the web follows the pointer.
-                x += ((-(now.first - base.first) / 4f).coerceIn(-1f, 1f) - x) * 0.15f
-                y += (((now.second - base.second) / 4f).coerceIn(-1f, 1f) - y) * 0.15f
-                present = true
+                val now = Offset(event.values[0], event.values[1])
+                if (base == Offset.Unspecified) base = now
+                val old = tilt.value
+                val x = ((base.x - now.x) / 4f).coerceIn(-1f, 1f)
+                val y = ((now.y - base.y) / 4f).coerceIn(-1f, 1f)
+                val delta = Offset(x - old.x, y - old.y) * 0.15f
+                // Ignore subpixel sensor noise while the phone is resting.
+                if (delta.getDistanceSquared() > 0.000001f) tilt.value = old + delta
             }
-
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
         }
-        if (gravity != null) sensors?.registerListener(listener, gravity, SensorManager.SENSOR_DELAY_UI)
-        onDispose { sensors?.unregisterListener(listener) }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    base = Offset.Unspecified
+                    sensors.registerListener(listener, gravity, SensorManager.SENSOR_DELAY_UI)
+                }
+                Lifecycle.Event.ON_PAUSE -> sensors.unregisterListener(listener)
+                else -> Unit
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            sensors.unregisterListener(listener)
+        }
     }
-    return if (present) x to y else 0f to 0f
+    return tilt
 }
 
 // ---- «Fondo del chat»
@@ -356,6 +490,9 @@ internal fun TGWallpaperHost(store: TGStore, modern: Boolean) {
                 store.wallpapers.dismissGallery()
             }
         }
+    }
+    wallpapers.picker?.let { picker ->
+        key("themes", picker.chat.target) { TGChatThemeSheet(store, modern, picker, wallpapers.look.themes[picker.chat.target]) }
     }
     wallpapers.restoring?.let { chat ->
         key("restore", chat.id) {
@@ -411,7 +548,7 @@ private fun TGWallpaperGallery(store: TGStore, modern: Boolean, records: List<TG
 
 /** One background of the gallery: its colours at once, then the picture the core drew of it. */
 @Composable
-private fun TGGalleryTile(store: TGStore, record: TGGalleryWallpaper, modern: Boolean, choose: () -> Unit) {
+internal fun TGGalleryTile(store: TGStore, record: TGGalleryWallpaper, modern: Boolean, choose: () -> Unit) {
     val theme = LocalTGTheme.current
     val shape = RoundedCornerShape(if (modern) 10.dp else 2.dp)
     val picture by produceState<ImageBitmap?>(null, record.id) {
@@ -573,7 +710,7 @@ private fun TGWallpaperEditorSheet(store: TGStore, editor: TGWallpaperEditor, mo
 
 /** One colour: a round swatch; the one being changed is ringed. */
 @Composable
-private fun TGColorSwatch(value: String, chosen: Boolean, label: String, onClick: () -> Unit) {
+internal fun TGColorSwatch(value: String, chosen: Boolean, label: String, onClick: () -> Unit) {
     val theme = LocalTGTheme.current
     val color = runCatching { Color(android.graphics.Color.parseColor(value)) }.getOrDefault(Color.Gray)
     Box(Modifier.size(38.dp).clip(CircleShape).background(color)
@@ -584,7 +721,7 @@ private fun TGColorSwatch(value: String, chosen: Boolean, label: String, onClick
 
 /** «Giro» and «Intensidad»: a slider in «Moderno»; in «Clásico», buttons a step down and up. */
 @Composable
-private fun TGWallpaperSlider(label: String, shown: String, value: Float, range: ClosedFloatingPointRange<Float>, steps: Int, modern: Boolean,
+internal fun TGWallpaperSlider(label: String, shown: String, value: Float, range: ClosedFloatingPointRange<Float>, steps: Int, modern: Boolean,
                               onChange: (Float) -> Unit) {
     val theme = LocalTGTheme.current
     val step = (range.endInclusive - range.start) / (steps + 1)

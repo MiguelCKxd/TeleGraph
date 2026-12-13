@@ -34,6 +34,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -77,6 +79,7 @@ data class TGPresentation(
     val separatorColor: Color? = null,
     val badgeColor: Color? = null,
     val controlColor: Color? = null,
+    val messageFontSize: Int = 0,
     val headerFontSize: Int = 0,
     val nameFontSize: Int = 0,
     val previewFontSize: Int = 0,
@@ -101,6 +104,7 @@ data class TGPresentation(
                 listTimes = flag("list_times", true), listBadges = flag("list_badges", true),
                 titleColor = color("title_color"), secondaryColor = color("secondary_color"), panelColor = color("panel_color"),
                 separatorColor = color("separator_color"), badgeColor = color("badge_color"), controlColor = color("control_color"),
+                messageFontSize = number("message_font_size", 0),
                 headerFontSize = number("header_font_size", 0), nameFontSize = number("name_font_size", 0),
                 previewFontSize = number("preview_font_size", 0), metadataFontSize = number("metadata_font_size", 0),
                 titleWeight = number("title_weight", 700), buttonHeight = number("button_height", 44).coerceAtLeast(44),
@@ -114,6 +118,12 @@ internal fun lookup(source: Any?, key: String): Any? = when (source) {
     is Map<*, *> -> source[key]
     is org.json.JSONObject -> source.opt(key).takeUnless { it == org.json.JSONObject.NULL }
     else -> null
+}
+
+internal fun Color.readableOver(fill: Color): Boolean {
+    val a = luminance() + 0.05f
+    val b = fill.luminance() + 0.05f
+    return maxOf(a, b) / minOf(a, b) >= 3f
 }
 
 @Immutable
@@ -169,7 +179,13 @@ data class TGTheme(
     /** normal, fast or gentle. */
     val motion: String = "normal",
     val floatingButton: Boolean = true,
+    /** Set only inside a single conversation, never on a list or another open chat. */
+    val chatColors: ChatColors? = null,
 ) {
+    @Immutable
+    data class ChatColors(val accent: Color?, val outbox: Color?, val gradient: Brush?, val animated: Boolean,
+                          val outgoingInk: Color?)
+
     val modern: Boolean get() = design == "modern"
     /** 4.0.2: Moderno with «Transparente» and «Translúcido»: the chat's top is a pill and circles of glass. */
     val glassChat: Boolean get() = modern && transparent && translucent
@@ -185,6 +201,13 @@ data class TGTheme(
 
     /** One «em» of the interface's text (the web's --size), for sizes the web gives in em. */
     val em: Float get() = TGTextStyle.BODY.size * scale
+
+    /** Symbols and two-line titles share the bar with other controls. */
+    val barEm: Float get() = TGTextStyle.BODY.size * scale.coerceAtMost(1.2f)
+
+    /** Zero inherits the body. An explicit message size still follows system text scaling. */
+    fun messageBody(color: Color) = style(TGTextStyle.BODY, color = color)
+        .copy(fontSize = sized(presentation.messageFontSize, ems(1f)))
 
     /** The app's typeface at one of the text sizes; the system's font scale still applies (sp). */
     fun style(style: TGTextStyle, bold: Boolean = false, color: Color = text): TextStyle {
@@ -218,16 +241,27 @@ data class TGTheme(
     }
 
     /** The text over a chosen bubble colour: black or white by its luminance, as app.js's --bubble-*-ink. */
-    fun bubbleInk(out: Boolean): Color? = (if (out) bubbleOut else bubbleIn)?.let { color ->
-        fun linear(c: Float) = if (c <= 0.04045f) c / 12.92f else Math.pow((c + 0.055) / 1.055, 2.4).toFloat()
-        val luminance = 0.2126f * linear(color.red) + 0.7152f * linear(color.green) + 0.0722f * linear(color.blue)
-        if (luminance > 0.179f) Color.Black else Color.White
+    fun bubbleInk(out: Boolean): Color? {
+        if (out) chatColors?.outgoingInk?.let { return it }
+        return (if (out) bubbleOut else bubbleIn)?.let { if (it.luminance() > 0.179f) Color.Black else Color.White }
     }
 
     /** Bars, menus and sheets: the palette's colour, or a see-through one with «Translúcido». */
     fun fill(color: Color): Color = if (translucent) color.copy(alpha = 0.8f) else color
 
     companion object {
+        /** Choose the ink with the best worst-case contrast across every stop in a Telegram gradient. */
+        internal fun gradientInk(colors: List<Color>): Color {
+            var minimum = 1f
+            var maximum = 0f
+            for (color in colors) {
+                val value = color.luminance()
+                minimum = minOf(minimum, value)
+                maximum = maxOf(maximum, value)
+            }
+            return if ((minimum + 0.05f) / 0.05f >= 1.05f / (maximum + 0.05f)) Color.Black else Color.White
+        }
+
         fun from(look: Map<String, Any?>): TGTheme {
             val base = TGTheme()
             fun color(key: String, fallback: Color) = (look[key] as? String)?.let(::hex) ?: fallback
@@ -420,6 +454,9 @@ private val providedTheme = staticCompositionLocalOf { TGTheme() }
 /** Compose clocks scale springs automatically. Also stop manual animation loops at system scale zero. */
 object LocalTGTheme {
     val current: TGTheme @Composable get() = providedTheme.current
+
+    /** A nested conversation inherits the root's live animation setting and its existing observer. */
+    internal fun chat(theme: TGTheme) = providedTheme provides theme
 
     @Composable
     infix fun provides(theme: TGTheme): androidx.compose.runtime.ProvidedValue<TGTheme> {

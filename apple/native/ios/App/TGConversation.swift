@@ -379,6 +379,37 @@ public enum TGChatLine: Identifiable, Hashable, Sendable {
     }
 }
 
+/// Oldest first, as drawn. Keep both value-semantic buffers; SwiftUI asks for all the IDs but
+/// only the visible rows should have to copy a (large) TGMessage into a TGChatLine.
+struct TGChatRows: RandomAccessCollection {
+    struct Row: Identifiable {
+        let id: String
+        let index: Int
+    }
+    let messages: [TGMessage]
+    let pending: [TGPending]
+    var startIndex: Int { 0 }
+    var endIndex: Int { messages.count + pending.count }
+
+    // Pages stay in strictly increasing ID order, even after jumping to a result.
+    func lowerBound(_ id: Int64) -> Int {
+        var lower = 0, upper = messages.count
+        while lower < upper {
+            let mid = lower + (upper - lower) / 2
+            if messages[mid].id < id { lower = mid + 1 } else { upper = mid }
+        }
+        return lower
+    }
+
+    subscript(index: Int) -> Row {
+        Row(id: index < messages.count ? "m\(messages[index].id)" : "p\(pending[index - messages.count].key)", index: index)
+    }
+
+    func line(_ row: Row) -> TGChatLine {
+        row.index < messages.count ? .message(messages[row.index]) : .pending(pending[row.index - messages.count])
+    }
+}
+
 extension TGChat {
     /// «Eliminar para todos» where Telegram allows it (app.js deleteChoices).
     func deletesForEveryone(_ message: TGMessage) -> Bool {
@@ -428,6 +459,8 @@ public final class TGConversation: ObservableObject {
     /// 4.0.2: messages that left the outbox because Telegram took them, still drawn until Telegram's copy
     /// arrives, so the chat swaps one for the other instead of shrinking and growing again (a bounce on send).
     private var lingering: [String] = []
+    private var receivedOutbox = false
+    private var receivedDraft = false
     /// The header's line under the name («online», «last seen…», «3 members»).
     @Published public private(set) var status = ""
     /// The draft as the core keeps it: the composer starts from it.
@@ -489,6 +522,9 @@ public final class TGConversation: ObservableObject {
     private var translating: Task<Void, Never>?
 
     private var loadTask: Task<Void, Never>?
+    // The core clears its active peer on close. A rapid reopen must follow
+    // that peer's final draft and close, without delaying unrelated opens.
+    private var closing: [Int64: (session: UUID, task: Task<Void, Never>)] = [:]
     private var draftTask: Task<Void, Never>?
     /// Drafts and sends reach the core one at a time, in order: a draft still on its way is never
     /// saved after the message went (it would come back into the composer and stay as the draft).
@@ -556,13 +592,12 @@ public final class TGConversation: ObservableObject {
 
     public func message(_ id: Int64?) -> TGMessage? {
         guard let id else { return nil }
-        return messages.first { $0.id == id }
+        let lower = rows.lowerBound(id)
+        guard lower < messages.count, messages[lower].id == id else { return nil }
+        return messages[lower]
     }
 
-    /// Newest first: what is on its way, then the messages.
-    public var lines: [TGChatLine] {
-        pending.reversed().map(TGChatLine.pending) + messages.reversed().map(TGChatLine.message)
-    }
+    var rows: TGChatRows { TGChatRows(messages: messages, pending: pending) }
 
     /// Follows the store: another account, the lock or signing out closes the chat.
     func follow() {
@@ -588,6 +623,8 @@ public final class TGConversation: ObservableObject {
         reachedStart = false
         pending = []
         lingering = []
+        receivedOutbox = false
+        receivedDraft = false
         status = ""
         draft = ""
         draftReply = nil
@@ -629,6 +666,25 @@ public final class TGConversation: ObservableObject {
         return await task.value
     }
 
+    /// The composer can be used while open is in flight. A live outbox,
+    /// another window's draft or text already typed wins over the snapshot.
+    private func adoptOpening(_ answer: JSONValue, thread: Int64?, revision: Int) {
+        if !receivedOutbox { pending = TGPending.list(answer["outbox"], thread: thread) }
+        guard !receivedDraft, composerRevision == revision, composerText.isEmpty, editing == nil, replyTo == nil,
+              attachments.isEmpty, uploading == 0, draftTask == nil else { return }
+        let record = answer["draft"]
+        draft = record?["text"]?.string ?? ""
+        draftReply = record?["reply"]?.int
+        replyTo = draftReply
+        composerText = draft
+        draftEmoji = TGDraftEmoji.list(record?["custom"], text: draft)
+        composerEmoji = draftEmoji
+        draftFormats = TGDraftFormat.list(record?["formats"], text: draft)
+        composerFormats = draftFormats
+        composerRevision += 1
+        adoptFiles(record)
+    }
+
     /// Opens `peer`: the cached messages at once, the fresh ones by the `history` event.
     public func open(_ peer: Int64, topic: TGForumTopic? = nil) {
         guard self.peer != peer || self.topic?.id != topic?.id || discussion != nil else { return }
@@ -638,8 +694,11 @@ public final class TGConversation: ObservableObject {
         self.account = account
         self.topic = topic
         loading = true
+        let openedAt = composerRevision
+        let previous = closing[peer]?.task
         loadTask = Task { [weak self] in
-            guard let self else { return }
+            await previous?.value
+            guard let self, !Task.isCancelled else { return }
             let answer: JSONValue?
             if let topic {
                 // A topic's messages come with its answer; no `history` follows.
@@ -665,6 +724,7 @@ public final class TGConversation: ObservableObject {
                 reset()
                 return
             }
+            let page = TGMessage.list(answer["messages"])
             if topic != nil {
                 if let fresh = TGForumTopic(answer["topic"]) { self.topic = fresh }
                 cursor = answer["next"]
@@ -673,23 +733,14 @@ public final class TGConversation: ObservableObject {
                 // Phase 3l: the chat's own translation (a topic's is not asked for here).
                 adoptTranslation(answer, fresh: true)
             }
-            messages = Self.merge(messages, TGMessage.list(answer["messages"]))
-            loading = false
+            // A live edit or a history event may have beaten the cached page.
+            if loading { messages = Self.merge(page, messages); loading = false }
             translatePending()
-            pending = TGPending.list(answer["outbox"], thread: topic?.id)
-            draft = answer["draft"]?["text"]?.string ?? ""
-            draftReply = answer["draft"]?["reply"]?.int
-            replyTo = draftReply
-            composerText = draft
-            draftEmoji = TGDraftEmoji.list(answer["draft"]?["custom"], text: draft)
-            composerEmoji = draftEmoji
-            draftFormats = TGDraftFormat.list(answer["draft"]?["formats"], text: draft)
-            composerFormats = draftFormats
-            composerRevision += 1
-            adoptFiles(answer["draft"])
+            adoptOpening(answer, thread: topic?.id, revision: openedAt)
             if let choices = try? await api.defaultReactionChoices(), current(peer, account) {
                 let values = (choices["quick"] ?? choices["standard"])?.array?.compactMap(\.string) ?? []
-                if !values.isEmpty { reactionChoices = Array(values.prefix(7)) }
+                let quick = Array(values.prefix(7))
+                if !quick.isEmpty && reactionChoices != quick { reactionChoices = quick }
                 doubleTapReaction = choices["current"]?.string ?? "👍"
             }
             await loadPinned()
@@ -708,8 +759,11 @@ public final class TGConversation: ObservableObject {
         self.account = account
         discussion = TGDiscussion(source: source, post: post, channel: channel)
         loading = true
+        let openedAt = composerRevision
+        let previous = closing[source]?.task
         loadTask = Task { [weak self] in
-            guard let self else { return }
+            await previous?.value
+            guard let self, !Task.isCancelled else { return }
             let answer: JSONValue
             do {
                 answer = try await api.comments(peer: Self.number(source), id: Self.number(post))
@@ -732,17 +786,7 @@ public final class TGConversation: ObservableObject {
             messages = Self.merge(TGMessage(answer["root"]).map { [$0] } ?? [], TGMessage.list(answer["messages"]))
             loading = false
             translatePending()
-            pending = TGPending.list(answer["outbox"], thread: root)
-            draft = answer["draft"]?["text"]?.string ?? ""
-            draftReply = answer["draft"]?["reply"]?.int
-            replyTo = draftReply
-            composerText = draft
-            draftEmoji = TGDraftEmoji.list(answer["draft"]?["custom"], text: draft)
-            composerEmoji = draftEmoji
-            draftFormats = TGDraftFormat.list(answer["draft"]?["formats"], text: draft)
-            composerFormats = draftFormats
-            composerRevision += 1
-            adoptFiles(answer["draft"])
+            adoptOpening(answer, thread: root, revision: openedAt)
             await loadPinned()
         }
     }
@@ -757,7 +801,7 @@ public final class TGConversation: ObservableObject {
                                          column: .number(Double(key.column)), signature: .string(key.signature))
         }), current(peer, account, place: place) else { return nil }
         if let fresh = TGMessage(data["message"]) {
-            if self.message(fresh.id) != nil { replace(fresh) } else { messages = Self.merge(messages, [fresh]) }
+            upsert(fresh)
         }
         func text(_ name: String) -> String? {
             guard let value = data[name], !value.isNull else { return nil }
@@ -785,6 +829,7 @@ public final class TGConversation: ObservableObject {
         guard let peer else { return }
         loadTask?.cancel()
         draftTask?.cancel()
+        draftTask = nil
         // What the composer holds and the core has not saved yet (typed or attached a moment ago)
         // still becomes the draft, after the writes that were on their way.
         let text = composerText, reply = replyTo, files = attachments.map(\.key), quality = photoQuality
@@ -794,8 +839,9 @@ public final class TGConversation: ObservableObject {
                                                            || composerEmoji != draftEmoji || composerFormats != draftFormats
                                                            || (!files.isEmpty && quality != draftQuality))
         let account = self.account, previous = writing, api = api, thread = thread
+        let peers = Set([peer, discussion?.source ?? peer]), session = composeSession
         reset()
-        Task {
+        let task = Task { [weak self] in
             await previous?.value
             if unsaved, let account {
                 _ = try? await api.draft(peer: Self.number(peer), account: .string(account), text: .string(text), formats: formats,
@@ -803,47 +849,49 @@ public final class TGConversation: ObservableObject {
                                          threadRoot: thread, photoQuality: files.isEmpty ? nil : .string(quality))
             }
             _ = try? await api.close(peer: Self.number(peer))
+            for key in peers where self?.closing[key]?.session == session {
+                self?.closing[key] = nil
+            }
         }
+        writing = task
+        for key in peers { closing[key] = (session, task) }
+    }
+
+    // Decode the new records on the cooperative executor. The live chat remains
+    // main-actor isolated and can still accept events while the page is parsed.
+    private nonisolated static func readPage(_ value: JSONValue?) async -> [TGMessage] {
+        TGMessage.list(value)
     }
 
     /// The page before the oldest message shown; nothing when one is on its way or none is left.
     public func older() async {
         guard let peer, !loadingOlder, !reachedStart, !loading, let first = messages.first?.id else { return }
-        let account = self.account
+        let account = self.account, location = place, asked = cursor
+        let session = composeSession, revision = focusRevision
         loadingOlder = true
-        if let discussion, let root = discussion.root {
-            // The comments before (app.js: comments_older from where the last page ended).
-            let place = place, asked = cursor
-            let answer = try? await api.commentsOlder(peer: Self.number(peer), rootId: Self.number(root), offset: asked ?? 0)
-            guard current(peer, account, place: place) else { return }
-            loadingOlder = false
-            guard let answer else { return }
+        defer { if session == composeSession { loadingOlder = false } }
+        let answer: JSONValue?
+        if let discussion {
+            guard let root = discussion.root else { return }
+            answer = try? await api.commentsOlder(peer: Self.number(peer), rootId: Self.number(root), offset: asked ?? 0)
+        } else if let topic {
+            answer = try? await api.forumOlder(peer: Self.number(peer), topicId: Self.number(topic.id), before: asked ?? 0,
+                                               account: account.map(JSONValue.string))
+        } else {
+            answer = try? await api.older(peer: Self.number(peer), before: Self.number(first), account: account.map(JSONValue.string))
+        }
+        guard let answer else { return }
+        let page = await Self.readPage(answer["messages"])
+        guard current(peer, account, place: location), session == composeSession, revision == focusRevision else { return }
+        if discussion != nil || topic != nil {
             cursor = answer["next"]
             reachedStart = answer["more"]?.bool != true || cursor == asked
-            adoptTranslation(answer)
-            messages = Self.merge(TGMessage.list(answer["messages"]), messages)
-            translatePending()
-            return
+        } else {
+            reachedStart = !page.contains { $0.id < first }
         }
-        if let topic {
-            let answer = try? await api.forumOlder(peer: Self.number(peer), topicId: Self.number(topic.id), before: cursor ?? 0,
-                                                   account: account.map(JSONValue.string))
-            guard current(peer, account, place: .topic(topic.id)) else { return }
-            loadingOlder = false
-            guard let answer else { return }
-            cursor = answer["next"]
-            reachedStart = answer["more"]?.bool != true
-            messages = Self.merge(TGMessage.list(answer["messages"]), messages)
-            return
-        }
-        let answer = try? await api.older(peer: Self.number(peer), before: Self.number(first), account: account.map(JSONValue.string))
-        guard current(peer, account, place: nil) else { return }
-        let page = TGMessage.list(answer?["messages"])
-        loadingOlder = false
-        reachedStart = answer != nil && !page.contains { $0.id < first }
-        adoptTranslation(answer)
-        messages = Self.merge(page, messages)
-        translatePending()
+        if topic == nil { adoptTranslation(answer) }
+        if !page.isEmpty { messages = Self.merge(page, messages) }
+        if topic == nil { translatePending() }
     }
 
     // MARK: the composer
@@ -911,6 +959,12 @@ public final class TGConversation: ObservableObject {
         composerFocus += 1
     }
 
+    func setPhotoCaption(_ text: String) {
+        guard editing == nil, text != composerText else { return }
+        edited(text)
+        composerRevision += 1
+    }
+
     /// The text changed: «typing…» for the other side (at most every 5 s) and the draft after a pause.
     public func edited(_ text: String) {
         guard peer != nil, text != composerText else { return }
@@ -942,9 +996,9 @@ public final class TGConversation: ObservableObject {
     }
 
     private func saveDraft() async {
-        let scheduled = peer
+        let session = composeSession
         await write { [weak self] in
-            guard let self, let peer = self.peer, peer == scheduled, let account = self.account, self.editing == nil else { return }
+            guard let self, let peer = self.peer, self.composeSession == session, let account = self.account, self.editing == nil else { return }
             let text = self.composerText, reply = self.replyTo, emoji = self.composerEmoji, formats = self.composerFormats
             let files = self.attachments.map(\.key), quality = self.photoQuality
             guard text != self.draft || reply != self.draftReply || files != self.draftFiles || emoji != self.draftEmoji || formats != self.draftFormats
@@ -956,6 +1010,7 @@ public final class TGConversation: ObservableObject {
                                                    custom: TGDraftEmoji.spans(emoji, in: text),
                                                    reply: reply.map(Self.number) ?? .null, files: .array(files.map(JSONValue.string)),
                                                    threadRoot: self.thread, photoQuality: files.isEmpty ? nil : .string(quality))) != nil
+            guard self.composeSession == session else { return }
             if !saved, let index = self.echoes.firstIndex(where: { $0.text == text && $0.reply == reply }) {
                 self.echoes.remove(at: index)
             }
@@ -1265,7 +1320,7 @@ public final class TGConversation: ObservableObject {
         if result["queued"]?.bool == true { store.toast = store.t("Accion guardada; se enviara al volver la conexion.") }
         guard let message = TGMessage(result["message"]) else { return }
         if adding, topic == nil || message.topicID == topic?.id {
-            messages = Self.merge(messages, [message])
+            upsert(message)
         } else {
             replace(message)
         }
@@ -1627,7 +1682,7 @@ public final class TGConversation: ObservableObject {
         let formatter = DateFormatter()
         formatter.locale = TGJoined.locale(store.language)
         formatter.dateStyle = .medium
-        formatter.timeStyle = .short
+        formatter.timeStyle = store.settings["show_seconds"]?.bool == true ? .medium : .short
         return formatter.string(from: Date(timeIntervalSince1970: seconds))
     }
 
@@ -1635,7 +1690,7 @@ public final class TGConversation: ObservableObject {
         let date = Date(timeIntervalSince1970: seconds)
         let formatter = DateFormatter()
         formatter.locale = TGJoined.locale(store.language)
-        formatter.timeStyle = .short
+        formatter.timeStyle = store.settings["show_seconds"]?.bool == true ? .medium : .short
         let time = formatter.string(from: date)
         if Calendar.current.isDateInToday(date) { return time }
         formatter.timeStyle = .none
@@ -1802,7 +1857,8 @@ public final class TGConversation: ObservableObject {
         let account = self.account, place = place
         guard let list = try? await api.pinned(peer: Self.number(peer), threadRoot: thread), list.array != nil,
               current(peer, account, place: place) else { return }
-        pinned = TGMessage.list(list)
+        let next = TGMessage.list(list)
+        if next != pinned { pinned = next }
     }
 
     /// «Fijar» / «Desfijar» a message.
@@ -1930,7 +1986,7 @@ public final class TGConversation: ObservableObject {
                 TGHaptics.error()
                 return
             }
-            messages = around
+            messages = Self.ordered(around)
             reachedStart = false
             detached = true
             wantsLatest = false
@@ -1960,7 +2016,7 @@ public final class TGConversation: ObservableObject {
             // A topic's newest messages come with `forum_open`'s answer.
             guard let answer = try? await api.forumOpen(peer: Self.number(peer), topicId: Self.number(topic.id), account: account.map(JSONValue.string)),
                   current(peer, account, place: .topic(topic.id)) else { return }
-            messages = TGMessage.list(answer["messages"])
+            messages = Self.ordered(TGMessage.list(answer["messages"]))
             cursor = answer["next"]
             reachedStart = answer["more"]?.bool != true
             detached = false
@@ -2002,7 +2058,20 @@ public final class TGConversation: ObservableObject {
     }
 
     private func replace(_ message: TGMessage) {
-        if let index = messages.firstIndex(where: { $0.id == message.id }) { messages[index] = message }
+        let index = rows.lowerBound(message.id)
+        if index < messages.count, messages[index].id == message.id, messages[index] != message {
+            messages[index] = message
+        }
+    }
+
+    private func upsert(_ message: TGMessage) {
+        if let last = messages.last, last.id >= message.id {
+            let index = rows.lowerBound(message.id)
+            if messages[index].id != message.id { messages.insert(message, at: index) }
+            else if messages[index] != message { messages[index] = message }
+        } else {
+            messages.append(message)
+        }
     }
 
     // Refresh only the style fields. Replacing the whole history would disturb the reading position.
@@ -2037,7 +2106,7 @@ public final class TGConversation: ObservableObject {
         case "history":
             // A topic's messages, or a post's comments, never come this way: `history` is the chat's own.
             guard threadRoot == nil else { return true }
-            let fresh = TGMessage.list(data["messages"])
+            let fresh = Self.ordered(TGMessage.list(data["messages"]))
             retranslate(fresh)
             adoptTranslation(data)
             defer { translatePending() }
@@ -2056,8 +2125,9 @@ public final class TGConversation: ObservableObject {
             if detached { return true }
             // The latest messages again: the earlier pages already loaded stay before them (app.js).
             let oldest = fresh.first?.id ?? .max
-            messages = messages.filter { $0.id < oldest } + fresh
-            loading = false
+            let start = rows.lowerBound(oldest)
+            if !messages[start...].elementsEqual(fresh) { messages.replaceSubrange(start..., with: fresh) }
+            if loading { loading = false }
         case "message":
             // In a topic, only what is written to it (app.js: message.topic_id === open.topic.id); in a post's
             // comments, only what answers in them (message.thread_root === open.thread.root).
@@ -2069,7 +2139,7 @@ public final class TGConversation: ObservableObject {
                         let key = lingering.removeFirst()
                         pending.removeAll { $0.key == key }
                     }
-                    messages = Self.merge(messages, [message])
+                    upsert(message)
                     translatePending()
                 }
             }
@@ -2122,15 +2192,22 @@ public final class TGConversation: ObservableObject {
             pinned = pinned.compactMap(retained)
         case "read":
             let top = data["max_id"]?.int ?? 0
-            for index in messages.indices where messages[index].out && !messages[index].read && messages[index].id <= top {
-                messages[index].read = true
+            // One publication for a batch of ticks. Writing each subscript through @Published
+            // separately can copy the entire history once for each message marked as read.
+            var updated = messages, changed = false
+            for index in updated.indices where updated[index].out && !updated[index].read && updated[index].id <= top {
+                updated[index].read = true
+                changed = true
             }
+            if changed { messages = updated }
         case "outbox":
+            receivedOutbox = true
             adoptOutbox(TGPending.list(data, thread: threadRoot))
         case "draft":
             // Each topic keeps its own draft (app.js: peer + '/' + thread_root).
             guard data["thread_root"]?.int == threadRoot else { return true }
             guard let record = data["record"], record.object != nil else { return true }
+            receivedDraft = true
             let text = record["text"]?.string ?? ""
             let reply = record["reply"]?.int
             // This chat's own save coming back: the composer has moved on since (it may have been sent).
@@ -2157,28 +2234,32 @@ public final class TGConversation: ObservableObject {
             draftFormats = formats
         default:
             // A post's comments say «Comments» and the channel's name instead.
-            if discussion == nil { status = data["status"]?.string ?? "" }
+            let next = data["status"]?.string ?? ""
+            if discussion == nil, status != next { status = next }
         }
         return true
     }
 
-    /// Two runs of messages in one, oldest first, one copy of each id (the newer copy wins).
     /// 4.0.2: the outbox as the core sends it, except what was being sent and is now gone: Telegram took it and
     /// its copy is on the way, so its line stays (a second and a half at most) until that copy replaces it.
     private func adoptOutbox(_ next: [TGPending]) {
-        let kept = Set(next.map(\.key))
-        let delivered = pending.filter { $0.state == "sending" && !kept.contains($0.key) }.map(\.key)
-        guard !delivered.isEmpty else {
-            pending = next
-            return
-        }
+        guard pending != next else { return }
+        let byKey = Dictionary(next.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        let waiting = Set(lingering)
+        let delivered = pending.filter { $0.state == "sending" && byKey[$0.key] == nil && !waiting.contains($0.key) }.map(\.key)
+        if !waiting.isDisjoint(with: byKey.keys) { lingering.removeAll { byKey[$0] != nil } }
+        if delivered.isEmpty, lingering.isEmpty { pending = next; return }
         lingering.append(contentsOf: delivered)
+        let keep = Set(lingering)
         let known = Set(pending.map(\.key))
-        pending = pending.compactMap { old in next.first { $0.key == old.key } ?? (delivered.contains(old.key) ? old : nil) }
+        let updated = pending.compactMap { old in byKey[old.key] ?? (keep.contains(old.key) ? old : nil) }
             + next.filter { !known.contains($0.key) }
+        if pending != updated { pending = updated }
+        guard !delivered.isEmpty else { return }
+        let session = composeSession
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            guard let self else { return }
+            guard let self, self.composeSession == session else { return }
             let late = Set(delivered).intersection(self.lingering)
             guard !late.isEmpty else { return }
             self.lingering.removeAll { late.contains($0) }
@@ -2186,10 +2267,38 @@ public final class TGConversation: ObservableObject {
         }
     }
 
+    /// The core normally supplies strictly increasing IDs. Repair only a disordered page, keeping
+    /// the last copy of any duplicate. Pinned messages and search results keep their own order.
+    private static func ordered(_ page: [TGMessage]) -> [TGMessage] {
+        for index in page.indices.dropFirst() where page[index - 1].id >= page[index].id {
+            var byID: [Int64: TGMessage] = [:]
+            for message in page { byID[message.id] = message }
+            return byID.values.sorted { $0.id < $1.id }
+        }
+        return page
+    }
+
+    /// Most calls append one sent/received message or prepend a page. Merge overlapping pages in
+    /// one pass, the second copy wins, without hashing and sorting the entire chat on each send.
     static func merge(_ first: [TGMessage], _ second: [TGMessage]) -> [TGMessage] {
-        var byID: [Int64: TGMessage] = [:]
-        for message in first { byID[message.id] = message }
-        for message in second { byID[message.id] = message }
-        return byID.values.sorted { $0.id < $1.id }
+        let a = ordered(first), b = ordered(second)
+        guard let last = a.last, let start = b.first else { return a.isEmpty ? b : a }
+        if last.id < start.id { return a + b }
+        var result: [TGMessage] = []
+        result.reserveCapacity(a.count + b.count)
+        var i = 0, j = 0
+        while i < a.count && j < b.count {
+            if a[i].id < b[j].id {
+                result.append(a[i])
+                i += 1
+            } else {
+                if a[i].id == b[j].id { i += 1 }
+                result.append(b[j])
+                j += 1
+            }
+        }
+        result.append(contentsOf: a[i...])
+        result.append(contentsOf: b[j...])
+        return result
     }
 }

@@ -26,6 +26,7 @@ public struct TGPresentation: Equatable, Sendable {
     public var listAvatars = true, listTimes = true, listBadges = true
     public var titleColor: Color?, secondaryColor: Color?, panelColor: Color?
     public var separatorColor: Color?, badgeColor: Color?, controlColor: Color?
+    public var messageFontSize: CGFloat = 0
     public var headerFontSize: CGFloat = 0, nameFontSize: CGFloat = 0
     public var previewFontSize: CGFloat = 0, metadataFontSize: CGFloat = 0
     public var titleWeight = 700
@@ -59,6 +60,7 @@ public struct TGPresentation: Equatable, Sendable {
         separatorColor = color("separator_color")
         badgeColor = color("badge_color")
         controlColor = color("control_color")
+        messageFontSize = number("message_font_size")
         headerFontSize = number("header_font_size")
         nameFontSize = number("name_font_size")
         previewFontSize = number("preview_font_size")
@@ -102,6 +104,57 @@ public struct TGTheme: Equatable, Sendable {
     /// a view that limits Dynamic Type, as the bars do, limits the sizes given in em too.
     public var textFactor: CGFloat?
     private var bubbleInHex = "", bubbleOutHex = ""
+    var outgoingGradient: [Color] = []
+    var animateGradient = false
+    private var outgoingInk: Color?
+    private var incomingLink: Color?
+    private var outgoingLink: Color?
+
+    func chatLink(out: Bool, fallback: Color) -> Color {
+        (out ? outgoingLink : incomingLink) ?? fallback
+    }
+
+    private static func relativeLight(_ hex: String) -> Double {
+        func linear(_ value: Int) -> Double {
+            let c = Double(value) / 255
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        let number = Int(hex.dropFirst(), radix: 16) ?? 0
+        return 0.2126 * linear(number >> 16 & 0xFF) + 0.7152 * linear(number >> 8 & 0xFF) + 0.0722 * linear(number & 0xFF)
+    }
+
+    // Choose the ink with the best worst-case contrast across the entire gradient.
+    static func gradientInk(_ colors: [String]) -> Color {
+        let stops = colors.map(relativeLight)
+        return ((stops.min() ?? 0) + 0.05) / 0.05 >= 1.05 / ((stops.max() ?? 0) + 0.05) ? .black : .white
+    }
+
+    private func legible(_ accent: String, on colors: [String]) -> Color? {
+        let tint = Self.relativeLight(accent) + 0.05
+        if bubbles && !colors.allSatisfy({ color in
+            let stop = Self.relativeLight(color) + 0.05
+            return max(tint, stop) / min(tint, stop) >= 3
+        }) { return nil }
+        return Color(hex: accent)
+    }
+
+    func conversation(_ palette: TGChatPalette?) -> Self {
+        guard let palette else { return self }
+        var copy = self
+        copy.strong = Color(hex: palette.accent)
+        copy.presentation.controlColor = copy.strong
+        copy.outgoingInk = Self.gradientInk(palette.outgoing)
+        copy.incomingLink = legible(palette.accent, on: [palette.incoming])
+        copy.outgoingLink = legible(palette.outbox, on: palette.outgoing)
+        copy.bubbleInHex = palette.incoming
+        copy.bubbleOutHex = palette.outgoing.first ?? palette.outbox
+        copy.bubbleIn = Color(hex: copy.bubbleInHex)
+        copy.bubbleOut = Color(hex: copy.bubbleOutHex)
+        copy.outgoingGradient = palette.outgoing.map { Color(hex: $0) }
+        copy.animateGradient = palette.animated && !reduceMotion
+        return copy
+    }
+
     /// The options only the native designs offer (native_ui.NATIVE_OPTIONS).
     public var closePicker = true
     /// 4.0.1: the folders under each chat, the bottom tabs and Modern's transparent bars.
@@ -118,14 +171,10 @@ public struct TGTheme: Equatable, Sendable {
 
     /// The text over a chosen bubble colour: black or white by its luminance, as app.js's --bubble-*-ink.
     public func bubbleInk(out: Bool) -> Color? {
+        if out, let outgoingInk { return outgoingInk }
         let hex = out ? bubbleOutHex : bubbleInHex
-        guard hex.count == 7, let number = Int(hex.dropFirst(), radix: 16) else { return nil }
-        func linear(_ value: Int) -> Double {
-            let c = Double(value) / 255
-            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
-        }
-        let luminance = 0.2126 * linear(number >> 16 & 0xFF) + 0.7152 * linear(number >> 8 & 0xFF) + 0.0722 * linear(number & 0xFF)
-        return luminance > 0.179 ? .black : .white
+        guard hex.count == 7, Int(hex.dropFirst(), radix: 16) != nil else { return nil }
+        return Self.relativeLight(hex) > 0.179 ? .black : .white
     }
 
     public init() {}
@@ -202,10 +251,23 @@ public struct TGTheme: Equatable, Sendable {
 
     /// The app's typeface at a size of the system's text styles, so Dynamic Type still applies.
     public func font(_ style: Font.TextStyle, bold strong: Bool = false) -> Font {
-        let (design, weight) = face(strong)
-        var result = Font.system(style, design: design).weight(weight)
-        if font == "handwriting" { result = result.italic() }
-        return result
+        // The sizes match TGTextStyle on Android. ems applies the app setting
+        // and the Dynamic Type size of this view, including limits on bars.
+        let points: CGFloat
+        switch style {
+        case .largeTitle: points = 34
+        case .title: points = 28
+        case .title2: points = 22
+        case .title3: points = 20
+        case .headline, .body: points = 17
+        case .callout: points = 16
+        case .subheadline: points = 15
+        case .footnote: points = 13
+        case .caption: points = 12
+        case .caption2: points = 11
+        default: points = 17
+        }
+        return ems(points / 17, bold: strong)
     }
 
     /// The app's typeface at `value` em (the web's font-size: .8em and friends), or at `px` when a
@@ -218,6 +280,15 @@ public struct TGTheme: Equatable, Sendable {
         if font == "handwriting" { result = result.italic() }
         return result
     }
+
+    /// Zero inherits the app size. An explicit message size still follows Dynamic Type.
+    var messageFont: Font { ems(1, px: presentation.messageFontSize) }
+
+    /// Keep hit targets usable without scaling gaps and margins up with very large text.
+    var layoutEm: CGFloat { scaled(17 * min(1.25, max(0.8, scale))) }
+
+    /// Compact symbols and two-line titles share a fixed amount of space with the text field or navigation buttons.
+    var barFontScale: CGFloat { min(scale, 1.2) }
 
     /// «Title weight» for names and titles.
     public var titleFont: Font { ems(1, px: presentation.headerFontSize, weight: presentation.titleWeight) }

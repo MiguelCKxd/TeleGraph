@@ -364,7 +364,7 @@ internal fun TGAccountEditScreen(store: TGStore, modern: Boolean, addAccount: ()
 
 /** A group of rows with Telegram's note under it: rounded in Moderno, framed in Clásico. */
 @Composable
-private fun TGEditSection(modern: Boolean, note: String?, footer: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+internal fun TGEditSection(modern: Boolean, note: String?, footer: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     val theme = LocalTGTheme.current
     val shape = if (modern) RoundedCornerShape(12.dp) else RectangleShape
     Column(Modifier.padding(top = 10.dp)) {
@@ -377,13 +377,13 @@ private fun TGEditSection(modern: Boolean, note: String?, footer: (@Composable (
 }
 
 @Composable
-private fun TGEditDivider(modern: Boolean) {
+internal fun TGEditDivider(modern: Boolean) {
     val theme = LocalTGTheme.current
     Box(Modifier.fillMaxWidth().padding(start = if (modern) 44.dp else 0.dp).size(height = 1.dp, width = 0.dp).background(theme.line.copy(alpha = 0.6f)))
 }
 
 @Composable
-private fun TGEditField(value: String, change: (String) -> Unit, placeholder: String, single: Boolean = true) {
+internal fun TGEditField(value: String, change: (String) -> Unit, placeholder: String, single: Boolean = true) {
     val theme = LocalTGTheme.current
     Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
         if (value.isEmpty()) Text(placeholder, style = theme.style(TGTextStyle.BODY, color = theme.muted))
@@ -395,7 +395,7 @@ private fun TGEditField(value: String, change: (String) -> Unit, placeholder: St
 
 /** The coloured square of a Moderno row (Telegram's), its symbol or a letter. */
 @Composable
-private fun TGEditTile(modern: Boolean, symbol: ImageVector?, tint: Color, letter: String = "") {
+internal fun TGEditTile(modern: Boolean, symbol: ImageVector?, tint: Color, letter: String = "") {
     if (!modern) return
     Box(Modifier.padding(end = 12.dp).size(30.dp).clip(RoundedCornerShape(7.dp)).background(tint).semantics { hideFromAccessibility() },
         contentAlignment = Alignment.Center) {
@@ -551,6 +551,7 @@ internal fun TGAccountPortrait(store: TGStore, account: String, version: Int, si
                 val url = java.net.URI(store.client.resource("/account-avatar", mapOf("account" to account, "v" to version.toString()))).toURL()
                 (url.openConnection() as java.net.HttpURLConnection).run {
                     connectTimeout = 5_000
+                    readTimeout = 15_000
                     try {
                         if (responseCode == 200) inputStream.use { BitmapFactory.decodeStream(it) }?.asImageBitmap() else null
                     } finally {

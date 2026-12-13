@@ -101,9 +101,10 @@ for bridge in web/native_glass.js web/native_dialogs.js native_dialogs.py; do
 done
 executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$phone/Info.plist")
 if ! xcrun nm -gU "$phone/$executable" | awk '
-  BEGIN { expected["_OBJC_CLASS_$_TGNativeGlass"] = 1; expected["_OBJC_CLASS_$_TGNativeDialogs"] = 1; expected["_OBJC_CLASS_$_TGNativeViewport"] = 1 }
+  BEGIN { expected["_OBJC_CLASS_$_TGNativeGlass"] = 1; expected["_OBJC_CLASS_$_TGNativeDialogs"] = 1; expected["_OBJC_CLASS_$_TGNativeViewport"] = 1
+          expected["_tg_aes_ige_crypt"] = 1 }
   $NF in expected { delete expected[$NF] }
-  END { for (symbol in expected) { print "Missing native UI class: " symbol; missing = 1 }; exit missing }
+  END { for (symbol in expected) { print "Missing native symbol for Python: " symbol; missing = 1 }; exit missing }
 '; then
   echo "Incomplete native UI implementation"
   exit 1

@@ -33,6 +33,8 @@ from . import native_dialogs
 from .stories import MobileStories
 from .wallpapers import ChatWallpapers
 from .account_edit import AccountEditor
+from .folder_editor import FolderEditor
+from .qr_card import QrCards
 from .native_logos import NAMES, NATIVE_LOGOS
 
 SAVE_DELAY = 3.0
@@ -197,7 +199,7 @@ from .native_ui import NativeInterface, legacy_navigation, native_options, qr_ma
 from .peer_style import PeerStyles
 
 
-class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWallpapers, ProfileGallery, MobileForums, AccountEditor):
+class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWallpapers, ProfileGallery, MobileForums, AccountEditor, FolderEditor, QrCards):
     def __init__(self, data_dir, system, locale=''):
         self.root = Path(data_dir)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -444,8 +446,8 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         self.locked = self.lock_record() is not None
         self.make_accounts()
         _install_window_shim(self)
-        from tg_ascii.outbox import Outbox
-        self.outbox = Outbox(_OutboxHost(self))
+        from .video_notes import MobileOutbox
+        self.outbox = MobileOutbox(_OutboxHost(self))
         self.outbox.subscribe(self.outbox_changed)
         # Sent attachments do not stay on the phone (an hour covers files
         # chosen but not sent yet).
@@ -638,6 +640,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             if getattr(self, '_push_token', None):
                 self.loop.create_task(self.sync_push_registration())
             self.loop.create_task(self._sync_background())
+            self.loop.create_task(self.refresh_account_themes())
             self.apply_notification_permission()
             self.keep_connected()
             self.publish_wear_appearance()
@@ -1249,6 +1252,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                 self.emit('connection', payload)
                 if payload == 'online':
                     self.schedule_draft_sync(pull=True)
+                    self.loop.create_task(self.refresh_account_themes())
                     self.outbox.online(key)
                     self.loop.create_task(self.refresh_chats())
             return
@@ -1352,6 +1356,9 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                 chat.entity.emoji_status = status
             self.emit('emoji_status', {'peer': peer, 'status': emoji_status_id(types.SimpleNamespace(emoji_status=status)),
                                       'until': emoji_status_expiry(status)})
+        elif kind == 'chat_theme':
+            if payload == self.open_peer or str(payload) in self.saved_chat_themes(key):
+                self.loop.create_task(self.refresh_chat_theme(key, payload))
         elif kind == 'reaction':
             peer, ident = payload
             self.loop.create_task(self.refresh_message(peer, ident))
@@ -1370,6 +1377,8 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             self.receive_draft(peer, draft)
         elif kind == 'dialogs':
             self.loop.create_task(self.refresh_chats())
+            # 4.2: folders created, changed, deleted or reordered in another Telegram app.
+            self.sync_folders_soon()
 
     async def refresh_message(self, peer, ident):
         backend = self.backend
@@ -2497,9 +2506,13 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         return {'key': item.key}
 
     async def api_discard_files(self, keys):
+        # The local reply to an accepted send may be lost. Never delete its queued media.
+        pending = {str(path) for item in (self.outbox.items if self.outbox else ()) for path in item.paths}
         for key in keys:
             try:
-                self.staged(key).unlink()
+                path = self.staged(key)
+                if str(path) not in pending:
+                    path.unlink()
             except (ValueError, OSError):
                 pass
         return True
@@ -2681,6 +2694,12 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         if preview and preview != key:
             await self.api_discard_files([preview])
         return {'key': item.key}
+
+    async def api_send_video_note(self, peer, key, duration, reply_to=None, silent=False,
+                                  thread_root=None, account=None, topic_id=None):
+        """Queue a square H.264 recording as a round Telegram video message."""
+        from .video_notes import queue_video_note
+        return await queue_video_note(self, peer, key, duration, reply_to, silent, thread_root, account, topic_id)
 
     async def api_pick_files(self, kind='any'):
         """Android: the system picker (the WebView cannot open one)."""
@@ -3297,7 +3316,10 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                            'emojis': custom_emoji_spans(str(title), getattr(raw, 'entities', None)),
                            'still': bool(getattr(folder, 'title_noanimate', False)),
                            # 4.0.1: the folder's tag colour (0-6, Telegram's peer colours), or None.
-                           'color': getattr(folder, 'color', None)})
+                           'color': getattr(folder, 'color', None),
+                           # 4.2: its icon and whether it is a shared folder (a chat folder link).
+                           'icon': getattr(folder, 'emoticon', None) or '',
+                           'shared': type(folder).__name__ == 'DialogFilterChatlist'})
         return result
 
     async def api_recent_searches(self, account, scope, query=None, clear=False):
@@ -4489,6 +4511,10 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         if self.account != 'account':
             values['chats'] = values['chat_sync'] = {}
         values['chat_wallpapers'] = self.chat_wallpapers(self.account)
+        values['chat_themes'] = self.saved_chat_themes(self.account)
+        suspended = values['chat_wallpapers'].pop('_under_theme', {})
+        if 'all' in suspended:
+            values['chat_wallpapers']['fallback'] = suspended['all']
         folder = self.root / 'mobile-backgrounds'
         values['chats'] = {str(peer): name for peer, name in values['chats'].items()
                            if name == 'interface' or (folder / str(name)).is_file()}
@@ -4529,6 +4555,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                          and item.get('account') and item['account'] != self.account]
         saved = {**values, 'windows': other_windows + values['windows']}
         saved.pop('chat_wallpapers', None)
+        saved.pop('chat_themes', None)
         entries, fallback = self.account_backgrounds(self.stored_appearance())
         if self.account in entries or values['background_sync'] or values['background'] != fallback:
             entries[self.account] = {'name': values['background'], 'sync': bool(values['background_sync'])}
@@ -7340,9 +7367,9 @@ def audio_json(message):
     """Voice message / audio file details (duration, voice) for the player."""
     if message.media_kind != 'audio':
         document = getattr(message.media, 'document', None)
-        if any(type(item).__name__ == 'DocumentAttributeVideo' and getattr(item, 'round_message', False)
-               for item in getattr(document, 'attributes', None) or ()):
-            return {'round': True}  # video message (circle): can be transcribed
+        for item in getattr(document, 'attributes', None) or ():
+            if type(item).__name__ == 'DocumentAttributeVideo' and getattr(item, 'round_message', False):
+                return {'round': True, 'duration': max(1, round(getattr(item, 'duration', 0) or 0))}
         return {}
     document = getattr(message.media, 'document', None)
     for attribute in getattr(document, 'attributes', None) or ():

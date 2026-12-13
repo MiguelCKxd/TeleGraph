@@ -3,40 +3,81 @@ import SwiftUI
 
 @available(iOS 17.0, *)
 @MainActor enum TGEmojiArt {
-    static let cache = NSCache<NSURL, UIImage>()
+    static let cache: NSCache<NSURL, UIImage> = {
+        let images = NSCache<NSURL, UIImage>()
+        images.countLimit = 160
+        images.totalCostLimit = 32 * 1024 * 1024
+        return images
+    }()
+
+    // Several bubbles, reactions and the picker often need the same document in
+    // one frame. Keep the request alive only while at least one view needs it.
+    private struct Request {
+        let task: Task<UIImage?, Never>
+        var readers: Set<UUID> = []
+    }
+    private static var pending: [URL: Request] = [:]
+
+    private static func release(_ url: URL, reader: UUID) {
+        guard pending[url]?.readers.remove(reader) != nil, pending[url]?.readers.isEmpty == true else { return }
+        pending.removeValue(forKey: url)?.task.cancel()
+    }
+
+    static func source(_ url: URL) async -> UIImage? {
+        guard !Task.isCancelled else { return nil }
+        if let cached = cache.object(forKey: url as NSURL) { return cached }
+        let reader = UUID()
+        if pending[url] == nil { pending[url] = Request(task: Task { await load(url) }) }
+        pending[url]?.readers.insert(reader)
+        guard let task = pending[url]?.task else { return nil }
+        defer { release(url, reader: reader) }
+        return await withTaskCancellationHandler {
+            let image = await task.value
+            return Task.isCancelled ? nil : image
+        } onCancel: {
+            Task { @MainActor in release(url, reader: reader) }
+        }
+    }
+
+    private static func load(_ url: URL) async -> UIImage? {
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              !Task.isCancelled, let decoded = UIImage(data: data) else { return nil }
+        let ready = await decoded.byPreparingForDisplay() ?? decoded
+        guard !Task.isCancelled else { return nil }
+        let bytes = ready.cgImage.map { $0.height * $0.bytesPerRow } ?? 0
+        cache.setObject(ready, forKey: url as NSURL, cost: bytes)
+        return ready
+    }
 
     static func image(_ url: URL, side: CGFloat) async -> UIImage? {
-        let source: UIImage
-        if let cached = cache.object(forKey: url as NSURL) {
-            source = cached
-        } else {
-            guard let (data, _) = try? await URLSession.shared.data(from: url),
-                  !Task.isCancelled, let decoded = UIImage(data: data) else { return nil }
-            cache.countLimit = 160
-            cache.setObject(decoded, forKey: url as NSURL)
-            source = decoded
-        }
+        guard let source = await source(url) else { return nil }
         let size = CGSize(width: side, height: side)
         return UIGraphicsImageRenderer(size: size).image { _ in source.draw(in: CGRect(origin: .zero, size: size)) }
     }
 }
 
+private struct TGEmojiRequest: Equatable {
+    let urls: [String: URL]
+    let side: CGFloat
+}
+
 @available(iOS 17.0, *)
 extension View {
     @MainActor func tgEmojiImages(_ store: TGStore, _ emoji: [TGDraftEmoji], _ pictures: Binding<[String: UIImage]>, account: String? = nil) -> some View {
-        let client = account.map { store.client.bound(to: $0) } ?? store.client
-        let ids = Set(emoji.map(\.id))
+        let client = (account ?? store.account).map { store.client.bound(to: $0) } ?? store.client
         let side = store.theme.em * 1.12
-        let urls = ids.map { client.resource("/sticker", ["id": $0]) }
-        return task(id: urls.map(\.absoluteString).sorted() + [String(describing: side)]) {
-            if ids.isEmpty && pictures.wrappedValue.isEmpty { return }
-            pictures.wrappedValue = [:]
-            for id in ids {
-                let url = client.resource("/sticker", ["id": id])
-                let image = await TGEmojiArt.image(url, side: side)
+        var urls: [String: URL] = [:]
+        for item in emoji where urls[item.id] == nil { urls[item.id] = client.resource("/sticker", ["id": item.id]) }
+        let request = TGEmojiRequest(urls: urls, side: side)
+        return task(id: request) {
+            if request.urls.isEmpty && pictures.wrappedValue.isEmpty { return }
+            var ready: [String: UIImage] = [:]
+            for (id, url) in request.urls {
+                ready[id] = await TGEmojiArt.image(url, side: side)
                 guard !Task.isCancelled else { return }
-                pictures.wrappedValue[id] = image
             }
+            if ready != pictures.wrappedValue { pictures.wrappedValue = ready }
         }
     }
 }
@@ -63,6 +104,7 @@ struct TGEmojiField: UIViewRepresentable {
             super.layoutSubviews()
             for (range, image) in images {
                 guard NSMaxRange(range) <= textStorage.length else { image.isHidden = true; continue }
+                image.isHidden = false
                 let glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
                 let rect = layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer)
                 let side = min(rect.width, rect.height)
@@ -116,7 +158,12 @@ struct TGEmojiField: UIViewRepresentable {
             view.selectedRange = NSRange(location: min(caret, text.utf16.count), length: 0)
             DispatchQueue.main.async { self.caret = nil }
         }
-        if view.decoratedText != text || view.decoratedEmoji != emoji || view.decoratedPictures != pictures
+        if emoji.isEmpty && view.decoratedEmoji.isEmpty {
+            // TextKit already applies typing attributes. Rewriting the entire
+            // storage for each keystroke also resets the IME's typing context.
+            if view.font != font { view.font = font }
+            if view.textColor != color { view.textColor = color }
+        } else if view.decoratedText != text || view.decoratedEmoji != emoji || view.decoratedPictures != pictures
             || view.ink != color || view.font?.pointSize != font.pointSize {
             view.decoratedText = text
             view.decoratedEmoji = emoji
@@ -130,8 +177,7 @@ struct TGEmojiField: UIViewRepresentable {
     }
 
     private func decorate(_ view: Editor, font: UIFont, color: UIColor) {
-        view.images.forEach { $0.1.removeFromSuperview() }
-        view.images.removeAll()
+        var used = 0
         let attributes: [NSAttributedString.Key: Any] = [.foregroundColor: color, .font: font]
         view.textStorage.beginEditing()
         view.textStorage.setAttributes(attributes, range: NSRange(location: 0, length: view.textStorage.length))
@@ -140,10 +186,17 @@ struct TGEmojiField: UIViewRepresentable {
             guard let image = pictures[item.id], NSMaxRange(range) <= view.textStorage.length,
                   (text as NSString).substring(with: range) == item.alt else { continue }
             view.textStorage.addAttribute(.foregroundColor, value: UIColor.clear, range: range)
-            let icon = UIImageView(image: image)
-            view.addSubview(icon)
-            view.images.append((range, icon))
+            if used < view.images.count {
+                view.images[used].0 = range
+                view.images[used].1.image = image
+            } else {
+                let icon = UIImageView(image: image)
+                view.addSubview(icon)
+                view.images.append((range, icon))
+            }
+            used += 1
         }
+        while view.images.count > used { view.images.removeLast().1.removeFromSuperview() }
         view.textStorage.endEditing()
         view.typingAttributes = attributes
         view.setNeedsLayout()

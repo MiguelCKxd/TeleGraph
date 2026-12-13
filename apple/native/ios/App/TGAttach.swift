@@ -133,6 +133,38 @@ struct TGCameraPicker: UIViewControllerRepresentable {
     }
 }
 
+/// PhotosPicker can finish transferring a small image before dismissing. Presenting the
+/// editor during that transition can cancel its load and give it the picker's safe area.
+/// Observe the actual host window so another iPad scene's presentation never interferes.
+@available(iOS 17.0, *)
+private struct TGPhotoPresentationHost: UIViewRepresentable {
+    @MainActor final class Host: ObservableObject {
+        weak var view: UIView?
+
+        func ready() async -> Bool {
+            for _ in 0..<40 {
+                // A full-screen camera can temporarily remove its presenter from the window.
+                if var top = view?.window?.rootViewController {
+                    while let next = top.presentedViewController { top = next }
+                    if !top.isBeingDismissed && top.transitionCoordinator == nil &&
+                        !(top is PHPickerViewController) && !(top is UIImagePickerController) { return true }
+                }
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+            }
+            // The photo remains in the composer if something else is still presenting.
+            return false
+        }
+    }
+
+    let host: Host
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        host.view = view
+        return view
+    }
+    func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
 /// The pickers behind «Adjuntar» and what they do with what was chosen: each file goes to the core
 /// (`conversation.attach`) and its temporary copy is removed. `kind` says which one is up.
 @available(iOS 17.0, *)
@@ -142,6 +174,8 @@ struct TGAttachPickers: ViewModifier {
     @Binding var kind: TGAttachKind?
     let modern: Bool
     @State private var photos: [PhotosPickerItem] = []
+    @State private var photo: TGAttachment?
+    @StateObject private var photoHost = TGPhotoPresentationHost.Host()
     @Environment(\.tgTheme) private var theme
 
     private func showing(_ wanted: TGAttachKind...) -> Binding<Bool> {
@@ -161,16 +195,20 @@ struct TGAttachPickers: ViewModifier {
                             store.toast = store.t("Error")
                             continue
                         }
-                        await send(picked.url, asFile: false)
+                        await send(picked.url, asFile: false, preview: chosen.count == 1)
                     }
                 }
             }
             .fullScreenCover(isPresented: showing(.camera)) {
                 TGCameraPicker { url in
                     kind = nil
-                    if let url { Task { await send(url, asFile: false) } }
+                    if let url { Task { await send(url, asFile: false, preview: true) } }
                 }
                 .ignoresSafeArea()
+            }
+            .background { TGPhotoPresentationHost(host: photoHost).allowsHitTesting(false) }
+            .fullScreenCover(item: $photo) { file in
+                TGPhotoEditor(store: store, photo: file).environment(\.tgTheme, theme)
             }
             .fileImporter(isPresented: showing(.audio, .any), allowedContentTypes: kind == .audio ? [.audio] : [.item],
                           allowsMultipleSelection: true) { result in
@@ -203,9 +241,15 @@ struct TGAttachPickers: ViewModifier {
             }
     }
 
-    private func send(_ file: URL, asFile: Bool) async {
-        await conversation.attach(file, name: file.lastPathComponent, asFile: asFile)
-        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+    private func send(_ file: URL, asFile: Bool, preview: Bool = false) async {
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        // Keep albums, "as file" and videos on the normal staged-attachment path.
+        let open = preview && conversation.attachments.isEmpty && conversation.uploading == 0
+        guard await conversation.attach(file, name: file.lastPathComponent, asFile: asFile),
+              open, conversation.attachments.count == 1, let staged = conversation.attachments.first,
+              staged.isPhoto, await photoHost.ready(),
+              conversation.attachments == [staged], conversation.editing == nil, !store.locked else { return }
+        photo = staged
     }
 }
 

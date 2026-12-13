@@ -145,8 +145,13 @@ internal fun TGRichText(theme: TGTheme, text: String, formats: List<TGFormat>, s
                         client: TGClient? = store?.client, quoteStyle: TGPeerStyle = TGPeerStyle()) {
     val context = LocalTGTextLinks.current
     val shown = if (context.formats) formats else emptyList()
-    val blocks = remember(text, shown, context.links) { TGRichText.blocks(text, shown, context.links) }
     val custom = if (context.formats && client != null && store != null) emoji else emptyList()
+    // Ordinary words need neither a link regex nor a paragraph and span tree.
+    if (shown.isEmpty() && custom.isEmpty() && (!context.links || !TGTextLink.mayContainLink(text))) {
+        TGMessageText(theme, text, style, modifier)
+        return
+    }
+    val blocks = remember(text, shown, context.links) { TGRichText.blocks(text, shown, context.links) }
     if (blocks.isEmpty() || (custom.isEmpty() && blocks.size == 1 && blocks[0].plain && blocks[0].start == 0 && blocks[0].end == text.length)) {
         TGMessageText(theme, text, style, modifier)
         return
@@ -163,14 +168,18 @@ internal fun TGRichText(theme: TGTheme, text: String, formats: List<TGFormat>, s
             override val minimumTouchTargetSize: DpSize get() = DpSize.Zero
         }
     }
+    val inline = remember(store, client, custom) {
+        if (store == null || client == null || custom.isEmpty()) emptyMap() else custom.associate { item ->
+            item.id to InlineTextContent(Placeholder(1.15.em, 1.15.em, PlaceholderVerticalAlign.TextCenter)) { fallback ->
+                TGStickerImage(store, item.id, fallback, 48.dp, client = client)
+            }
+        }
+    }
     CompositionLocalProvider(LocalViewConfiguration provides exact) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         blocks.forEachIndexed { index, block ->
-            val words = tgAnnotated(theme, text, block, ink, tint, revealed, { revealed = true }, context.follow, custom)
-            val inline = if (store == null || client == null) emptyMap() else custom.associate { item ->
-                item.id to InlineTextContent(Placeholder(1.15.em, 1.15.em, PlaceholderVerticalAlign.TextCenter)) { fallback ->
-                    TGStickerImage(store, item.id, fallback, 48.dp, client = client)
-                }
+            val words = remember(theme, text, block, ink, tint, revealed, context, custom) {
+                tgAnnotated(theme, text, block, ink, tint, revealed, { revealed = true }, context.follow, custom)
             }
             // Phase 4b: hidden words are only drawn transparent, so TalkBack read them; it says «[Spoiler]» and can show them.
             val said = if (revealed || block.runs.none { it.spoiler }) Modifier else {
@@ -208,7 +217,6 @@ private fun tgAnnotated(theme: TGTheme, text: String, block: TGTextBlock, ink: C
         append(theme.messageText(text.substring(offset, run.end)))
     }
     for (run in block.runs) {
-        val piece = theme.messageText(text.substring(run.start, run.end))
         val link = run.link
         var span = tgSpan(run.styles, ink)
         if (link != null) {
@@ -217,10 +225,10 @@ private fun tgAnnotated(theme: TGTheme, text: String, block: TGTextBlock, ink: C
         when {
             run.spoiler && !revealed -> withLink(LinkAnnotation.Clickable("spoiler",
                 TextLinkStyles(span.copy(color = Color.Transparent, background = ink.copy(alpha = 0.32f), textDecoration = null))) { reveal() }) {
-                append(piece)
+                append(theme.messageText(text.substring(run.start, run.end)))
             }
             link != null && follow != null -> withLink(LinkAnnotation.Clickable(link.target, TextLinkStyles(span)) { follow(link) }) {
-                append(piece)
+                append(theme.messageText(text.substring(run.start, run.end)))
             }
             else -> withStyle(span) { appendRun(run) }
         }

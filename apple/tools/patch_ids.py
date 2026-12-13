@@ -195,6 +195,23 @@ def android_firebase(project, configuration):
     manifest.write_text(xml)
 
 
+def ios_release_optimizations(text):
+    """4.2: Release builds of the iPhone and Apple Watch apps as one module.
+
+    Briefcase's template compiles Release file by file: nothing is optimized across files. With whole-module
+    optimization, SwiftUI's views and generics are specialized and inlined across the app. Testability stays on:
+    it is what links the app with -rdynamic, which keeps the classes and functions that Python reaches by name
+    (TGNativeGlass, TGNativeDialogs, TGNativeViewport through rubicon; TGAESIGE's @_cdecl functions through
+    ctypes) exported, and so neither stripped nor hidden. Debug builds (the preview) keep their settings."""
+    def release(block):
+        # Projects patched by an earlier 4.2 build had testability turned off; turn it back on.
+        body = block.group(0).replace('ENABLE_TESTABILITY = NO;', 'ENABLE_TESTABILITY = YES;')
+        if 'SWIFT_VERSION = ' in body and 'SWIFT_COMPILATION_MODE' not in body:
+            body = re.sub(r'(\n(\s*)SWIFT_VERSION = [^;]+;)', r'\1\n\2SWIFT_COMPILATION_MODE = wholemodule;', body, count=1)
+        return body
+    return re.sub(r'/\* Release \*/ = \{\s*isa = XCBuildConfiguration;.*?name = Release;', release, text, flags=re.S)
+
+
 def ios_phone_privacy(project, text):
     """Add the phone's cache timestamps and elapsed-time use to its own bundle."""
     import plistlib
@@ -372,6 +389,12 @@ if platform == 'android':
         shutil.copyfile(Path(__file__).parent / 'android/wear-messaging.pro', gradle.parent / 'wear-messaging.pro')
     elif WATCH and "'wear-messaging.pro'" in text:
         text = text.replace(", 'wear-messaging.pro'", '').replace('minifyEnabled true', 'minifyEnabled false')
+    if not WATCH:
+        # 4.2: the phone shrinks the libraries only Kotlin reaches (tools/android/phone-shrink.pro).
+        text = text.replace('minifyEnabled false', 'minifyEnabled true')
+        if "'phone-shrink.pro'" not in text:
+            text = text.replace("'proguard-rules.pro'", "'proguard-rules.pro', 'phone-shrink.pro'")
+        shutil.copyfile(Path(__file__).parent / 'android/phone-shrink.pro', gradle.parent / 'phone-shrink.pro')
     # Run after Chaquopy's install, before it creates requirements-common.imy.
     resource_rules = "apply from: 'telegraph-resources.gradle'"
     if resource_rules not in text:
@@ -413,7 +436,7 @@ if platform == 'android':
             text = text.replace('<application', '<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <application', 1)
     else:
         # Notifications, calls, screen sharing, and the service that keeps the connection in the background.
-        permissions = ('android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS',
+        permissions = ('android.permission.CAMERA', 'android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS',
                        'android.permission.POST_NOTIFICATIONS', 'android.permission.FOREGROUND_SERVICE',
                        'android.permission.FOREGROUND_SERVICE_PHONE_CALL',
                        'android.permission.FOREGROUND_SERVICE_MICROPHONE',
@@ -426,6 +449,10 @@ if platform == 'android':
         for permission in permissions:
             if f'"{permission}"' not in text:
                 text = text.replace('<application', f'<uses-permission android:name="{permission}" />\n    <application', 1)
+        # Declaring CAMERA must not limit installation to devices with a rear camera.
+        for feature in ('android.hardware.camera', 'android.hardware.camera.autofocus', 'android.hardware.microphone'):
+            if f'"{feature}"' not in text:
+                text = text.replace('<application', f'<uses-feature android:name="{feature}" android:required="false" />\n    <application', 1)
         # The keep-alive service: remoteMessaging, or specialUse in the Google Play build (play_config.py).
         sys.path.insert(0, str(Path(__file__).resolve().parent / 'android'))
         from play_config import keep_alive_service
@@ -645,6 +672,7 @@ elif platform == 'ios':
             from prune_ios_support import clean_incremental_frameworks
             text = clean_incremental_frameworks(text)
         text = ios_phone_privacy(project, text)
+        text = ios_release_optimizations(text)
         project.write_text(ios_calls_framework(project, text))
     # ITMS-91061: Apple requires a privacy manifest in every framework that
     # contains OpenSSL ("BoringSSL / openssl_grpc"): Python's _ssl and _hashlib.

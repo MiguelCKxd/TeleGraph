@@ -86,11 +86,20 @@ internal val TGAttachKind.icon: ImageVector
 @Composable
 internal fun rememberAttach(store: TGStore, voice: () -> Unit, compose: (TGAttachKind) -> Unit): (TGAttachKind) -> Unit {
     val scope = rememberCoroutineScope()
+    var editor by remember { mutableStateOf<TGAttachment?>(null) }
+    editor?.let { photo -> TGPhotoEditor(store, photo) { editor = null } }
     return { kind ->
         when {
             kind == TGAttachKind.VOICE -> voice()
             kind.composes -> compose(kind)
-            else -> scope.launch { store.conversation.pick(kind.wire) }
+            else -> scope.launch {
+                val chat = store.conversation
+                val wasEmpty = chat.state.value.attachments.isEmpty()
+                if (chat.pick(kind.wire) && wasEmpty && (kind == TGAttachKind.GALLERY || kind == TGAttachKind.CAMERA)) {
+                    // Albums keep their composer and the edit button on each thumbnail.
+                    editor = chat.state.value.attachments.singleOrNull()?.takeIf { it.isPhoto }
+                }
+            }
         }
     }
 }
