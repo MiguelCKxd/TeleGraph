@@ -87,6 +87,9 @@ public final class TGStore: ObservableObject {
     @Published public var toast: String?
     /// 4.2: a chat folder link (t.me/addlist/…) tapped in the app, shown as «Add folder».
     @Published public var folderLink: String?
+    @Published var miniApp: TGMiniApp? {
+        didSet { if oldValue !== miniApp { oldValue?.stop() } }
+    }
     /// 4.2: the QR code screen, of a person (their id) or of this account (nil).
     @Published public var qrCode: TGQRRequest?
     /// Phase 3n: bumped when the texts change language, so the screens draw again.
@@ -153,6 +156,7 @@ public final class TGStore: ObservableObject {
     }
 
     public func stop() {
+        miniApp = nil
         events?.cancel()
         events = nil
         windows.reset()
@@ -205,7 +209,10 @@ public final class TGStore: ObservableObject {
         let newStage = TGStage(rawValue: snapshot["stage"]?.string ?? "") ?? .error
         let newLocked = snapshot["locked"]?.bool ?? false
         let newAccount = snapshot["account"]?.string
-        if newStage != stage || newLocked != locked || newAccount != account { revision += 1 }
+        if newStage != stage || newLocked != locked || newAccount != account {
+            revision += 1
+            miniApp = nil
+        }
         if newLocked || newAccount != account { notices.clear(); peerPalette = TGPeerPalette() }
         stage = newStage
         locked = newLocked
@@ -244,6 +251,7 @@ public final class TGStore: ObservableObject {
             let value = event.data.bool ?? true
             guard value != locked else { return }
             revision += 1
+            miniApp = nil
             locked = value
             windows.follow()
             if value {
@@ -263,6 +271,9 @@ public final class TGStore: ObservableObject {
             // Phase 3l: the account's chat backgrounds come with it.
             if event.account == nil || event.account == account, event.data.object != nil { wallpapers.update(event.data) }
             await loadLook()
+        case "news_settings":
+            guard !locked, let account, event.account == account else { return }
+            TGNews.feed(self).receiveSettings(event.data)
         case "connection":
             connection = event.data.string ?? ""
         case "qr":
@@ -271,6 +282,10 @@ public final class TGStore: ObservableObject {
             toast = event.data["text"]?.string
         case "status":
             if let text = event.data["text"]?.string, !text.isEmpty { toast = text }
+        case "mini_app_closed":
+            if event.account == account, let session = event.data["session"]?.string, miniApp?.session == session {
+                miniApp = nil
+            }
         case "message_notice":
             notices.receive(event.data)
         case "notice_revoked":
@@ -486,7 +501,7 @@ public final class TGStore: ObservableObject {
         "Shuffle answer order", "Hide results until the poll closes", "Only eligible subscribers can vote",
         "Allowed country codes, comma-separated (optional)", "Close after this many seconds (optional)", "Tasks",
         "One task per line", "Format", "Right to left", "Do not turn addresses into links", "Text", "Bold", "Italic",
-        "Send without sound", "Schedule message", "Scheduled messages", "No scheduled messages.", "Send now", "Vote",
+        "Send without sound", "Schedule message", "Scheduled messages", "No scheduled messages.", "Send now", "Send when online", "Vote",
         "Retract vote", "Close poll", "Attachment", "Read article",
         // Phase 3g: the message's menu and the outbox.
         "Select text", "Translation", "Summarize with Telegram AI", "Transcribe audio", "Open", "Save", "Share",
@@ -683,6 +698,19 @@ public final class TGStore: ObservableObject {
         "Resize", "Close a window before opening another.", "Todos los temas", "Copiar", "The active account changed.",
         // Phase 3v: Telegram AI.
         "Telegram AI", "Proofread", "Add emojis", "Use in draft", "Draft changed. The result was not applied.",
+        "News settings", "Reload feed", "Mark all as read", "Compact",
+        "Expanded", "More like this", "Less like this", "Post hidden. Anything else?",
+        "Don't show posts from {channel}", "Don't show posts like this", "What interests you?", "Interests",
+        "Translate posts", "Do not translate posts in", "Include archived channels", "Channels from folders",
+        "Hidden channels", "Show channel", "Show more", "Show translation",
+        "All folders", "No hidden channels",
+        "Writing tones", "New tone", "Edit tone", "Delete tone", "Remove tone", "Save tone", "Tone link",
+        "Try once", "Instructions", "Show my name", "Example", "Another example", "Result", "Tone name",
+        "Delete this tone?", "Enter a tone link", "Choose an emoji", "No tone", "Writing style",
+        "Translate", "Style", "Prompt", "Emojify", "Always use in this chat",
+        "Every message you send in this chat will be rewritten with these settings.", "Generate", "Regenerate",
+        "New style", "Add a link to my account", "Style name", "Enter a prompt",
+        "Neutral", "AI editor",
         // 4.1: Premium styles for the profile and replies.
         "Name", "Add icons to profile", "Add icons to replies", "Reset profile color",
         "Reset name color", "Use a gift", "My gifts", "Apply style", "Reply to your message",
@@ -739,6 +767,16 @@ public final class TGStore: ObservableObject {
         "Add a caption", "Reset", "Done", "Size", "Video message", "Switch camera", "Flash", "Lock recording",
         "Slide to cancel", "Mute", "Unmute", "Hold to record", "Allow camera and microphone access",
         "Trim start", "Trim end", "Playback speed", "Could not start recording.", "Nothing was recorded.",
+        // 4.3: sticker editor.
+        "Create sticker", "Cut out object", "Erase", "Restore", "Add outline", "Choose emoji for your sticker",
+        "Send sticker", "Add to Favorites", "Add to pack", "New pack", "Pack name",
+        "Duplicate", "Opacity", "Edit folders", "Select {count} items",
+        // Telegram Mini Apps and cloud themes.
+        "Open app", "Open mini app?", "Expand", "Close mini app?", "Mini app unavailable.",
+        "My themes", "Edit a copy", "Save to Telegram", "Update Android System WebView to open mini apps.", "Open link?",
+        // 4.3: albums and the writing bar.
+        "Preview: not marked as read", "Mark as read", "Reply to photo", "Hide keyboard", "This reaction is from the pack", "Chats you haven't joined", "Save to Photos", "Maximum video size", "Never", "Delete all exceptions", "Delete all exceptions?",
+        "Add exception", "Last seen and online", "Forwarded messages", "Peer-to-peer calls", "Groups and channels", "Find me by phone", "Always allow", "Never allow", "Automatic media download", "Other private chats", "Maximum file size",
         // Phase 4b: accessibility.
         "Move to next corner",
         // 4.0.1: strings.NATIVE_LIST_KEYS.

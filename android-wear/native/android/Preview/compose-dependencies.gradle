@@ -8,6 +8,8 @@ dependencies {
     implementation 'androidx.compose.material3:material3'
     implementation 'androidx.compose.material:material-icons-core'
     implementation 'androidx.activity:activity-compose:1.10.1'
+    // Origin-scoped document-start bridge for Telegram Mini Apps.
+    implementation 'androidx.webkit:webkit:1.12.1'
     // Capture to private segments, play inline and render clipped square video notes.
     implementation "androidx.camera:camera-camera2:1.4.2"
     implementation "androidx.camera:camera-lifecycle:1.4.2"

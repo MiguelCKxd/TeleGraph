@@ -8,6 +8,7 @@ WebView. The desktop service layer is reused unchanged: ``Accounts`` /
 exactly-once delivery), ``offline_store`` (local copy) and ``i18n``.
 """
 import asyncio
+import functools
 from collections import OrderedDict
 from contextlib import contextmanager
 from functools import partial
@@ -179,6 +180,17 @@ def _plus(phone):
     return '+' + phone if phone and phone[0].isdigit() else phone
 
 
+def _picture_thumbs(document):
+    """The thumbnails Telethon can download as a picture (an outline, PhotoPathSize, is not one)."""
+    from telethon import types
+    return [thumb for thumb in getattr(document, 'thumbs', None) or () if not isinstance(thumb, types.PhotoPathSize)]
+
+
+def _outline_thumb(document):
+    from telethon import types
+    return next((thumb for thumb in getattr(document, 'thumbs', None) or () if isinstance(thumb, types.PhotoPathSize)), None)
+
+
 def _safe_mimetypes():
     """Python reads the system's mime.types files; inside the macOS sandbox
     (the iOS app running on a Mac) that read is refused and the import of
@@ -194,12 +206,16 @@ def _safe_mimetypes():
 from .push_receipt import APNSRegistrationReceipt, ERROR_CODES, RPC_CODES
 from .forums import MobileForums
 from .news import MobileNews
+from .transcripts import MobileTranscripts
+from .sticker_editor import StickerEditor
+from .mini_apps import MiniApps
+from .ai_writer import AIWriter
 from . import store_restrictions
 from .native_ui import NativeInterface, legacy_navigation, native_options, qr_matrix
 from .peer_style import PeerStyles
 
 
-class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, MobileStories, ChatWallpapers, ProfileGallery, MobileForums, AccountEditor, FolderEditor, QrCards):
+class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, MobileChatExports, MobileStories, ChatWallpapers, ProfileGallery, MobileForums, AccountEditor, FolderEditor, QrCards, StickerEditor, MiniApps, AIWriter):
     def __init__(self, data_dir, system, locale=''):
         self.root = Path(data_dir)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -332,14 +348,24 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         asyncio.set_event_loop(self.loop)
         self.loop.run_forever()
 
-    def start(self):
+    # 4.3: background jobs (push, replies) may wait this long for the local server; the window never waits.
+    START_TIMEOUT = 90
+
+    def start(self, wait=True):
+        """Start the worker thread and the local server. With wait=False the caller gets the future of the port
+        instead of blocking: the window keeps its launch screen while a slow or busy device starts, rather than
+        closing on a timeout (iOS also ends apps that take too long inside didFinishLaunching)."""
         _safe_mimetypes()
+        # Read before the window draws its launch screen, so a locked app never shows the account's logo.
+        self.locked = self.lock_record() is not None
         self.thread.start()
-        return asyncio.run_coroutine_threadsafe(self._start(), self.loop).result(timeout=20)
+        self.started = asyncio.run_coroutine_threadsafe(self._start(), self.loop)
+        if not wait:
+            return self.started
+        return self.started.result(timeout=self.START_TIMEOUT)
 
     async def _start(self):
         from .server import Server
-        self.locked = self.lock_record() is not None
         self.server = Server(self)
         self.port = await self.server.start()
         self.loop.create_task(self.boot())
@@ -390,6 +416,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
 
     def set_stage(self, stage, error=''):
         if stage != 'ready':
+            self.invalidate_mini_apps()
             self.disconnect_tv()
         self.stage, self.error = stage, error
         if stage == 'loading':
@@ -536,6 +563,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             self._push_check = None
         native_dialogs.cancel(self)
         self.invalidate_exports()
+        self.invalidate_mini_apps()
         await self.close_downloads()
         await self.close_media_requests()
         if self.outbox is not None:
@@ -785,6 +813,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                 'emoji_status_until': emoji_status_expiry(getattr(chat.entity, 'emoji_status', None)),
                 'photo': str(photo) if photo is not None else None,
                 'delete_received': bool(getattr(chat.entity, 'creator', False) or getattr(admin, 'delete_messages', False)),
+                'send_when_online': self._sends_when_online(chat),
                 'delete_local': chat.kind != 'channel' and not (chat.kind == 'group' and chat.id <= -1_000_000_000_000),
                 'online': self._online_until(chat) > time.time(),
                 'unread_mark': chat.unread_mark, 'preview': self.text(preview.get('text', '')),
@@ -870,6 +899,17 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         self.emit('outbox', self.outbox_items(account, peer))
         if account == self.account:  # the list's ◷ / ✓ for that chat
             self.patch_chat(peer)
+
+    def _sends_when_online(self, chat):
+        """4.3: Telegram offers «Send when online» in a private chat with a person whose last seen it shows
+        (offline now, with a time), never with a bot or with yourself."""
+        backend = self.backend
+        if (chat.kind != 'user' or getattr(chat.entity, 'bot', False) or getattr(chat.entity, 'is_self', False)
+                or chat.id == getattr(getattr(backend, 'client', None), '_self_id', None)):
+            return False
+        presence = getattr(backend, '_presence', None) or {}
+        status = presence.get(chat.id, getattr(chat.entity, 'status', None))
+        return type(status).__name__ == 'UserStatusOffline'
 
     def _online_until(self, chat):
         """Only explicit Telegram presence counts. Never infer it from typing or last seen."""
@@ -1055,6 +1095,8 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                 messages[message.id] = message
                 in_thread = True
         self.emit('message', {'peer': peer, 'message': self.peer_styles.rows(self, peer, [message])[0]})
+        self.auto_save.consider(key, peer, message)  # 4.3 (punto 22): «Guardar en Fotos» de Telegram.
+        self.auto_download.consider(key, peer, message)  # 4.3 (punto 21): descarga automática.
         if in_thread and not self.in_background and not self.locked and not message.outgoing:
             self.loop.create_task(self._read_comments(self.backend, peer, root, [message]))
         self.schedule_save()
@@ -1065,15 +1107,14 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         from tg_ascii.i18n import tr
         if message.outgoing or message.service or not self.prefs:
             return
-        values = self.prefs.values
         # As on desktop: with the app in front, other chats notify; the chat being
         # read only with "Notify for the open chat" (notify_active).
         def reading_here():
-            if key != self.account or self.in_background or self.prefs.values.get('notify_active', False):
+            if key != self.account or self.in_background or self.notify_pref('notify_active', key):
                 return False
             return self.reading_message(key, peer, message)
 
-        if not values.get('notifications', True) or reading_here():
+        if not self.notify_pref('notifications', key) or reading_here():
             return
         if getattr(message, 'read', False):
             return
@@ -1102,7 +1143,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             policy = {'enabled': True, 'preview': False, 'sound': False}
         sender_id = getattr(message, 'sender_id', None) or (peer if peer > 0 else None)
         def allowed():
-            return (policy['enabled'] and self.prefs.values.get('notifications', True)
+            return (policy['enabled'] and self.notify_pref('notifications', key)
                     and not reading_here() and key not in self._push_logging_out and self.accounts
                     and self.accounts.services.get(key) is service and service.backend is backend)
 
@@ -1120,7 +1161,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         try:
             picture = None
             if (self.in_background and sender_id and policy['preview'] and self.lock_record() is None
-                    and self.prefs.values.get('notify_preview', True)):
+                    and self.notify_pref('notify_preview', key)):
                 # An avatar must belong to the same Telegram account as the message.
                 path = self.root / 'mobile-avatars' / key / f'{int(sender_id)}.jpg'
                 try:
@@ -1139,11 +1180,10 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             if not allowed() or (not banner and self.native_notify is None):
                 self.notification_history.record('suppressed', 'live', f'{key}:{peer}:{receipt[2]}')
                 return
-            values = self.prefs.values
             protected = self.lock_record() is not None
             if protected:
                 title = 'TeleGraph'
-            private = protected or not values.get('notify_preview', True) or not policy['preview']
+            private = protected or not self.notify_pref('notify_preview', key) or not policy['preview']
             body = tr('New message') if private else (self.text(preview_text(message)) or tr('New message'))
             count = self.notify_counts.get((key, peer), 0) + 1
             owner = (getattr(self.accounts, 'identities', None) or {}).get(key)
@@ -1180,7 +1220,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                 if reply_user is not None:
                     details.update(reply_user=reply_user, message_id=receipt[2])
                 result = self.native_notify(key, peer, title or 'TeleGraph', body[:400], count,
-                                            policy['sound'] and values.get('notify_sound', True) is not False,
+                                            policy['sound'] and self.notify_pref('notify_sound', key),
                                             **details)
                 if isawaitable(result):
                     await result
@@ -1255,6 +1295,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                     self.loop.create_task(self.refresh_account_themes())
                     self.outbox.online(key)
                     self.loop.create_task(self.refresh_chats())
+                    self.prefetch_news_soon(key)
             return
         if kind == 'delete':
             from .chat_translations import ChatTranslations
@@ -2358,6 +2399,36 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         """Return Lottie JSON or WebM for moving stickers and custom emoji."""
         return await self._sticker_asset(int(ident), animated=True)
 
+    async def standard_animation(self, emoji):
+        """Resolve a Unicode reaction or single emoji without rewriting the message or its entities."""
+        from tg_ascii.sticker_search import cached, emoji_query
+        from telethon import functions, types
+        account, backend = self.account, self.backend
+        value = emoji.replace('\ufe0f', '')
+        if not backend or len(value) > 16 or not emoji_query(value):
+            return None
+
+        async def catalogue():
+            result = await backend.client(functions.messages.GetStickerSetRequest(
+                types.InputStickerSetAnimatedEmoji(), hash=0))
+            documents = {doc.id: doc for doc in result.documents}
+            return {pack.emoticon.replace('\ufe0f', ''): documents[pack.documents[0]]
+                    for pack in result.packs if pack.documents and pack.documents[0] in documents}
+
+        standard = await cached(backend, ('mobile-animated-emoji',), catalogue, ttl=3600)
+        document = standard.get(value)
+        if document is None:
+            available = await cached(backend, ('available-reactions', getattr(backend, '_config_epoch', 0)),
+                                     lambda: backend.client(functions.messages.GetAvailableReactionsRequest(hash=0)),
+                                     ttl=3600)
+            document = next((r.select_animation for r in available.reactions
+                             if r.reaction.replace('\ufe0f', '') == value and not r.inactive), None)
+        self.check_backend_context(account, backend)
+        if document is None:
+            return None
+        self.remember_documents([document])
+        return await self.sticker_animation(document.id)
+
     async def _sticker_asset(self, ident, animated):
         import gzip
         folder = self.root / 'mobile-stickers'
@@ -2405,8 +2476,22 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                         return None
                     path = video if mime == 'video/webm' else lottie
                 else:
-                    if mime != 'image/webp' and not getattr(document, 'thumbs', None):
-                        return None
+                    if mime != 'image/webp' and not _picture_thumbs(document):
+                        # 4.3: an animated emoji with no still picture: its outline, so patterns and pickers show it.
+                        outline = _outline_thumb(document)
+                        if outline is None:
+                            return None
+                        from .sticker_outline import png
+                        data = await asyncio.to_thread(png, outline.bytes)
+                        if not data:
+                            return None
+                        temporary = still.with_name(f'.{still.name}.tmp')
+                        try:
+                            await asyncio.to_thread(temporary.write_bytes, data)
+                            temporary.replace(still)
+                        finally:
+                            temporary.unlink(missing_ok=True)
+                        return still
                     path = still
                 with tempfile.NamedTemporaryFile(dir=folder, prefix='.sticker-', delete=False) as stream:
                     temp = Path(stream.name)
@@ -2482,8 +2567,20 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         except OSError:
             pass
 
+    ALBUM_SIZE = 10  # Telegram's limit per album; more files go out as consecutive albums
+    MAX_ATTACHMENTS = 100  # what one message from the composer may carry (as several albums)
+
+    @functools.cached_property
+    def album_captions(self):
+        from .album_captions import AlbumCaptions
+        return AlbumCaptions(self.root / 'mobile')
+
     async def api_send_files(self, peer, keys, caption='', reply_to=None, silent=False, schedule=None,
-                             account=None, thread_root=None, spans=(), custom=(), topic_id=None, photo_quality=None):
+                             account=None, thread_root=None, spans=(), custom=(), topic_id=None, photo_quality=None,
+                             captions=None):
+        """Send the staged files: up to 10 in one album, more as consecutive albums of up to 10 (4.3).
+        `caption` (with its formatting) goes on the first file; `captions`, aligned with `keys`, is each other
+        file's own text from the photo editor."""
         from tg_ascii.outbox import Pending
         from tg_ascii.media_quality import validate_photo_quality
         photo_quality = validate_photo_quality(photo_quality)
@@ -2494,16 +2591,30 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             reply_to = None if reply_to == thread_root else reply_to
         caption = str(caption or '')
         formats, custom = self.outgoing_format(caption, spans, custom)
-        paths = [str(self.staged(key)) for key in keys][:10]
+        paths = [str(self.staged(key)) for key in keys]
         if not paths:
             raise ValueError('empty')
-        item = Pending(account=self.account, peer=peer, text=caption, paths=paths,
-                       reply_to=reply_to, silent=bool(silent), schedule=scheduled_at(schedule),
-                       thread_root=thread_root, topic_id=topic_id, format_spans=formats, custom_spans=custom,
-                       photo_quality=photo_quality)
-        self.outbox.add(item, require_persistence=True)
+        from .album_captions import CAPTION_LIMIT
+        own = [str(value or '')[:CAPTION_LIMIT] for value in list(captions or ())[:len(paths)]]
+        own += [''] * (len(paths) - len(own))
+        # Each photo after an album's first keeps its own caption until the album is sent (album_captions).
+        later = {path: text for index, (path, text) in enumerate(zip(paths, own)) if index % self.ALBUM_SIZE and text}
+        if later:
+            self.album_captions.remember(later)
+        items = []
+        for start in range(0, len(paths), self.ALBUM_SIZE):
+            first = start == 0
+            chunk = paths[start:start + self.ALBUM_SIZE]
+            # The next album's text is its own first photo's caption; what was written is not repeated.
+            item = Pending(account=self.account, peer=peer, text=caption if first else own[start], paths=chunk,
+                           reply_to=reply_to if first else None, silent=bool(silent), schedule=scheduled_at(schedule),
+                           thread_root=thread_root, topic_id=topic_id,
+                           format_spans=formats if first else [], custom_spans=custom if first else [],
+                           photo_quality=photo_quality)
+            self.outbox.add(item, require_persistence=True)
+            items.append(item)
         self.set_draft(int(peer), '', thread_root)
-        return {'key': item.key}
+        return {'key': items[0].key, 'keys': [item.key for item in items]}
 
     async def api_discard_files(self, keys):
         # The local reply to an accepted send may be lost. Never delete its queued media.
@@ -2891,6 +3002,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             self.emit('chat', self.chat_json(chat))
         if self.backend is not None:
             self.peer_styles.prepare(self)
+            AIWriter._prepare_chat_style(self, peer)
             self.loop.create_task(self.reload_and_read(peer) if read else self.refresh_history(peer))
             self.loop.create_task(self.refresh_header(peer))
         return {'peer': peer, 'messages': self.peer_styles.rows(self, peer, cached or []),
@@ -3043,7 +3155,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         formats, custom = self.outgoing_format(text, spans, custom, emojis)
         item = Pending(account=self.account, peer=peer, text=text, reply_to=reply_to, silent=bool(silent),
                        thread_root=thread_root, topic_id=topic_id, schedule=scheduled_at(schedule), format_spans=formats, custom_spans=custom)
-        self.outbox.add(item, require_persistence=True)
+        AIWriter._enqueue_text(self, item)
         self.set_draft(int(peer), '', thread_root)
         return {'key': item.key}
 
@@ -3096,7 +3208,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         formats = [tuple(span) for span in formats]
         custom = [(start, end, int(ident), alt) for start, end, ident, alt in custom]
         formatted_entities(text, formats, custom)
-        paths = [str(self.staged(key)) for key in files[:10]]
+        paths = [str(self.staged(key)) for key in files[:self.MAX_ATTACHMENTS]]
         record = {'text': text, 'formats': formats, 'custom': custom, 'reply': reply, 'files': paths}
         if photo_quality is not None:
             record['photo_quality'] = photo_quality
@@ -3738,6 +3850,18 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                     [v for v in quick if v.isascii() and v.isdecimal()] +
                     [str(value) for value in custom or () if isinstance(value, int)]))}
 
+    async def api_reaction_list(self, account, peer, id, value=None, offset=''):
+        """4.3: who reacted to a message (with [value] or with anything), a page at a time."""
+        from tg_ascii.secret_chats import is_secret_peer
+        from .reaction_list import reaction_list
+        self.check_active_account(account)
+        if is_secret_peer(int(peer)) or int(id) <= 0:
+            raise ValueError('Invalid message.')
+        backend = self.backend
+        result = await reaction_list(backend.client, peer, id, value, offset)
+        self.check_active_account(account)
+        return result
+
     async def api_report_message(self, account, peer, id, option='', comment=''):
         from telethon import functions, types
         from tg_ascii.secret_chats import is_secret_peer
@@ -4014,6 +4138,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         if self.lock_record() is not None and not self.locked:
             self.disconnect_tv()
             self.locked = True
+            self.invalidate_mini_apps()
             self.__dict__.pop('_notice_replies', None)
             self.invalidate_news()
             self.invalidate_exports()
@@ -4571,6 +4696,110 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         self.publish_wear_appearance()
         return values
 
+    @property
+    def auto_save(self):
+        """4.3 (punto 22): saves new photos and videos to the gallery as the account's Telegram settings say."""
+        saver = self.__dict__.get('_auto_save')
+        if saver is None:
+            from .auto_save import AutoSave
+            saver = self.__dict__['_auto_save'] = AutoSave(self)
+        return saver
+
+    @property
+    def auto_download(self):
+        """4.3 (punto 21): fetches new media of the active account as its «Automatic media download» says."""
+        fetcher = self.__dict__.get('_auto_download')
+        if fetcher is None:
+            from .exceptions import AutoDownload
+            fetcher = self.__dict__['_auto_download'] = AutoDownload(self)
+        return fetcher
+
+    # -- 4.3 (punto 21): exceptions in notifications, privacy and automatic media download (exceptions.py) --
+    async def api_remove_notify_exception(self, peer, account):
+        from . import exceptions
+        return await exceptions.remove_notify_exception(self, peer, account)
+
+    async def api_clear_notify_exceptions(self, account, kind=None):
+        from . import exceptions
+        return await exceptions.clear_notify_exceptions(self, kind, account)
+
+    async def api_privacy_rules(self, account):
+        from . import exceptions
+        return await exceptions.privacy_rules(self, account)
+
+    async def api_set_privacy_rule(self, key, base, allow, deny, account):
+        from . import exceptions
+        return await exceptions.set_privacy_rule(self, key, base, allow, deny, account)
+
+    async def api_auto_download(self, account=None):
+        return self.auto_download.settings(account or self.account)
+
+    async def api_set_auto_download(self, name, value, account, media=None):
+        if not self.accounts or account not in self.accounts.entries:
+            raise ValueError('The account is no longer signed in.')
+        return self.auto_download.set(account, media, name, value)
+
+    async def api_reset_auto_download(self, account):
+        if not self.accounts or account not in self.accounts.entries:
+            raise ValueError('The account is no longer signed in.')
+        return self.auto_download.reset(account)
+
+    async def api_auto_save(self, account=None):
+        from . import auto_save
+        return await auto_save.settings(self, account)
+
+    async def api_set_auto_save(self, kind, photos, videos, video_max_size, account=None):
+        from . import auto_save
+        return await auto_save.set_kind(self, kind, {'photos': photos, 'videos': videos,
+                                                     'video_max_size': video_max_size}, account)
+
+    async def api_set_auto_save_exception(self, peer, photos, videos, video_max_size, account=None):
+        from . import auto_save
+        return await auto_save.set_exception(self, peer, {'photos': photos, 'videos': videos,
+                                                          'video_max_size': video_max_size}, account)
+
+    async def api_remove_auto_save_exception(self, peer, account=None):
+        from . import auto_save
+        return await auto_save.remove_exception(self, peer, account)
+
+    async def api_clear_auto_save_exceptions(self, account=None):
+        from . import auto_save
+        return await auto_save.clear_exceptions(self, account)
+
+    @property
+    def account_notify(self):
+        """4.3 (punto 23): each account's own notification settings (account_notifications.py)."""
+        store = self.__dict__.get('_account_notify')
+        if store is None:
+            from .account_notifications import AccountNotifications
+            store = self.__dict__['_account_notify'] = AccountNotifications(self.root)
+        return store
+
+    def notify_pref(self, name, account=None):
+        """An app notification setting as it applies to `account`: the app-wide one and the account's own."""
+        return self.account_notify.effective(name, self.prefs.values if self.prefs else {}, account)
+
+    async def api_account_notifications(self):
+        """Every signed-in account with its own notification settings, for Ajustes › Notificaciones."""
+        if not self.accounts:
+            return []
+        return [{'key': item['key'], 'label': item.get('alias') or item.get('label') or item['key'],
+                 'current': item['key'] == self.account, **self.account_notify.own(item['key'])}
+                for item in self.account_list()]
+
+    async def api_set_account_notifications(self, account, name, value):
+        if not self.accounts or account not in self.accounts.entries:
+            raise ValueError('The account is no longer signed in.')
+        self.account_notify.set(account, name, value)
+        if name in ('notifications', 'notify_preview') and value is False:
+            self.forget_notification_chats(account)
+        if name in ('notifications', 'notify_preview'):
+            cache = getattr(self, 'ios_notice_cache', None)
+            if cache:
+                cache.sync(self)
+            await self.sync_push_registration()
+        return await self.api_account_notifications()
+
     def forget_account_background(self, account):
         """A removed account takes its interface background with it."""
         stored = self.stored_appearance()
@@ -5041,11 +5270,14 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                 self.outbox.remove(item)
         return True
 
-    async def _action(self, coroutine):
+    async def _action(self, coroutine, done=None):
+        """Run a message action; ``done`` gets the resulting message when Telegram took it (not kept for later)."""
         from tg_ascii.pending_actions import Queued
         result = await asyncio.wait_for(coroutine, ACTION_TIMEOUT)
         if isinstance(result, Queued):
             return {'queued': True}
+        if done is not None and result is not None:
+            done(result)
         message = self.message_json(result)
         return {'queued': False, 'message': message}
 
@@ -5063,7 +5295,11 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             from tg_ascii.message_tools import formatted_entities
             _, spans = self.outgoing_format(text, (), custom)
             extra['entities'] = formatted_entities(text, (), spans)
-        result = await self._action(self.backend.edit_existing(peer, id, text, **extra))
+        account = self.account
+        # 4.3: the open chat shows one's own edit at once. Telegram does not always send this session the update
+        # of an edit it made itself, and Android then kept the old text until the chat was opened again.
+        result = await self._action(self.backend.edit_existing(peer, id, text, **extra),
+                                    done=lambda edited: self.on_change(account, 'edit', (int(peer), edited)))
         if media and not result.get('queued'):
             self.staged(media).unlink(missing_ok=True)
         return result
@@ -5249,8 +5485,36 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
             data = self.message_json(message) if isinstance(message, Message) else None
             if data is not None and (thread_root is None or (data.get('topic_id') or data['thread_root']) == thread_root):
                 data['scheduled'] = _timestamp(getattr(raw, 'date', None))
+                # 4.3: «Send when online» waits here with Telegram's special date instead of a time.
+                data['when_online'] = data['scheduled'] == SCHEDULED_ONLINE_DATE
+                # 4.3: the words an edit starts from (a text or a caption), or None where none can go.
+                fixed = any(getattr(raw, name, None) for name in UNCAPTIONED_MEDIA)
+                data['words'] = None if fixed else self.text(getattr(raw, 'message', None) or '')
                 result.append(data)
         return result
+
+    async def api_scheduled_edit(self, peer, id, schedule, text=None, spans=(), emojis=(), custom=(), media=None):
+        """4.3: a message for later with new words (``text``; None keeps them), a new time (``schedule``, the
+        page's local time as in ``api_send``) or both; the list that is left. The time always goes: Telegram
+        tells a scheduled message from a sent one with the same number only by it."""
+        from tg_ascii.outbox import schedule_moment
+        moment = scheduled_at(schedule)
+        if moment is None:
+            raise ValueError('The scheduled time must be in the future.')
+        entities = None
+        if text is not None:
+            text = str(text)
+            if spans or emojis or custom:
+                from tg_ascii.message_tools import formatted_entities
+                formats, custom_spans = self.outgoing_format(text, spans, custom, emojis)
+                entities = formatted_entities(text, [tuple(item) for item in formats], [tuple(item) for item in custom_spans])
+        # A staged photo, video or file takes the place of the message's own (Telegram allows it while it waits).
+        file = str(self.staged(media)) if media else None
+        await asyncio.wait_for(self.backend.edit_scheduled(int(peer), int(id), schedule_moment(moment), text, entities,
+                                                           file=file), UPLOAD_EDIT_TIMEOUT if file else 30)
+        if file:
+            self.staged(media).unlink(missing_ok=True)
+        return await self.api_scheduled(peer)
 
     async def api_scheduled_action(self, peer, id, send_now=False):
         await asyncio.wait_for(self.backend.change_scheduled(peer, int(id), bool(send_now)), 30)
@@ -5407,15 +5671,6 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
     async def api_summarize(self, peer, id, language):
         result = await asyncio.wait_for(self.backend.summarize_message(int(peer), int(id), str(language)), 90)
         return self.text_entities_json(result)
-
-    async def api_transcribe(self, peer, id):
-        from telethon import errors
-        from tg_ascii.i18n import tr
-        try:
-            result = await asyncio.wait_for(self.backend.transcribe_audio(int(peer), int(id)), 90)
-        except errors.PremiumAccountRequiredError:
-            raise ValueError(tr('Transcribing voice messages requires Telegram Premium.'))
-        return {'text': self.text(getattr(result, 'text', '') or ''), 'pending': bool(getattr(result, 'pending', False))}
 
     async def api_compose_ai(self, text, mode='proofread', language='en', emojis=()):
         """Proofread, add emoji or translate the text being written (Telegram AI)."""
@@ -6211,15 +6466,9 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
         return True
 
     async def api_notify_exceptions(self):
-        from telethon import functions, types, utils
-        result = await asyncio.wait_for(self.backend.client(functions.account.GetNotifyExceptionsRequest(
-            compare_sound=True, compare_stories=True)), 20)
-        peers = {utils.get_peer_id(entity): self.text(utils.get_display_name(entity))
-                 for entity in (*getattr(result, 'users', ()), *getattr(result, 'chats', ()))}
-        identifiers = dict.fromkeys(utils.get_peer_id(update.peer.peer) for update in getattr(result, 'updates', ())
-                                   if isinstance(update, types.UpdateNotifySettings)
-                                   and isinstance(update.peer, types.NotifyPeer))
-        return [{'id': peer, 'name': peers.get(peer) or str(peer)} for peer in identifiers]
+        """4.3 (punto 21): the chats with their own settings, with their kind and whether they are muted."""
+        from . import exceptions
+        return await exceptions.notify_exceptions(self)
 
     async def api_notify_reactions_and_contacts(self):
         from telethon import functions
@@ -6523,6 +6772,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
 
     # accounts
     async def switch_finished(self, state):
+        self.invalidate_mini_apps()
         self.invalidate_exports()
         self.invalidate_news()
         self.open_peer, self.preview = None, False
@@ -6569,6 +6819,8 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
     async def api_logout(self, key):
         native_dialogs.cancel(self, account=key)
         self.invalidate_exports(key)
+        if key == self.account:
+            self.invalidate_mini_apps()
         await self.close_downloads(key)
         self.disconnect_tv()
         if key == self.account:
@@ -6596,7 +6848,11 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                 self.purge_account_drafts(key)
                 self.purge_chat_wallpapers(key)
                 self.forget_account_background(key)
+                self.account_notify.forget(key)
+                self.auto_save.forget(key)
+                self.auto_download.forget(key)
                 self.forget_news(key)
+                self.forget_transcripts(key)
                 if self.__dict__.get('_translations', (None,))[0] == key:
                     self.__dict__.pop('_translations', None)
                 for suffix in ('.json', '.invalid.json', '.sqlite3', '.sqlite3-journal'):
@@ -6932,7 +7188,8 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                 others = self.push_other_users(key, live)
                 registration = (client, info, others)
                 previous = self._push_registered.get(key)
-                if self.prefs and not self.prefs.values.get('notifications', True):
+                # 4.3 (punto 23): an account whose notifications are off gets no push at all.
+                if self.prefs and not self.notify_pref('notifications', key):
                     warnings.pop(key, None)
                     if await self.remove_push_registration(previous or registration, ()):
                         if not current():
@@ -6940,7 +7197,7 @@ class Core(NativeInterface, MobileNews, MobileDownloads, MobileChatExports, Mobi
                         self._push_registered.pop(key, None)
                     continue
                 if token_type == 1 and self.prefs:
-                    period = 0 if self.lock_record() or not self.prefs.values.get('notify_preview', True) else -1
+                    period = 0 if self.lock_record() or not self.notify_pref('notify_preview', key) else -1
                     if self._push_privacy.get(key) != (client, period):
                         begin_receipt_cycle()
                         privacy_error = 'privacy_registration'
@@ -7414,20 +7671,32 @@ def poll_json(media):
 
 
 def keyboard_json(markup):
-    """Bot buttons: inline keyboards under a message (rows of buttons)."""
+    """Inline keyboards, plus simple Mini App launchers on reply keyboards."""
     from tg_ascii.bot_buttons import button_action, button_supported
     rows = getattr(markup, 'rows', None)
-    if not rows or type(markup).__name__ != 'ReplyInlineMarkup':
+    reply = type(markup).__name__ == 'ReplyKeyboardMarkup'
+    if not rows or not (reply or type(markup).__name__ == 'ReplyInlineMarkup'):
         return None
     result = []
     for r, row in enumerate(rows):
         line = []
         for c, button in enumerate(row.buttons):
             kind, _action = button_action(button)
+            if reply and kind != 'simplewebview':
+                continue
             line.append({'text': str(getattr(button, 'text', '')), 'kind': kind or '', 'row': r, 'column': c,
                          'signature': bytes(button).hex(), 'supported': bool(button_supported(button))})
-        result.append(line)
-    return result
+        if line:
+            result.append(line)
+    return result or None
+
+
+# Telethon's Message properties of what carries no words, so a message for later of these keeps none.
+# 4.3: a scheduled message's new photo, video or file goes up before the edit is answered.
+UPLOAD_EDIT_TIMEOUT = 300
+# 4.3: the date Telegram gives a message that waits for the other person to come online.
+SCHEDULED_ONLINE_DATE = 0x7FFFFFFE
+UNCAPTIONED_MEDIA = ('sticker', 'video_note', 'poll', 'dice', 'geo', 'venue', 'contact', 'game', 'invoice')
 
 
 def scheduled_at(value):
@@ -7435,6 +7704,9 @@ def scheduled_at(value):
     schedule string, or None to send now. Telegram needs it in the future."""
     if not value:
         return None
+    from tg_ascii.outbox import SCHEDULE_WHEN_ONLINE
+    if value == SCHEDULE_WHEN_ONLINE:
+        return SCHEDULE_WHEN_ONLINE
     from datetime import datetime, timedelta
     moment = datetime.fromisoformat(str(value))
     if moment.tzinfo is None:

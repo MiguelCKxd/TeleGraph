@@ -5,6 +5,80 @@
 // draws carries the TGModern prefix. TGRootView chooses between the two by `theme.design`.
 import SwiftUI
 
+/// One set of choices backs both a sheet and the system dialog. The text of
+/// each action includes its checkmark because iOS dialogs omit label images.
+@available(iOS 17.0, *)
+struct TGSystemChoices {
+    let title: String
+    var note = ""
+    let items: [TGSettingItem]
+
+    /// A scheduled call can itself have a destructive “Cancel” action.
+    func dismissLabel(cancel: String, close: String) -> String {
+        items.contains { $0.text == cancel } ? close : cancel
+    }
+}
+
+@available(iOS 17.0, *)
+extension View {
+    /// Return nil for a form, searchable list, gallery or any other sheet
+    /// whose contents cannot be represented by dialog actions.
+    func tgChoiceSheet<Item: Identifiable, Sheet: View>(
+        _ store: TGStore, item: Binding<Item?>, modern: Bool, onDismiss: @escaping () -> Void,
+        choices: @escaping (Item) -> TGSystemChoices?, @ViewBuilder content: @escaping (Item) -> Sheet
+    ) -> some View {
+        modifier(TGChoicePresenter(store: store, item: item, modern: modern, onDismiss: onDismiss,
+                                   choices: choices, sheet: content))
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGChoicePresenter<Item: Identifiable, Sheet: View>: ViewModifier {
+    @ObservedObject var store: TGStore
+    @Binding var item: Item?
+    let modern: Bool
+    let onDismiss: () -> Void
+    let choices: (Item) -> TGSystemChoices?
+    let sheet: (Item) -> Sheet
+    @Environment(\.tgTheme) private var theme
+
+    func body(content: Content) -> some View {
+        let dialog = modern && theme.systemMenus ? item.flatMap(choices) : nil
+        let id = item?.id
+        let revision = store.revision
+        let showing = Binding(get: { dialog != nil && item?.id == id }, set: { value in
+            guard !value, dialog != nil, let id, item?.id == id else { return }
+            item = nil
+            onDismiss()
+        })
+        content
+            .sheet(item: Binding(get: { dialog == nil ? item : nil }, set: { value in
+                if dialog == nil, item?.id == id { item = value }
+            }), onDismiss: onDismiss, content: sheet)
+            // A stable source rect for the iPad popover, including a split
+            // view's profile column when the menu followed a network call.
+            .background {
+                Color.clear.frame(width: 1, height: 1)
+                    .confirmationDialog(dialog?.title ?? "", isPresented: showing, titleVisibility: .visible,
+                                        presenting: dialog) { menu in
+                        ForEach(menu.items.indices, id: \.self) { index in
+                            let choice = menu.items[index]
+                            Button((choice.chosen ? "✓ " : "") + choice.text, role: choice.danger ? .destructive : nil) {
+                                showing.wrappedValue = false
+                                Task { @MainActor in
+                                    guard store.revision == revision, !store.locked else { return }
+                                    await choice.work()
+                                }
+                            }
+                        }
+                        Button(menu.dismissLabel(cancel: store.t("Cancelar"), close: store.t("Close")), role: .cancel) {}
+                    } message: { menu in
+                        if !menu.note.isEmpty { Text(menu.note) }
+                    }
+            }
+    }
+}
+
 // Personalization in «Moderno»: every setting of «Apariencia» and «Personalización» applies as in
 // «Clásico»; where a setting is at its «0, keep the usual shape» value, Moderno keeps its own
 // rounded shapes.
@@ -428,6 +502,16 @@ struct TGModernHomeView: View {
 
     private var floating: Bool { theme.floatingButton && router.atList && chats.query.isEmpty && chats.selection.isEmpty }
 
+    /// With the action menu on the selection bar, only its folder command
+    /// needs a second chooser. Apple TV still needs a form with two toggles.
+    private var folderRequest: TGChatActionRequest? {
+        guard theme.systemMenus, let request = chats.actionSheet else { return nil }
+        switch request.kind {
+        case .folders, .selection: return request
+        case .television: return nil
+        }
+    }
+
     var body: some View {
         TGHomeStacks(store: store, router: router, modern: true, tabs: TGTab.shown(store, theme), unread: chats.unreadChats,
                      barHidden: !chats.selection.isEmpty) {
@@ -472,7 +556,13 @@ struct TGModernHomeView: View {
             TGDownloadIndicator(store: store, downloads: downloads, modern: true).padding(.top, 52).padding(.bottom, 64)
         }
         .animation(theme.spring, value: downloads.latest?.id)
-        .sheet(item: $chats.actionSheet) { request in
+        .overlay {
+            if let request = folderRequest {
+                TGModernFolderAssignment(store: store, chats: chats, request: request).id(request.id)
+            }
+        }
+        .sheet(item: Binding(get: { folderRequest == nil ? chats.actionSheet : nil },
+                             set: { if folderRequest == nil { chats.actionSheet = $0 } })) { request in
             TGChatActionSheet(store: store, chats: chats, request: request, modern: true)
         }
         .sheet(isPresented: $downloads.showing) { TGModernDownloadsSheet(store: store, downloads: downloads) }
@@ -526,6 +616,9 @@ struct TGModernChatListView: View {
     @State private var muting: TGChat?
     /// The chat whose actions a «Menú del chat» swipe opened (the context menu's actions in a dialog).
     @State private var peeking: TGChat?
+    /// 4.3: «Menú del chat» from a swipe opens the same system menu as holding the row (the chat and a new
+    /// token each time); the dialog above stays only for systems without `performPrimaryAction` (before 17.4).
+    @State private var menuFor: (chat: Int64, token: UUID)?
     /// Phase 3j: «Clear history», «Leave» or «Delete chat», asked before it happens.
     @State private var ending: TGEnding?
     @Environment(\.layoutDirection) private var direction
@@ -545,6 +638,8 @@ struct TGModernChatListView: View {
         guard searchRevision == store.revision else { return }
         chats.rememberSearch(value ?? query, scope: scope)
     }
+    /// 4.3 (punto 18): the open shared folder's chats you are not in.
+    @StateObject private var unjoined = TGFolderUnjoinedModel()
     private var rows: [TGChat] { chats.rows(archive: archive, search: query) }
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
@@ -578,8 +673,12 @@ struct TGModernChatListView: View {
                 .background(rowFill)
                 .listRowInsets(EdgeInsets())
             }
+            if !archive && !searching {
+                TGFolderUnjoined(store: store, chats: chats, model: unjoined, modern: true) { path.append(.chat($0.chat)) }
+            }
             if !archive && chats.query.trimmingCharacters(in: .whitespaces).count >= 2 { globalResults }
         }
+        .task(id: archive ? nil : chats.folder) { if !archive { await unjoined.load(store, chats: chats) } }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background { ZStack { theme.background; TGBackdrop(store: store) }.ignoresSafeArea() }
@@ -641,6 +740,16 @@ struct TGModernChatListView: View {
                                 tags: theme.folderTags ? chats.tags(chat.id) : [])
             }
         }
+        .overlay {
+            if let menuFor, menuFor.chat == chat.id {
+                Menu { menu(chat) } label: {
+                    TGMenuOpener(token: menuFor.token) { peeking = chat }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
         .accessibilityAddTraits(chats.selection.contains(chat.id) ? .isSelected : [])
         .buttonStyle(TGModernRowButtonStyle())
         .listRowBackground(rowFill)
@@ -698,7 +807,7 @@ struct TGModernChatListView: View {
                 }
                 .tint(theme.strong)
             default:  // menu; folders: the chat's actions have «Add to folder», as in Clásico
-                Button { TGHaptics.tap(); peeking = chat } label: {
+                Button { TGHaptics.tap(); menuFor = (chat.id, UUID()) } label: {
                     Label(store.t("Menú del chat"), systemImage: "ellipsis.circle.fill")
                 }
                 .tint(theme.selected)
@@ -711,6 +820,16 @@ struct TGModernChatListView: View {
         Button { chats.toggleSelection(chat.id) } label: { Label(store.t("Select"), systemImage: "checkmark.circle") }
         TGModernChatActions(store: store, chats: chats, chat: chat)
         Button { remember(); path.append(.chat(chat)) } label: { Label(store.t("Abrir chat"), systemImage: "bubble.left.and.bubble.right") }
+        // 4.3: Web's «Vista previa»: the chat opens without marking it as read.
+        Button {
+            remember(); store.conversation.previewNext = chat.id; path.append(.chat(chat))
+        } label: { Label(store.t("Preview"), systemImage: "eye") }
+        // 4.3: the chat's messages for later, over the chat once it is open.
+        if chat.kind != "secret" {
+            Button {
+                remember(); store.conversation.scheduledNext = chat.id; path.append(.chat(chat))
+            } label: { Label(store.t("Scheduled messages"), systemImage: "clock") }
+        }
         Button { Task { chat.hasUnread ? await chats.markRead(chat) : await chats.markUnread(chat) } } label: {
             Label(store.t(chat.hasUnread ? "Marcar como leido" : "Marcar como no leido"),
                   systemImage: chat.hasUnread ? "envelope.open" : "envelope.badge")
@@ -761,12 +880,17 @@ struct TGModernChatListView: View {
     // MARK: folders and search
 
     private var folderTabs: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 18) {
-                tab(nil, store.t("Todos los chats"))
-                ForEach(chats.folders) { folder in tab(folder.id, folder.title) }
+        ScrollViewReader { reader in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 18) {
+                    tab(nil, store.t("Todos los chats"))
+                    ForEach(chats.folders) { folder in tab(folder.id, folder.title) }
+                }
+                .padding(.horizontal, 16)
             }
-            .padding(.horizontal, 16)
+            .onChange(of: chats.folder, initial: true) { _, id in
+                withAnimation(theme.spring) { reader.scrollTo(id ?? -1, anchor: .center) }
+            }
         }
         .padding(.vertical, 6)
         .background(theme.background)
@@ -775,14 +899,18 @@ struct TGModernChatListView: View {
 
     private func tab(_ id: Int64?, _ title: String) -> some View {
         let on = chats.folder == id
+        let folder = chats.folders.first { $0.id == id }
         return Button {
             TGHaptics.tap()
             withAnimation(theme.spring) { chats.folder = id }
         } label: {
             VStack(spacing: 5) {
-                TGInlineLabel(store: store, text: title, emoji: chats.folders.first { $0.id == id }?.emoji ?? [])
-                    .font(theme.font(.subheadline, bold: on))
-                    .foregroundStyle(on ? theme.title : theme.secondary)
+                HStack(spacing: 5) {
+                    TGInlineLabel(store: store, text: title, emoji: folder?.emoji ?? [])
+                        .font(theme.font(.subheadline, bold: on))
+                        .foregroundStyle(on ? theme.title : theme.secondary)
+                    if let folder { TGFolderCount(unread: folder.unreadChats(in: chats.chats), modern: true) }
+                }
                 ZStack {
                     Capsule().fill(.clear).frame(height: 3)
                     if on { Capsule().fill(theme.strong).frame(height: 3).matchedGeometryEffect(id: "underline", in: tabs) }
@@ -792,6 +920,7 @@ struct TGModernChatListView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? [.isSelected] : [])
+        .id(id ?? -1)
     }
 
     @ViewBuilder
@@ -1337,4 +1466,39 @@ struct TGModernTicks: Shape {
         }
         return path
     }
+}
+
+/// 4.3: opens the system menu of the `Menu` it is the label of (UIKit draws a SwiftUI `Menu` as a control
+/// whose menu is its primary action), once per `token`, after the swipe has closed; `fallback` when it cannot.
+@available(iOS 17.0, *)
+struct TGMenuOpener: UIViewRepresentable {
+    let token: UUID
+    let fallback: () -> Void
+    /// The swipe's buttons slide back first; a menu opened while they move would be anchored to where they were.
+    private static let settle: TimeInterval = 0.35
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        guard context.coordinator.opened != token else { return }
+        context.coordinator.opened = token
+        let fallback = fallback
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.settle) { [weak view] in
+            var node = view?.superview
+            while let current = node, !(current is UIControl) { node = current.superview }
+            if #available(iOS 17.4, *), let control = node as? UIControl, control.window != nil {
+                control.performPrimaryAction()
+            } else {
+                fallback()
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator { var opened: UUID? }
 }

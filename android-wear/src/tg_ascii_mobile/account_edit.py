@@ -26,6 +26,10 @@ EMOJI_BACKGROUNDS = (
 )
 
 GIFT_PAGE = 60
+# 4.3: the emoji pickers (profile photo, background icons) list Telegram's own set and then every custom emoji pack of
+# the account, as Telegram does. The caps keep a very large collection within what the sticker store remembers.
+EMOJI_CHOICE_LIMIT = 2000
+EMOJI_PACK_LOADS = 4
 
 
 def _hex(value):
@@ -200,9 +204,7 @@ class AccountEditor:
         from telethon import functions
         self.check_active_account(account)
         result = await asyncio.wait_for(self.backend.client(functions.account.GetDefaultProfilePhotoEmojisRequest(hash=0)), 30)
-        ids = list(getattr(result, 'document_id', None) or [])[:96]
-        documents = await asyncio.wait_for(self.backend.custom_emoji_documents(ids), 30) if ids else []
-        return self.remember_documents(documents)
+        return await self._emoji_choices(list(getattr(result, 'document_id', None) or []))
 
     async def api_set_emoji_photo(self, emoji, background, sticker=False, account=None):
         """An emoji or a sticker over one of the gradients, as Telegram's «Use an emoji» and its «Stickers» tab.
@@ -294,6 +296,36 @@ class AccountEditor:
         from telethon import functions
         self.check_active_account(account)
         result = await asyncio.wait_for(self.backend.client(functions.account.GetDefaultBackgroundEmojisRequest(hash=0)), 30)
-        ids = list(getattr(result, 'document_id', None) or [])[:120]
-        documents = await asyncio.wait_for(self.backend.custom_emoji_documents(ids), 30) if ids else []
+        return await self._emoji_choices(list(getattr(result, 'document_id', None) or []))
+
+    async def _emoji_choices(self, ids):
+        """Telegram's suggested emoji first, then those of every custom emoji pack the account has added, without
+        repeats (4.3: before, only the suggested ones were offered). A pack that cannot be read is left out."""
+        from telethon import errors
+        ids = ids[:EMOJI_CHOICE_LIMIT]
+        documents = list(await asyncio.wait_for(self.backend.custom_emoji_documents(ids), 30)) if ids else []
+        packs_of = getattr(self.backend, 'sticker_packs', None)
+        if packs_of is None:
+            return self.remember_documents(documents)
+        failures = (asyncio.TimeoutError, ConnectionError, OSError, errors.RPCError)
+        try:
+            packs = list(await asyncio.wait_for(packs_of(True), 30))
+        except failures:
+            packs = []
+        gate = asyncio.Semaphore(EMOJI_PACK_LOADS)
+
+        async def pack_documents(pack):
+            async with gate:
+                try:
+                    return list(await asyncio.wait_for(self.backend.sticker_documents(pack), 30))
+                except failures:
+                    return []
+        seen = {getattr(document, 'id', None) for document in documents}
+        for found in await asyncio.gather(*(pack_documents(pack) for pack in packs)):
+            for document in found:
+                if len(documents) >= EMOJI_CHOICE_LIMIT:
+                    break
+                if getattr(document, 'id', None) not in seen:
+                    seen.add(document.id)
+                    documents.append(document)
         return self.remember_documents(documents)

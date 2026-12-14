@@ -21,10 +21,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -52,6 +57,10 @@ internal class PhotoStudio {
     var selected by mutableIntStateOf(-1)
     var lettering by mutableStateOf(PhotoLettering())
     var textOpen by mutableStateOf(false)
+    var objectMenu by mutableStateOf(false)
+    var picking by mutableStateOf(false)
+    var textFocus by mutableIntStateOf(0)
+        private set
     var cropAspect by mutableStateOf<Float?>(null)
     var movingBlur by mutableStateOf(false)
     val layer get() = edits.layers.getOrNull(selected)
@@ -73,6 +82,7 @@ internal class PhotoStudio {
         editing = null
         cropAspect = null
         movingBlur = false
+        picking = false
         select(-1)
     }
 
@@ -92,14 +102,28 @@ internal class PhotoStudio {
     }
 
     fun select(index: Int) {
+        objectMenu = false
         selected = index
-        textOpen = layer?.let { it.sticker == null && !it.emoji } == true
-        lettering = if (textOpen) requireNotNull(layer).text else PhotoLettering(color = ink.color)
+        textOpen = false
+        lettering = layer?.takeIf { it.isText }?.text ?: PhotoLettering(color = ink.color)
+    }
+
+    fun editText(index: Int) {
+        if (panel != PhotoPanel.DRAW) open(PhotoPanel.DRAW)
+        select(index)
+        textOpen = true
+        textFocus++
+        editing = null
     }
 
     fun add(layer: PhotoLayer) {
         change(edits.copy(layers = edits.layers + layer))
         select(edits.layers.lastIndex)
+    }
+
+    fun duplicate() {
+        val original = layer ?: return
+        add(original.duplicate())
     }
 
     fun replace(layer: PhotoLayer, group: Any? = null) {
@@ -116,7 +140,10 @@ internal class PhotoStudio {
         lettering = text
         when {
             layer != null -> replace(requireNotNull(layer).copy(text = text), "text-$selected")
-            text.content.isNotBlank() -> add(PhotoLayer(edits.frame, text = text))
+            text.content.isNotBlank() -> {
+                add(PhotoLayer(edits.frame, text = text))
+                textOpen = true
+            }
         }
     }
 
@@ -132,8 +159,10 @@ internal fun TGPhotoEditor(store: TGStore, photo: TGAttachment, close: () -> Uni
     val input = remember(photo.key) { chat.photoInput() }
     val start = remember(photo.key) { chat.state.value }
     val source = remember(photo.key) { store.client.resource("/staged", mapOf("key" to photo.key)) }
-    PhotoEditor(store, source, close, input?.text, start.photoQuality, start.attachments.size) {
-            file, caption, quality, send ->
+    // 4.3: a photo of several but the first has a text of its own (seen in the viewer); the first's is the composer's.
+    val own = remember(photo.key) { start.ownsCaption(photo.key) }
+    PhotoEditor(store, source, close, if (own) start.photoCaptions[photo.key].orEmpty() else input?.text,
+        start.photoQuality, start.attachments.size) { file, caption, quality, send ->
         if (input == null || chat.photoInput() != input || photo !in start.attachments ||
             chat.state.value.attachments != start.attachments) false
         else if (file != null && !chat.replacePhoto(photo, file)) false
@@ -141,7 +170,13 @@ internal fun TGPhotoEditor(store: TGStore, photo: TGAttachment, close: () -> Uni
             val current = chat.state.value.attachments
             val unchanged = current.size == start.attachments.size &&
                 start.attachments.indices.all { start.attachments[it] == photo || start.attachments[it] == current[it] }
-            if (!unchanged || !chat.photoCaption(input, caption, quality, send)) false
+            val slot = start.attachments.indexOf(photo).takeIf { it >= 0 }?.let { current.getOrNull(it) }
+            val written = if (!unchanged) false else if (own && slot != null) {
+                chat.setOwnCaption(slot.key, caption)
+                chat.setPhotoQuality(quality)
+                true
+            } else chat.photoCaption(input, caption, quality, send)
+            if (!written) false
             else {
                 // submit restores the draft on error. Keep it even if replacing the photo removed its old UI.
                 if (send) chat.submit()
@@ -174,9 +209,9 @@ private suspend fun exportPhoto(original: File, output: File, edits: PhotoEdits)
 }
 
 @Composable
-private fun PhotoEditor(
+internal fun PhotoEditor(
     store: TGStore, source: String, close: () -> Unit, initialCaption: String?, initialQuality: String, files: Int,
-    apply: suspend (File?, String, String, Boolean) -> Boolean
+    sticker: StickerStudio? = null, apply: (suspend (File?, String, String, Boolean) -> Boolean)? = null
 ) {
     val cache = LocalContext.current.cacheDir
     val studio = remember(source) { PhotoStudio() }
@@ -201,7 +236,7 @@ private fun PhotoEditor(
                 connection.connectTimeout = 8_000
                 connection.readTimeout = 30_000
                 connection.getInputStream().use { input -> local.outputStream().use { output -> input.copyTo(output) } }
-                decodePhoto(local, 1120)
+                decodePhoto(local, if (sticker == null) 1120 else 1024)
             }
             base = decoded
             original = file
@@ -212,7 +247,25 @@ private fun PhotoEditor(
         } finally { file?.delete() }
     }
 
+    fun prepareSticker(cut: Boolean) {
+        val session = sticker ?: return
+        val photo = base ?: return
+        if (busy) return
+        busy = true
+        failed = false
+        scope.launch {
+            try {
+                if (cut) session.cut(photo, studio)
+                else session.ready = makeSticker(photo, session.cutout, studio.edits)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                failed = true
+            } finally { busy = false }
+        }
+    }
+
     fun save(send: Boolean) {
+        if (sticker != null) return prepareSticker(cut = false)
         val local = original ?: return
         if (busy) return
         val edits = studio.edits
@@ -230,7 +283,7 @@ private fun PhotoEditor(
                 if (store.state.value.revision != revision) return@launch
                 // The selected thumbnail disappears as soon as its replacement is staged. Finish
                 // the requested caption/send in the same session, even on recomposition.
-                val success = withContext(NonCancellable) { apply(file, caption, quality, send) }
+                val success = withContext(NonCancellable) { requireNotNull(apply)(file, caption, quality, send) }
                 if (success) close() else failed = true
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -250,6 +303,7 @@ private fun PhotoEditor(
     Dialog(::back, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val focus = LocalFocusManager.current
         MaterialTheme(colorScheme = darkColorScheme(primary = photoBlue, surface = photoPanel)) {
+            sticker?.ready?.let { image -> StickerActions(store, sticker, image, close) }
             Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().imePadding()) {
                 Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
                     Row(Modifier.fillMaxWidth().background(photoPanel).padding(horizontal = 4.dp),
@@ -269,7 +323,11 @@ private fun PhotoEditor(
                                 studio.open(PhotoPanel.SEND)
                             }
                         }, enabled = base != null && !busy) {
-                            Text(store.t(if (studio.panel == PhotoPanel.SEND) "Save" else "Done"), maxLines = 1)
+                            Text(store.t(when {
+                                studio.panel != PhotoPanel.SEND -> "Done"
+                                sticker != null -> "Next"
+                                else -> "Save"
+                            }), maxLines = 1)
                         }
                     }
                     if (failed) Text(store.t("Error"), color = Color(0xffff746d))
@@ -280,7 +338,7 @@ private fun PhotoEditor(
                                     PhotoThickness(store, studio)
                                 }
                                 Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                                    PhotoCanvas(bitmap, studio)
+                                    PhotoCanvas(store, bitmap, studio, sticker)
                                 }
                             }
                         }
@@ -291,7 +349,9 @@ private fun PhotoEditor(
                         Column(Modifier.fillMaxWidth().heightIn(max = maxPanel).verticalScroll(rememberScrollState())
                             .padding(horizontal = 8.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             when (studio.panel) {
-                                PhotoPanel.SEND -> {
+                                PhotoPanel.SEND -> if (sticker != null) {
+                                    StickerControls(store, sticker, studio) { prepareSticker(cut = true) }
+                                } else {
                                     if (initialCaption != null) {
                                         OutlinedTextField(caption, { caption = it }, Modifier.fillMaxWidth(), maxLines = 3,
                                             shape = RoundedCornerShape(if (theme.modern) 22.dp else 4.dp),
@@ -339,7 +399,11 @@ private fun QualityMenu(store: TGStore, quality: String, set: (String) -> Unit) 
     var menu by remember { mutableStateOf(false) }
     Box {
         PhotoButton(if (quality == "original") store.t("Original") else "HD", quality != "sd") { menu = true }
-        DropdownMenu(menu, { menu = false }) {
+        if (LocalTGTheme.current.systemMenus) {
+            TGSystemPopup(menu, { menu = false }, TGAttachment.QUALITIES.map { (value, label) ->
+                TGSystemItem(store.t(label), checked = value == quality) { set(value) }
+            }, Modifier.matchParentSize())
+        } else DropdownMenu(menu, { menu = false }) {
             TGAttachment.QUALITIES.forEach { (key, name) ->
                 DropdownMenuItem({ Text(store.t(name), color = if (key == quality) photoBlue else Color.White) },
                     { menu = false; set(key) })
@@ -351,11 +415,25 @@ private fun QualityMenu(store: TGStore, quality: String, set: (String) -> Unit) 
 private fun Offset.fraction(w: Int, h: Int) = Offset((x / w).coerceIn(0f, 1f), (y / h).coerceIn(0f, 1f))
 
 @Composable
-private fun PhotoCanvas(photo: Bitmap, studio: PhotoStudio) {
+private fun PhotoCanvas(store: TGStore, photo: Bitmap, studio: PhotoStudio, sticker: StickerStudio?) {
     val crop = studio.panel == PhotoPanel.CROP
     val edits = studio.edits
     val frame = if (crop) edits.frame.copy(box = PhotoBox()) else edits.frame
-    val projection = remember(photo, frame) { PhotoProjection(photo, frame) }
+    // Markup and hit-testing stay in the same square as the exported sticker, independently of the photo's pose.
+    val paper = remember(photo, sticker) {
+        if (sticker == null) photo else Bitmap.createBitmap(STICKER_SIDE, STICKER_SIDE, Bitmap.Config.ARGB_8888)
+    }
+    val projection = remember(paper, frame) { PhotoProjection(paper, frame) }
+    val density = LocalDensity.current.density
+    var display by remember { mutableStateOf(IntSize.Zero) }
+    val selection = remember(projection, studio.layer, display, density) {
+        if (display.width > 0 && display.height > 0) studio.layer?.let { projection.selection(it, display, density) }
+        else null
+    }
+    val visibleBox by rememberUpdatedState(selection)
+    var centeredX by remember { mutableStateOf(false) }
+    var centeredY by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
     val focus = LocalFocusManager.current
     val original = remember(photo) { photo.asImageBitmap() }
     var preview by remember(photo) { mutableStateOf(original) }
@@ -363,20 +441,37 @@ private fun PhotoCanvas(photo: Bitmap, studio: PhotoStudio) {
     var active by remember { mutableStateOf<PhotoStroke?>(null) }
     // Let one render finish while keeping only the latest request. Restarting a job
     // for every pointer event used to starve the preview on slower devices.
-    val request by rememberUpdatedState(projection to edits.tuning)
+    var subject by remember(photo) { mutableStateOf<StickerSubject?>(null) }
+    var cursor by remember { mutableStateOf<Offset?>(null) }
+    val request by rememberUpdatedState(Triple(projection, edits.tuning, edits.mask))
     LaunchedEffect(photo) {
-        snapshotFlow { request }.conflate().collect { (view, tuning) ->
-            preview = if (view.frame == PhotoFrame() && !tuning.hasColourEdits && !tuning.blurs) original
+        snapshotFlow { request }.conflate().collect { (view, tuning, mask) ->
+            if (sticker != null) subject = withContext(Dispatchers.Default) {
+                stickerSubject(photo, sticker.cutout, mask, tuning)
+            }
+            else preview = if (view.frame == PhotoFrame() && !tuning.hasColourEdits && !tuning.blurs) original
                 else withContext(Dispatchers.Default) { view.filtered(tuning).asImageBitmap() }
         }
     }
-    val gesture = Modifier.pointerInput(projection, studio.panel) {
+    val gesture = Modifier.pointerInput(projection, studio.panel, sticker?.mode) {
         awaitEachGesture {
             val down = awaitFirstDown()
             val image = studio.edits
             val start = down.position.fraction(size.width, size.height)
-            val index = if (studio.panel == PhotoPanel.DRAW) image.layers.indexOfLast { projection.contains(it, start) } else -1
+            val arranging = sticker != null && studio.panel == PhotoPanel.SEND
+            val brushing = arranging && sticker?.mode != StickerMode.MOVE
+            val handle = studio.panel == PhotoPanel.DRAW && visibleBox?.onHandle(down.position) == true
+            val hit = if (handle) studio.selected
+            else if (!brushing && (studio.panel == PhotoPanel.DRAW || studio.panel == PhotoPanel.SEND))
+                image.layers.indexOfLast { projection.contains(it, start) } else -1
+            val index = if (studio.panel == PhotoPanel.DRAW) hit else -1
             val moving = index >= 0
+            val originalLayer = image.layers.getOrNull(hit)
+            val textHit = !handle && originalLayer?.isText == true
+            val selectedBefore = studio.selected == hit
+            var freePosition = originalLayer?.at ?: Offset.Zero
+            var canHold = textHit
+            var remaining = viewConfiguration.longPressTimeoutMillis
             val drawing = studio.panel == PhotoPanel.DRAW && !moving && !studio.textOpen && studio.layer == null
             val blur = studio.movingBlur && image.tuning.blur != PhotoBlur.OFF
             val box = image.frame.box
@@ -391,18 +486,71 @@ private fun PhotoCanvas(photo: Bitmap, studio: PhotoStudio) {
             val points = mutableStateListOf(start)
             val group = Any()
             if (moving) {
-                if (studio.selected != index) studio.select(index)
+                if (!selectedBefore) {
+                    focus.clearFocus()
+                    studio.select(index)
+                }
             } else if (studio.panel == PhotoPanel.DRAW && !drawing) {
                 focus.clearFocus()
                 studio.select(-1)
             }
             if (blur) studio.tune(image.tuning.copy(centerX = start.x, centerY = start.y), group)
+            val brushPoints = if (brushing) mutableStateListOf<StickerPoint>() else null
+            fun maskAt(point: Offset) {
+                val path = brushPoints ?: return
+                val session = sticker ?: return
+                val p = image.pose.source(StickerPoint(point.x / size.width, point.y / size.height))
+                if (p == path.lastOrNull()) return
+                path.add(p)
+                cursor = point
+                val stroke = StickerBrush(session.mode == StickerMode.RESTORE, session.brush / image.pose.scale, path.toList())
+                studio.change(image.copy(mask = image.mask.copy(strokes = image.mask.strokes + stroke)), group)
+            }
+            if (brushing) maskAt(down.position)
             try {
                 do {
-                    val event = awaitPointerEvent()
+                    val event = if (canHold) withTimeoutOrNull(remaining) { awaitPointerEvent() } else awaitPointerEvent()
+                    if (event == null) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        studio.editText(hit)
+                        return@awaitEachGesture
+                    }
                     val first = event.changes.first()
+                    if (canHold) {
+                        val tap = event.changes.size == 1 && !first.isConsumed &&
+                            (first.position - down.position).getDistance() <= viewConfiguration.touchSlop
+                        if (tap && !first.pressed) {
+                            first.consume()
+                            focus.clearFocus()
+                            if (studio.panel == PhotoPanel.SEND) studio.open(PhotoPanel.DRAW)
+                            studio.select(hit)
+                            studio.objectMenu = selectedBefore
+                            return@awaitEachGesture
+                        }
+                        canHold = first.pressed && tap
+                        if (canHold) {
+                            remaining = viewConfiguration.longPressTimeoutMillis - (first.uptimeMillis - down.uptimeMillis)
+                            continue
+                        }
+                    }
                     val at = first.position.fraction(size.width, size.height)
                     when {
+                        handle && originalLayer != null -> {
+                            // Keep dragging outside the photo when a handle crosses its edge.
+                            val end = Offset(first.position.x / size.width, first.position.y / size.height)
+                            studio.replace(originalLayer.turned(projection.vector(originalLayer, start),
+                                projection.vector(originalLayer, end)), group)
+                        }
+                        brushing -> maskAt(first.position)
+                        arranging -> {
+                            val p = event.calculateCentroid(useCurrent = false)
+                            if (p != Offset.Unspecified) {
+                                val pan = event.calculatePan()
+                                val pose = studio.edits.pose.move(StickerPoint(p.x / size.width, p.y / size.height),
+                                    pan.x / size.width, pan.y / size.height, event.calculateZoom(), event.calculateRotation())
+                                studio.change(studio.edits.copy(pose = pose), group)
+                            }
+                        }
                         crop -> {
                             val rect = if (pan) box.move(at.x - start.x, at.y - start.y)
                             else PhotoBox.drag(origin.x, origin.y, at.x, at.y, studio.cropAspect)
@@ -415,8 +563,13 @@ private fun PhotoCanvas(photo: Bitmap, studio: PhotoStudio) {
                             if (p != Offset.Unspecified) {
                                 val change = projection.toLayer(layer, (p + delta).fraction(size.width, size.height)) -
                                     projection.toLayer(layer, p.fraction(size.width, size.height))
-                                val pos = layer.at + change
-                                studio.replace(layer.copy(at = Offset(pos.x.coerceIn(0f, 1f), pos.y.coerceIn(0f, 1f)),
+                                // Accumulate unsnapped deltas so a slow drag can leave a centre guide.
+                                val pos = freePosition + change
+                                freePosition = Offset(pos.x.coerceIn(0f, 1f), pos.y.coerceIn(0f, 1f))
+                                centeredX = layer.frame == frame && abs(pos.x - .5f) * size.width < 4.dp.toPx()
+                                centeredY = layer.frame == frame && abs(pos.y - .5f) * size.height < 4.dp.toPx()
+                                studio.replace(layer.copy(at = Offset(if (centeredX) .5f else freePosition.x,
+                                    if (centeredY) .5f else freePosition.y),
                                     scale = (layer.scale * event.calculateZoom()).coerceIn(.18f, 4f),
                                     rotation = (layer.rotation + event.calculateRotation()) % 360f), group)
                             }
@@ -432,19 +585,41 @@ private fun PhotoCanvas(photo: Bitmap, studio: PhotoStudio) {
                 if (drawing) studio.change(image.copy(strokes = image.strokes + PhotoStroke(image.frame, studio.ink, points.toList())))
                 cropPreview?.let { studio.crop(image.frame.copy(box = it)) }
             } finally {
+                centeredX = false
+                centeredY = false
                 active = null
+                cursor = null
                 cropPreview = null
             }
         }
     }
-    Canvas(Modifier.aspectRatio(projection.width.toFloat() / projection.height).clipToBounds().then(gesture)) {
-        drawImage(preview, dstSize = androidx.compose.ui.unit.IntSize(size.width.roundToInt(), size.height.roundToInt()))
+    val shape = if (sticker == null) Modifier.clipToBounds() else Modifier.clip(RoundedCornerShape(22.dp))
+    Box(Modifier.aspectRatio(projection.width.toFloat() / projection.height).onSizeChanged { display = it }) {
+    Canvas(Modifier.matchParentSize().then(shape).then(gesture)) {
+        if (sticker == null) {
+            drawImage(preview, dstSize = androidx.compose.ui.unit.IntSize(size.width.roundToInt(), size.height.roundToInt()))
+        } else {
+            drawRect(Color(0xff34373e))
+            val cell = size.width / 24f
+            for (row in 0 until 24) for (column in row % 2 until 24 step 2) {
+                drawRect(Color(0xff484b53), Offset(column * cell, row * cell), Size(cell, cell))
+            }
+        }
         val canvas = drawContext.canvas.nativeCanvas
         canvas.save()
         canvas.clipRect(0f, 0f, size.width, size.height)
         canvas.scale(size.width / projection.width, size.height / projection.height)
-        projection.decorate(canvas, edits, studio.selected, active)
+        subject?.draw(canvas, edits.pose)
+        projection.decorate(canvas, edits, active)
         canvas.restore()
+        if (centeredX) drawLine(photoBlue, Offset(center.x, 0f), Offset(center.x, size.height), 1.dp.toPx())
+        if (centeredY) drawLine(photoBlue, Offset(0f, center.y), Offset(size.width, center.y), 1.dp.toPx())
+        selection?.draw(canvas)
+        cursor?.let { at ->
+            val radius = (sticker?.brush ?: 0f) * size.width / 2f
+            drawCircle(Color.Black, radius, at, style = Stroke(3.dp.toPx()))
+            drawCircle(Color.White, radius, at, style = Stroke(1.5.dp.toPx()))
+        }
         if (studio.movingBlur && edits.tuning.blur != PhotoBlur.OFF) {
             val tuning = edits.tuning
             val center = Offset(size.width * tuning.centerX, size.height * tuning.centerY)
@@ -487,5 +662,7 @@ private fun PhotoCanvas(photo: Bitmap, studio: PhotoStudio) {
                 drawLine(Color.White, Offset(x, y), Offset(x, y + if (y == top) b else -b), 5.dp.toPx())
             }
         }
+    }
+    if (studio.objectMenu && selection != null) PhotoObjectMenu(store, studio, selection)
     }
 }

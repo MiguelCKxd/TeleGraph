@@ -474,18 +474,34 @@ struct TGContactCardSheet: View {
 
 /// What holding «Enviar» leads to: its choices, the time for later and the chat's messages for later.
 enum TGSendSheet: String, Identifiable {
-    case options, schedule, scheduled, ai
+    case options, schedule, ai
     var id: String { rawValue }
 }
 
 @available(iOS 17.0, *)
 extension TGConversation {
-    /// app.js sendOptions: «Send without sound» and «Schedule message» when there is something to send,
-    /// «Scheduled messages» outside secret chats.
+    /// app.js sendOptions: «Send without sound» and «Schedule message» when there is something to send.
+    /// 4.3: «Scheduled messages» is in the chat's menus instead (`TGMessageTool.scheduled`).
     func sendChoices(_ chat: TGChat) -> [TGSendSheet] {
         let secret = chat.kind == "secret"
         let sending = canSubmit && editing == nil
-        return [!secret ? .ai : nil, sending ? .options : nil, sending && !secret ? .schedule : nil, !secret ? .scheduled : nil].compactMap { $0 }
+        return [!secret ? .ai : nil, sending ? .options : nil, sending && !secret ? .schedule : nil].compactMap { $0 }
+    }
+
+    /// 4.3: «Send when online» (Telegram's): a person offline whose last seen shows, not in a secret chat, a topic
+    /// or a thread.
+    func sendsWhenOnline(_ chat: TGChat) -> Bool {
+        canSubmit && editing == nil && chat.kind == "user" && chat.sendWhenOnline && topic == nil && threadRoot == nil
+    }
+
+    /// Sends it to wait among the messages for later until the other person comes online.
+    func submitWhenOnline() async {
+        await submit(schedule: "online")
+    }
+
+    /// 4.3: the chat's messages for later, raised over the open chat (none in a secret chat).
+    func showScheduled(_ chat: TGChat) {
+        if chat.kind != "secret" { tool = .scheduled }
     }
 }
 
@@ -513,8 +529,6 @@ struct TGSendSheets: ViewModifier {
                 } close: { sheet = nil }
             case .ai:
                 TGComposeAISheet(store: store, conversation: conversation, chat: chat, modern: modern) { sheet = nil }
-            case .scheduled:
-                TGScheduledSheet(store: store, conversation: conversation, modern: modern) { sheet = nil }
             }
         }
     }
@@ -541,10 +555,10 @@ struct TGSendSheets: ViewModifier {
                     sheet = nil
                 }
             }
-            if choices.contains(.scheduled) {
-                TGSheetItem(store.t("Scheduled messages")) {
-                    next = .scheduled
+            if conversation.sendsWhenOnline(chat) {
+                TGSheetItem(store.t("Send when online")) {
                     sheet = nil
+                    Task { await conversation.submitWhenOnline() }
                 }
             }
             TGSheetItem(store.t("Cancelar")) { sheet = nil }
@@ -631,7 +645,8 @@ private struct TGComposeAISheet: View {
         if let input, current {
             if let result {
                 TGRichTextView(store: store, conversation: conversation, text: result.text, formats: result.formats,
-                               font: modern ? theme.font(.body) : theme.ems(1), ink: theme.text)
+                               font: modern ? theme.font(.body) : theme.ems(1), ink: theme.text,
+                               emoji: result.draftFormats == nil ? [] : result.emoji)
                     .modifier(TGComposeAIText(modern: modern))
                 row(store.t("Use in draft")) { conversation.applyComposeAI(input, result: result); close() }
                 row(store.t("Copy")) {
@@ -652,6 +667,9 @@ private struct TGComposeAISheet: View {
                 row(store.t("Proofread")) { request = Request(mode: "proofread") }
                 row(store.t("Add emojis")) { request = Request(mode: "emojify") }
                 row(store.t("Translation")) { languages = true }
+                if input.editing == nil {
+                    TGAIWriterLink(store: store, conversation: conversation, input: input, modern: modern, close: close)
+                }
             }
         }
     }
@@ -743,9 +761,59 @@ struct TGScheduledSheet: View {
     @State private var items: [TGMessage]?
     @State private var chosen: TGMessage?
     @State private var deleting = false
+    /// 4.3: the message for later whose time changes, and that time (its words change in the input bar).
+    @State private var rescheduling: TGMessage?
+    @State private var moment = Date()
     @Environment(\.tgTheme) private var theme
 
+    /// Whether a message for later's words can change: a text, or a caption (not a sticker's nor a poll's).
+    static func wordsEditable(_ message: TGMessage) -> Bool { message.words != nil }
+
+    /// The words an edit starts from: its text, or its caption.
+    static func words(_ message: TGMessage) -> String { message.words ?? "" }
+
+    /// 4.3: as in Telegram, a tap edits it in the chat's own input bar: its words, formatting, emoji and a new
+    /// photo, video or file (no voice: Telegram does not turn a message into one). A sticker or a poll has no
+    /// words, so only its time changes.
+    private func edit(_ message: TGMessage) {
+        chosen = nil
+        guard Self.wordsEditable(message) else { return reschedule(message) }
+        conversation.startEditingScheduled(message)
+        close()
+    }
+
+    private func reschedule(_ message: TGMessage) {
+        chosen = nil
+        let later = Date().addingTimeInterval(3600)
+        moment = message.whenOnline ? later
+            : message.scheduled.map { Date(timeIntervalSince1970: $0) }.map { max($0, Date().addingTimeInterval(120)) } ?? later
+        rescheduling = message
+    }
+
+    /// A new time for it; its words stay as they are.
+    private func saveTime(_ message: TGMessage) async -> Bool {
+        guard let left = await conversation.scheduledEdit(message.id, text: nil, when: TGScheduleSheet.stamp(moment)) else {
+            return false
+        }
+        items = left
+        return true
+    }
+
+    private func editor(_ message: TGMessage) -> some View {
+        TGComposeForm(store: store, title: store.t("Schedule message"), action: store.t("Guardar"), modern: modern,
+                      ready: true,
+                      submit: { await saveTime(message) }, close: { rescheduling = nil }) {
+            DatePicker(store.t("Schedule message"), selection: $moment, in: Date().addingTimeInterval(60)...,
+                       displayedComponents: [.date, .hourAndMinute])
+                .environment(\.locale, TGJoined.locale(store.language))
+                .font(modern ? theme.font(.body) : theme.ems(1))
+                .foregroundStyle(theme.text)
+                .tint(theme.controlStrong)
+        }
+    }
+
     private func when(_ message: TGMessage) -> String {
+        if message.whenOnline { return store.t("Send when online") }
         guard let seconds = message.scheduled else { return "" }
         let formatter = DateFormatter()
         formatter.locale = TGJoined.locale(store.language)
@@ -771,7 +839,7 @@ struct TGScheduledSheet: View {
 
     var body: some View {
         Group {
-            if modern { modernBody } else { classicBody }
+            if let rescheduling { editor(rescheduling) } else if modern { modernBody } else { classicBody }
         }
         .task {
             guard let list = await conversation.scheduledMessages() else { return close() }
@@ -793,6 +861,8 @@ struct TGScheduledSheet: View {
             if let message = chosen {
                 TGInlineLabel(store: store, text: line(message), emoji: message.emoji).font(theme.ems(0.9)).foregroundStyle(theme.muted).padding(.horizontal, theme.emLength(0.4))
                     .padding(.bottom, theme.emLength(0.4))
+                if Self.wordsEditable(message) { TGSheetItem(store.t("Editar")) { edit(message) } }
+                TGSheetItem(store.t("Schedule message")) { reschedule(message) }
                 TGSheetItem(store.t("Send now")) { act(message, now: true) }
                 TGSheetItem(store.t("Delete"), danger: true) { deleting = true }
                 TGSheetItem(store.t("Volver")) { chosen = nil }
@@ -816,10 +886,17 @@ struct TGScheduledSheet: View {
             List {
                 if items == nil { ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear) }
                 ForEach(items ?? []) { message in
-                    VStack(alignment: .leading, spacing: 3) {
-                        TGInlineLabel(store: store, text: line(message), emoji: message.emoji).font(theme.font(.body)).foregroundStyle(theme.text).lineLimit(2)
-                        Label(when(message), systemImage: "clock").font(theme.font(.footnote)).foregroundStyle(theme.secondary)
+                    // 4.3: a tap edits it (its words and when it goes), as in Telegram.
+                    Button { edit(message) } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            TGInlineLabel(store: store, text: line(message), emoji: message.emoji).font(theme.font(.body)).foregroundStyle(theme.text).lineLimit(2)
+                            Label(when(message), systemImage: "clock").font(theme.font(.footnote)).foregroundStyle(theme.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(store.t("Editar"))
                     .listRowBackground(theme.panel)
                     .swipeActions(edge: .trailing) {
                         Button(store.t("Delete"), role: .destructive) { act(message, now: false) }
@@ -828,6 +905,10 @@ struct TGScheduledSheet: View {
                         Button(store.t("Send now")) { act(message, now: true) }.tint(theme.controlStrong)
                     }
                     .contextMenu {
+                        if Self.wordsEditable(message) {
+                            Button { edit(message) } label: { Label(store.t("Editar"), systemImage: "pencil") }
+                        }
+                        Button { reschedule(message) } label: { Label(store.t("Schedule message"), systemImage: "calendar.badge.clock") }
                         Button { act(message, now: true) } label: { Label(store.t("Send now"), systemImage: "paperplane") }
                         Button(role: .destructive) {
                             chosen = message

@@ -10,10 +10,14 @@ python=${PYTHON:-$here/../beeware-venv/bin/python}
 core=${CORE:-$here/../../nucleo-3.6}
 packages="$here/build/test-packages"
 pinned=$(sed -n 's/^requires = \["\(Telethon @ [^"]*\)".*/\1/p' "$here/pyproject.toml" | head -1)
+profiles=$(sed -n 's/^requires = .*"\(langdetect @ [^"]*\)".*/\1/p' "$here/pyproject.toml" | head -1)
 hash=${pinned##*sha256=}
 if ! grep -qs "$hash" "$packages"/[Tt]elethon-*.dist-info/direct_url.json; then
   rm -rf "$packages"
   "$python" -m pip install --quiet --no-deps --target "$packages" "$pinned"
+fi
+if ! grep -qs "${profiles##*sha256=}" "$packages"/langdetect-*.dist-info/direct_url.json; then
+  "$python" -m pip install --quiet --upgrade --target "$packages" "$profiles"
 fi
 cd "$here"
 if [ $# -eq 0 ]; then set -- discover -s tests; fi

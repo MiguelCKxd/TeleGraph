@@ -13,6 +13,7 @@ struct TGBotKeyboard: View {
     let message: TGMessage
     let modern: Bool
     var ink: Color?
+    var windowChat: TGChat?
     @Environment(\.tgTheme) private var theme
     @Environment(\.tgNavigate) private var navigate
     @Environment(\.openURL) private var openURL
@@ -21,7 +22,7 @@ struct TGBotKeyboard: View {
     var body: some View {
         let gap: CGFloat = modern ? 4 : theme.emLength(0.2)
         VStack(spacing: gap) {
-            ForEach(Array(message.keyboard.enumerated()), id: \.offset) { _, row in
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 // The keys of a row as tall as the tallest (a long one takes two lines).
                 HStack(spacing: gap) {
                     ForEach(row) { key in
@@ -34,8 +35,15 @@ struct TGBotKeyboard: View {
         .padding(.top, gap)
     }
 
+    private var rows: [[TGBotKey]] {
+        // A separate chat window does not own the main conversation's callbacks.
+        guard windowChat != nil else { return message.keyboard }
+        return message.keyboard.map { $0.filter(\.miniAppButton) }.filter { !$0.isEmpty }
+    }
+
     @ViewBuilder
     private func button(_ key: TGBotKey) -> some View {
+        let supported = key.supported || key.miniAppButton
         if modern {
             let tint = ink ?? theme.strong
             Button { press(key) } label: {
@@ -49,17 +57,25 @@ struct TGBotKeyboard: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .opacity(key.supported ? 1 : 0.45)
-            .disabled(!key.supported || busy)
+            .opacity(supported ? 1 : 0.45)
+            .disabled(!supported || busy)
         } else {
             TGButton(key.text) { press(key) }
-                .opacity(key.supported ? 1 : 0.45)
-                .disabled(!key.supported || busy)
+                .opacity(supported ? 1 : 0.45)
+                .disabled(!supported || busy)
         }
     }
 
     private func press(_ key: TGBotKey) {
-        guard !busy, store.conversation.selection == nil else { return }
+        guard !busy, windowChat != nil || store.conversation.selection == nil else { return }
+        if key.miniAppButton {
+            guard let peer = windowChat?.id ?? store.conversation.peer else { return }
+            let origin = windowChat?.name ?? store.chats.chat(peer)?.name ?? key.text
+            store.presentMiniApp(name: message.sender.isEmpty ? origin : message.sender, peer: peer,
+                                 message: message.id, key: key)
+            return
+        }
+        guard windowChat == nil else { return }
         busy = true
         Task {
             let answer = await store.conversation.pressButton(message, key)
@@ -77,7 +93,7 @@ struct TGBotKeyboard: View {
                 store.toast = store.t("Copiado.")
             }
             if let link = answer.url, let url = URL(string: link), ["http", "https", "tg"].contains(url.scheme?.lowercased() ?? "") {
-                openURL(url)
+                if !store.openMiniApp(url, peer: store.conversation.peer) { openURL(url) }
             }
             if let id = answer.profile { navigate(.profile(TGChat(id: id, name: ""))) }
         }

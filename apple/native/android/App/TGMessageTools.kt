@@ -75,6 +75,22 @@ internal fun TGPending.note(store: TGStore): String {
     return clock + if (failed) store.t("No enviado") + (if (error.isEmpty()) "" else ": $error") else store.t("Pendiente de envio")
 }
 
+/** 4.3 (point 17): a pack's sheet raised outside a chat (a profile's emoji status), with its own state, so the
+ *  chat that may lie underneath does not show it a second time. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TGPackSheetHost(store: TGStore, id: String, modern: Boolean, onGone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = !modern)
+    val then: (() -> Unit) -> Unit = { after ->
+        scope.launch { sheet.hide() }.invokeOnCompletion {
+            onGone()
+            after()
+        }
+    }
+    TGPackSheet(store, sheet, modern, TGMessageTool.Pack(id, custom = true), then, { work -> scope.launch { work() } }, onGone)
+}
+
 /** One of the tools, in «Clásico»'s sheet or «Moderno»'s. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -90,7 +106,11 @@ private fun TGMessageToolSheet(store: TGStore, tool: TGMessageTool, modern: Bool
         }
     }
     /** A choice: closes the sheet, then starts [work]. */
-    val go: (suspend () -> Unit) -> () -> Unit = { work -> { then { run(work) } } }
+    val system = modern && LocalTGTheme.current.systemMenus
+    val go: (suspend () -> Unit) -> () -> Unit = { work ->
+        // A system action dialog has already called gone() when the choice is dispatched.
+        { if (system) run(work) else then { run(work) } }
+    }
     val close: () -> Unit = { then {} }
     var written by remember { mutableStateOf((tool as? TGMessageTool.EditPending)?.pending?.let { it.full.ifEmpty { it.text } }
         ?: if (tool is TGMessageTool.FormatLink) "https://" else "") }
@@ -113,9 +133,12 @@ private fun TGMessageToolSheet(store: TGStore, tool: TGMessageTool, modern: Bool
         }
         is TGMessageTool.Reactions -> TGStickerSheet(store, sheet, modern, TGMessageTool.Stickers(custom = true, reactTo = tool.id),
             then, run, gone, pickTitle = store.t("Reactions"), reactions = tool)
+        is TGMessageTool.Reactors -> TGReactorsSheet(store, sheet, modern, tool, then, gone)
+        is TGMessageTool.CreateSticker -> TGStickerEditor(store, tool, gone)
         is TGMessageTool.Stickers -> TGStickerSheet(store, sheet, modern, tool, then, run, gone)
         is TGMessageTool.Pack -> TGPackSheet(store, sheet, modern, tool, then, run, gone)
         is TGMessageTool.Search -> TGChatSearchSheet(store, sheet, modern, tool, then, run, gone, close)
+        TGMessageTool.Scheduled -> TGScheduledSheet(store, modern, gone)
         is TGMessageTool.FormatLink -> TGComposeForm(store, store.t("Link"), store.t("Guardar"), modern,
             ready = written.isNotBlank(), submit = { store.conversation.formatLink(tool.start, tool.end, written) },
             onGone = gone) {
@@ -214,6 +237,9 @@ internal fun TGToolChoices(
             }
             TGSheetItem(store.t("Cancelar"), onClick = close)
         }
+    } else if (theme.systemMenus) {
+        TGSystemActions(title, gone, items.map { (text, action) -> TGSystemItem(text, action = action) },
+            cancel = store.t("Cancelar"))
     } else {
         TGToolModernSheet(sheet, title, store.t("Cancelar"), close, gone) {
             Column(Modifier.weight(1f, fill = false).tgSheetCap(0.7f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)

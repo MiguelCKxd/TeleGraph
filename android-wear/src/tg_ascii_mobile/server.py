@@ -181,7 +181,13 @@ class Server:
             if path == '/upload' and method == 'POST':
                 await self.upload(reader, writer, headers, query, length, reusable)
                 return writer.tg_keep
-            if length > MAX_BODY:
+            # Only the authenticated photo editor accepts a larger JSON body (base64 RGBA PNG).
+            limit = MAX_BODY
+            if method == 'POST' and path in ('/api/sticker_cutout', '/api/sticker_create'):
+                if not self.authorised(headers, query) or self.core.locked:
+                    return await self.respond(writer, 403, b'token')
+                limit = (10 if path.endswith('cutout') else 2) * MAX_BODY
+            if length > limit:
                 return await self.respond(writer, 413, b'')
             body = b''
             if length:
@@ -346,7 +352,11 @@ class Server:
 
     async def page_result(self, writer, name, params):
         """Cancel work owned by a page when its HTTP request disconnects."""
-        task = asyncio.create_task(self.core.call(name, params))
+        return await self.connected_result(writer, self.core.call(name, params))
+
+    async def connected_result(self, writer, request):
+        """Stop an abandoned request, including a sticker scrolled off screen."""
+        task = asyncio.create_task(request)
         try:
             while not task.done():
                 reader = getattr(writer, 'tg_reader', None)
@@ -711,7 +721,11 @@ class Server:
             return await self.respond(writer, 403, b'token')
         if query.get('anim') == '1':  # the moving version (Lottie JSON / WebM), 204 if it is still
             try:
-                path = await asyncio.wait_for(self.core.sticker_animation(int(query['id'])), 180)
+                current = self.account_guard()
+                request = (self.core.standard_animation(query['emoji']) if 'emoji' in query else
+                           self.core.sticker_animation(int(query['id'])))
+                path = await self.connected_result(writer, asyncio.wait_for(request, 180))
+                current()
             except (KeyError, ValueError):
                 return await self.respond(writer, 400, b'')
             except Exception:
@@ -720,8 +734,9 @@ class Server:
                 return await self.respond(writer, 204, b'', extra=('Cache-Control: private, max-age=604800',))
             if path.suffix == '.json':
                 data = await asyncio.to_thread(path.read_bytes)
+                current()
                 return await self.respond(writer, 200, data, 'application/json', ('Cache-Control: private, max-age=604800',))
-            return await self.send_file(writer, headers, path, 'Cache-Control: private, max-age=604800')
+            return await self.send_file(writer, headers, path, 'Cache-Control: private, max-age=604800', guard=current)
         try:
             path = await asyncio.wait_for(self.core.sticker_file(int(query['id'])), 180)
         except (KeyError, ValueError):

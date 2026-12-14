@@ -105,6 +105,66 @@ class ScannerLifecycleTests(unittest.TestCase):
                 self.assertEqual(len(camera), 1)
 
 
+class NoTorch43(unittest.TestCase):
+    """4.3: a camera without a flashlight gets no button, and a torch that is not available is never set."""
+    def open_scanner(self, has_torch, available=True):
+        ui, camera, delegates = [], [], []
+        root = MagicMock()
+        root.presentedViewController = None
+        root.isBeingDismissed.return_value = root.isBeingPresented.return_value = False
+        controller = MagicMock()
+        controller.presentingViewController = root
+        output = MagicMock()
+        output.availableMetadataObjectTypes = ['org.iso.QRCode']
+        output.setMetadataObjectsDelegate_queue_.side_effect = lambda delegate, queue: delegates.append(delegate)
+        classes = {name: MagicMock() for name in (
+            'AVCaptureDevice', 'AVCaptureSession', 'AVCaptureDeviceInput', 'AVCaptureMetadataOutput',
+            'UIViewController', 'UIColor', 'AVCaptureVideoPreviewLayer', 'UIButton', 'UIPinchGestureRecognizer', 'UIImage')}
+        classes['AVCaptureDevice'].authorizationStatusForMediaType_.return_value = 3
+        device = classes['AVCaptureDevice'].defaultDeviceWithMediaType_.return_value
+        device.hasTorch = has_torch
+        device.isTorchAvailable = available
+        device.isTorchModeSupported_.return_value = has_torch
+        device.torchMode = qr_native.TORCH_OFF
+        classes['AVCaptureMetadataOutput'].alloc().init.return_value = output
+        classes['UIViewController'].alloc().init.return_value = controller
+        app = SimpleNamespace(core=SimpleNamespace(), on_main_thread=ui.append,
+                              main_window=SimpleNamespace(_impl=SimpleNamespace(native=SimpleNamespace(rootViewController=root, windowScene=SimpleNamespace(activationState=0)))))
+        objc = SimpleNamespace(NSObject=Proxy, ObjCClass=classes.__getitem__, ObjCProtocol=lambda name: name,
+                               ObjCInstance=lambda value: value, objc_method=lambda method: method,
+                               Block=lambda method, *types: method)
+        import ctypes
+        library = SimpleNamespace(_handle=ctypes.CDLL(None)._handle)
+        with patch.dict(sys.modules, {'rubicon.objc': objc, 'rubicon.objc.runtime': SimpleNamespace(load_library=lambda name: library, SEL=lambda name: name)}), \
+             patch('ctypes.c_char', MagicMock(in_dll=lambda *args: ctypes.c_byte())), \
+             patch('concurrent.futures.ThreadPoolExecutor', return_value=SimpleNamespace(submit=camera.append)):
+            qr_native.install_ios(app)
+            app.core.native_scan(lambda text: None)
+            ui.pop(0)()
+        actions = classes['UIButton'].buttonWithType_.return_value.addTarget_action_forControlEvents_
+        targets = [call.args[1] for call in actions.call_args_list]
+        return delegates[-1], device, targets
+
+    def test_no_button_without_a_flashlight(self):
+        _, _, targets = self.open_scanner(has_torch=False)
+        self.assertIn('cancel:', targets)
+        self.assertNotIn('torch:', targets)
+
+    def test_an_unavailable_torch_is_never_set(self):
+        delegate, device, targets = self.open_scanner(has_torch=True, available=False)
+        self.assertIn('torch:', targets)
+        delegate.torch_(MagicMock())
+        self.assertEqual(device.torchMode, qr_native.TORCH_OFF)
+        device.lockForConfiguration_.assert_not_called()
+
+    def test_android_asks_the_scanner_camera(self):
+        source = (Path(__file__).resolve().parents[1] / 'tools' / 'android' / 'QrCaptureActivity.java').read_text()
+        self.assertIn('if (scannerHasTorch()) addTorchButton();', source)
+        self.assertIn('CameraCharacteristics.FLASH_INFO_AVAILABLE', source)
+        self.assertIn('LENS_FACING_BACK', source)
+        self.assertIn('catch (RuntimeException refused)', source)
+
+
 @unittest.skipUnless(sys.platform == 'darwin', 'Core Image requires macOS')
 class QRImageTests(unittest.TestCase):
     def test_decodes_real_qr_with_core_image(self):

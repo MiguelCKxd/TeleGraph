@@ -47,7 +47,11 @@ enum class TGAttachKind(val wire: String) {
         fun offered(store: TGStore, chat: TGChat): List<TGAttachKind> {
             val secret = chat.kind == "secret"
             val off = store.state.value.featuresOff
+            // 4.3: a message for later being edited takes the place of its photo, video or file only, as Telegram
+            // allows: no voice message, poll, contact, article or checklist.
+            val replacing = store.conversation.state.value.scheduledEditing != null
             return entries.filter { kind ->
+                if (replacing && kind !in listOf(GALLERY, CAMERA, AUDIO, ANY)) return@filter false
                 when (kind) {
                     POLL -> !secret && (chat.kind != "user" || chat.isSelf) && "polls" !in off
                     CONTACT -> !secret && "contacts" !in off

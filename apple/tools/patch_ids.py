@@ -121,6 +121,50 @@ def android_icon_aliases(text):
     return text.replace('</application>', block + '\n    </application>', 1)
 
 
+def android_mini_links(text, resources, reserved):
+    """Android 15+ can filter query parameters and reject Telegram's other URL prefixes.
+    Older releases ignore uri-relative-filter-group, so keep this activity disabled there."""
+    for folder, enabled in (('values', 'false'), ('values-v35', 'true')):
+        out = resources / folder / 'tg_mini_links.xml'
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(f'<resources><bool name="tg_mini_links">{enabled}</bool></resources>\n')
+
+    def rule(allow=True, **items):
+        data = ''.join(f'<data android:{key}="{value}" />' for key, value in items.items())
+        return f'<uri-relative-filter-group android:allow="{str(allow).lower()}">{data}</uri-relative-filter-group>'
+
+    def routes(schemes, hosts, groups):
+        data = ''.join(f'<data android:scheme="{scheme}" />' for scheme in schemes)
+        data += ''.join(f'<data android:host="{host}" />' for host in hosts)
+        return ('<intent-filter><action android:name="android.intent.action.VIEW" />'
+                '<category android:name="android.intent.category.DEFAULT" />'
+                '<category android:name="android.intent.category.BROWSABLE" />'
+                + data + '\n' + '\n'.join(groups) + '</intent-filter>')
+
+    web, resolve = [], []
+    for key in sorted(reserved):
+        # Advanced glob patterns are case-sensitive. Put deny rules before all allow rules.
+        word = ''.join(f'[{c}{c.upper()}]' if c.isalpha() else c for c in key)
+        web.append(rule(False, pathAdvancedPattern=f'/{word}'))
+        web.append(rule(False, pathAdvancedPattern=f'/{word}/.*'))
+        resolve.append(rule(False, queryAdvancedPattern=f'domain={word}'))
+    name = '[A-Za-z][A-Za-z0-9_]{0,31}'
+    web.append(rule(pathAdvancedPattern=f'/{name}/{name}/' + '{0,1}'))
+    for spec in (dict(query='startapp'), dict(queryPrefix='startapp=')):
+        web.append(rule(pathAdvancedPattern=f'/{name}/' + '{0,1}', **spec))
+        resolve.append(rule(queryAdvancedPattern=f'domain={name}', **spec))
+    resolve.append(rule(queryAdvancedPattern=f'domain={name}', queryPrefix='appname='))
+    block = ('<!-- telegraph mini apps -->\n'
+             '<activity android:name="org.tgas.nativeui.TGMiniAppLinkActivity" android:exported="true"'
+             ' android:enabled="@bool/tg_mini_links" android:noHistory="true" android:excludeFromRecents="true"'
+             ' android:taskAffinity="" android:theme="@android:style/Theme.NoDisplay">\n'
+             + routes(('http', 'https'), ('t.me', 'telegram.me', 'www.t.me', 'www.telegram.me'), web)
+             + routes(('tg',), ('resolve',), resolve) + '\n</activity>\n<!-- /telegraph mini apps -->')
+    text = re.sub(r'\s*<!-- telegraph mini apps -->.*?<!-- /telegraph mini apps -->\s*',
+                  '', text, flags=re.S)
+    return text.replace('</application>', '\n        ' + block + '\n    </application>', 1)
+
+
 def android_backup_rules(manifest, resources):
     """Keep session databases and device-bound secret chats off both backup transports."""
     import xml.etree.ElementTree as ET
@@ -493,6 +537,8 @@ if platform == 'android':
         text = re.sub(r'(android:name="org.tgas.calls.CallMediaService"[^>]*android:foregroundServiceType=)"[^"]+"',
                       r'\1"phoneCall|microphone|mediaPlayback|camera"', text)
         windows = java.parent / 'windows'
+        from tg_ascii_mobile.mini_apps import _RESERVED
+        text = android_mini_links(text, manifest.parent / 'res', _RESERVED)
         windows.mkdir(exist_ok=True)
         shutil.copyfile(Path(__file__).with_name('android') / 'ChatWindowActivity.java', windows / 'ChatWindowActivity.java')
         if 'org.tgas.windows.ChatWindowActivity' not in text:

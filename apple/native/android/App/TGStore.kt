@@ -87,6 +87,7 @@ data class TGState(
     /** Settings > Advanced features turned off (`advanced_features`: polls, contacts, articles, checklists…). */
     val featuresOff: Set<String> = emptySet(),
     /** Phase 3i: «Texto ASCII» (`ascii_text`): messages without their formatting. */
+    val animatedEmoji: Boolean = true,
     val asciiText: Boolean = false,
     val showSeconds: Boolean = false,
     val rtl: Boolean = false,
@@ -120,6 +121,8 @@ class TGStore(
     val folderLink = MutableStateFlow<String?>(null)
     /** 4.2: the QR code screen shown over everything (a person's or this account's); null: none. */
     val qrCode = MutableStateFlow<TGQRRequest?>(null)
+    /** A Telegram WebView result can close its own session only. */
+    internal val miniAppClosed = MutableStateFlow<String?>(null)
     val state: StateFlow<TGState> = mutable.asStateFlow()
     private val api get() = client.api
     @Volatile private var strings: Map<String, String> = emptyMap()
@@ -129,6 +132,8 @@ class TGStore(
     val peerPalette: TGPeerPalette get() = state.value.peerPalette
     val chats = TGChats(this, scope)
     val windows = TGWindows(this)
+    /** News caches belong to this window. A model must never reuse another window's client. */
+    internal val newsByAccount = mutableMapOf<String, TGNews>()
 
     /** The open chat (phase 2b). */
     val conversation = TGConversation(this, scope)
@@ -251,6 +256,7 @@ class TGStore(
                 featuresOff = settings?.optJSONObject("advanced_features")?.let { features ->
                     features.keys().asSequence().filter { features.opt(it) == false }.toSet()
                 } ?: emptySet(),
+                animatedEmoji = settings?.optBoolean("animated_emoji", true) ?: true,
                 asciiText = settings?.optBoolean("ascii_text") ?: false,
                 showSeconds = settings?.optBoolean("show_seconds") ?: false,
                 rtl = snapshot.optBoolean("rtl"),
@@ -313,6 +319,12 @@ class TGStore(
                 } else synchronize()
             }
             "accounts" -> mutable.update { it.copy(accounts = accounts(event.data)) }
+            "news_settings" -> {
+                val owner = state.value.account ?: return
+                if (event.account != owner || state.value.locked) return
+                val settings = event.data as? JSONObject ?: return
+                newsByAccount[owner]?.let { news -> launch { news.synchronize(settings) } }
+            }
             "settings" -> {
                 (event.data as? JSONObject)?.let { settings ->
                     mutable.update {
@@ -323,6 +335,7 @@ class TGStore(
                             featuresOff = settings.optJSONObject("advanced_features")?.let { features ->
                                 features.keys().asSequence().filter { features.opt(it) == false }.toSet()
                             } ?: it.featuresOff,
+                            animatedEmoji = settings.optBoolean("animated_emoji", true),
                             asciiText = settings.optBoolean("ascii_text"),
                             showSeconds = settings.optBoolean("show_seconds"))
                     }
@@ -353,6 +366,11 @@ class TGStore(
             "message_notice" -> notices.receive(event.data)
             "notice_revoked" -> notices.revoked(event.data)
             "notification_route" -> launch { notices.route() }
+            "mini_app_closed" -> {
+                val current = state.value
+                if (current.locked || current.account == null || event.account != current.account) return
+                (event.data as? JSONObject)?.optString("session")?.takeIf { it.isNotBlank() }?.let { miniAppClosed.value = it }
+            }
             "reconnected" -> {
                 synchronize()
                 windows.reconnected()
@@ -583,7 +601,7 @@ class TGStore(
             "Shuffle answer order", "Hide results until the poll closes", "Only eligible subscribers can vote",
             "Allowed country codes, comma-separated (optional)", "Close after this many seconds (optional)", "Tasks",
             "One task per line", "Format", "Right to left", "Do not turn addresses into links", "Text", "Bold", "Italic",
-            "Send without sound", "Schedule message", "Scheduled messages", "No scheduled messages.", "Send now", "Vote",
+            "Send without sound", "Schedule message", "Scheduled messages", "No scheduled messages.", "Send now", "Send when online", "Vote",
             "Retract vote", "Close poll", "Attachment", "Read article",
             // Phase 3g: the message's menu and the outbox.
             "Select text", "Translation", "Summarize with Telegram AI", "Transcribe audio", "Open", "Save", "Share",
@@ -783,6 +801,19 @@ class TGStore(
             "Resize", "Close a window before opening another.", "Todos los temas", "Copiar", "The active account changed.",
             // Phase 3v: Telegram AI.
             "Telegram AI", "Proofread", "Add emojis", "Use in draft", "Draft changed. The result was not applied.",
+            "News settings", "Reload feed", "Mark all as read", "Compact",
+            "Expanded", "More like this", "Less like this", "Post hidden. Anything else?",
+            "Don't show posts from {channel}", "Don't show posts like this", "What interests you?", "Interests",
+            "Translate posts", "Do not translate posts in", "Include archived channels", "Channels from folders",
+            "Hidden channels", "Show channel", "Show more", "Show translation",
+            "All folders", "No hidden channels",
+            "Writing tones", "New tone", "Edit tone", "Delete tone", "Remove tone", "Save tone", "Tone link",
+            "Try once", "Instructions", "Show my name", "Example", "Another example", "Result", "Tone name",
+            "Delete this tone?", "Enter a tone link", "Choose an emoji", "No tone", "Writing style",
+            "Translate", "Style", "Prompt", "Emojify", "Always use in this chat",
+            "Every message you send in this chat will be rewritten with these settings.", "Generate", "Regenerate",
+            "New style", "Add a link to my account", "Style name", "Enter a prompt",
+            "Neutral", "AI editor",
             // 4.1: Premium styles for the profile and replies.
             "Name", "Add icons to profile", "Add icons to replies", "Reset profile color",
             "Reset name color", "Use a gift", "My gifts", "Apply style", "Reply to your message",
@@ -839,6 +870,16 @@ class TGStore(
             "Radial", "Linear", "Curves", "Add a caption", "Reset", "Done", "Size", "Video message",
             "Switch camera", "Flash", "Lock recording", "Slide to cancel", "Mute", "Unmute", "Hold to record",
             "Allow camera and microphone access", "Trim start", "Trim end", "Playback speed", "Could not start recording.", "Nothing was recorded.",
+            // 4.3: sticker editor.
+            "Create sticker", "Cut out object", "Erase", "Restore", "Add outline", "Choose emoji for your sticker",
+            "Send sticker", "Add to Favorites", "Add to pack", "New pack", "Pack name",
+            "Duplicate", "Opacity", "Edit folders", "Select {count} items",
+            // Telegram Mini Apps and cloud themes.
+            "Open app", "Open mini app?", "Expand", "Close mini app?", "Mini app unavailable.",
+            "My themes", "Edit a copy", "Save to Telegram", "Update Android System WebView to open mini apps.", "Open link?",
+            // 4.3: albums and the writing bar.
+            "Preview: not marked as read", "Mark as read", "Reply to photo", "Hide keyboard", "This reaction is from the pack", "Chats you haven't joined", "Save to Photos", "Maximum video size", "Never", "Delete all exceptions", "Delete all exceptions?",
+        "Add exception", "Last seen and online", "Forwarded messages", "Peer-to-peer calls", "Groups and channels", "Find me by phone", "Always allow", "Never allow", "Automatic media download", "Other private chats", "Maximum file size",
             // Phase 4b: accessibility.
             "Move to next corner",
             // 4.0.1: strings.NATIVE_LIST_KEYS.

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @available(iOS 17.0, *)
 struct TGPhotoEditor: View {
@@ -11,7 +12,8 @@ struct TGPhotoEditor: View {
 
     @ObservedObject private var store: TGStore
     let source: URL
-    let apply: (URL) async -> Bool
+    private let apply: ((URL) async -> Bool)?
+    private let sticker: TGStickerRequest?
     private let staged: TGAttachment?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.tgTheme) private var theme
@@ -24,10 +26,19 @@ struct TGPhotoEditor: View {
     @State private var caption = ""
     @State private var quality = "sd"
     @State private var document = TGPhotoDocument()
-    @State private var history: [TGPhotoDocument] = []
+    private struct Snapshot {
+        var document: TGPhotoDocument
+        var layer: TGStickerLayer
+    }
+    @State private var layer = TGStickerLayer()
+    @State private var brush = TGStickerBrush.move
+    @State private var brushWidth: CGFloat = 0.075
+    @State private var result: TGStickerPreview?
+    @State private var delivered = false
+    @State private var history: [Snapshot] = []
     @State private var panel = Panel.photo
-    @State private var saved = TGPhotoDocument()
-    @State private var savedHistory: [TGPhotoDocument] = []
+    @State private var saved: Snapshot?
+    @State private var savedHistory: [Snapshot] = []
     @State private var crop = TGPhotoCrop()
     @State private var axis = 0
     @State private var aspect: CGFloat?
@@ -35,6 +46,7 @@ struct TGPhotoEditor: View {
     @State private var ink: Color = .white
     @State private var thickness: Double = 1.5
     @State private var selected: UUID?
+    @State private var objectMenu = false
     @State private var stickerSheet = false
     @State private var textSheet = false
     @State private var editing: TGPhotoDecal?
@@ -48,9 +60,12 @@ struct TGPhotoEditor: View {
     init(store: TGStore, photo: TGAttachment) {
         self.store = store
         staged = photo
+        sticker = nil
         source = store.client.resource("staged", ["key": photo.key])
         apply = { await store.conversation.replacePhoto(photo, file: $0) }
-        _caption = State(initialValue: store.conversation.composerText)
+        // 4.3: a photo of an album that is not the first has its own text; the first carries the composer's.
+        let own = store.conversation.ownsCaption(photo.key)
+        _caption = State(initialValue: own ? store.conversation.photoCaptions[photo.key] ?? "" : store.conversation.composerText)
         _quality = State(initialValue: store.conversation.photoQuality)
     }
 
@@ -60,6 +75,15 @@ struct TGPhotoEditor: View {
         self.source = source
         self.apply = apply
         staged = nil
+        sticker = nil
+    }
+
+    init(store: TGStore, sticker: TGStickerRequest) {
+        self.store = store
+        self.sticker = sticker
+        source = sticker.source
+        apply = nil
+        staged = nil
     }
 
     private var accent: Color { theme.modern ? Color(red: 0.18, green: 0.64, blue: 1) : theme.controlStrong }
@@ -68,18 +92,22 @@ struct TGPhotoEditor: View {
 
     private func checkpoint() {
         if history.count == 32 { history.removeFirst() }
-        history.append(document)
+        history.append(Snapshot(document: document, layer: layer))
     }
 
     private func undo() {
         guard let last = history.popLast() else { return }
-        document = last
+        objectMenu = false
+        document = last.document
+        layer = last.layer
         selected = nil
     }
 
     private func open(_ next: Panel) {
+        objectMenu = false
         writing = false
-        saved = document
+        saved = Snapshot(document: document, layer: layer)
+        brush = .move
         savedHistory = history
         history = []
         panel = next
@@ -91,6 +119,7 @@ struct TGPhotoEditor: View {
     }
 
     private func finish(_ accept: Bool) {
+        objectMenu = false
         if panel == .photo { dismiss(); return }
         if accept {
             if panel == .crop, crop != TGPhotoCrop() {
@@ -98,11 +127,12 @@ struct TGPhotoEditor: View {
                 document.crop(crop)
             }
             history = Array((savedHistory + history).suffix(32))
-        } else {
-            document = saved
+        } else if let saved {
+            document = saved.document
+            layer = saved.layer
             history = savedHistory
         }
-        saved = TGPhotoDocument()
+        saved = nil
         savedHistory = []
         selected = nil
         panel = .photo
@@ -144,7 +174,11 @@ struct TGPhotoEditor: View {
             var copy = document
             let transform = previewKey.crop
             if let transform { copy.crop(transform) }
-            let rendered = await TGPhotoRender.shared.render(base, copy, export: transform != nil)
+            let mask = layer.mask
+            var rendered = await TGPhotoRender.shared.render(base, copy, export: transform != nil)
+            if let adjusted = rendered, sticker != nil {
+                rendered = await TGStickerRender.shared.masked(adjusted, mask: mask)
+            }
             guard !Task.isCancelled else { return }
             if let rendered { preview = rendered } else { failed = true }
             do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
@@ -155,7 +189,8 @@ struct TGPhotoEditor: View {
         VStack(spacing: 6) {
             header
             if failed { Text(store.t("Error")).foregroundStyle(.red) }
-            if let preview { canvas(preview) }
+            if let preview, let base, sticker != nil { stickerCanvas(preview, original: base.size) }
+            else if let preview { canvas(preview) }
             else { Spacer(); if !failed { ProgressView() }; Spacer() }
             controls.disabled(preview == nil)
         }
@@ -167,13 +202,24 @@ struct TGPhotoEditor: View {
         .interactiveDismissDisabled(busy)
         .task { await previews() }
         .onChange(of: previewKey) { redraw?.yield(()) }
+        .onChange(of: layer.version) { redraw?.yield(()) }
+        .onChange(of: store.conversation.peer) { if let sticker, !sticker.current(store) { dismiss() } }
+        .onChange(of: store.conversation.threadRoot) { if let sticker, !sticker.current(store) { dismiss() } }
+        .sheet(item: $result, onDismiss: { if delivered { dismiss() } }) { preview in
+            if let sticker {
+                TGStickerFinish(store: store, request: sticker, preview: preview) {
+                    delivered = true
+                    result = nil
+                }
+            }
+        }
         .onChange(of: store.locked) { if store.locked { dismiss() } }
         .onChange(of: store.account) { dismiss() }
         .sheet(isPresented: $stickerSheet) {
-            TGPhotoStickers(store: store) { image in add(TGPhotoDecal(image: image)) }
+            TGPhotoStickers(store: store) { _, image in add(TGPhotoDecal(image: image)) }
         }
         .sheet(isPresented: $textSheet) {
-            TGPhotoTextSheet(store: store, caption: editing?.caption ?? TGPhotoText(color: UIColor(ink))) { text in
+            TGPhotoTextSheet(store: store, photo: preview, caption: editing?.caption ?? TGPhotoText(color: UIColor(ink))) { text in
                 let image = text.image()
                 var item = editing ?? TGPhotoDecal(image: image)
                 item.image = image
@@ -185,7 +231,8 @@ struct TGPhotoEditor: View {
 
     @ViewBuilder private var controls: some View {
         switch panel {
-        case .photo: sendBar
+        case .photo:
+            if sticker != nil { stickerBar } else { sendBar }
         case .draw: drawBar
         case .crop: cropBar
         case .adjust: adjustmentsBar
@@ -227,8 +274,10 @@ struct TGPhotoEditor: View {
                 Button(store.t("Reset")) { crop = TGPhotoCrop(); aspect = nil }
             }
             Spacer()
-            Button(store.t(panel == .photo ? "Save" : "Done")) {
-                if panel == .photo { save(send: false) } else { finish(true) }
+            Button(store.t(panel == .photo && sticker == nil ? "Save" : "Done")) {
+                if panel != .photo { finish(true) }
+                else if sticker != nil { finishSticker() }
+                else { save(send: false) }
             }
             .fontWeight(.bold).foregroundStyle(accent).frame(minHeight: 44).contentShape(Rectangle())
             .disabled(preview == nil)
@@ -291,7 +340,7 @@ struct TGPhotoEditor: View {
     /// Saving an untouched photo keeps the original bytes. Sending goes through the normal composer
     /// so replies, topics, formatting, quality and recovery on upload failure remain identical.
     private func save(send: Bool) {
-        guard let data, !busy else { return }
+        guard let data, let apply, !busy else { return }
         let conversation = store.conversation
         let peer = conversation.peer, account = store.account, attachment = staged
         let index = conversation.attachments.firstIndex { $0.key == attachment?.key }
@@ -312,14 +361,19 @@ struct TGPhotoEditor: View {
                 else { failed = true }
                 return
             }
-            guard written, let index, conversation.editing == nil, conversation.uploading == 0,
+            guard written, let index, conversation.composesAttachments, conversation.uploading == 0,
                   conversation.attachments == original else { failed = true; return }
             if changes, !(await apply(url)) { failed = true; return }
-            guard !store.locked, account == store.account, peer == conversation.peer, conversation.editing == nil,
+            guard !store.locked, account == store.account, peer == conversation.peer, conversation.composesAttachments,
                   original.count == conversation.attachments.count, original.indices.allSatisfy({
                       $0 == index || conversation.attachments[$0] == original[$0]
                   }) else { failed = true; return }
-            conversation.setPhotoCaption(caption)
+            let key = conversation.attachments[index].key
+            if conversation.ownsCaption(key) {
+                conversation.setOwnCaption(caption, for: key)
+            } else {
+                conversation.setPhotoCaption(caption)
+            }
             conversation.setPhotoQuality(quality)
             if send { await conversation.submit() }
             dismiss()
@@ -370,10 +424,31 @@ private struct TGPhotoDrawing: View {
 @available(iOS 17.0, *)
 private extension TGPhotoEditor {
     func add(_ decal: TGPhotoDecal) {
+        objectMenu = false
         checkpoint()
         document.marks.decals.removeAll { $0.id == decal.id }
         document.marks.decals.append(decal)
         selected = decal.id
+    }
+
+    func removeObject(_ item: TGPhotoDecal) {
+        objectMenu = false
+        checkpoint()
+        document.marks.decals.removeAll { $0.id == item.id }
+        selected = nil
+    }
+
+    func selectObject(_ item: TGPhotoDecal) {
+        let show = panel == .draw && selected == item.id
+        if panel == .photo { open(.draw) }
+        selected = item.id
+        objectMenu = show && item.caption != nil
+    }
+
+    func editObject(_ item: TGPhotoDecal) {
+        objectMenu = false
+        selected = item.id
+        editing = item; textSheet = true
     }
 
     static func point(_ location: CGPoint, _ size: CGSize) -> CGPoint {
@@ -388,13 +463,32 @@ private extension TGPhotoEditor {
                                checkpoint()
                                document.marks.ink.append(stroke)
                            }, size: size)
+                .allowsHitTesting(panel == .draw)
             ForEach(document.marks.decals) { item in
-                TGPhotoObject(decal: item, size: size, selected: item.id == selected,
-                              select: { selected = item.id }, update: add)
+                TGPhotoObject(decal: item, size: size, selected: panel == .draw && item.id == selected,
+                              select: { selectObject(item) }, update: add, edit: { editObject(item) })
+                    .allowsHitTesting(panel == .draw || (panel == .photo && item.caption != nil && brush == .move))
+                    .accessibilityAction(named: store.t("Duplicate")) { add(item.duplicate()) }
+                    .accessibilityAction(named: store.t("Delete")) { removeObject(item) }
             }
         }
         .coordinateSpace(name: "photo")
-        .clipped().allowsHitTesting(panel == .draw)
+        .clipped()
+        .overlay {
+            if objectMenu, panel == .draw, let chosen, chosen.caption != nil {
+                if theme.systemMenus {
+                    TGPhotoTextMenu(store: store, item: chosen, size: size, dismiss: { objectMenu = false },
+                                    remove: { removeObject(chosen) }, edit: { editObject(chosen) },
+                                    duplicate: { add(chosen.duplicate()) })
+                        .frame(width: size.width, height: size.height)
+                        .id(chosen.id)
+                } else {
+                    TGPhotoObjectMenu(store: store, item: chosen, size: size, dismiss: { objectMenu = false },
+                                      remove: { removeObject(chosen) }, edit: { editObject(chosen) },
+                                      duplicate: { add(chosen.duplicate()) })
+                }
+            }
+        }
     }
 
     @ViewBuilder func blurGuide(_ size: CGSize) -> some View {
@@ -433,19 +527,21 @@ private extension TGPhotoEditor {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .leading) {
-                if panel == .draw && selected == nil {
-                    GeometryReader { geo in
-                        let length = min(180, max(42, geo.size.height - 16))
-                        Slider(value: $thickness, in: 0.3...7)
-                            .accessibilityLabel(store.t("Thickness"))
-                            .frame(width: length).rotationEffect(.degrees(-90))
-                            .position(x: 12, y: geo.size.height / 2)
-                    }
-                    .frame(width: 28)
-                }
-            }
+            .overlay(alignment: .leading) { thicknessSlider }
             .simultaneousGesture(TapGesture().onEnded { writing = false })
+    }
+
+    @ViewBuilder var thicknessSlider: some View {
+        if panel == .draw && selected == nil {
+            GeometryReader { geo in
+                let length = min(180, max(42, geo.size.height - 16))
+                Slider(value: $thickness, in: 0.3...7)
+                    .accessibilityLabel(store.t("Thickness"))
+                    .frame(width: length).rotationEffect(.degrees(-90))
+                    .position(x: 12, y: geo.size.height / 2)
+            }
+            .frame(width: 28)
+        }
     }
 
     var drawBar: some View {
@@ -453,7 +549,8 @@ private extension TGPhotoEditor {
             if let chosen {
                 HStack {
                     if chosen.caption != nil {
-                        symbol("pencil", "Editar") { editing = chosen; textSheet = true }
+                        symbol("pencil", "Editar") { editObject(chosen) }
+                        symbol("plus.square.on.square", "Duplicate") { add(chosen.duplicate()) }
                     }
                     symbol("rotate.right", "Rotate") {
                         var next = chosen
@@ -466,11 +563,7 @@ private extension TGPhotoEditor {
                         }
                     }), in: 0.15...5, onEditingChanged: { if $0 { checkpoint() } })
                     .accessibilityLabel(store.t("Size"))
-                    symbol("trash", "Delete") {
-                        checkpoint()
-                        document.marks.decals.removeAll { $0.id == selected }
-                        selected = nil
-                    }
+                    symbol("trash", "Delete") { removeObject(chosen) }
                 }
             } else {
                 TGPhotoColors(store: store, color: $ink)
@@ -489,6 +582,98 @@ private extension TGPhotoEditor {
                 Button { editing = nil; textSheet = true } label: { Label(store.t("Text"), systemImage: "textformat") }
             }
             .lineLimit(1).minimumScaleFactor(0.6).font(.subheadline.weight(.medium)).frame(minHeight: 40)
+        }
+    }
+}
+
+/// A second tap shows Apple's editing commands next to the selected caption.
+/// The object keeps its own drag, resize and long-press recognizers.
+@available(iOS 17.0, *)
+private struct TGPhotoTextMenu: UIViewRepresentable {
+    let store: TGStore
+    let item: TGPhotoDecal
+    let size: CGSize
+    let dismiss: () -> Void
+    let remove: () -> Void
+    let edit: () -> Void
+    let duplicate: () -> Void
+
+    /// The unrotated menu points at the visible part of the rotated selection.
+    static func target(in size: CGSize, center: CGPoint, extent: CGSize, angle: CGFloat) -> CGRect {
+        let w = max(76, extent.width + 20), h = max(40, extent.height + 12)
+        let c = abs(cos(angle)), s = abs(sin(angle))
+        let width = w * c + h * s, height = h * c + w * s
+        let rect = CGRect(x: center.x * size.width - width / 2, y: center.y * size.height - height / 2,
+                          width: width, height: height)
+        return rect.intersection(CGRect(origin: .zero, size: size))
+    }
+
+    func makeUIView(context: Context) -> Host { Host(frame: .zero) }
+
+    func updateUIView(_ view: Host, context: Context) {
+        view.menu = self
+        view.setNeedsLayout()
+    }
+
+    static func dismantleUIView(_ view: Host, coordinator: ()) {
+        view.menu = nil
+        view.interaction.dismissMenu()
+    }
+
+    final class Host: UIView, @MainActor UIEditMenuInteractionDelegate {
+        var menu: TGPhotoTextMenu?
+        lazy var interaction = UIEditMenuInteraction(delegate: self)
+        private var anchor = CGRect.zero
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { setNeedsLayout() }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard window != nil, !bounds.isEmpty, let menu else { return }
+            let item = menu.item
+            let next = TGPhotoTextMenu.target(in: menu.size, center: item.center, extent: item.size(in: menu.size), angle: item.angle)
+            guard !next.isEmpty, next != anchor else { return }
+            anchor = next
+            if interaction.view == nil {
+                addInteraction(interaction)
+                addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(close)))
+                Task { @MainActor [weak self] in
+                    guard let self, window != nil, let menu = self.menu else { return }
+                    let point = CGPoint(x: anchor.midX, y: anchor.midY)
+                    interaction.presentEditMenu(with: UIEditMenuConfiguration(identifier: menu.item.id as NSUUID, sourcePoint: point))
+                }
+            } else {
+                interaction.updateVisibleMenuPosition(animated: false)
+            }
+        }
+
+        @objc private func close() { menu?.dismiss() }
+
+        override func accessibilityPerformEscape() -> Bool {
+            close()
+            return true
+        }
+
+        func editMenuInteraction(_ interaction: UIEditMenuInteraction, targetRectFor configuration: UIEditMenuConfiguration) -> CGRect {
+            anchor
+        }
+
+        func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+                                 suggestedActions: [UIMenuElement]) -> UIMenu? {
+            guard let menu else { return nil }
+            return UIMenu(children: [
+                UIAction(title: menu.store.t("Delete"), image: UIImage(systemName: "trash"), attributes: .destructive) { _ in menu.remove() },
+                UIAction(title: menu.store.t("Editar"), image: UIImage(systemName: "pencil")) { _ in menu.edit() },
+                UIAction(title: menu.store.t("Duplicate"), image: UIImage(systemName: "plus.square.on.square")) { _ in menu.duplicate() }
+            ])
+        }
+
+        func editMenuInteraction(_ interaction: UIEditMenuInteraction, willDismissMenuFor configuration: UIEditMenuConfiguration,
+                                 animator: UIEditMenuInteractionAnimating) {
+            animator.addCompletion { [weak self] in self?.close() }
         }
     }
 }
@@ -632,6 +817,102 @@ private extension TGPhotoEditor {
             Picker(store.t("Adjust"), selection: $adjustment) {
                 ForEach(Adjustment.allCases, id: \.self) { tab in Text(store.t(tab.rawValue)).tag(tab) }
             }.pickerStyle(.segmented)
+        }
+    }
+}
+
+// MARK: Sticker editing
+
+@available(iOS 17.0, *)
+private extension TGPhotoEditor {
+    func stickerCanvas(_ image: UIImage, original: CGSize) -> some View {
+        GeometryReader { proxy in
+            let side = min(proxy.size.width, proxy.size.height)
+            let size = CGSize(width: side, height: side)
+            ZStack {
+                TGStickerSurface(image: image, original: original, side: side, mode: brush, thickness: brushWidth,
+                                 layer: $layer, checkpoint: checkpoint)
+                    .allowsHitTesting(panel == .photo)
+                marks(size)
+                if panel == .adjust, adjustment == .blur, document.adjustments.focus != .off {
+                    blurGuide(size)
+                }
+            }
+            .frame(width: side, height: side)
+            .clipShape(RoundedRectangle(cornerRadius: side * 0.045))
+            .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
+        }
+        .overlay(alignment: .leading) { thicknessSlider }
+    }
+
+    func cutout() {
+        guard let base, let sticker, !busy, sticker.current(store) else { return }
+        busy = true
+        failed = false
+        Task {
+            defer { busy = false }
+            let api = store.client.bound(to: sticker.account)
+            let foreground = await TGStickerRender.shared.cutout(base, api: api)
+            guard sticker.current(store) else { return }
+            guard let foreground else { failed = true; return }
+            checkpoint()
+            layer.mask = TGStickerMask(foreground: foreground, outline: layer.mask.outline)
+            brush = .move
+        }
+    }
+
+    func finishSticker() {
+        guard let base, let sticker, !busy, sticker.current(store) else { return }
+        busy = true
+        failed = false
+        Task {
+            defer { busy = false }
+            let rendered = await TGStickerRender.shared.export(base, document: document, layer: layer)
+            guard sticker.current(store) else { return }
+            if let rendered { result = rendered } else { failed = true }
+        }
+    }
+
+    func stickerTool(_ key: String, _ icon: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon).font(.title3)
+                Text(store.t(key)).font(.caption).lineLimit(2).minimumScaleFactor(0.7)
+            }
+            .foregroundStyle(selected ? .yellow : .white)
+            .frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    var stickerBar: some View {
+        VStack(spacing: 6) {
+            if brush != .move {
+                HStack {
+                    Slider(value: $brushWidth, in: 0.01...0.28)
+                        .accessibilityLabel(store.t("Thickness"))
+                    Button(store.t("Done")) { brush = .move }.foregroundStyle(accent).frame(minHeight: 44)
+                }
+            }
+            HStack(spacing: 4) {
+                stickerTool("Cut out object", "person.crop.rectangle", action: cutout)
+                stickerTool("Erase", "eraser", selected: brush == .erase) { brush = brush == .erase ? .move : .erase }
+                stickerTool("Restore", "paintbrush.pointed", selected: brush == .restore) {
+                    brush = brush == .restore ? .move : .restore
+                }
+                stickerTool("Add outline", "circle.dashed", selected: layer.mask.outline) {
+                    checkpoint()
+                    layer.mask.outline.toggle()
+                }
+            }
+            .padding(.vertical, 4)
+            .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+            HStack(spacing: 4) {
+                stickerTool("Draw", "pencil") { open(.draw) }
+                stickerTool("Text", "textformat") { open(.draw); editing = nil; textSheet = true }
+                stickerTool("Stickers", "face.smiling") { open(.draw); stickerSheet = true }
+                stickerTool("Adjust", "slider.horizontal.3") { open(.adjust) }
+            }
         }
     }
 }

@@ -75,6 +75,12 @@ internal fun TGDevicesScreen(store: TGStore, modern: Boolean, close: () -> Unit)
 private fun TGDevicesTtlMenu(store: TGStore, devices: TGDevices, state: TGDevices.State, modern: Boolean, open: Boolean,
                              onClose: () -> Unit) {
     val theme = LocalTGTheme.current
+    if (modern && theme.systemMenus) {
+        TGSystemPopup(open, onClose, devices.dayChoices.map { days ->
+            TGSystemItem(devices.daysLabel(days), checked = days == state.ttl) { store.launch { devices.setTtl(days) } }
+        })
+        return
+    }
     TGModernMaterial {
         DropdownMenu(open, onClose, containerColor = theme.fill(theme.panel),
             shape = if (modern) RoundedCornerShape(12.dp) else theme.buttonShape) {

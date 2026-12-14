@@ -14,6 +14,7 @@ to a personalised look (with «Burbujas») and ``look0`` back to the default one
 design (the app's «Diseños» does the same through ``design``; «Web» only logs, as there is no
 page here). Contacts (phase 3b): adding, editing and deleting work; ``@noticiastec`` resolves to a
 channel; a new group that includes Hugo says that someone could not be invited."""
+import threading
 import asyncio
 import copy
 import json
@@ -31,7 +32,7 @@ from tg_ascii_mobile.server import Server
 FOLDER_EDITOR_CALLS = ('folder_overview', 'suggested_folders', 'set_folder_tags', 'folder_details', 'save_folder',
                        'delete_folder', 'reorder_folders', 'folder_links', 'save_folder_link', 'delete_folder_link',
                        'folder_link_preview', 'join_folder_link', 'folder_updates', 'answer_folder_updates',
-                       'folder_leave_suggestions')
+                       'folder_leave_suggestions', 'folder_unjoined')
 
 ACCOUNTS = [{'key': 'account', 'label': '+34 600 000 001', 'alias': 'Personal', 'user_id': 101, 'current': False,
              'failure': '', 'premium': False},
@@ -47,7 +48,9 @@ def _chat(peer, name, preview, minutes, *, kind='user', unread=0, pinned=False, 
             'protected': False, 'username': None, 'emoji_status': None, 'emoji_status_until': None, 'photo': None,
             'delete_received': False, 'delete_local': True, 'online': online, 'unread_mark': False,
             'preview': preview, 'out': out, 'date': int(time.time()) - minutes * 60, 'emojis': [], 'self': own,
-            'draft': draft}
+            'draft': draft,
+            # 4.3: a person offline whose last seen shows may get a message «when online».
+            'send_when_online': kind == 'user' and not online and not own}
 
 
 def sample_premium():
@@ -285,7 +288,9 @@ def sample_profile(chat, blocked=False):
     kind = chat['kind']
     person = kind == 'user' and not chat.get('self')
     group = kind == 'group'
-    data = {'id': chat['id'], 'name': chat['name'], 'usernames': [], 'card': {}, 'emoji_status': None, 'phone': '',
+    # 4.3 (point 17): Bruno wears an emoji status, whose pack the card opens.
+    data = {'id': chat['id'], 'name': chat['name'], 'usernames': [], 'card': {},
+            'emoji_status': '8508' if chat['id'] == 202 else None, 'phone': '',
             'about': '', 'status': '', 'members': None, 'common': 0, 'link': '', 'muted': chat['muted'],
             'kind': kind, 'is_self': bool(chat.get('self')), 'contact': person, 'forum': False, 'creator': False,
             'member': True, 'blocked': blocked, 'first': chat['name'].split(' ')[0], 'last': '',
@@ -565,6 +570,15 @@ def sample_history(chat):
                              performer='Grupo X', duration=210)
         messages[-19].update(kind='audio', text='', voice=True, duration=12)
         messages[-21].update(kind='image', visual=True, w=960, h=1280, text='', caption='La terraza')
+        # 4.3 (point 9): an album of four pictures with its text on the second, and one of two of mine.
+        for offsets, album, out in (((-29, -28, -27, -26), '9001', False), ((-32, -31), '9002', True)):
+            first = messages[offsets[0]]
+            for offset, (w, h) in zip(offsets, ((1280, 960), (960, 1280), (1080, 1080), (1280, 720))):
+                messages[offset].update(kind='image', visual=True, w=w, h=h, text='', caption='', album=album, out=out,
+                                        sender='' if out else first['sender'], sender_id=None if out else first['sender_id'],
+                                        color=first['color'], reply_to=None, read=True)
+        messages[-28].update(caption='Las fotos de la excursión', reactions=[['😍', 2, False]])
+        messages[-32]['caption'] = 'Antes y después'
         # Phase 3i: formatting, links in the words, and quotes (a collapsed one).
         text = ('Recuerda: mañana a las 10 en la sala nueva. Código: ABC-123. Ya no vale el de ayer. '
                 'Sorpresa: es su cumpleaños 🎂. Más en la web.')
@@ -752,7 +766,10 @@ class PreviewCore:
         self.folders = [{'id': 2, 'title': 'Personal', 'chats': [900, 201, 202, 203, 205, 206], 'pins': [201],
                          'emojis': [], 'still': False, 'color': 5},
                         {'id': 3, 'title': 'Trabajo', 'chats': [-1001000000301, 201, 204, 207, 208], 'pins': [],
-                         'emojis': [], 'still': False, 'color': 1}]
+                         'emojis': [], 'still': False, 'color': 1, 'shared': True}]
+        # 4.3 point 18: the shared folder «Trabajo» also has a channel and a group you are not in.
+        self.folder_unjoined = [{'id': -1001000000401, 'name': 'Diseño TeleGraph', 'kind': 'channel', 'photo': None},
+                                {'id': -1001000000402, 'name': 'Pruebas 4.3', 'kind': 'group', 'photo': None}]
         # 4.2: Ajustes › Carpetas (where «All chats» goes, Telegram's folder tags, its recommended folders).
         self.folder_all_chats = 0
         self.folder_tags = True
@@ -1500,11 +1517,65 @@ class PreviewCore:
     def settings_call(self, name, params):
         """Phase 3n: Settings' own calls; None for other names."""
         from tg_ascii.i18n import tr
+        # 4.3 point 23: each account's own notification switches.
+        if name in ('account_notifications', 'set_account_notifications'):
+            own = self.__dict__.setdefault('account_notify', {})
+            if name == 'set_account_notifications':
+                own.setdefault(params['account'], {})[params['name']] = bool(params['value'])
+            defaults = {'notifications': True, 'notify_preview': True, 'notify_sound': True, 'notify_active': False}
+            return [{'key': item['key'], 'label': item.get('alias') or item['label'], 'current': item['key'] == self.account,
+                     **defaults, **own.get(item['key'], {})} for item in ACCOUNTS]
         account = params.get('account')
         if account is not None and account != self.account:
             raise ValueError('The active account changed.')
         if name == 'settings':
             return self.save_settings(params.get('values')) if params.get('values') else self.settings_snapshot()
+        # 4.3 point 22: «Guardar en Fotos», as Telegram's server would answer (one chat with its own setting).
+        # 4.3 point 21: automatic media download, each account's own.
+        if name in ('auto_download', 'set_auto_download', 'reset_auto_download'):
+            from tg_ascii_mobile import exceptions as rules
+            store = self.__dict__.setdefault('auto_download_data', {})
+            key = params.get('account') or self.account
+            own = rules.clean_settings(store.get(key))
+            if name == 'set_auto_download':
+                media, field, value = params.get('media'), params['name'], params['value']
+                if media is None:
+                    own['enabled'] = bool(value)
+                else:
+                    own[media][field] = int(value) if field == 'max_size' else bool(value)
+                store[key] = own
+            elif name == 'reset_auto_download':
+                store.pop(key, None)
+                own = rules.clean_settings(None)
+            return own
+        if name in ('auto_save', 'set_auto_save', 'set_auto_save_exception', 'clear_auto_save_exceptions',
+                    'remove_auto_save_exception'):
+            data = self.__dict__.get('auto_save_data')
+            if data is None:
+                size = 100 << 20
+                data = self.__dict__['auto_save_data'] = {
+                    'users': {'photos': True, 'videos': False, 'video_max_size': size},
+                    'chats': {'photos': False, 'videos': False, 'video_max_size': size},
+                    'broadcasts': {'photos': False, 'videos': False, 'video_max_size': size},
+                    'exceptions': [{'peer': -1001000000301, 'name': 'Equipo TeleGraph', 'photos': True, 'videos': True,
+                                    'video_max_size': size}]}
+            values = {key: params.get(key) for key in ('photos', 'videos')}
+            values = {key: bool(value) for key, value in values.items()}
+            if name == 'set_auto_save':
+                data[params['kind']] = {**values, 'video_max_size': int(params['video_max_size'])}
+            elif name == 'set_auto_save_exception':
+                peer = int(params['peer'])
+                found = next((item for item in data['exceptions'] if item['peer'] == peer), None)
+                if found is None:
+                    chat = self.find(peer) or {'name': str(peer)}
+                    found = {'peer': peer, 'name': chat['name']}
+                    data['exceptions'].append(found)
+                found.update(values, video_max_size=int(params['video_max_size']))
+            elif name == 'remove_auto_save_exception':
+                data['exceptions'] = [item for item in data['exceptions'] if item['peer'] != int(params['peer'])]
+            elif name == 'clear_auto_save_exceptions':
+                data['exceptions'] = []
+            return data
         if name == 'appearance':
             values = params.get('values') or {}
             if isinstance(values.get('windows'), list):
@@ -1597,8 +1668,51 @@ class PreviewCore:
         if name == 'ringtones':
             return [{'id': 'ringtone:5001', 'title': 'Campanita'}, {'id': 'ringtone:5002', 'title': 'Aviso suave'}]
         if name == 'notify_exceptions':
-            return [{'id': peer, 'name': self.find(peer)['name']} for peer in self.notify if isinstance(peer, int)] + \
-                   [{'id': chat['id'], 'name': chat['name']} for chat in self.chats if chat.get('muted') and chat['id'] not in self.notify]
+            def kind(chat):
+                return {'user': 'private', 'channel': 'channels'}.get(chat.get('kind'), 'groups')
+            gone = self.__dict__.setdefault('notify_gone', set())
+            return [{'id': peer, 'name': self.find(peer)['name'], 'kind': kind(self.find(peer)),
+                     'muted': bool((self.notify[peer].get('mute_until') or 0) > time.time())}
+                    for peer in self.notify if isinstance(peer, int)] + \
+                   [{'id': chat['id'], 'name': chat['name'], 'kind': kind(chat), 'muted': True}
+                    for chat in self.chats if chat.get('muted') and chat['id'] not in self.notify and chat['id'] not in gone]
+        # 4.3 point 21: an exception goes back to the defaults; all of them, or every one of a kind.
+        if name in ('remove_notify_exception', 'clear_notify_exceptions'):
+            gone = self.__dict__.setdefault('notify_gone', set())
+            peers = [int(params['peer'])] if name == 'remove_notify_exception' else \
+                [peer for peer in self.notify if isinstance(peer, int)] + [chat['id'] for chat in self.chats if chat.get('muted')]
+            for peer in peers:
+                self.notify.pop(peer, None)
+                gone.add(peer)
+                chat = self.find(peer)
+                if chat and chat.get('muted'):
+                    chat['muted'] = False
+            self.emit_chats()
+            return True if name == 'remove_notify_exception' else len(peers)
+        # 4.3 point 21: privacy with «Always allow» / «Never allow».
+        if name in ('privacy_rules', 'set_privacy_rule'):
+            from tg_ascii.messaging_features import PRIVACY_KEYS
+            from tg_ascii_mobile import exceptions as rules
+            store = self.__dict__.get('privacy_data')
+            if store is None:
+                store = self.__dict__['privacy_data'] = {
+                    label: {'base': 'Contacts only' if label in ('Last seen and online', 'Phone number', 'Calls') else 'Everyone',
+                            'allow': [], 'deny': []} for label in PRIVACY_KEYS}
+                store['Last seen and online']['deny'] = [{'id': 202, 'name': self.find(202)['name']}]
+                store['Phone number'] = {'base': 'Nobody', 'allow': [], 'deny': []}
+            def row(label):
+                own = store[label]
+                return {'key': label, 'everyone_or_contacts': label in rules.EVERYONE_OR_CONTACTS, 'base': own['base'],
+                        'allow': own['allow'], 'deny': own['deny'], 'allow_chats': 0, 'deny_chats': 0}
+            if name == 'privacy_rules':
+                return [row(label) for label in PRIVACY_KEYS]
+            label, base = params['key'], params['base']
+            if label not in store or base not in rules.PRIVACY_BASES:
+                raise ValueError('Invalid privacy setting')
+            people = lambda ids: [{'id': int(peer), 'name': (self.find(int(peer)) or {'name': str(peer)})['name']} for peer in ids or ()]
+            store[label] = {'base': base, 'allow': [] if base == 'Everyone' else people(params.get('allow')),
+                            'deny': [] if base == 'Nobody' else people(params.get('deny'))}
+            return row(label)
         if name == 'notify_reactions_and_contacts':
             return {'reactions': copy.deepcopy(self.reaction_notify), 'contacts_joining': self.contacts_joining}
         if name == 'save_notify_reactions':
@@ -1754,7 +1868,8 @@ class PreviewCore:
 
     # Phase 3r: «Noticias» (MobileNews.api_news_page), from the channel's own posts so that «Abrir publicación»
     # finds them; a sponsored post in each section and Premium only on the account that has it.
-    NEWS_CALLS = ('news_page', 'news_kept', 'news_ad_event', 'tv_share_news')
+    NEWS_CALLS = ('news_page', 'news_kept', 'news_ad_event', 'tv_share_news', 'news_settings',
+                  'news_preview', 'news_action', 'news_hidden', 'news_update')
     NEWS_ADS = {
         'added': {'id': 'a1b2c3d4e5f60718', 'title': 'TeleGraph para equipos', 'recommended': False,
                   'text': 'Chats de trabajo ordenados por carpetas, en el móvil y en el ordenador.',
@@ -1773,7 +1888,9 @@ class PreviewCore:
         media = 'photo' if kind == 'image' else 'video/mp4' if kind == 'video' else ''
         text = (post.get('caption') or post.get('text') or '') if media else (post.get('text') or '')
         return {'peer': CHANNEL, 'id': post['id'], 'channel': self.find(CHANNEL)['name'], 'text': text, 'media': media,
-                'can_share': bool(text), 'preview_safe': bool(post.get('visual')), 'date': post['date']}
+                'can_share': bool(text), 'preview_safe': bool(post.get('visual')), 'date': post['date'],
+                'views': 4270 + post['id'], 'duration': 32 if media == 'video/mp4' else 0,
+                'protected': False, 'unread': True}
 
     # -- phase 3s: calls ------------------------------------------------------------------------
     CALL_METHODS = ('call_state', 'call_action', 'call_frames', 'call_pip', 'group_call_state', 'group_call_info',
@@ -2000,6 +2117,36 @@ class PreviewCore:
         if name == 'tv_share_news':
             print('tv_share_news: the Apple TV would show %s/%s' % (params.get('peer'), params.get('id')), flush=True)
             return True
+        settings = self.__dict__.setdefault('_news_settings', {}).setdefault(self.account, dict(
+            section='added', expanded=False, include_archived=True, translate_to='', skip_languages=[],
+            folder_ids=[], selected=[1, 4], folders=[{'id': 2, 'title': 'Personal'}, {'id': 3, 'title': 'Trabajo'}],
+            categories=[dict(id=i, title=name, emoji=icon, emoji_id='') for i, (name, icon) in enumerate([
+                ('IA', '🤖'), ('Cripto', '💎'), ('Biotecnología', '🧬'), ('Juegos', '🕹️'), ('Deportes', '⚽'),
+                ('Salud', '💙'), ('Psicología', '🧠'), ('Política', '🏛️'), ('Inspiración', '✨')], 1)]))
+        hidden = self.__dict__.setdefault('_news_hidden', {}).setdefault(self.account, {-1000000031234: 'Viajes en tren'})
+        excluded = self.__dict__.setdefault('_news_excluded', {}).setdefault(self.account, set())
+        if name == 'news_settings':
+            return dict(settings)
+        if name == 'news_update':
+            settings.update(params['changes'])
+            return dict(settings)
+        if name == 'news_hidden':
+            return dict(channels=[dict(peer=key, channel=title) for key, title in hidden.items()
+                                  if params.get('query', '').casefold() in title.casefold()], next='')
+        if name == 'news_action':
+            action = params['action']
+            peer, ident = params.get('peer'), params.get('id')
+            if action == 'less':
+                excluded.add((peer, ident))
+            elif action == 'hide_channel':
+                hidden[peer] = self.find(peer)['name']
+            elif action == 'show_channel':
+                hidden.pop(peer, None)
+            elif action == 'read_all':
+                settings['read'] = True
+            return True
+        if name == 'news_preview':
+            return dict(rows=[self.news_row(p) for p in self.history(CHANNEL) if not p['service']][-4:])
         section = params.get('section')
         if section not in ('added', 'for_you'):
             raise ValueError('Invalid news page')
@@ -2028,9 +2175,20 @@ class PreviewCore:
             rows = [self.news_row(post) for post in posts[:5]]
             more = len(posts) > 5
             cursor = [rows[-1]['date'], 1000000302, rows[-1]['id']] if more else None
+        query = params.get('query', '').casefold()
+        rows = [r for r in rows if r['peer'] not in hidden and (r['peer'], r['id']) not in excluded
+                and query in (r['text'] + r['channel']).casefold()]
+        for row in rows:
+            row['unread'] = not settings.get('read')
+            if section == 'for_you' and settings['translate_to'] and row['text']:
+                row['original'] = row['text']
+                row['text'] = '[' + settings['translate_to'].upper() + '] ' + row['text']
+        if query:
+            first = False
         if first and not params.get('cursor'):
             kept[(self.account, section)] = [dict(row) for row in rows]
         return {'status': 'ok', 'rows': rows, 'cursor': cursor, 'more': more,
+                'interests_at': 1 if first and section == 'for_you' else -1,
                 'sponsored': [dict(self.NEWS_ADS[section])] if first else [],
                 'ad_policy': dict(self.NEWS_POLICY[section]) if first else {}}
 
@@ -2271,6 +2429,8 @@ class PreviewCore:
             return [peer_row(ident) for ident in item['chats'] if ident < 0] if item.get('shared') else []
         if name == 'answer_folder_updates':
             return copy.deepcopy(self.folders)
+        if name == 'folder_unjoined':
+            return copy.deepcopy(self.folder_unjoined) if folder(params['folder']).get('shared') else []
         raise ValueError('Unknown folder call: ' + name)
 
     async def profile_list_call(self, name, params):
@@ -2534,10 +2694,106 @@ class PreviewCore:
         await asyncio.sleep(.3)
         return path
 
+    def writer_call(self, name, params):
+        """Deterministic editor for screenshots and UI tests. No account data or Telegram calls."""
+        from tg_ascii_mobile.ai_writer import _slug
+        if params.get('account') != self.account:
+            raise ValueError('The active account changed.')
+        libraries = self.__dict__.setdefault('_tone_libraries', {})
+
+        def sample(key, title, emoji, slug='', **extra):
+            return dict(key=key, title=title, emoji_id=emoji, slug=slug, link='https://t.me/addstyle/' + slug if slug else '',
+                        **{'creator': False, 'saved': True, 'prompt': '', 'display_author': False, 'author': '', **extra})
+
+        tones = libraries.setdefault(self.account, {
+            'default:formal': sample('default:formal', 'Formal', '8502'),
+            'default:short': sample('default:short', 'Breve', '8501'),
+            'default:tribal': sample('default:tribal', 'Tribal', '8504'),
+            'default:corp': sample('default:corp', 'Corporativo', '8505'),
+            'default:biblical': sample('default:biblical', 'Bíblico', '8506'),
+            'default:viking': sample('default:viking', 'Vikingo', '8507'),
+            'default:zen': sample('default:zen', 'Zen', '8508'),
+            'id:7101': sample('id:7101', 'Cercano', '8503', 'cercano', creator=True, prompt='Usa un tono cercano y amable.'),
+        })
+        if name == 'ai_tones':
+            return dict(tones=[dict(row) for row in tones.values() if row['saved']], title_max=12, prompt_max=1024, examples=3)
+
+        def answer(text, formats=(), custom=()):
+            positions = [0]
+            for ch in text:
+                positions.append(positions[-1] + (2 if ord(ch) > 0xffff else 1))
+            return dict(text=text, formats=[[positions[a], positions[b], kind, arg] for a, b, kind, arg in formats],
+                        draft_formats=formats, custom=custom, emojis=[[ident, alt] for a, b, ident, alt in custom])
+
+        key = params.get('tone') or ''
+        if name == 'ai_write':
+            text = params['text']
+            if key and key not in tones:
+                raise ValueError('Unknown tone')
+            prefix = ''
+            if params.get('language'):
+                prefix += '[' + params['language'].upper() + '] '
+            if key or params.get('prompt'):
+                prefix += 'Por favor, confirma la reunión.\n'
+            if params.get('proofread') or key:
+                text = text.replace('miercoles', 'miércoles').replace('cafeteria', 'cafetería')
+            if params.get('emojify'):
+                text += ' ✨'
+
+            def shift(items):
+                return [[a + len(prefix), b + len(prefix), *rest] for a, b, *rest in items]
+
+            return answer(prefix + text, shift(params.get('formats', ())), shift(params.get('custom', ())))
+        action = params['action']
+        values = params.get('values') or {}
+        if action == 'applied':
+            return {'ok': True}
+        if action in ('chat_style', 'set_chat_style'):
+            styles = self.__dict__.setdefault('_ai_chat_styles', {})
+            location = self.account, values['peer']
+            defaults = dict(enabled=False, tone='', language='', proofread=False, emojify=False)
+            if action == 'set_chat_style':
+                if values['enabled']:
+                    styles[location] = {k: values.get(k, v) for k, v in defaults.items()}
+                else:
+                    styles.pop(location, None)
+            return dict(styles.get(location, defaults))
+        if action == 'resolve':
+            slug = _slug(key)
+            saved = next((row for row in tones.values() if row['slug'] == slug), None)
+            if not saved:
+                key = 'id:' + str(7400 + len(tones))
+                saved = tones[key] = sample(key, 'Creativo', '8504', slug, author='Ana Demo', saved=False)
+            return {'tone': dict(saved)}
+        if action == 'create':
+            next_id = self.__dict__.get('_tone_serial', 8000) + 1
+            self._tone_serial = next_id
+            key = 'id:' + str(next_id)
+            tones[key] = sample(key, values['title'], values['emoji_id'], 'demo' + str(next_id), creator=True)
+        tone = tones[key]
+        if action == 'example':
+            num = int(values.get('num', 0))
+            before, after = [('¿Nos vemos?', '¿Podríamos reunirnos?'), ('Avísame', 'Quedo a la espera de tu respuesta.'),
+                             ('Vale', 'De acuerdo.')][num]
+            return dict(before=answer(before), after=answer(after))
+        if action in ('create', 'update') and tone['creator']:
+            tone.update({field: values[field] for field in ('title', 'emoji_id', 'prompt', 'display_author')})
+            return {'tone': dict(tone)}
+        if action == 'delete' and tone['creator']:
+            del tones[key]
+        elif action in ('save', 'remove'):
+            tone['saved'] = action == 'save'
+        else:
+            raise ValueError('Unknown tone operation')
+        return {'ok': True}
+
+
     async def chat_call(self, name, params):
         """The chat list's methods (phase 2a); None when ``name`` is not one of them."""
         # The real core writes a draft to disk first: it takes a moment longer, as there.
         await asyncio.sleep(.3 if name == 'draft' else .15)
+        if name in ('ai_tones', 'ai_tone', 'ai_write'):
+            return self.writer_call(name, params)
         if name == 'compose_ai':
             text = str(params['text'])
             mode = params.get('mode', 'proofread')
@@ -2578,6 +2834,12 @@ class PreviewCore:
         if answer is not None:
             return answer
         peer = params.get('peer')
+        if name == 'read':  # 4.3: «Marcar como leído» from a chat's «Vista previa» (Core.api_read)
+            chat = self.find(peer)
+            chat['unread'], chat['unread_mark'] = 0, False
+            print('read: %s marked as read' % chat['name'], flush=True)
+            self.emit_chats()
+            return {'read': True}
         if name == 'mark_read_chat':
             chat = self.find(peer)
             chat['unread'], chat['unread_mark'] = 0, False
@@ -2690,6 +2952,7 @@ class PreviewCore:
             self.blocked[peer] = bool(params.get('blocked'))
             return True
         if name == 'join':
+            self.folder_unjoined = [row for row in self.folder_unjoined if row['id'] != int(peer)]
             return True
         answer = self.thread_call(name, peer, params)
         if answer is not None:
@@ -3465,6 +3728,8 @@ class PreviewCore:
             return self.conversation_call('send', peer, params)
         if name == 'open':
             chat = self.find(peer)
+            if params.get('read') is False:
+                print('open: %s as a preview (not marked as read)' % chat['name'], flush=True)
             if chat['forum']:  # as Core.open: a group with topics opens as its list of topics
                 return {'peer': peer, 'forum': True, 'chat': copy.deepcopy(chat)}
             history = self.history(peer)
@@ -3644,10 +3909,11 @@ class PreviewCore:
         if name == 'send_files':
             if params.get('photo_quality') not in (None, 'sd', 'hd', 'original'):
                 raise ValueError('photo_quality')
-            records = [self.staged_record(key) for key in (params.get('keys') or ())[:10]]
+            records = [self.staged_record(key) for key in (params.get('keys') or ())[:100]]
             if not records:
                 raise ValueError('empty')
             caption = str(params.get('caption') or '')
+            own = [str(text or '') for text in (params.get('captions') or ())] + [''] * len(records)
             thread = int(params['thread_root']) if params.get('thread_root') else None
             self.writable(peer, thread)
             if params.get('schedule'):
@@ -3668,10 +3934,13 @@ class PreviewCore:
             for index, record in enumerate(records):
                 self.next_id += 1
                 picture = record['name'].lower().endswith(('.jpg', '.jpeg', '.png', '.webp')) and params.get('photo_quality') != 'original'
+                # 4.3: as Telegram, albums of up to 10; the bar's text on the first, each photo's own on it.
+                text = caption if index == 0 else own[index]
                 messages.append(_message(self.next_id, '' if picture else '[Archivo] ' + record['name'], 0, out=True, read=False,
                                          reply_to=params.get('reply_to') if index == 0 else None,
                                          kind='image' if picture else 'file', visual=picture, w=1280 if picture else 0,
-                                         h=960 if picture else 0, caption=caption if index == 0 else '',
+                                         h=960 if picture else 0, caption=text,
+                                         album=('a%d-%d' % (self.next_id - index, index // 10)) if len(records) > 1 else None,
                                          filename=record['name'], size=record['size'], topic_id=thread,
                                          formats=_utf16(_format_spans(params.get('spans'), caption), caption) if index == 0 else []))
             self.deliver(peer, key, messages)
@@ -3733,12 +4002,33 @@ class PreviewCore:
             return {'key': key}
         return None
 
-    def schedule(self, peer, thread, params, message):
-        """Phase 3f: a message for later waits in its chat's scheduled list (Core.scheduled_at refuses the past)."""
-        from datetime import datetime, timedelta
-        moment = datetime.fromisoformat(str(params['schedule']))
+    @staticmethod
+    def scheduled_moment(value):
+        """The page's time for later as Core.scheduled_at takes it, or Telegram's date of «Send when online»."""
+        from datetime import datetime, timedelta, timezone
+        from tg_ascii.outbox import SCHEDULE_WHEN_ONLINE, SCHEDULED_ONLINE_DATE
+        if value == SCHEDULE_WHEN_ONLINE:
+            return datetime.fromtimestamp(SCHEDULED_ONLINE_DATE, timezone.utc)
+        moment = datetime.fromisoformat(str(value))
         if moment <= datetime.now() + timedelta(seconds=30):
             raise ValueError('The scheduled time must be in the future.')
+        return moment
+
+    def scheduled_list(self, peer, thread):
+        """The chat's messages for later with the words an edit starts from (none for a sticker), as the core."""
+        listed = []
+        for item in self.scheduled.get(peer, ()):
+            if thread is None or item.get('topic_id') == thread:
+                words = None if item.get('kind') in ('sticker', 'round', 'poll') else (
+                    item.get('caption') or '' if item.get('visual') else item.get('text', ''))
+                from tg_ascii.outbox import SCHEDULED_ONLINE_DATE
+                listed.append(dict(copy.deepcopy(item), words=words,
+                                   when_online=item.get('scheduled') == SCHEDULED_ONLINE_DATE))
+        return listed
+
+    def schedule(self, peer, thread, params, message):
+        """Phase 3f: a message for later waits in its chat's scheduled list (Core.scheduled_at refuses the past)."""
+        moment = self.scheduled_moment(params['schedule'])
         self.next_id += 1
         message.update(id=self.next_id, scheduled=int(moment.timestamp()), date=int(moment.timestamp()),
                        time=moment.strftime('%H:%M'))
@@ -3851,8 +4141,19 @@ class PreviewCore:
             text = message.get('_source') or (message['text'] + '\n\n' + '\n\n'.join(CHATTER[:4]))
             return {'text': text, 'photos': 0 if message.get('_source') else 2, 'own': message['out']}
         if name == 'scheduled':
-            return copy.deepcopy([item for item in self.scheduled.get(peer, ())
-                                  if thread is None or item.get('topic_id') == thread])
+            return self.scheduled_list(peer, thread)
+        if name == 'scheduled_edit':
+            # 4.3: new words and a new time for a message for later (Core.api_scheduled_edit).
+            ident = int(params.get('id'))
+            found = next((item for item in self.scheduled.get(peer, ()) if item['id'] == ident), None)
+            if found is None:
+                raise ValueError(tr('This message is no longer available in this chat.'))
+            moment = self.scheduled_moment(params['schedule'])
+            if params.get('text') is not None:
+                found['caption' if found.get('visual') else 'text'] = str(params['text'])
+            found.update(scheduled=int(moment.timestamp()), date=int(moment.timestamp()), time=moment.strftime('%H:%M'))
+            self.scheduled[peer].sort(key=lambda item: item['scheduled'])
+            return self.scheduled_list(peer, thread)
         if name == 'scheduled_action':
             ident = int(params.get('id'))
             found = next((item for item in self.scheduled.get(peer, ()) if item['id'] == ident), None)
@@ -3863,7 +4164,7 @@ class PreviewCore:
                 found.pop('scheduled', None)
                 found.update(date=int(time.time()), time=time.strftime('%H:%M'), read=False)
                 self.arrive(peer, found)
-            return copy.deepcopy(self.scheduled[peer])
+            return self.scheduled_list(peer, None)
         return None
 
     async def article_photo(self, peer, ident, index):
@@ -3945,8 +4246,12 @@ class PreviewCore:
             self.message(peer, ident)
             first = (peer, ident) not in self.transcribing
             self.transcribing.add((peer, ident))
-            return {'text': 'Hola, te llamo en cinco minutos' + ('…' if first else ' y lo hablamos con calma.'),
-                    'pending': first}
+            whole = 'Hola, te llamo en cinco minutos y lo hablamos con calma.'
+            if first:
+                # 4.3: as Telegram's UpdateTranscribedAudio, the rest arrives a moment later.
+                asyncio.get_running_loop().call_later(1.5, lambda: self.emit('transcript', {
+                    'peer': int(peer), 'id': ident, 'text': whole, 'pending': False}))
+            return {'text': 'Hola, te llamo en cinco minutos' if first else whole, 'pending': first}
         if name == 'report_message':
             self.message(peer, int(params.get('id')))
             option, comment = str(params.get('option') or ''), str(params.get('comment') or '')
@@ -3961,6 +4266,22 @@ class PreviewCore:
             self.message(peer, int(params.get('id')))
             return {'standard': list(REACTIONS), 'custom': list(self.custom_reactions),
                     'quick': ['😭', '💘', '🫡', '🥲', '❤️', '😈', '🔥']}
+        if name == 'reaction_list':
+            # 4.3 (point 10): who reacted, one person per reaction counted, from the sample people.
+            message = self.message(peer, int(params.get('id')))
+            wanted = str(params.get('value') or '')
+            names = ['Ana García', 'Bruno Díaz', 'Carmen Ruiz', 'David López', 'Elena Martín', 'Fernando Gil']
+            people = []
+            for value, count, chosen in message['reactions']:
+                if wanted and value != wanted:
+                    continue
+                for index in range(count):
+                    mine = chosen and index == 0
+                    people.append({'peer': 7101 + len(people), 'name': 'Tú' if mine else names[len(people) % len(names)],
+                                   'value': value, 'date': message['date'] + 3600 * (len(people) + 1), 'mine': mine,
+                                   'big': False})
+            people.sort(key=lambda item: -item['date'])
+            return {'people': people, 'total': len(people), 'next': None}
         if name == 'message_read_details':
             message = self.message(peer, int(params.get('id')))
             if params.get('group'):

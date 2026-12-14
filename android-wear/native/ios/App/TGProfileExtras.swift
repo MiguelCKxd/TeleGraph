@@ -354,9 +354,7 @@ struct TGProfileTab: View {
         } else {
             HStack {
                 if kind == "gifts", let sticker = row["sticker"]?.string {
-                    AsyncImage(url: model.api.resource("/sticker", ["id": sticker])) { phase in
-                        phase.image?.resizable().scaledToFit()
-                    }.frame(width: 32, height: 32)
+                    TGStickerImage(store: store, id: sticker, emoji: "🎁", side: 32, api: model.api)
                 }
                 VStack(alignment: .leading) {
                     Text(label(row))
@@ -389,9 +387,7 @@ struct TGProfileTab: View {
         } else {
             HStack(spacing: theme.emLength(0.4)) {
                 if kind == "gifts", let sticker = row["sticker"]?.string {
-                    AsyncImage(url: model.api.resource("/sticker", ["id": sticker])) { phase in
-                        phase.image?.resizable().scaledToFit()
-                    }.frame(width: 40, height: 40)
+                    TGStickerImage(store: store, id: sticker, emoji: "🎁", side: 40, api: model.api)
                 }
                 VStack(alignment: .leading) {
                     Text(label(row)).font(theme.ems(1)).foregroundStyle(theme.text)

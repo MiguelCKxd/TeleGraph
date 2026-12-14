@@ -105,6 +105,7 @@ class NativeNotices(unittest.TestCase):
         rich = (APP / 'ios' / 'App' / 'TGRootView.swift').read_text('utf-8')
         self.assertRegex(rich, r'OpenURLAction \{ url in\s+'
                                r'if tgIsFolderLink\(url\) \{ store\.folderLink = url\.absoluteString; return \.handled \}\s+'
+                               r'if store\.openMiniApp\(url\) \{ return \.handled \}\s+'
                                r'store\.expectExternal\(\)\s+return \.systemAction\(url\)')
 
 

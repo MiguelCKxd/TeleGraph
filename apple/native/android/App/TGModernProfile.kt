@@ -7,6 +7,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -280,7 +282,19 @@ internal fun TGModernProfileScreen(store: TGStore, chats: TGChatsState, seed: TG
                 "delete" -> "Delete contact"
                 else -> "Block"
             }
-            AlertDialog(
+            val confirm = {
+                scope.launch {
+                    when (asked) {
+                        "leave" -> model.leave()
+                        "delete" -> store.contacts.delete(model.peer)
+                        else -> model.block(true)
+                    }
+                }
+                Unit
+            }
+            if (theme.systemMenus) TGSystemActions(store.t(verb) + ": " + (profile?.name ?: name) + "?", { question = null },
+                listOf(TGSystemItem(store.t("Confirm"), danger = true, action = confirm)), store.t("Cancelar"))
+            else AlertDialog(
                 onDismissRequest = { question = null },
                 containerColor = theme.panel,
                 title = { Text(store.t(verb) + ": " + (profile?.name ?: name) + "?",
@@ -288,13 +302,7 @@ internal fun TGModernProfileScreen(store: TGStore, chats: TGChatsState, seed: TG
                 confirmButton = {
                     TextButton({
                         question = null
-                        scope.launch {
-                            when (asked) {
-                                "leave" -> model.leave()
-                                "delete" -> store.contacts.delete(model.peer)
-                                else -> model.block(true)
-                            }
-                        }
+                        confirm()
                     }) { Text(store.t("Confirm"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.danger)) }
                 },
                 dismissButton = { TextButton({ question = null }) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) } },
@@ -371,8 +379,31 @@ private fun TGModernCommonSheet(store: TGStore, chats: TGChatsState, list: List<
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val finish: (() -> Unit) -> Unit = { then -> scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); then() } }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = theme.fill(theme.panel),
+    val finish: (() -> Unit) -> Unit = { then ->
+        if (theme.systemMenus) { onDismiss(); then() }
+        else scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); then() }
+    }
+    @Composable fun groups() {
+        if (list.isEmpty()) {
+            Text(store.t("Sin resultados."), style = theme.style(TGTextStyle.BODY, color = theme.secondary), modifier = Modifier.padding(8.dp))
+        }
+        list.forEach { group ->
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { finish { choose(group) } }
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                TGModernChatAvatar(store, chats.chat(group.id) ?: group, 40.dp)
+                Text(group.name, style = theme.style(TGTextStyle.BODY, color = theme.title), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+    if (theme.systemMenus) {
+        TGSystemDialog(store.t("Groups in common"), onDismiss, store.t("Cancelar")) {
+            Column(Modifier.fillMaxWidth().background(theme.panel).verticalScroll(rememberScrollState()).padding(12.dp)) { groups() }
+        }
+    } else ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = theme.fill(theme.panel),
         shape = theme.modernSheetShape, dragHandle = { BottomSheetDefaults.DragHandle(color = theme.muted) }) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 8.dp, bottom = 6.dp)) {
@@ -380,20 +411,7 @@ private fun TGModernCommonSheet(store: TGStore, chats: TGChatsState, list: List<
                     modifier = Modifier.tgHeading().weight(1f))
                 TextButton({ finish {} }) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
             }
-            if (list.isEmpty()) {
-                Text(store.t("Sin resultados."), style = theme.style(TGTextStyle.BODY, color = theme.secondary), modifier = Modifier.padding(8.dp))
-            }
-            list.forEach { group ->
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { finish { choose(group) } }
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    TGModernChatAvatar(store, chats.chat(group.id) ?: group, 40.dp)
-                    Text(group.name, style = theme.style(TGTextStyle.BODY, color = theme.title), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
+            groups()
         }
     }
 }
@@ -403,6 +421,14 @@ private fun TGModernCommonSheet(store: TGStore, chats: TGChatsState, list: List<
 @Composable
 private fun TGModernMuteSheet(store: TGStore, chat: TGChat, name: String, onDismiss: () -> Unit) {
     val theme = LocalTGTheme.current
+    val durations = listOf("For 1 hour" to 3600L, "For 8 hours" to 8 * 3600L, "For 1 day" to 86400L,
+        "For 7 days" to 7 * 86400L, "Forever" to null)
+    if (theme.systemMenus) {
+        TGSystemActions(store.t("Silenciar") + ": " + name, onDismiss, durations.map { (label, seconds) ->
+            TGSystemItem(store.t(label), TGModernIcons.Muted) { store.launch { store.chats.mute(chat, true, seconds) } }
+        } + TGSystemItem(store.t("Cancelar"), Icons.Filled.Close) {})
+        return
+    }
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val finish: (suspend () -> Unit) -> Unit = { work ->
@@ -414,8 +440,7 @@ private fun TGModernMuteSheet(store: TGStore, chat: TGChat, name: String, onDism
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(store.t("Silenciar") + ": " + name, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp, bottom = 8.dp))
-            listOf("For 1 hour" to 3600L, "For 8 hours" to 8 * 3600L, "For 1 day" to 86400L,
-                "For 7 days" to 7 * 86400L, "Forever" to null).forEach { (label, seconds) ->
+            durations.forEach { (label, seconds) ->
                 TGModernSheetAction(store.t(label), TGModernIcons.Muted) { finish { store.chats.mute(chat, true, seconds) } }
             }
             TGModernSheetAction(store.t("Cancelar"), Icons.Filled.Close) { finish {} }

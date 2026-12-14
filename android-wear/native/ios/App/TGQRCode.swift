@@ -23,6 +23,7 @@ struct TGQRPresenter: ViewModifier {
         content.fullScreenCover(item: $store.qrCode) { request in
             TGQRScreen(store: store, peer: request.peer, modern: modern, openPerson: openPerson)
                 .environment(\.tgTheme, store.theme)
+                .modifier(TGMiniAppPresenter(store: store, overQR: true))
         }
     }
 }
@@ -178,9 +179,12 @@ final class TGQRModel: ObservableObject {
     }
 
     private func loadPattern() async {
+        guard let owner, current, !store.locked else { return }
+        let client = store.client.bound(to: owner)
         for id in (style?.marks ?? []).compactMap(\.id) where patterns[id] == nil {
-            let url = store.client.resource("/sticker", ["id": id])
-            guard let (data, _) = try? await URLSession.shared.data(from: url), let image = UIImage(data: data) else { continue }
+            let url = client.resource("/sticker", ["id": id])
+            guard let image = await TGEmojiArt.source(url) else { continue }
+            guard current, !store.locked, !Task.isCancelled else { return }
             patterns[id] = image
         }
     }
@@ -232,6 +236,7 @@ func tgScanQR(_ store: TGStore, ask: (TGSettingQuestion) -> Void, open: @escapin
     }
     guard result.object != nil, let text = result["text"]?.string, !text.isEmpty else { return }
     if result["login"]?.bool == true { tgApproveScanned(store, result, ask: ask); return }
+    if let address = TGTextLink.browserURL(text), let url = URL(string: address), store.openMiniApp(url) { return }
     do {
         let found = try await store.client.qrPerson(text: .string(text))
         if let chat = TGChat(found["chat"]) {
@@ -266,6 +271,13 @@ struct TGQRPoster: View {
 @available(iOS 17.0, *)
 struct TGQRBackdrop: View {
     @ObservedObject var model: TGQRModel
+    @State private var animated: [String: UIImage] = [:]
+
+    private var standard: [String: String] {
+        var values: [String: String] = [:]
+        for mark in model.style?.marks ?? [] where mark.id == nil { values[mark.key] = mark.emoji }
+        return values
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -279,6 +291,9 @@ struct TGQRBackdrop: View {
             }
         }
         .accessibilityHidden(true)
+        .tgEmojiImages(model.store, (model.style?.marks ?? []).compactMap { mark in
+            mark.id.map { TGDraftEmoji(id: $0, alt: mark.emoji, at: 0) }
+        }, $animated, standard: standard, loadStills: false)
     }
 
     /// Telegram's scattered pattern: rows of large and small copies, each row shifted.
@@ -305,7 +320,7 @@ struct TGQRBackdrop: View {
         let marks = model.style?.marks ?? []
         if !marks.isEmpty {
             let mark = marks[place % marks.count]
-            if let id = mark.id, let image = model.patterns[id] {
+            if let image = animated[mark.key] ?? model.patterns[mark.key] {
                 Image(uiImage: image).resizable().scaledToFit().frame(width: side, height: side)
             } else if model.style?.kind == .emoji {
                 Text(mark.emoji).font(.system(size: side * 0.8))
@@ -512,7 +527,7 @@ struct TGQRScreen: View {
                 Button { model.toggle(emoji: mark) } label: {
                     Group {
                         if let id = mark.id { TGStickerImage(store: store, id: id, emoji: mark.emoji, side: 26) }
-                        else { Text(mark.emoji).font(.system(size: 22)) }
+                        else { TGReactionEmoji(store: store, value: mark.emoji, font: .system(size: 22), side: 26) }
                     }
                     .frame(width: 38, height: 38)
                     .overlay(alignment: .topTrailing) {

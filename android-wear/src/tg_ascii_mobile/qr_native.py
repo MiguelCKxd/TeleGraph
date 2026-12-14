@@ -111,6 +111,10 @@ def install_ios(app):
                 return
             device = state['device']
             on = int(device.torchMode) != TORCH_ON
+            # 4.3: a torch that is missing or not available right now (overheated, in use) is never set: setting
+            # it raises an Objective-C exception that closes the app.
+            if on and not (device.hasTorch and device.isTorchAvailable and device.isTorchModeSupported_(TORCH_ON)):
+                return
             if device.lockForConfiguration_(None):
                 device.torchMode = TORCH_ON if on else TORCH_OFF
                 device.unlockForConfiguration()
@@ -247,7 +251,7 @@ def install_ios(app):
                 # 4.2: pinch to zoom, and the flashlight when the camera has one.
                 pinch = ObjCClass('UIPinchGestureRecognizer').alloc().initWithTarget_action_(delegate, SEL('pinch:'))
                 view.addGestureRecognizer_(pinch)
-                if device.hasTorch:
+                if device.hasTorch and device.isTorchModeSupported_(TORCH_ON):
                     torch = ObjCClass('UIButton').buttonWithType_(1)  # UIButtonTypeSystem
                     symbol = ObjCClass('UIImage').systemImageNamed_('flashlight.on.fill')
                     torch.setImage_forState_(symbol, 0)

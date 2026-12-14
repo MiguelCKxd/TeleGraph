@@ -168,6 +168,8 @@ public struct TGTheme: Equatable, Sendable {
     /// The chosen design («Diseños», designs.py): "classic" (TeleGraph's terminal look) or "modern".
     public var design = "classic"
     public var modern: Bool { design == "modern" }
+    private var nativeDialogs = false
+    public var systemMenus: Bool { modern && nativeDialogs }
 
     /// The text over a chosen bubble colour: black or white by its luminance, as app.js's --bubble-*-ink.
     public func bubbleInk(out: Bool) -> Color? {
@@ -214,6 +216,7 @@ public struct TGTheme: Equatable, Sendable {
         bubbleOutHex = look["bubble_out"]?.string ?? ""
         bubbleIn = bubbleInHex.count == 7 ? Color(hex: bubbleInHex) : nil
         bubbleOut = bubbleOutHex.count == 7 ? Color(hex: bubbleOutHex) : nil
+        nativeDialogs = look["native_dialogs"]?.bool ?? false
         translucent = look["native"]?["material"]?.string == "translucent"
         closePicker = look["native"]?["close_picker"]?.bool ?? true
         folderTags = look["native"]?["folder_tags"]?.bool ?? false

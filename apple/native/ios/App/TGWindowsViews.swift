@@ -66,7 +66,10 @@ private struct TGWindowList: View {
             List {
                 ForEach(windows.items) { item in
                     HStack {
-                        Button(item.chat.name) { windows.restore(item) }.buttonStyle(.borderless)
+                        Button { windows.restore(item) } label: {
+                            TGInlineLabel(store: store, text: item.chat.name, emoji: item.chat.nameEmoji,
+                                          status: item.chat.emojiStatus, account: item.account)
+                        }.buttonStyle(.borderless)
                         Spacer()
                         Button { Task { await windows.close(item) } } label: { Image(systemName: "xmark") }
                             .accessibilityLabel(store.t("Close chat")).buttonStyle(.borderless)
@@ -251,17 +254,43 @@ private struct TGWindowConversation: View {
             if !msg.service {
                 HStack { Text(msg.sender).bold(); Spacer(minLength: 2); Text(msg.time) }.font(.caption)
             }
-            if msg.visual && store.inlineMedia {
+            if msg.kind == "sticker", let id = msg.stickerID, store.inlineMedia {
+                TGStickerImage(store: store, id: id, emoji: store.t("Stickers"), side: 120, api: model.api)
+            } else if msg.visual && store.inlineMedia {
                 AsyncImage(url: model.api.resource("/media", ["peer": String(model.id), "id": String(msg.id), "thumb": "1"])) { phase in
                     if let image = phase.image { image.resizable().scaledToFit() } else { theme.line.opacity(0.3) }
                 }
                 // A fixed box: a picture that arrives after the jump to the end does not push the last messages out of sight.
                 .frame(width: 160, height: 100, alignment: .leading)
             }
-            TGInlineLabel(store: store, text: msg.body.isEmpty ? msg.text : msg.body, emoji: msg.emoji, account: model.account).multilineTextAlignment(.leading)
+            let body = msg.body.isEmpty ? msg.text : msg.body
+            if !store.asciiText, msg.emoji.isEmpty, body.tgSingleEmoji {
+                TGReactionEmoji(store: store, value: body, font: .largeTitle, side: 48, api: model.api)
+            } else if !body.isEmpty {
+                TGInlineLabel(store: store, text: body, emoji: msg.emoji, account: model.account)
+                    .multilineTextAlignment(.leading)
+            }
+            if !msg.reactions.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(msg.reactions, id: \.value) { reaction in
+                            TGReactionEmoji(store: store, value: reaction.value, font: .caption, side: 16, api: model.api)
+                            Text(String(reaction.count)).font(.caption)
+                        }
+                    }
+                }
+            }
             // Phase 3w: «Join call» under a conference invitation, as in the chat (calls are the active account's).
             if msg.kind == "conference" && store.calls.groupAvailable && model.account == store.account {
                 TGConferenceButton(store: store, peer: model.id, message: msg, modern: theme.modern)
+            }
+            if model.account == store.account {
+                if msg.keyboard.contains(where: { $0.contains(where: \.miniAppButton) }) {
+                    TGBotKeyboard(store: store, message: msg, modern: theme.modern, windowChat: model.chat)
+                }
+                if store.textLinks, let url = msg.link, TGMiniLinks.bot(url) != nil {
+                    Button(store.t("Open app")) { store.openMiniApp(url, peer: model.id) }
+                }
             }
         }
         .padding(5)
@@ -282,6 +311,9 @@ private struct TGWindowConversation: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 3) {
+            if model.account == store.account && model.chat.kind == "bot" {
+                TGMiniAppMenu(store: store, chat: model.chat)
+            }
             if let reply = model.reply {
                 HStack {
                     let target = model.messages.first { $0.id == reply }
@@ -340,6 +372,7 @@ struct TGSystemChatScene: View {
         .preferredColorScheme(store.theme.dark ? .dark : .light)
         .tint(store.theme.controlStrong)
         .background(store.theme.background)
+        .modifier(TGMiniAppPresenter(store: store))
         .onAppear { store.start() }
         .onDisappear { store.stop() }
         .onChange(of: store.revision, initial: true) { _, _ in windows.openScene(peer: peer, account: account) }

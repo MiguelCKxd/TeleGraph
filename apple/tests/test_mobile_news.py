@@ -26,13 +26,17 @@ class MobileNewsTests(IsolatedAsyncioTestCase):
         self.page = AsyncMock(return_value={'status': 'ok', 'rows': [],
                                            'sponsored': [{'id': '1234'}]})
         self.event = AsyncMock()
+        # 4.3: the sponsored posts are read beside the page (news_page is asked for the posts only).
+        self.ads = AsyncMock(return_value=([{'id': '1234'}], {}))
+        self.enterContext(patch('tg_ascii.news_feed._sponsored', self.ads))
         self.enterContext(patch('tg_ascii.news_feed.news_page', self.page))
         self.enterContext(patch('tg_ascii.news_feed.news_ad_event', self.event))
 
     async def test_first_and_next_use_only_requested_section(self):
         await self.core.api_news_page('one', 'added')
         await self.core.api_news_page('one', 'added', [12, 4, 6], 12, False)
-        self.assertEqual(self.page.await_args_list[0].args, (self.core.backend.client, 'added', None, 20, True))
+        self.assertEqual(self.page.await_args_list[0].args, (self.core.backend.client, 'added', None, 20, False))
+        self.assertEqual(self.ads.await_count, 1)
         self.assertEqual(self.page.await_args_list[1].args, (self.core.backend.client, 'added', [12, 4, 6], 12, False))
         self.event.assert_not_called()
 
@@ -139,3 +143,44 @@ class NewsTranslationTests(IsolatedAsyncioTestCase):
             with self.subTest(lang=lang), patch.object(i18n, '_language', lang):
                 result = await Core.api_strings(None, keys=dynamic, include_web=True)
                 self.assertEqual([result[key] for key in keys], values)
+
+
+class News43(IsolatedAsyncioTestCase):
+    """4.3, point 3: slow sponsored posts never hold the feed back, and the first page is read ahead."""
+    def setUp(self):
+        self.core = Fixture()
+        self.core.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.core.backend = SimpleNamespace(client=object())
+        self.core.NEWS_ADS_GRACE = 0.05
+        self.page = AsyncMock(return_value={'status': 'ok', 'rows': [{'peer': -1, 'id': 1, 'text': 't', 'channel': 'c'}]})
+        self.enterContext(patch('tg_ascii.news_feed.news_page', self.page))
+
+    async def test_posts_come_without_waiting_for_slow_ads(self):
+        stalled = asyncio.Event()
+
+        async def slow(*args):
+            await stalled.wait()
+            return [{'id': 'ab'}], {}
+        with patch('tg_ascii.news_feed._sponsored', slow):
+            result = await asyncio.wait_for(self.core.api_news_page('one', 'added'), 1)
+        self.assertEqual(result['sponsored'], [])
+        self.assertEqual(len(result['rows']), 1)
+
+    async def test_prefetch_keeps_both_sections_and_skips_fresh_ones(self):
+        self.core.NEWS_PREFETCH_DELAY = 0
+        self.core.loop = asyncio.get_running_loop()
+        with patch('tg_ascii.news_feed._sponsored', AsyncMock(return_value=([], {}))):
+            self.core.prefetch_news_soon('one')
+            await self.core._news_prefetch
+            self.assertEqual(self.page.await_count, 2)
+            self.assertEqual(len((await self.core.api_news_kept('one', 'for_you'))['rows']), 1)
+            self.core.prefetch_news_soon('one')
+            await self.core._news_prefetch
+        self.assertEqual(self.page.await_count, 2)  # kept a moment ago: not read again
+
+    async def test_prefetch_stops_for_another_account(self):
+        self.core.NEWS_PREFETCH_DELAY = 0
+        self.core.loop = asyncio.get_running_loop()
+        self.core.prefetch_news_soon('two')
+        await self.core._news_prefetch
+        self.page.assert_not_called()

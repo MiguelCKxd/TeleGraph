@@ -164,8 +164,10 @@ struct TGPhotoStroke: Sendable {
 }
 
 struct TGPhotoText: Sendable {
-    static let fonts = ["San Francisco", "Georgia", "Avenir Next", "Courier New", "Chalkboard SE"]
-    static let names = ["", "Georgia-Bold", "AvenirNext-Bold", "CourierNewPS-BoldMT", "ChalkboardSE-Bold"]
+    static let fonts = ["San Francisco", "Georgia", "Avenir Next", "Courier New", "Chalkboard SE",
+                        "Typewriter", "Noteworthy", "Papyrus", "Snell Roundhand"]
+    static let names = ["", "Georgia-Bold", "AvenirNext-Bold", "CourierNewPS-BoldMT", "ChalkboardSE-Bold",
+                        "AmericanTypewriter-Bold", "Noteworthy-Bold", "Papyrus", "SnellRoundhand-Bold"]
     static let styles = ["Normal", "Outline", "Background"]
     var string = ""
     var color = UIColor.white
@@ -173,8 +175,46 @@ struct TGPhotoText: Sendable {
     var style = 0
     var alignment = 1
 
-    /// Render once, including Apple Color Emoji. The texture's aspect ratio is also its hit box.
-    func image() -> UIImage {
+    var emoji: [TGDraftEmoji] = []
+    var pictures: [String: UIImage] = [:]
+
+    mutating func change(_ value: String) {
+        emoji = TGDraftEmoji.follow(emoji, from: string, to: value)
+        string = value
+        discardUnusedPictures()
+    }
+
+    private mutating func discardUnusedPictures() {
+        let ids = Set(emoji.map(\.id))
+        pictures = pictures.filter { ids.contains($0.key) }
+    }
+
+    /// The selection belongs to UITextView. Replacing an emoji with a different
+    /// document that has the very same fallback must still replace the artwork.
+    mutating func insert(_ doc: TGStickerDoc, image: UIImage, selection: TGComposerChoice?) -> Int {
+        let total = string.utf16.count
+        let start = min(total, max(0, selection?.start ?? total))
+        let end = min(total, max(start, selection?.end ?? start))
+        let alt = doc.emoji.isEmpty ? "◆" : doc.emoji
+        let after = start + alt.utf16.count
+        string = (string as NSString).replacingCharacters(in: NSRange(location: start, length: end - start), with: alt)
+        emoji = emoji.compactMap { item in
+            if item.at + item.alt.utf16.count <= start { return item }
+            guard item.at >= end else { return nil }
+            return TGDraftEmoji(id: item.id, alt: item.alt, at: item.at + after - end)
+        }
+        if !doc.standard, let id = doc.docID {
+            emoji.append(TGDraftEmoji(id: id, alt: alt, at: start))
+            emoji.sort { $0.at < $1.at }
+            pictures[id] = image
+        }
+        discardUnusedPictures()
+        return after
+    }
+
+    /// Draw attachments from the end so UTF-16 offsets stay valid. The editable
+    /// characters and document IDs are retained alongside the exported texture.
+    @MainActor func image() -> UIImage {
         let font = UIFont(name: Self.names[font], size: 96) ?? UIFont.boldSystemFont(ofSize: 96)
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = [NSTextAlignment.left, .center, .right][alignment]
@@ -186,7 +226,19 @@ struct TGPhotoText: Sendable {
             attributes[.strokeColor] = contrast
             attributes[.strokeWidth] = -4
         }
-        let text = NSAttributedString(string: string, attributes: attributes)
+        let text = NSMutableAttributedString(string: string, attributes: attributes)
+        for item in emoji.reversed() {
+            let range = NSRange(location: item.at, length: item.alt.utf16.count)
+            guard let picture = pictures[item.id], NSMaxRange(range) <= text.length,
+                  (text.string as NSString).substring(with: range) == item.alt else { continue }
+            let attachment = NSTextAttachment()
+            attachment.image = picture
+            let side = font.pointSize * 1.08
+            attachment.bounds = CGRect(x: 0, y: (font.capHeight - side) / 2, width: side, height: side)
+            let token = NSMutableAttributedString(attachment: attachment)
+            token.addAttributes([.paragraphStyle: paragraph, .font: font], range: NSRange(location: 0, length: 1))
+            text.replaceCharacters(in: range, with: token)
+        }
         let maxBounds = CGSize(width: 1250, height: 2400)
         let options: NSStringDrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
         let box = text.boundingRect(with: maxBounds, options: options, context: nil).integral
@@ -211,6 +263,42 @@ struct TGPhotoDecal: Identifiable, Sendable {
     var center = CGPoint(x: 0.5, y: 0.5)
     var scale: CGFloat = 1
     var angle: CGFloat = 0
+
+    func duplicate() -> Self {
+        let next = CGPoint(x: center.x + (center.x > 0.8 ? -0.07 : 0.07),
+                           y: center.y + (center.y > 0.8 ? -0.07 : 0.07))
+        return Self(image: image, caption: caption, center: next, scale: scale, angle: angle)
+    }
+
+    func moved(in size: CGSize, by delta: CGSize) -> Self {
+        func moved(_ value: CGFloat, _ length: CGFloat, _ offset: CGFloat) -> CGFloat {
+            guard length > 0, offset != 0 else { return value }
+            let next = value + offset / length
+            return abs(next - 0.5) * length < 4 ? 0.5 : min(1, max(0, next))
+        }
+        var result = self
+        result.center.x = moved(center.x, size.width, delta.width)
+        result.center.y = moved(center.y, size.height, delta.height)
+        return result
+    }
+
+    /// Both handles turn around the same fixed centre. The starting touch can
+    /// be anywhere in the handle's hit area without jumping to its centre.
+    func dragged(in size: CGSize, from start: CGPoint, to end: CGPoint) -> Self {
+        let x = center.x * size.width, y = center.y * size.height
+        let before = hypot(start.x - x, start.y - y)
+        let after = hypot(end.x - x, end.y - y)
+        guard before > 1, start != end else { return self }
+        var result = self
+        result.scale = min(5, max(0.15, scale * after / before))
+        if after > 1 {
+            let raw = angle + atan2(end.y - y, end.x - x) - atan2(start.y - y, start.x - x)
+            let quarter = CGFloat.pi / 2
+            let nearest = (raw / quarter).rounded() * quarter
+            result.angle = abs(raw - nearest) < 0.05 ? nearest : raw
+        }
+        return result
+    }
 
     func size(in frame: CGSize) -> CGSize {
         let ratio = image.size.width / max(1, image.size.height)

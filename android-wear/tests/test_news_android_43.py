@@ -1,0 +1,177 @@
+"""News in Android 4.3. Run the feed model with a deterministic account and no Android device."""
+import importlib.util
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / 'native/android/App'
+spec = importlib.util.spec_from_file_location('native_clients', ROOT / 'tools/native_clients.py')
+native = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(native)
+
+
+class AndroidNews(unittest.TestCase):
+    def test_both_layouts_have_a_shared_route_to_the_account_settings(self):
+        source = (APP / 'TGNewsViews.kt').read_text(encoding='utf-8')
+        self.assertIn('if (state.showSettings) TGNewsSettingsScreen(store, modern)', source)
+        self.assertIn('TGSettingsSheet.News -> key(sheet) { TGNewsSettingsScreen(store, modern, gone)', (
+            APP / 'TGSettingsViews.kt').read_text(encoding='utf-8'))
+        for key in ('selected', 'translate_to', 'skip_languages', 'folder_ids', 'include_archived'):
+            self.assertIn(f'("{key}", ', source)
+        self.assertIn('zoom *= event.calculateZoom()', source)
+        self.assertIn('if (shift >= threshold) news.more(post)', source)
+        self.assertIn('if (shift <= -threshold) news.less(post)', source)
+        self.assertIn('if (row.protected) message() else SelectionContainer', source)
+
+    @unittest.skipUnless(native.kotlin_toolchain(), 'Requires the Kotlin compiler and org.json')
+    def test_feed_state_and_outgoing_actions(self):
+        # Keep the actual model intact. Only the surrounding shell, peer records and network are fakes.
+        program = '''
+@file:Suppress("UNUSED_PARAMETER")
+package org.tgas.nativeui
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+
+object Unset
+data class TGChat(val id: Long, val name: String, val kind: String, val photo: String? = null)
+class TGFolder { companion object { fun list(value: Any?) = emptyList<TGFolder>() } }
+class TGLinkPreview(url: String, site: String, title: String, summary: String, photo: Boolean)
+object TGTextLink { fun browserUrl(value: String) = value.takeIf { it.startsWith("https://") } }
+class TGMessage(val id: Long, sender: String, kind: String, visual: Boolean, caption: String,
+                date: Long?, val duration: Int?, protected: Boolean)
+object TGSettingsSheet { class Confirm(text: String, danger: Boolean, action: () -> Unit) }
+object TGClientError { class Core: Exception() }
+object TGShareRequest { class Messages(peer: Long, ids: List<Long>) }
+fun tgLocale(language: String) = java.util.Locale.ROOT
+data class Shell(val account: String? = "A", val revision: Int = 0, val locked: Boolean = false,
+                 val language: String = "en", val inlineMedia: Boolean = true)
+class Peers { fun chat(id: Long): TGChat? = null }
+class Chats { val state = MutableStateFlow(Peers()) }
+class TGStore(val scope: CoroutineScope) {
+    val state = MutableStateFlow(Shell())
+    val newsByAccount = mutableMapOf<String, TGNews>()
+    val chats = Chats()
+    val client = this
+    val api = this
+    val sharing = this
+    val actions = mutableListOf<String>()
+    val reads = mutableListOf<String>()
+    var reject = false
+    var shared = false
+    fun t(key: String) = key
+    fun show(request: TGShareRequest.Messages) { shared = true }
+    fun showToast(text: String) {}
+    fun forAccount(name: String) = this
+    fun launch(work: suspend () -> Unit) { scope.launch(start = CoroutineStart.UNDISPATCHED) { work() } }
+    fun resource(path: String, params: Map<String, String>) = path
+    fun newsAdEvent(account: String?, section: String, adId: String, clicked: Boolean) {}
+    fun newsAction(account: String, section: String, action: String, peer: Long, id: Long): Boolean {
+        actions.add("$account/$section/$action/$peer/$id")
+        return !reject
+    }
+    fun newsKept(account: String, section: String): Any = JSONObject()
+    fun newsSettings(account: String, details: Boolean): Any = JSONObject()
+    fun newsUpdate(account: String, changes: JSONObject): Any { check(!reject); return changes }
+    fun newsHidden(account: String, offset: String, query: String): Any = JSONObject()
+    fun row(peer: Long, id: Long, text: String) = JSONObject().put("peer", peer).put("id", id)
+        .put("text", text).put("media", "video/mp4").put("duration", 32).put("preview_safe", true)
+    fun newsPreview(account: String, peer: Long, id: Long): Any = JSONObject().put("rows",
+        JSONArray().put(row(peer, id, "Test")).put(row(peer - 1, id + 1, "Other")))
+    fun newsPage(account: String, section: String, cursor: Any, limit: Int, first: Boolean,
+                 refresh: Boolean, query: String): Any {
+        reads.add("$section/$refresh/$query")
+        return JSONObject().put("status", "ok").put("rows", JSONArray()
+            .put(row(-1, 1, "Alpha")).put(row(-1, 2, "Beta")).put(row(-2, 1, "Gamma")))
+    }
+}
+
+fun main() = runBlocking {
+    val tasks = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    try {
+        val store = TGStore(tasks)
+        val news = TGNews.feed(store)
+        store.openNewsSettings()
+        check(news.state.value.showSettings)
+        news.appear()
+        news.synchronize(JSONObject().put("selected", JSONArray().put(7)).put("categories",
+            JSONArray().put(JSONObject().put("id", 7).put("title", "Test").put("emoji_id", "995662"))))
+        news.synchronize(JSONObject().put("expanded", false))
+        val options = news.state.value.settings
+        check(!options.expanded && options.selected == setOf(7) && options.categories.single().document == "995662")
+        check(news.change("skip_languages", JSONArray().put("en")))
+        check(news.state.value.settings.excludedLanguages == setOf("en"))
+        store.reject = true
+        check(!news.change("expanded", true) && !news.state.value.settings.expanded && !news.state.value.saving)
+        store.reject = false
+        fun visible() = news.state.value.visible(store::t).items.map { (it as TGNewsItem.Post).post }
+        val post = visible().first()
+        check(post.viewable?.duration == 32 && post.copy(previewSafe = false).viewable == null)
+        check(news.preview(post).single().peer == post.peer && store.actions.isEmpty())
+        news.share(post.copy(protected = true))
+        check(!store.shared)
+        news.search("bEtA")
+        check(visible().single().id == 2L)
+        news.search("")
+        check(store.reads == listOf("added/false/") && visible().size == 3)
+        news.less(post)
+        val cancelled = news.state.value.pending!!
+        news.undo(cancelled)
+        news.commit(cancelled)
+        check(store.actions.isEmpty() && visible().size == 3)
+        news.less(post)
+        val hide = news.state.value.pending!!
+        news.commit(hide, true)
+        news.commit(hide)
+        check(visible().single().peer == -2L && store.actions.single() == "A/added/hide_channel/-1/0")
+        check(news.restore(post.peer) && visible().size == 3)
+        store.reject = true
+        news.less(post)
+        news.commit(news.state.value.pending!!)
+        check(visible().size == 3)
+        store.reject = false
+        news.less(post)
+        news.commit(news.state.value.pending!!)
+        check(visible().map { it.key } == listOf("-1/2", "-2/1"))
+        news.choose("for_you")
+        news.refresh()
+        check(store.reads.takeLast(2) == listOf("for_you/false/", "for_you/true/"))
+        news.search("alpha")
+        withTimeout(2000) { while (store.reads.last() != "for_you/false/alpha") delay(10) }
+        // The rejected post stays out of recommendations and server search too. Hide its
+        // channel from this search, then verify both cached sections without any reload.
+        check(visible().map { it.key } == listOf("-1/2", "-2/1"))
+        news.less(visible().first())
+        news.commit(news.state.value.pending!!, channel = true)
+        check(visible().single().peer == -2L)
+        news.search("")
+        check(news.state.value.page.items.size == 3 && store.reads.size == 4)
+        check(visible().single().peer == -2L)
+        news.choose("added")
+        check(visible().single().peer == -2L && store.reads.size == 4)
+        news.search("beta")
+        check(visible().isEmpty())
+        check(news.restore(post.peer))
+        check(visible().single().key == "-1/2")
+        news.search("")
+        check(visible().map { it.key } == listOf("-1/2", "-2/1"))
+        store.state.value = Shell(account = "B")
+        val count = store.actions.size
+        news.more(post)
+        news.share(post)
+        check(!store.shared && !news.change("expanded", true) && store.actions.size == count)
+        check(!TGNews.feed(store).state.value.showSettings && TGNews.feed(store).state.value.page.items.isEmpty())
+    } finally { tasks.cancel() }
+}
+'''
+        java, compiler, libs = native.kotlin_toolchain()
+        with tempfile.TemporaryDirectory() as work:
+            runner = Path(work) / 'NewsChecks.kt'
+            runner.write_text(program, encoding='utf-8')
+            subprocess.run([java, '-XX:ActiveProcessorCount=2', '-cp', compiler, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
+                            '-no-stdlib', '-no-reflect', '-classpath', libs, '-d', work, runner, APP / 'TGNews.kt'],
+                           check=True)
+            subprocess.run([java, '-cp', f'{work}:{libs}', 'org.tgas.nativeui.NewsChecksKt'], check=True)

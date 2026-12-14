@@ -5,6 +5,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -18,19 +19,34 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.*
 
 internal val photoBlue = Color(0xff65c4ff)
@@ -153,7 +169,7 @@ internal fun PhotoThickness(store: TGStore, studio: PhotoStudio) {
 }
 
 @Composable
-private fun PhotoColors(store: TGStore, color: Int, choose: (Int) -> Unit) {
+private fun PhotoColors(store: TGStore, color: Int, opacity: Boolean = false, choose: (Int) -> Unit) {
     var wheel by remember { mutableStateOf(false) }
     val label = store.t("Color")
     Row(Modifier.fillMaxWidth().height(42.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -178,7 +194,8 @@ private fun PhotoColors(store: TGStore, color: Int, choose: (Int) -> Unit) {
         var hue by remember { mutableFloatStateOf(initial[0]) }
         var saturation by remember { mutableFloatStateOf(initial[1]) }
         var light by remember { mutableFloatStateOf(if (initial[2] == 0f) 1f else initial[2]) }
-        val pick = Color.hsv(hue % 360f, saturation, light)
+        var alpha by remember { mutableFloatStateOf(if (opacity) Color(color).alpha else 1f) }
+        val pick = Color.hsv(hue % 360f, saturation, light, alpha = alpha)
         AlertDialog(onDismissRequest = { wheel = false }, title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(28.dp).background(pick, CircleShape))
@@ -202,6 +219,7 @@ private fun PhotoColors(store: TGStore, color: Int, choose: (Int) -> Unit) {
                     drawCircle(Color.White, 10.dp.toPx(), at, style = Stroke(2.dp.toPx()))
                 }
                 Track(store.t("Brightness"), light, 0f..1f, (light * 100).roundToInt().toString()) { light = it }
+                if (opacity) Track(store.t("Opacity"), alpha, 0f..1f, "${(alpha * 100).roundToInt()}%") { alpha = it }
             }
         }, confirmButton = { TextButton({ choose(pick.toArgb()); wheel = false }) { Text(store.t("Done")) } },
             dismissButton = { TextButton({ wheel = false }) { Text(store.t("Cancelar")) } })
@@ -277,16 +295,109 @@ internal fun PhotoCropControls(store: TGStore, studio: PhotoStudio, width: Int, 
     }
 }
 
+/** Selection, IME composition and custom spans belong to this layer, never to the chat draft. */
+@Composable
+private fun PhotoWordsField(store: TGStore, studio: PhotoStudio, format: PhotoLettering) {
+    var value by remember(studio.textFocus) { mutableStateOf(TextFieldValue(format.content, TextRange(format.content.length))) }
+    val field = if (value.text == format.content) value else TextFieldValue(format.content, TextRange(format.content.length))
+    val request = remember { FocusRequester() }
+    val focus = LocalFocusManager.current
+    var picker by remember { mutableStateOf(false) }
+    val state = remember(format.words.spans) { TGConversationState(composerEmoji = format.words.spans) }
+    val art = tgComposerArt(store, state, field)
+    val prompt = store.t("Text")
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        BasicTextField(field, { next ->
+            if (next.text.length <= 2048) {
+                value = next
+                if (field.text != next.text) studio.write(format.updated(
+                    format.words.edit(next.text, field.selection.min, field.selection.max, next.selection.end)))
+            }
+        }, Modifier.weight(1f).focusRequester(request).semantics { contentDescription = prompt }
+            .border(1.dp, photoBlue, RoundedCornerShape(10.dp)).padding(12.dp),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = Color.White),
+            cursorBrush = SolidColor(photoBlue), maxLines = if (format.words.spans.isEmpty()) 2 else art.lines,
+            visualTransformation = art.transformation, onTextLayout = art.layout,
+            decorationBox = { inner ->
+                Box {
+                    if (field.text.isEmpty()) Text(prompt, color = Color.LightGray)
+                    art.content(inner)
+                }
+            })
+        PhotoButton(store.t("Custom emoji"), symbol = "☺") { focus.clearFocus(); picker = true }
+    }
+    LaunchedEffect(studio.textFocus) { if (studio.textFocus > 0) request.requestFocus() }
+    if (picker) PhotoStickers(store, { picker = false }, inline = true) { image, doc ->
+        val alt = doc.emoji.ifEmpty { "★" }
+        val selection = field.selection
+        val words = format.words.insert(selection.min, selection.max, alt, doc.docId)
+        if (words.content.length <= 2048) {
+            studio.write(format.updated(words, doc, image))
+            value = TextFieldValue(words.content, TextRange(selection.min + alt.length))
+        }
+        picker = false
+        request.requestFocus()
+    }
+}
+
+/** Anchor the commands to the transformed box, not to the full photograph.
+ * The popup consumes an outside tap without leaving a stray brush stroke. */
+@Composable
+internal fun PhotoObjectMenu(store: TGStore, studio: PhotoStudio, selection: PhotoSelection) {
+    if (LocalTGTheme.current.systemMenus) {
+        val bounds = selection.screen
+        val dimensions = LocalDensity.current
+        TGSystemPopup(true, { studio.objectMenu = false }, listOf(
+            TGSystemItem(store.t("Delete"), danger = true) { studio.remove() },
+            TGSystemItem(store.t("Editar")) { studio.editText(studio.selected) },
+            TGSystemItem(store.t("Duplicate")) { studio.duplicate() },
+        ), Modifier.absoluteOffset { IntOffset(bounds.centerX().roundToInt(), bounds.top.roundToInt()) }
+            .height(with(dimensions) { bounds.height().coerceAtLeast(1f).toDp() }))
+        return
+    }
+    val gap = with(LocalDensity.current) { 8.dp.roundToPx() }
+    val provider = remember(selection, gap) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection,
+                                           popupContentSize: IntSize): IntOffset {
+                val box = selection.screen
+                val left = anchorBounds.left + box.centerX().roundToInt() - popupContentSize.width / 2
+                val above = anchorBounds.top + box.top.roundToInt() - gap - popupContentSize.height
+                val below = anchorBounds.top + box.bottom.roundToInt() + gap
+                val top = if (above >= gap) above else below
+                return IntOffset(left.coerceIn(gap, max(gap, windowSize.width - popupContentSize.width - gap)),
+                    top.coerceIn(gap, max(gap, windowSize.height - popupContentSize.height - gap)))
+            }
+        }
+    }
+    Popup(popupPositionProvider = provider, onDismissRequest = { studio.objectMenu = false },
+        properties = PopupProperties(focusable = true)) {
+        Surface(color = photoPanel, shape = RoundedCornerShape(if (LocalTGTheme.current.modern) 13.dp else 4.dp),
+            shadowElevation = 5.dp) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                PhotoButton(store.t("Delete")) { studio.remove() }
+                VerticalDivider(Modifier.height(24.dp))
+                PhotoButton(store.t("Editar")) { studio.editText(studio.selected) }
+                VerticalDivider(Modifier.height(24.dp))
+                PhotoButton(store.t("Duplicate")) { studio.duplicate() }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun PhotoDrawingControls(store: TGStore, studio: PhotoStudio) {
-    var stickers by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val layer = studio.layer
     val format = studio.lettering
     Strip {
+        if (layer?.isText == true && !studio.textOpen) {
+            PhotoButton(store.t("Editar")) { studio.editText(studio.selected) }
+            PhotoButton(store.t("Duplicate")) { studio.duplicate() }
+        }
         PhotoButton(store.t("Draw"), !studio.textOpen && layer == null) { focus.clearFocus(); studio.select(-1) }
-        PhotoButton(store.t("Stickers")) { focus.clearFocus(); stickers = true }
-        PhotoButton(store.t("Text"), studio.textOpen) { studio.select(-1); studio.textOpen = true }
+        PhotoButton(store.t("Stickers")) { focus.clearFocus(); studio.picking = true }
+        PhotoButton(store.t("Text"), studio.textOpen) { studio.editText(-1) }
         PhotoButton(store.t("Clear all")) {
             focus.clearFocus()
             studio.select(-1)
@@ -294,8 +405,7 @@ internal fun PhotoDrawingControls(store: TGStore, studio: PhotoStudio) {
         }
     }
     if (studio.textOpen) {
-        OutlinedTextField(format.content, { studio.write(format.copy(content = it.take(2048))) }, Modifier.fillMaxWidth(),
-            placeholder = { Text(store.t("Text")) }, maxLines = 2)
+        PhotoWordsField(store, studio, format)
         Strip {
             listOf("Normal", "Outline", "Background").forEachIndexed { index, label ->
                 PhotoButton(store.t(label), format.style == index) { studio.write(format.copy(style = index)) }
@@ -305,14 +415,24 @@ internal fun PhotoDrawingControls(store: TGStore, studio: PhotoStudio) {
             PhotoButton(store.t("Alignment"), symbol = listOf("⇤", "↔", "⇥")[index]) {
                 studio.write(format.copy(align = alignment[(index + 1) % alignment.size]))
             }
-            val fonts = listOf("sans-serif", "serif", "monospace", "cursive", "casual")
+            val fonts = listOf("sans-serif", "serif", "monospace", "cursive", "casual", "sans-serif-condensed",
+                "sans-serif-thin", "sans-serif-black")
             Box {
                 var menu by remember { mutableStateOf(false) }
                 PhotoButton(store.t("Font"), symbol = "Aa") { menu = true }
-                DropdownMenu(menu, { menu = false }) {
+                val labels = listOf("Roboto", "Noto Serif", "Roboto Mono", "Cursive", "Casual", "Roboto Condensed",
+                    "Roboto Thin", "Roboto Black")
+                if (LocalTGTheme.current.systemMenus) {
+                    TGSystemPopup(menu, { menu = false }, fonts.mapIndexed { index, key ->
+                        TGSystemItem(labels[index], checked = format.font == key, fontFamily = key) {
+                            studio.write(format.copy(font = key))
+                        }
+                    }, Modifier.matchParentSize())
+                } else DropdownMenu(menu, { menu = false }) {
                     fonts.forEachIndexed { index, key ->
-                        val family = listOf(FontFamily.SansSerif, FontFamily.Serif, FontFamily.Monospace, FontFamily.Cursive, FontFamily.Default)[index]
-                        DropdownMenuItem({ Text(listOf("Roboto", "Noto Serif", "Roboto Mono", "Cursive", "Casual")[index], fontFamily = family) },
+                        val family = FontFamily(android.graphics.Typeface.create(key, android.graphics.Typeface.BOLD))
+                        val name = labels[index]
+                        DropdownMenuItem({ Text(name, fontFamily = family) },
                             { studio.write(format.copy(font = key)); menu = false })
                     }
                 }
@@ -320,7 +440,7 @@ internal fun PhotoDrawingControls(store: TGStore, studio: PhotoStudio) {
         }
     }
     if (studio.textOpen || layer == null) {
-        PhotoColors(store, if (studio.textOpen) format.color else studio.ink.color) {
+        PhotoColors(store, if (studio.textOpen) format.color else studio.ink.color, opacity = studio.textOpen) {
             studio.ink = studio.ink.copy(color = it)
             if (studio.textOpen) studio.write(format.copy(color = it))
         }
@@ -344,18 +464,20 @@ internal fun PhotoDrawingControls(store: TGStore, studio: PhotoStudio) {
             studio.replace(layer.copy(rotation = it), "angle")
         }
     }
-    if (stickers) PhotoStickers(store, { stickers = false }) { image, emoji ->
-        studio.add(PhotoLayer(studio.edits.frame, sticker = image, text = PhotoLettering(content = emoji), emoji = true))
-        stickers = false
+    if (studio.picking) PhotoStickers(store, { studio.picking = false }) { image, doc ->
+        studio.add(PhotoLayer(studio.edits.frame, sticker = image, text = PhotoLettering(words = PhotoWords(doc.emoji)), emoji = true))
+        studio.picking = false
     }
 }
 
 /** Browse the account's existing sticker picker without sending to the chat or inserting
  * into its draft. Resolve a document to its actual picture before it becomes an undoable layer. */
 @Composable
-private fun PhotoStickers(store: TGStore, close: () -> Unit, selected: (android.graphics.Bitmap?, String) -> Unit) {
+private fun PhotoStickers(store: TGStore, close: () -> Unit, inline: Boolean = false,
+                          selected: (android.graphics.Bitmap?, TGStickerDoc) -> Unit) {
     val scope = rememberCoroutineScope()
-    val picker = remember { TGStickerPicker(store, false, scope) }
+    val picker = remember { TGStickerPicker(store, inline, scope) }
+    val context = LocalContext.current
     val state by picker.state.collectAsState()
     var loading by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
@@ -366,7 +488,7 @@ private fun PhotoStickers(store: TGStore, close: () -> Unit, selected: (android.
             Row(Modifier.fillMaxWidth()) {
                 PhotoButton(store.t("Cancelar")) { close() }
                 Spacer(Modifier.weight(1f))
-                PhotoButton(store.t("Stickers"), !state.custom) { scope.launch { picker.show(false) } }
+                if (!inline) PhotoButton(store.t("Stickers"), !state.custom) { scope.launch { picker.show(false) } }
                 PhotoButton(store.t("Emoji"), state.custom) { scope.launch { picker.show(true) } }
             }
             OutlinedTextField(state.query, picker::search, Modifier.fillMaxWidth(), singleLine = true,
@@ -383,18 +505,30 @@ private fun PhotoStickers(store: TGStore, close: () -> Unit, selected: (android.
                 items(state.documents) { doc ->
                     val id = doc.docId
                     Box(Modifier.size(side + 6.dp).clickable(enabled = !loading, role = Role.Button) {
-                        if (id == null) selected(null, doc.emoji)
+                        if (id == null) selected(null, doc)
                         else scope.launch {
                             loading = true
                             val client = store.state.value.account?.let(store.client::forAccount) ?: store.client
                             val url = client.resource("/sticker", mapOf("id" to id))
-                            val bitmap = stickerCache.get(url) ?: fetchImage(url)
-                            if (bitmap == null) failed = true else selected(bitmap.asAndroidBitmap(), doc.emoji)
+                            // A moving document may only have a monochrome outline as its preview.
+                            // Freeze an actual frame for the flat export whenever the decoder is ready.
+                            val bitmap = withTimeoutOrNull(1_500) { stickerFirstFrame(context, url) }
+                                ?: stickerCache.get(url) ?: fetchImage(url)
+                            if (bitmap == null) failed = true else {
+                                val picture = bitmap.asAndroidBitmap()
+                                val size = max(picture.width, picture.height)
+                                // Inline artwork is retained by undo entries too. Store only the resolution we need.
+                                val stamp = if (!inline || size <= 192) picture else withContext(Dispatchers.Default) {
+                                    android.graphics.Bitmap.createScaledBitmap(picture, max(1, picture.width * 192 / size),
+                                        max(1, picture.height * 192 / size), true)
+                                }
+                                selected(stamp, doc)
+                            }
                             loading = false
                         }
                     }, contentAlignment = Alignment.Center) {
                         if (id != null) TGStickerImage(store, id, doc.emoji, side)
-                        else Text(doc.emoji, fontSize = 30.sp)
+                        else TGReactionEmoji(store, doc.emoji, MaterialTheme.typography.bodyLarge.copy(fontSize = 30.sp), side)
                     }
                 }
             }

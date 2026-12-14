@@ -27,6 +27,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Date
 
 /** One reaction under a message: its emoji (or custom emoji id), how many and whether it is mine. */
 data class TGReaction(val value: String, val count: Int, val chosen: Boolean)
@@ -147,6 +148,15 @@ data class TGMessage(
     /** An audio's length in seconds, whether it is a voice message, its title and performer. */
     val duration: Int? = null,
     val voice: Boolean = false,
+    /** 4.3: the transcription of a voice or round video message, whether Telegram is still writing it, and
+     *  whether it is open under the player (Telegram's «→A» toggles it). */
+    val transcript: String? = null,
+    val transcriptPending: Boolean = false,
+    val transcriptOpen: Boolean = false,
+    /** 4.3: the album the photo or video belongs to (Telegram's `grouped_id`), and, on an album's first
+     *  message as the chat draws it, every message of the album in order (TGChatLines). */
+    val album: String? = null,
+    val albumItems: List<TGMessage> = emptyList(),
     val title: String? = null,
     val performer: String? = null,
     val time: String = "",
@@ -167,6 +177,10 @@ data class TGMessage(
     /** Phase 3f: the poll it carries, and when a message for later goes (seconds since 1970). */
     val poll: TGPoll? = null,
     val scheduled: Long? = null,
+    /** 4.3: a message for later's words, its text or caption, that an edit starts from (null: it has none). */
+    val words: String? = null,
+    /** 4.3: a message for later that waits for the other person to come online («Send when online»). */
+    val whenOnline: Boolean = false,
     /** Phase 3h: a sticker's document, so «View pack» can find its pack. */
     val stickerId: String? = null,
     /** Phase 3i: the formatting of [body] (bold, links, quotes…), in UTF-16. */
@@ -192,6 +206,14 @@ data class TGMessage(
 
     /** What a bubble says: the text, or the caption and a label for the media. */
     val body: String get() = if (visual) caption.orEmpty() else text
+    /** 4.3: an album's text, shown under its photos (Telegram: the first photo with a caption, else the first). */
+    val albumCarrier: TGMessage get() = albumItems.firstOrNull { it.body.isNotEmpty() } ?: albumItems.firstOrNull() ?: this
+    /** Where the album's reactions are: the photo that already has some, else the carrier. */
+    val albumReactor: TGMessage get() = albumItems.firstOrNull { it.reactions.isNotEmpty() } ?: albumCarrier
+    /** The messages an action on the whole album covers (one for an ordinary message). */
+    val albumIds: List<Long> get() = if (albumItems.isEmpty()) listOf(id) else albumItems.map { it.id }
+    /** An album of photos and videos, drawn as a grid; an album of files is drawn as their list. */
+    val visualAlbum: Boolean get() = albumItems.size > 1 && albumItems.all { it.visual }
 
     val editable: Boolean get() = out && !service && forwarded == null && body.isNotEmpty() &&
         (kind == null || kind == "webpage" || (visual && kind != "sticker" && !round))
@@ -224,12 +246,15 @@ data class TGMessage(
                 caption = if (item.isNull("caption")) null else item.optString("caption"),
                 kind = text("kind").takeIf { it.isNotEmpty() },
                 visual = item.optBoolean("visual"),
+                album = if (item.isNull("album") || !item.has("album")) null else item.optString("album").ifEmpty { null },
                 width = item.optInt("w"),
                 height = item.optInt("h"),
                 filename = if (item.isNull("filename")) null else item.optString("filename"),
                 size = long("size"),
                 duration = long("duration")?.toInt(),
                 voice = item.optBoolean("voice"),
+                transcript = if (item.isNull("transcript") || !item.has("transcript")) null else item.optString("transcript"),
+                transcriptPending = item.optBoolean("transcript_pending"),
                 title = text("title").takeIf { it.isNotEmpty() },
                 performer = text("performer").takeIf { it.isNotEmpty() },
                 time = text("time"),
@@ -250,6 +275,8 @@ data class TGMessage(
                 },
                 poll = TGPoll.from(item.opt("poll")),
                 scheduled = if (item.isNull("scheduled") || !item.has("scheduled")) null else item.optDouble("scheduled").toLong(),
+                words = if (item.isNull("words") || !item.has("words")) null else item.optString("words"),
+                whenOnline = item.optBoolean("when_online"),
                 stickerId = item.opt("sticker_id")?.takeIf { it != JSONObject.NULL }?.let { if (it is Number) it.toLong().toString() else it.toString() }
                     ?.takeIf { it.isNotEmpty() },
                 formats = TGFormat.list(item.opt("formats")),
@@ -343,6 +370,9 @@ sealed class TGMessageTool {
     /** Every reaction the chat allows, and (phase 3h) the custom emoji ones used lately. */
     data class Reactions(val id: Long, val values: List<String>, val custom: List<String> = emptyList()) : TGMessageTool()
     data class EditPending(val pending: TGPending) : TGMessageTool()
+    /** 4.3 (point 10): who reacted to a message, starting on one of its reactions. */
+    data class Reactors(val id: Long, val value: String, val reactions: List<TGReaction>) : TGMessageTool()
+    data class CreateSticker(val peer: Long, val account: String, val photo: TGMessage) : TGMessageTool()
     /** Phase 3h: the composer's picker (or, with [reactTo], a custom emoji to react with) and «View pack».
      *  [at] is where the composer's cursor was (UTF-16), where an emoji goes in. */
     data class Stickers(val custom: Boolean, val reactTo: Long? = null, val at: Int? = null) : TGMessageTool()
@@ -353,6 +383,8 @@ sealed class TGMessageTool {
     data class FormatLink(val start: Int, val end: Int) : TGMessageTool()
     /** Phase 3l: the language «Traducción automática (Premium)» translates the chat into. */
     object ChatLanguages : TGMessageTool()
+    /** 4.3: «Scheduled messages», from the chat's «⋮» or from its menu in the chat list (no longer from «Enviar»). */
+    object Scheduled : TGMessageTool()
 
     companion object {
         /** The languages Telegram translates to (app.js TRANSLATE_LANGS), each in its own words. */
@@ -415,6 +447,19 @@ internal data class TGComposeInput(
 
 internal data class TGComposeResult(val text: String, val emoji: List<TGDraftEmoji>, val formats: List<TGFormat>)
 
+/** 4.3: how many files a message can take; the core sends them as albums of 10 (core.MAX_ATTACHMENTS). */
+internal const val MAX_ATTACHMENTS = 100
+
+/** The core's format: local time, «YYYY-MM-DDTHH:MM» (core.py scheduled_at). */
+internal fun tgScheduleStamp(date: Date): String =
+    java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm", java.util.Locale.US).format(date)
+
+/** 4.3: the time «Send when online» gives a message for later (Telegram's own date for it, in the core). */
+internal const val SCHEDULE_WHEN_ONLINE = "online"
+
+/** 4.3: how long after opening a chat from the list its «Scheduled messages» rise, once the screen has come in. */
+private const val SCHEDULED_DELAY_MS = 450L
+
 data class TGConversationState(
     /** The open chat; null when none is. */
     val peer: Long? = null,
@@ -429,6 +474,8 @@ data class TGConversationState(
     val messages: List<TGMessage> = emptyList(),
     /** True until the first page arrives. */
     val loading: Boolean = false,
+    /** 4.3: «Vista previa» from the chat list: open without marking anything as read until «Mark as read». */
+    val preview: Boolean = false,
     val loadingOlder: Boolean = false,
     /** No earlier messages to ask for. */
     val reachedStart: Boolean = false,
@@ -441,6 +488,8 @@ data class TGConversationState(
     /** The message the next one answers, and the one being edited. */
     val replyTo: Long? = null,
     val editing: Long? = null,
+    /** 4.3: the message for later being edited in the composer, as a new one (its [editing] id is not a sent one's). */
+    val scheduledEditing: TGMessage? = null,
     /** Bumped when the composer's text must be replaced (opening, editing, after sending). */
     val composerRevision: Int = 0,
     val composerText: String = "",
@@ -470,6 +519,8 @@ data class TGConversationState(
     /** The files that go with the next message (ten at most), how many are still being chosen or on
      *  their way to the core, and how its photos are sent: sd, hd or original. */
     val attachments: List<TGAttachment> = emptyList(),
+    /** 4.3: the own text of photos of an album that are not the first, by attachment key (the photo editor). */
+    val photoCaptions: Map<String, String> = emptyMap(),
     val uploading: Int = 0,
     val photoQuality: String = "sd",
     /** Phase 3f: the article being read whole, over the chat. */
@@ -495,14 +546,28 @@ data class TGConversationState(
     /** Comments asked for and not answered yet: [peer] is still the channel's, none of its events count. */
     val awaitingThread: Boolean get() = discussion != null && discussion.root == null
 
-    /** How many more files fit (ten go with a message). */
-    val attachmentRoom: Int get() = maxOf(0, 10 - attachments.size - uploading)
+    /** How many more files fit. 4.3: up to 100; the core sends them as albums of 10 (core.MAX_ATTACHMENTS). */
+    val attachmentRoom: Int get() = maxOf(0, attachmentLimit - attachments.size - uploading)
+
+    /** 4.3: the edit of a message for later replaces one photo, video or file. */
+    val attachmentLimit: Int get() = if (scheduledEditing == null) MAX_ATTACHMENTS else 1
+
+    /** 4.3: the composer takes files, emoji and formatting: a new message, or a message for later being edited. */
+    val composesAttachments: Boolean get() = editing == null || scheduledEditing != null
+
+    /** Editing a message already sent: its words only, plain. */
+    val editsSent: Boolean get() = editing != null && scheduledEditing == null
+
+    /** 4.3: whether the photo editor writes this attachment's own text rather than the composer's: any photo of
+     *  several but the first (the first's text is the composer's, the others' stay on their photo). */
+    fun ownsCaption(key: String?): Boolean =
+        key != null && attachments.size > 1 && editing == null && attachments.indexOfFirst { it.key == key } > 0
 
     /** The composer has something to send: text or files, and none of them still on its way. */
-    val canSubmit: Boolean get() = uploading == 0 && (composerText.isNotBlank() || (editing == null && attachments.isNotEmpty()))
+    val canSubmit: Boolean get() = uploading == 0 && (composerText.isNotBlank() || (composesAttachments && attachments.isNotEmpty()))
 
     fun visibleEmoji(text: String): List<TGDraftEmoji> {
-        if (editing == null) return composerEmoji
+        if (!editsSent) return composerEmoji
         val original = message(editing) ?: return emptyList()
         return TGDraftEmoji.follow(original.emoji, original.body, text)
     }
@@ -519,6 +584,15 @@ data class TGConversationState(
 /** «Reenviar» and «Save to Saved Messages»: not from a secret chat, nor what its author protected. */
 fun TGChat.forwards(messages: List<TGMessage>): Boolean =
     kind != "secret" && messages.isNotEmpty() && messages.none { it.protected || it.service }
+
+/** The pressed photo, never a different member of the album or a protected message. */
+internal fun TGChat.stickerSource(message: TGMessage, picture: Long?, conversation: TGConversationState?): TGMessageTool.CreateSticker? {
+    val account = conversation?.account ?: return null
+    if (conversation.peer != id || conversation.awaitingThread) return null
+    val item = if (message.visualAlbum) message.albumItems.firstOrNull { it.id == picture } ?: return null else message
+    if (item.kind != "image" || !forwards(listOf(item))) return null
+    return TGMessageTool.CreateSticker(id, account, item)
+}
 
 /** The first link in what a message says, for «Open link» and «Copy link». */
 val TGMessage.link: String?
@@ -652,13 +726,44 @@ class TGConversation(
             attachments = files, photoQuality = quality)
     }
 
+    /** 4.3: the chat the next [open] shows as a preview; the list sets it right before going to the chat. */
+    @Volatile var previewNext: Long? = null
+    /** 4.3: the chat whose «Scheduled messages» rise once it is open (its menu in the chat list). */
+    @Volatile var scheduledNext: Long? = null
+
+    /** 4.3: ends the preview: the core marks the chat as read now (and from here on, as a normal opening). */
+    fun endPreview() {
+        val now = mutable.value
+        val peer = now.peer ?: return
+        if (!now.preview) return
+        val account = now.account
+        scope.launch {
+            try {
+                api.read(peer = peer)
+                if (current(peer, account)) mutable.update { it.copy(preview = false) }
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                if (current(peer, account)) store.showToast((error as? TGClientError.Core)?.message ?: store.t("Error"))
+            }
+        }
+    }
+
     /** Opens [peer] (or one of its topics): the cached messages at once, the fresh ones by the `history` event. */
     fun open(peer: Long, topic: TGForumTopic? = null) {
         if (mutable.value.peer == peer && mutable.value.topic?.id == topic?.id && mutable.value.discussion == null) return
         close()
         synchronized(lingering) { lingering.clear() }
         val account = store.state.value.account
-        mutable.value = TGConversationState(peer = peer, account = account, topic = topic, loading = true)
+        val previewing = topic == null && previewNext == peer
+        previewNext = null
+        val scheduledFirst = topic == null && scheduledNext == peer
+        scheduledNext = null
+        mutable.value = TGConversationState(peer = peer, account = account, topic = topic, loading = true, preview = previewing)
+        if (scheduledFirst) scope.launch {
+            // Once the screen has come in, over the chat that is still the one open.
+            kotlinx.coroutines.delay(SCHEDULED_DELAY_MS)
+            if (current(peer, account, null)) showTool(TGMessageTool.Scheduled)
+        }
         val previous = closing[peer]
         val session = composeSession
         loading = scope.launch {
@@ -676,7 +781,7 @@ class TGConversation(
                     }
                     return@launch
                 }
-            } else runCatching { api.open(peer = peer) as? JSONObject }.getOrNull()
+            } else runCatching { api.open(peer = peer, read = if (previewing) false else Unset) as? JSONObject }.getOrNull()
             if (!current(peer, account, topic?.id)) return@launch
             // The chat's own translation (a topic's is not asked for here).
             if (topic == null) mutable.update { adoptTranslation(it, answer, fresh = true) }
@@ -937,12 +1042,26 @@ class TGConversation(
         changed(result.text, result.emoji, revision = true, caret = result.text.length)
     }
 
+    /** Apply exactly the previewed text and entities together. An edit does not own the saved draft. */
+    internal fun applyAIWriter(chat: TGChat, input: TGComposeInput, text: String,
+                               emoji: List<TGDraftEmoji>, formats: List<TGDraftFormat>): Boolean {
+        // composeInput settles pending keystrokes, checks the account, lock and chat, and includes the session.
+        if (input.editing != null || text.isBlank() || composeInput(chat) != input) return false
+        mutable.update {
+            it.copy(composerText = text, composerEmoji = emoji, composerFormats = formats,
+                composerRevision = it.composerRevision + 1, composerFocus = it.composerFocus + 1,
+                composerCaret = it.composerRevision + 1 to text.length)
+        }
+        saveDraftSoon()
+        return true
+    }
+
     /** The text changed: «typing…» for the other side (at most every 5 s) and the draft after a pause. */
     fun edited(text: String) {
         val old = mutable.value
         val shown = typed ?: old.composerText
         if (old.peer == null || text == shown) return
-        changed(text, if (old.editing == null) TGDraftEmoji.follow(old.composerEmoji, shown, text) else old.composerEmoji)
+        changed(text, if (!old.editsSent) TGDraftEmoji.follow(old.composerEmoji, shown, text) else old.composerEmoji)
     }
 
     /** The composer now holds [text], with [emoji] in it ([revision]: its text is replaced, the cursor at [caret]).
@@ -950,7 +1069,7 @@ class TGConversation(
     private fun changed(text: String, emoji: List<TGDraftEmoji>, revision: Boolean = false, caret: Int? = null) {
         val old = mutable.value
         val peer = old.peer ?: return
-        val formats = if (old.editing == null && old.composerFormats.isNotEmpty())
+        val formats = if (!old.editsSent && old.composerFormats.isNotEmpty())
             TGDraftFormat.follow(old.composerFormats, text) else old.composerFormats
         val shown = typed ?: old.composerText
         typed = null
@@ -1052,7 +1171,7 @@ class TGConversation(
         }
         var kept = emptyList<TGAttachment>()
         mutable.update { now ->
-            kept = chosen.filter { new -> now.attachments.none { it.key == new.key } }.take(maxOf(0, 10 - now.attachments.size))
+            kept = chosen.filter { new -> now.attachments.none { it.key == new.key } }.take(maxOf(0, now.attachmentLimit - now.attachments.size))
             now.copy(uploading = maxOf(0, now.uploading - 1), attachments = now.attachments + kept,
                 photoQuality = if (kept.isEmpty()) now.photoQuality else if (kind == "any") "original"
                     else if (now.attachments.isEmpty()) "sd" else now.photoQuality)
@@ -1071,7 +1190,7 @@ class TGConversation(
         val old = mutable.value
         val peer = old.peer ?: return false
         val session = composeSession
-        if (store.state.value.locked || original !in old.attachments || old.editing != null) return false
+        if (store.state.value.locked || original !in old.attachments || !old.composesAttachments) return false
         mutable.update { it.copy(uploading = it.uploading + 1) }
         val answer = try {
             store.client.upload(file, original.name.substringBeforeLast('.') + ".png") as? JSONObject
@@ -1084,7 +1203,11 @@ class TGConversation(
             discard(listOf(photo.key))
             return false
         }
-        mutable.update { now -> now.copy(attachments = now.attachments.map { if (it == original) photo else it }) }
+        mutable.update { now ->
+            val own = now.photoCaptions[original.key]
+            now.copy(attachments = now.attachments.map { if (it == original) photo else it },
+                photoCaptions = if (own == null) now.photoCaptions else now.photoCaptions - original.key + (photo.key to own))
+        }
         saveDraftSoon()
         discard(listOf(original.key))
         return true
@@ -1097,7 +1220,7 @@ class TGConversation(
     suspend fun attachFile(file: java.io.File, name: String): Boolean {
         val old = mutable.value
         val peer = old.peer ?: return false
-        if (store.state.value.locked || old.attachmentRoom == 0 || old.editing != null) return false
+        if (store.state.value.locked || old.attachmentRoom == 0 || !old.composesAttachments) return false
         val session = composeSession
         mutable.update { it.copy(uploading = it.uploading + 1) }
         val answer = try {
@@ -1112,7 +1235,7 @@ class TGConversation(
         var kept = false
         if (current(peer, old.account) && session == composeSession && !store.state.value.locked) {
             mutable.update { now ->
-                kept = now.attachments.size < 10 && now.attachments.none { it.key == added.key }
+                kept = now.attachments.size < MAX_ATTACHMENTS && now.attachments.none { it.key == added.key }
                 if (!kept) now else now.copy(attachments = now.attachments + added,
                     photoQuality = if (now.attachments.isEmpty()) "sd" else now.photoQuality)
             }
@@ -1155,7 +1278,7 @@ class TGConversation(
     /** «x» on an attachment: it leaves the message and the core forgets the file. */
     fun removeAttachment(key: String) {
         if (mutable.value.attachments.none { it.key == key }) return
-        mutable.update { old -> old.copy(attachments = old.attachments.filter { it.key != key }) }
+        mutable.update { old -> old.copy(attachments = old.attachments.filter { it.key != key }, photoCaptions = old.photoCaptions - key) }
         saveDraftSoon()
         discard(listOf(key))
     }
@@ -1178,6 +1301,13 @@ class TGConversation(
         }
         setPhotoQuality(quality)
         return true
+    }
+
+    /** 4.3: the text of one photo of an album that is not the first, set in the photo editor. */
+    fun setOwnCaption(key: String, text: String) {
+        if (!mutable.value.ownsCaption(key)) return
+        val kept = text.take(4096)
+        mutable.update { it.copy(photoCaptions = if (kept.isBlank()) it.photoCaptions - key else it.photoCaptions + (key to kept)) }
     }
 
     fun setPhotoQuality(value: String) {
@@ -1203,8 +1333,28 @@ class TGConversation(
 
     fun cancelEditing() = mutable.update {
         typed = null
-        it.copy(editing = null, replyTo = it.draftReply, composerText = it.draft, composerEmoji = it.draftEmoji,
-            composerFormats = it.draftFormats, composerRevision = it.composerRevision + 1)
+        // 4.3: the files of the draft come back after the edit of a message for later.
+        val files = if (it.scheduledEditing != null) attachmentsBeforeEdit.also { attachmentsBeforeEdit = emptyList() } else it.attachments
+        it.copy(editing = null, scheduledEditing = null, attachments = files, replyTo = it.draftReply, composerText = it.draft,
+            composerEmoji = it.draftEmoji, composerFormats = it.draftFormats, composerRevision = it.composerRevision + 1)
+    }
+
+    /** 4.3: the files of the draft while a message for later is edited in the composer. */
+    private var attachmentsBeforeEdit: List<TGAttachment> = emptyList()
+
+    /**
+     * 4.3: a message for later is written again in the composer, as a new one (Telegram's): its words, custom
+     * emoji and formatting, a new photo, video or file in place of its own; «✓» saves it and keeps its time.
+     */
+    fun startEditingScheduled(message: TGMessage) {
+        settle()
+        mutable.update {
+            if (it.scheduledEditing == null) attachmentsBeforeEdit = it.attachments
+            val words = message.words.orEmpty()
+            it.copy(editing = message.id, scheduledEditing = message, replyTo = null, attachments = emptyList(),
+                composerText = words, composerEmoji = if (message.body == words) message.emoji else emptyList(),
+                composerFormats = emptyList(), composerRevision = it.composerRevision + 1)
+        }
     }
 
     /**
@@ -1222,8 +1372,12 @@ class TGConversation(
         val custom = TGDraftEmoji.spans(old.visibleEmoji(text), text)
         val formatting = old.composerFormats
         val formats = TGDraftFormat.spans(formatting, text)
+        old.scheduledEditing?.let { return submitScheduled(old, it, text, formats, custom) }
         // Files go with a new message only; its text is their caption (and may be empty).
         val files = if (editing == null) old.attachments else emptyList()
+        // 4.3: each photo's own text (from the editor) goes with it; none when no photo has one.
+        val own = files.map { old.photoCaptions[it.key].orEmpty() }
+        val captions: Any = if (own.any { it.isNotEmpty() }) JSONArray(own) else Unset
         if (text.isBlank() && files.isEmpty()) return false
         draftJob?.cancel()
         // An edit that changes nothing only leaves the editing (app.js: nothing is sent).
@@ -1238,7 +1392,8 @@ class TGConversation(
                 draftEmoji = if (editing == null) emptyList() else it.draftEmoji,
                 composerFormats = if (editing == null) emptyList() else it.composerFormats,
                 draftFormats = if (editing == null) emptyList() else it.draftFormats,
-                attachments = if (editing == null) emptyList() else it.attachments)
+                attachments = if (editing == null) emptyList() else it.attachments,
+                photoCaptions = if (editing == null) emptyMap() else it.photoCaptions)
         }
         val done = writes.withLock {
             if (editing != null) {
@@ -1253,7 +1408,8 @@ class TGConversation(
                         schedule = later, spans = formats, custom = custom, account = old.account, threadRoot = thread, topicId = topic)
                     else api.sendFiles(peer = peer, keys = JSONArray(files.map { it.key }), caption = text,
                         replyTo = old.replyTo ?: JSONObject.NULL, silent = quiet, schedule = later, account = old.account,
-                        threadRoot = thread, spans = formats, custom = custom, topicId = topic, photoQuality = old.photoQuality)
+                        threadRoot = thread, spans = formats, custom = custom, topicId = topic, photoQuality = old.photoQuality,
+                        captions = captions)
                 }
                     // The core clears the draft with the message (a save that was on its way went first).
                     .also { sent ->
@@ -1268,12 +1424,14 @@ class TGConversation(
             // Back into the composer, so nothing typed or attached is lost.
             mutable.update { it.copy(composerText = text, composerRevision = it.composerRevision + 1,
                 replyTo = old.replyTo, editing = old.editing, attachments = if (editing == null) files else it.attachments,
+                photoCaptions = if (editing == null) old.photoCaptions else it.photoCaptions,
                 composerEmoji = if (editing == null) emoji else it.composerEmoji,
                 composerFormats = if (editing == null) formatting else it.composerFormats) }
         }
         if (done) {
             store.play(TGHaptic.SUCCESS)
-            if (schedule != null && current(peer, old.account)) store.showToast(store.t("Schedule message") + " ✓")
+            if (schedule != null && current(peer, old.account))
+                store.showToast(store.t(if (schedule == SCHEDULE_WHEN_ONLINE) "Send when online" else "Schedule message") + " ✓")
         }
         return done
     }
@@ -1282,6 +1440,17 @@ class TGConversation(
         val old = mutable.value
         val peer = old.peer ?: return false
         return run(peer, old.account) { api.delete(peer = peer, id = id, everyone = everyone, account = old.account) }
+    }
+
+    /** 4.3: a whole album at once. */
+    suspend fun delete(ids: List<Long>, everyone: Boolean): Boolean {
+        val first = ids.firstOrNull() ?: return false
+        if (ids.size == 1) return delete(first, everyone)
+        val old = mutable.value
+        val peer = old.peer ?: return false
+        return run(peer, old.account) {
+            api.deleteMany(peer = peer, ids = JSONArray(ids.sorted()), everyone = everyone, account = old.account)
+        }
     }
 
     /** Toggles [value] on a message: shown at once, the core's `edit` confirms it. */
@@ -1426,6 +1595,62 @@ class TGConversation(
         if (list === FAILED || !current(peer, old.account)) return null
         store.play(TGHaptic.SUCCESS)
         store.showToast(store.t(if (sendNow) "Enviado." else "Saved."))
+        val topic = mutable.value.topic
+        return TGMessage.list(list).filter { topic == null || it.topicId == topic.id }
+    }
+
+    /**
+     * 4.3: saves the edit of a message for later made in the composer, then shows the list again. Only what
+     * changed goes: the same words keep their formatting and custom emoji; a new file takes the place of its
+     * photo, video or file; its time stays.
+     */
+    private suspend fun submitScheduled(old: TGConversationState, scheduled: TGMessage, text: String, spans: Any, custom: Any): Boolean {
+        val peer = old.peer ?: return false
+        val file = old.attachments.firstOrNull()
+        val words = scheduled.words.orEmpty()
+        val changed = text != words || old.composerFormats.isNotEmpty() ||
+            old.composerEmoji != (if (scheduled.body == words) scheduled.emoji else emptyList())
+        if (!changed && file == null) {
+            cancelEditing()
+            showTool(TGMessageTool.Scheduled)
+            return true
+        }
+        // A text alone cannot become empty; a photo's or a file's caption can.
+        val media = scheduled.kind != null && scheduled.kind != "webpage"
+        if (text.isBlank() && file == null && !media) return false
+        draftJob?.cancel()
+        val done = writes.withLock {
+            run(peer, old.account) {
+                api.scheduledEdit(peer = peer, id = scheduled.id, schedule = keptTime(scheduled),
+                    text = if (changed) text else Unset, spans = if (changed) spans else Unset,
+                    custom = if (changed) custom else Unset, media = file?.key ?: Unset)
+            }
+        }
+        if (!done || !current(peer, old.account)) return false
+        if (file != null) attachmentsBeforeEdit = attachmentsBeforeEdit.filter { it.key != file.key }
+        cancelEditing()
+        store.play(TGHaptic.SUCCESS)
+        store.showToast(store.t("Saved."))
+        showTool(TGMessageTool.Scheduled)
+        return true
+    }
+
+    /** 4.3: what a message for later keeps as its time: «online» for one that waits, or its date and time. */
+    internal fun keptTime(message: TGMessage): String =
+        if (message.whenOnline) SCHEDULE_WHEN_ONLINE else tgScheduleStamp(Date((message.scheduled ?: (System.currentTimeMillis() / 1000)) * 1000))
+
+    /** 4.3: new words (null keeps them), a new time or both for a message for later: the list that is left, or
+     *  null when it failed (the reason is the toast). */
+    suspend fun scheduledEdit(id: Long, text: String?, whenStamp: String): List<TGMessage>? {
+        val old = mutable.value
+        val peer = old.peer ?: return null
+        val list = answer(peer, old.account) {
+            if (text == null) api.scheduledEdit(peer = peer, id = id, schedule = whenStamp)
+            else api.scheduledEdit(peer = peer, id = id, schedule = whenStamp, text = text)
+        }
+        if (list === FAILED || !current(peer, old.account)) return null
+        store.play(TGHaptic.SUCCESS)
+        store.showToast(store.t("Saved."))
         val topic = mutable.value.topic
         return TGMessage.list(list).filter { topic == null || it.topicId == topic.id }
     }
@@ -1602,18 +1827,32 @@ class TGConversation(
         showTool(TGMessageTool.Result(store.t("Summarize with Telegram AI"), (result as? JSONObject)?.optString("text").orEmpty()))
     }
 
-    /** «Transcribe audio» of a voice or round video message (app.js transcribeMessage). */
+    private fun updateMessage(id: Long, change: (TGMessage) -> TGMessage) = mutable.update { old ->
+        old.copy(messages = old.messages.map { if (it.id == id) change(it) else it })
+    }
+
+    /** «Transcribe audio» of a voice or round video message: as Telegram, the text opens under the player
+     *  (pending while Telegram writes it; the `transcript` event brings the rest). A second tap closes it. */
     suspend fun transcribe(message: TGMessage) {
         val old = mutable.value
         val peer = old.peer ?: return
-        val loading = store.t("Cargando...")
-        store.showToast(loading)
+        val shown = old.messages.firstOrNull { it.id == message.id } ?: return
+        if (shown.transcriptOpen) {
+            updateMessage(message.id) { it.copy(transcriptOpen = false) }
+            return
+        }
+        updateMessage(message.id) { it.copy(transcriptOpen = true) }
+        if (!shown.transcript.isNullOrEmpty() && !shown.transcriptPending) return
+        updateMessage(message.id) { it.copy(transcriptPending = true) }
         val result = answer(peer, old.account) { api.transcribe(peer = peer, id = message.id) }
-        if (result === FAILED || !current(peer, old.account)) return
+        if (result === FAILED || !current(peer, old.account)) {
+            updateMessage(message.id) { it.copy(transcriptOpen = false, transcriptPending = false) }
+            return
+        }
         val data = result as? JSONObject
-        showTool(TGMessageTool.Result(store.t("Transcribe audio"), data?.optString("text").orEmpty()))
-        if (data?.optBoolean("pending") == true) store.showToast(store.t("Transcription pending. Open this action again later."))
-        else store.dismissToast(loading)
+        updateMessage(message.id) {
+            it.copy(transcript = data?.optString("text").orEmpty(), transcriptPending = data?.optBoolean("pending") == true)
+        }
     }
 
     /** «Denunciar mensaje» (app.js reportMessage): Telegram answers with reasons to choose, a comment to
@@ -1665,6 +1904,27 @@ class TGConversation(
         showTool(TGMessageTool.Reactions(message.id, (0 until standard.length()).mapNotNull { standard.opt(it) as? String },
             (0 until custom.length()).mapNotNull { index -> custom.opt(index)?.takeIf { it != JSONObject.NULL }?.toString() }))
     }
+
+    /** 4.3 (point 10): a long press on a reaction lists who reacted, starting on that reaction. */
+    fun showReactors(message: TGMessage, value: String) {
+        if (mutable.value.peer == null || message.reactions.isEmpty()) return
+        showTool(TGMessageTool.Reactors(message.id, value, message.reactions))
+    }
+
+    /** A page of who reacted to message [id] (with [value], or with anything when null) and where the next starts. */
+    suspend fun reactors(id: Long, value: String?, offset: String?): Pair<List<TGReactor>, String?> {
+        val old = mutable.value
+        val peer = old.peer ?: throw kotlinx.coroutines.CancellationException()
+        val account = old.account ?: throw kotlinx.coroutines.CancellationException()
+        val answer = api.reactionList(account = account, peer = peer, id = id, value = value ?: Unset, offset = offset ?: Unset) as? JSONObject
+        if (!current(peer, account)) throw kotlinx.coroutines.CancellationException()
+        val people = answer?.optJSONArray("people") ?: JSONArray()
+        val next = answer?.optString("next")?.takeIf { !answer.isNull("next") && it.isNotEmpty() }
+        return (0 until people.length()).mapNotNull { TGReactor.from(people.optJSONObject(it)) } to next
+    }
+
+    /** The account the open chat belongs to (for pictures of people in it). */
+    val accountKey: String? get() = mutable.value.account
 
     private val menuTimeStyle: Int
         get() = if (store.state.value.showSeconds) java.text.DateFormat.MEDIUM else java.text.DateFormat.SHORT
@@ -1730,13 +1990,13 @@ class TGConversation(
     fun insertEmoji(alt: String, id: String? = null, at: Int? = null) {
         settle()
         val old = mutable.value
-        if (old.peer == null || alt.isEmpty() || (id != null && old.editing != null)) return
+        if (old.peer == null || alt.isEmpty() || (id != null && old.editsSent)) return
         val text = old.composerText
         var place = (at ?: text.length).coerceIn(0, text.length)
         // Not between the two halves of a character.
         if (place in 1 until text.length && text[place - 1].isHighSurrogate() && text[place].isLowSurrogate()) place++
         var emoji = old.composerEmoji
-        if (old.editing == null) {
+        if (!old.editsSent) {
             emoji = TGDraftEmoji.inserted(emoji, place, alt)
             if (id != null) emoji = emoji + TGDraftEmoji(id, alt, place)
         }
@@ -1774,7 +2034,7 @@ class TGConversation(
     fun format(style: String, start: Int, end: Int, argument: String = "", caret: Boolean = true): Boolean {
         settle()
         val old = mutable.value
-        if (old.peer == null || old.editing != null) return false
+        if (old.peer == null || old.editsSent) return false
         val text = old.composerText
         val from = minOf(start, end).coerceIn(0, text.length)
         val to = maxOf(start, end).coerceIn(0, text.length)
@@ -1839,11 +2099,15 @@ class TGConversation(
     // ---- selecting several messages
 
     /** «Select»: chooses a message or lets it go; leaving none ends the selection. */
-    fun toggleSelected(id: Long) {
-        if (mutable.value.message(id)?.service != false) return
+    fun toggleSelected(id: Long) = toggleSelected(listOf(id))
+
+    /** 4.3: an album is chosen (or left) whole. */
+    fun toggleSelected(ids: List<Long>) {
+        val usable = ids.filter { mutable.value.message(it)?.service == false }
+        if (usable.isEmpty()) return
         mutable.update { old ->
             val chosen = old.selection.orEmpty()
-            old.copy(selection = (if (id in chosen) chosen - id else chosen + id).takeIf { it.isNotEmpty() })
+            old.copy(selection = (if (chosen.containsAll(usable)) chosen - usable.toSet() else chosen + usable).takeIf { it.isNotEmpty() })
         }
     }
 
@@ -2090,6 +2354,12 @@ class TGConversation(
                 replace(message)
                 translatePending()
             }
+            "transcript" -> if (mine) {
+                // 4.3: a transcription asked for, or finished by Telegram later, goes under its message.
+                updateMessage(data!!.optLong("id")) {
+                    it.copy(transcript = data.optString("text"), transcriptPending = data.optBoolean("pending"))
+                }
+            }
             "reply_styles" -> if (mine) {
                 val replies = data!!.optJSONArray("replies") ?: return true
                 val originals = buildMap {
@@ -2126,7 +2396,8 @@ class TGConversation(
                 }
                 mutable.update { old ->
                     old.copy(messages = old.messages.mapNotNull(::retained),
-                        replyTo = old.replyTo?.takeIf { it !in gone }, editing = old.editing?.takeIf { it !in gone },
+                        replyTo = old.replyTo?.takeIf { it !in gone },
+                        editing = if (old.scheduledEditing != null) old.editing else old.editing?.takeIf { it !in gone },
                         selection = old.selection?.minus(gone)?.takeIf { it.isNotEmpty() },
                         pinned = old.pinned.mapNotNull(::retained))
                 }

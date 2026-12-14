@@ -6,7 +6,11 @@
 package org.tgas.nativeui
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,6 +32,12 @@ data class TGNewsPost(
     val date: Double,
     /** 4.1: the blurred preview Telegram sends with the post (a tiny JPEG, base64), shown until its picture loads. */
     val preview: String? = null,
+    val duration: Int = 0,
+    val views: Long = 0,
+    val unread: Boolean = false,
+    val original: String = "",
+    val protected: Boolean = false,
+    val link: TGLinkPreview? = null,
 ) {
     val key: String get() = "$peer/$id"
 
@@ -35,7 +45,7 @@ data class TGNewsPost(
     val viewable: TGMessage?
         get() = if (!previewSafe || !(photo || video)) null else TGMessage(id = id, sender = channel,
             kind = if (photo) "image" else "video", visual = true, caption = text,
-            date = if (date > 0) date.toLong() else null)
+            date = if (date > 0) date.toLong() else null, duration = duration.takeIf { it > 0 }, protected = protected)
     val photo: Boolean get() = media == "photo" || media.startsWith("image/")
     val video: Boolean get() = media.startsWith("video/")
     /** What is attached, in words: «Foto», «Vídeo», «Audio» or «Archivo». */
@@ -63,6 +73,15 @@ data class TGNewsPost(
                 previewSafe = item.optBoolean("preview_safe"),
                 date = item.optDouble("date", 0.0),
                 preview = text("preview").ifEmpty { null },
+                duration = item.optInt("duration"),
+                views = item.optLong("views"),
+                unread = item.optBoolean("unread"),
+                original = text("original"),
+                protected = item.optBoolean("protected"),
+                link = TGTextLink.browserUrl(text("url"))?.let { url ->
+                    TGLinkPreview(url, url.substringAfter("://").substringBefore('/'),
+                        text("link_title"), text("link_description"), false)
+                },
             )
         }
     }
@@ -135,6 +154,8 @@ data class TGNewsPage(
     val detail: String? = null,
     /** The button under it: «Cargar más» or «Reintentar». */
     val action: String? = null,
+    /** Position in organic posts, independent of how many ads the server places before it. */
+    val interestsAt: Int = -1,
 ) {
     /** The next sponsored post, once enough posts came before it (news.js addDueAd). */
     fun withDueAd(): TGNewsPage {
@@ -153,19 +174,88 @@ data class TGNewsPage(
     }
 }
 
+data class TGNewsCategory(val id: Int, val title: String, val emoji: String, val document: String)
+
+data class TGNewsSettings(
+    val expanded: Boolean = true,
+    val translateTo: String = "",
+    val excludedLanguages: Set<String> = emptySet(),
+    val includeArchived: Boolean = true,
+    val folderIds: Set<Long> = emptySet(),
+    val categories: List<TGNewsCategory> = emptyList(),
+    val selected: Set<Int> = emptySet(),
+    val folders: List<TGFolder> = emptyList(),
+    val details: Boolean = false,
+) {
+    /** Events contain only the basic settings. Don't discard interests and folder choices already fetched. */
+    fun updated(data: JSONObject): TGNewsSettings {
+        fun <T> list(key: String, previous: List<T>, parse: (JSONArray, Int) -> T): List<T> =
+            data.optJSONArray(key)?.let { rows -> List(rows.length()) { parse(rows, it) } } ?: previous
+        return copy(
+            expanded = data.optBoolean("expanded", expanded),
+            translateTo = data.optString("translate_to", translateTo),
+            excludedLanguages = list("skip_languages", excludedLanguages.toList()) { a, i -> a.getString(i) }.toSet(),
+            includeArchived = data.optBoolean("include_archived", includeArchived),
+            folderIds = list("folder_ids", folderIds.toList()) { a, i -> a.getLong(i) }.toSet(),
+            selected = list("selected", selected.toList()) { a, i -> a.getInt(i) }.toSet(),
+            categories = list("categories", categories) { array, index ->
+                val row = array.getJSONObject(index)
+                TGNewsCategory(row.getInt("id"), row.getString("title"), row.optString("emoji"), row.optString("emoji_id"))
+            },
+            folders = if (data.has("folders")) TGFolder.list(data.opt("folders")) else folders,
+            details = details || data.has("categories"),
+        )
+    }
+}
+
+data class TGNewsHidden(val channels: List<TGChat>, val next: String)
+class TGNewsRemoval(val section: String, val post: TGNewsPost)
+
+/** Called by the tab menu after selecting News. It also works before the tab has composed. */
+fun TGStore.openNewsSettings() = TGNews.feed(this).showSettings(true)
+
 /** «Noticias»: the section shown and how far each feed was read. */
 class TGNews(private val store: TGStore) {
     data class State(
         val section: String = "added",
         val pages: Map<String, TGNewsPage> = emptyMap(),
         val question: TGSettingsSheet.Confirm? = null,
+        val settings: TGNewsSettings = TGNewsSettings(),
+        val showSettings: Boolean = false,
+        val settingsError: String? = null,
+        val saving: Boolean = false,
+        val query: String = "",
+        val pending: TGNewsRemoval? = null,
+        val excludedPosts: Set<String> = emptySet(),
+        val excludedChannels: Set<Long> = emptySet(),
     ) {
-        val page: TGNewsPage get() = pages[section] ?: TGNewsPage()
+        val page: TGNewsPage get() = pages[if (section == "for_you" && query.isNotBlank()) SEARCH else section] ?: TGNewsPage()
+
+        /** Keep the order and original IDs during the undo interval. Search results never replace cached pages. */
+        fun visible(t: (String) -> String): TGNewsPage {
+            val current = page
+            val needle = query.trim()
+            val local = section == "added" && needle.isNotEmpty()
+            if (!local && excludedPosts.isEmpty() && excludedChannels.isEmpty()) return current
+            val items = current.items.filter { item ->
+                when (item) {
+                    is TGNewsItem.Ad -> !local
+                    is TGNewsItem.Post -> item.post.let { post ->
+                        post.peer !in excludedChannels && post.key !in excludedPosts &&
+                            (!local || post.channel.contains(needle, true) || post.text.contains(needle, true) ||
+                                post.original.contains(needle, true))
+                    }
+                }
+            }
+            return current.copy(items = items, status = if (current.status.isEmpty() && items.isEmpty() && current.tried)
+                t(if (local) "Sin resultados." else "No hay publicaciones.") else current.status)
+        }
     }
 
     companion object {
         /** The sections, as news.js names them. */
-        val SECTIONS = listOf("added" to "Añadidos", "for_you" to "Para ti")
+        val SECTIONS = listOf("for_you" to "Para ti", "added" to "Añadidos")
+        private const val SEARCH = "search"
         /** What a feed Telegram does not give says (news.js messages). */
         val MESSAGES = mapOf(
             "premium_required" to "Noticias requiere Telegram Premium.",
@@ -175,10 +265,8 @@ class TGNews(private val store: TGStore) {
 
         /** 4.1: one feed per account for the whole session, so «Noticias» shows at once what it already loaded when
          *  it is opened again instead of starting over. */
-        private val feeds = mutableMapOf<String, TGNews>()
-
-        fun feed(store: TGStore): TGNews = synchronized(feeds) {
-            feeds.getOrPut(store.state.value.account ?: "") { TGNews(store) }
+        fun feed(store: TGStore): TGNews = synchronized(store.newsByAccount) {
+            store.newsByAccount.getOrPut(store.state.value.account ?: "") { TGNews(store) }
         }
 
         /** 4.1: the feed starts loading as soon as the app is ready, before «Noticias» is opened. */
@@ -191,8 +279,9 @@ class TGNews(private val store: TGStore) {
 
     private val mutable = MutableStateFlow(State())
     val state: StateFlow<State> = mutable.asStateFlow()
-    private val api get() = store.client.api
     private val account = store.state.value.account
+    private val api = (account?.let { store.client.forAccount(it) } ?: store.client).api
+    private val settingsLock = Mutex()
     private val t: (String) -> String = store::t
     /** Each page asked for, by section: an answer for an older one (before «Actualizar») is dropped. */
     private var serial = 0
@@ -204,18 +293,133 @@ class TGNews(private val store: TGStore) {
 
     private fun put(key: String, page: TGNewsPage) = mutable.update { it.copy(pages = it.pages + (key to page)) }
 
-    /** The section shown asks for its first page once. */
-    suspend fun appear() {
-        val key = mutable.value.section
-        if (page(key).tried) return
-        seed(key)
-        load(key)
+    fun showSettings(open: Boolean) = mutable.update { it.copy(showSettings = open) }
+
+    /** Settings writes and incoming updates share one queue. A lock or account change invalidates late replies. */
+    suspend fun syncSettings(details: Boolean = false) {
+        settingsLock.withLock {
+            if (account == null || !current()) return
+            val revision = store.state.value.revision
+            try {
+                val data = api.newsSettings(account, details) as JSONObject
+                if (current() && store.state.value.revision == revision) adopt(data)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                // A failed settings read must not stop cached posts or the normal first page.
+                if (current() && details && store.state.value.revision == revision)
+                    mutable.update { it.copy(settingsError = problem(error)) }
+            }
+        }
+        // Opening Settings can also deliver an external change while the feed is underneath it.
+        if (details) ensurePage()
     }
+
+    /** A Telegram update from another client, scoped by TGStore.receive. Never send it back. */
+    suspend fun synchronize(data: JSONObject) {
+        settingsLock.withLock {
+            if (!current()) return
+            adopt(data)
+        }
+        ensurePage()
+    }
+
+    private fun problem(error: Exception): String = (error as? TGClientError.Core)?.message ?: t("No disponible")
+
+    private fun adopt(data: JSONObject) {
+        val old = mutable.value
+        val before = old.settings
+        val settings = before.updated(data)
+        val section = data.optString("section").takeIf { id -> SECTIONS.any { it.first == id } } ?: old.section
+        val reset = mutableSetOf<String>()
+        if (settings.includeArchived != before.includeArchived || settings.folderIds != before.folderIds) reset += "added"
+        // An interest chip remains under the user's finger while choosing more than one topic.
+        // Subsequent requests already use Telegram's new recommendations.
+        if (settings.translateTo != before.translateTo || settings.excludedLanguages != before.excludedLanguages) reset += "for_you"
+        if (section != old.section || "for_you" in reset) reset += SEARCH
+        reset.forEach { asking.remove(it) }
+        mutable.update {
+            it.copy(section = section, settings = settings, settingsError = null, pages = it.pages - reset,
+                query = if (section != old.section) "" else it.query)
+        }
+    }
+
+    /** Show the layout or chip immediately. If Telegram rejects the edit, put the previous choice back. */
+    suspend fun change(name: String, value: Any): Boolean {
+        val success = settingsLock.withLock {
+            if (account == null || !current()) return false
+            val revision = store.state.value.revision
+            val changes = JSONObject().put(name, value)
+            val before = mutable.value.settings
+            val optimistic = if (name == "expanded" || name == "selected") before.updated(changes) else before
+            mutable.update { it.copy(saving = true, settingsError = null, settings = optimistic) }
+            var accepted = false
+            try {
+                val result = api.newsUpdate(account, changes) as JSONObject
+                if (!current() || store.state.value.revision != revision) return false
+                adopt(result)
+                accepted = true
+                true
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (current() && store.state.value.revision == revision) {
+                    val message = problem(error)
+                    mutable.update { it.copy(settingsError = message) }
+                    store.showToast(message)
+                }
+                false
+            } finally {
+                mutable.update { it.copy(saving = false, settings = if (accepted) it.settings else before) }
+            }
+        }
+        if (success && name != "section") store.launch { ensurePage() }
+        return success
+    }
+
+    fun set(name: String, value: Any) = store.launch { change(name, value) }
+
+    fun expanded(value: Boolean) {
+        if (mutable.value.settings.expanded != value) set("expanded", value)
+    }
+
+    /** Let the saved posts appear without waiting for the network settings request. */
+    suspend fun appear() = coroutineScope {
+        val initial = visibleKey()
+        val snapshot = launch { if (initial != SEARCH) seed(initial) }
+        syncSettings()
+        snapshot.join()
+        ensurePage(seeded = initial)
+    }
+
+    private suspend fun ensurePage(seeded: String? = null) {
+        val key = visibleKey()
+        if (!current() || page(key).tried) return
+        if (key != SEARCH && key != seeded) seed(key)
+        if (!page(key).tried && key == visibleKey()) load(key)
+    }
+
+    private fun visibleKey() = mutable.value.run { if (section == "for_you" && query.isNotBlank()) SEARCH else section }
+
+    /** Keep search in a separate page. Added filters locally, For You is queried on the server. */
+    fun search(query: String) {
+        if (query == mutable.value.query || !current()) return
+        asking.remove(SEARCH)
+        mutable.update { it.copy(query = query, pages = it.pages - SEARCH) }
+        if (visibleKey() == SEARCH) {
+            store.launch {
+                delay(300)
+                if (mutable.value.query == query && visibleKey() == SEARCH) ensurePage()
+            }
+        } else store.launch { ensurePage() }
+    }
+
+    suspend fun nextPage() = load(visibleKey())
 
     /** 4.1: the posts the core kept from this section's last first page go on screen at once; Telegram's first
      *  answer replaces them. */
     private suspend fun seed(key: String) {
-        if (account == null || !current() || page(key).items.isNotEmpty()) return
+        if (account == null || !current() || page(key).tried || page(key).items.isNotEmpty()) return
+        val revision = store.state.value.revision
+        val settings = mutable.value.settings
         val value = try {
             api.newsKept(account = account, section = key) as? JSONObject
         } catch (error: Exception) {
@@ -223,7 +427,8 @@ class TGNews(private val store: TGStore) {
             null
         } ?: return
         val page = page(key)
-        if (!current() || page.items.isNotEmpty() || !page.first) return
+        if (!current() || store.state.value.revision != revision || settings != mutable.value.settings ||
+            page.tried || page.items.isNotEmpty() || !page.first) return
         val rows = value.optJSONArray("rows")
         val posts = (0 until (rows?.length() ?: 0)).mapNotNull { TGNewsPost.from(rows?.optJSONObject(it)) }
         if (posts.isEmpty()) return
@@ -236,33 +441,41 @@ class TGNews(private val store: TGStore) {
     }
 
     suspend fun choose(key: String) {
-        if (key == mutable.value.section || !current()) return
-        mutable.update { it.copy(section = key) }
-        appear()
+        if (key == mutable.value.section || !current() || SECTIONS.none { it.first == key }) return
+        if (!change("section", key)) {
+            // An unsupported settings API must never make either section inaccessible.
+            if (!current()) return
+            adopt(JSONObject().put("section", key))
+        }
+        ensurePage()
     }
 
     /** «Actualizar»: the section again from its newest posts. */
     suspend fun refresh() {
         if (!current()) return
-        val key = mutable.value.section
+        val key = visibleKey()
         asking.remove(key)
         put(key, TGNewsPage())
-        load(key)
+        load(key, refresh = true)
     }
 
     /** The section's next page (or its first). A failure is tried again once, quietly: it covers a reconnect
      *  right after the app comes back. */
-    suspend fun load(key: String, again: Boolean = false) {
+    suspend fun load(key: String, again: Boolean = false, refresh: Boolean = false) {
         if (account == null || !current()) return
+        val revision = store.state.value.revision
+        val section = if (key == SEARCH) "for_you" else key
+        val query = if (key == SEARCH) mutable.value.query.trim() else ""
+        if (key == SEARCH && query.isEmpty()) return
         val before = page(key)
         if ((!again && before.loading) || !before.more) return
         val asked = ++serial
         asking[key] = asked
         put(key, before.copy(tried = true, loading = true, status = t("Cargando..."), detail = null, action = null))
         try {
-            val value = api.newsPage(account = account, section = key, cursor = before.cursor ?: Unset, limit = 20,
-                first = before.first) as? JSONObject ?: JSONObject()
-            if (!current() || asking[key] != asked) return
+            val value = api.newsPage(account = account, section = section, cursor = before.cursor ?: Unset, limit = 20,
+                first = before.first, refresh = refresh, query = query) as? JSONObject ?: JSONObject()
+            if (!current() || store.state.value.revision != revision || asking[key] != asked) return
             var page = page(key).copy(loading = false)
             val status = value.optString("status")
             if (status != "ok") {
@@ -279,29 +492,36 @@ class TGNews(private val store: TGStore) {
                     adGap = (policy?.optInt("posts_between") ?: 1).coerceAtLeast(1),
                 )
             }
+            val interest = value.optInt("interests_at", -1)
+            if (interest >= 0 && key == "for_you" && page.interestsAt < 0) {
+                page = page.copy(interestsAt = page.seen.size + interest)
+                if (!mutable.value.settings.details) store.launch { syncSettings(details = true) }
+            }
             val rows = value.optJSONArray("rows")
             page = page.adding((0 until (rows?.length() ?: 0)).mapNotNull { TGNewsPost.from(rows?.optJSONObject(it)) })
             val cursor = value.optJSONArray("cursor")
             // «Para ti» has no cursor; «Añadidos» stops if Telegram gives the same place again.
             val more = value.optBoolean("more") &&
-                (key == "for_you" || (cursor != null && cursor.toString() != page.cursor?.toString()))
+                (section == "for_you" || (cursor != null && cursor.toString() != page.cursor?.toString()))
             put(key, page.copy(
                 more = more,
                 cursor = cursor,
                 first = false,
-                status = if (page.items.isEmpty()) t("No hay publicaciones.") else "",
+                status = if (page.items.isEmpty() && page.interestsAt < 0) t(if (key == SEARCH) "Sin resultados." else "No hay publicaciones.") else "",
                 action = if (more) "Cargar más" else null,
             ))
         } catch (error: Exception) {
             if (error is CancellationException) throw error
-            if (!current() || asking[key] != asked) return
+            if (!current() || store.state.value.revision != revision || asking[key] != asked) return
             if (!again) {
                 delay(1200)
-                if (!current() || asking[key] != asked) return
-                return load(key, again = true)
+                if (!current() || store.state.value.revision != revision || asking[key] != asked) return
+                return load(key, again = true, refresh = refresh)
             }
             put(key, page(key).copy(loading = false, status = t("No se pudieron cargar las noticias."),
                 detail = (error as? TGClientError.Core)?.message, action = "Reintentar"))
+        } finally {
+            if (asking[key] == asked && page(key).loading) put(key, before)
         }
     }
 
@@ -313,7 +533,7 @@ class TGNews(private val store: TGStore) {
 
     /** 4.0.2: the photos and videos of a post's channel in the feed, oldest first, for the viewer to swipe through. */
     fun channelMedia(post: TGNewsPost): List<TGMessage> =
-        state.value.page.items.mapNotNull { (it as? TGNewsItem.Post)?.post?.takeIf { other -> other.peer == post.peer }?.viewable }
+        state.value.visible(t).items.mapNotNull { (it as? TGNewsItem.Post)?.post?.takeIf { other -> other.peer == post.peer }?.viewable }
             .sortedBy { it.id }
 
     /** Its picture, when there is one to show (news.js post). */
@@ -330,15 +550,149 @@ class TGNews(private val store: TGStore) {
         return format.format(java.util.Date((post.date * 1000).toLong()))
     }
 
+    /** Report a deliberate open, share or recommendation only for the account showing the post. */
+    private suspend fun act(section: String, action: String, peer: Long = 0, id: Long = 0, quiet: Boolean = false): Boolean {
+        if (account == null || !current()) return false
+        val revision = store.state.value.revision
+        try {
+            check(api.newsAction(account, section, action, peer, id) == true)
+            return current() && revision == store.state.value.revision
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (current() && !quiet && revision == store.state.value.revision) store.showToast(problem(error))
+            return false
+        }
+    }
+
+    fun report(post: TGNewsPost, action: String) {
+        val section = mutable.value.section
+        store.launch { act(section, action, post.peer, post.id, quiet = true) }
+    }
+
+    fun share(post: TGNewsPost) {
+        if (!current() || post.protected) return
+        store.sharing.show(TGShareRequest.Messages(post.peer, listOf(post.id)))
+        report(post, "forward")
+    }
+
+    fun more(post: TGNewsPost) {
+        if (!current()) return
+        val section = mutable.value.section
+        store.launch {
+            if (act(section, "more", post.peer, post.id)) store.showToast("👍 " + t("More like this"))
+        }
+    }
+
+    /** Replace a row in place until the user undoes, confirms, or elects to hide its channel.
+     * The store owns the timer so dismissing the screen doesn't silently discard the choice. */
+    fun less(post: TGNewsPost) {
+        if (!current()) return
+        mutable.value.pending?.let { commit(it) }
+        val removal = TGNewsRemoval(mutable.value.section, post)
+        mutable.update { it.copy(pending = removal) }
+        store.launch {
+            delay(5_000)
+            if (current()) commit(removal) else undo(removal)
+        }
+    }
+
+    fun undo(removal: TGNewsRemoval) {
+        mutable.update { if (it.pending === removal) it.copy(pending = null) else it }
+    }
+
+    fun commit(removal: TGNewsRemoval, channel: Boolean = false) {
+        if (!current() || mutable.value.pending !== removal) return
+        val post = removal.post
+        mutable.update { state ->
+            if (channel) state.copy(pending = null, excludedChannels = state.excludedChannels + post.peer)
+            else state.copy(pending = null, excludedPosts = state.excludedPosts + post.key)
+        }
+        store.launch {
+            val ok = if (channel) act(removal.section, "hide_channel", post.peer)
+                else act(removal.section, "less", post.peer, post.id)
+            if (!ok) mutable.update {
+                if (channel) it.copy(excludedChannels = it.excludedChannels - post.peer)
+                else it.copy(excludedPosts = it.excludedPosts - post.key)
+            }
+        }
+    }
+
+    fun readAll() {
+        val section = mutable.value.section
+        store.launch {
+            if (act(section, "read_all")) {
+                mutable.update { state ->
+                    state.copy(pages = state.pages.mapValues { (_, page) ->
+                        page.copy(items = page.items.map { item ->
+                            if (item is TGNewsItem.Post && item.post.unread) TGNewsItem.Post(item.post.copy(unread = false))
+                            else item
+                        })
+                    })
+                }
+                store.showToast(t("Mark all as read") + " ✓")
+            }
+        }
+    }
+
+    suspend fun hidden(offset: String, query: String): TGNewsHidden? {
+        if (account == null || !current()) return null
+        val revision = store.state.value.revision
+        return try {
+            val data = api.newsHidden(account, offset, query) as JSONObject
+            if (!current() || store.state.value.revision != revision) return null
+            val rows = data.getJSONArray("channels")
+            TGNewsHidden(List(rows.length()) { index ->
+                val row = rows.getJSONObject(index)
+                TGChat(id = row.getLong("peer"), name = row.getString("channel"), kind = "channel", photo = "")
+            }, data.optString("next"))
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            null
+        }
+    }
+
+    suspend fun restore(peer: Long): Boolean {
+        if (!act(mutable.value.section, "show_channel", peer)) return false
+        mutable.update { it.copy(excludedChannels = it.excludedChannels - peer) }
+        return true
+    }
+
+    fun fallbackPreview(post: TGNewsPost): List<TGNewsPost> =
+        (mutable.value.visible(t).items.mapNotNull { (it as? TGNewsItem.Post)?.post?.takeIf { p -> p.peer == post.peer } } +
+            post).distinctBy { it.id }.sortedBy { it.id }.takeLast(6)
+
+    suspend fun preview(post: TGNewsPost): List<TGNewsPost> {
+        if (account == null || !current()) return emptyList()
+        val revision = store.state.value.revision
+        return try {
+            val rows = (api.newsPreview(account, post.peer, post.id) as JSONObject).getJSONArray("rows")
+            if (!current() || store.state.value.revision != revision) return emptyList()
+            (0 until rows.length()).mapNotNull { TGNewsPost.from(rows.optJSONObject(it)) }.filter { it.peer == post.peer }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            emptyList()
+        }
+    }
+
+    fun askLink(url: String, open: (String) -> Unit) {
+        if (!current() || TGTextLink.browserUrl(url) != url) return
+        mutable.update {
+            it.copy(question = TGSettingsSheet.Confirm(t("Abrir enlace externo") + "\n" + url, false) {
+                if (current()) open(url)
+            })
+        }
+    }
+
     // ---- a sponsored post
 
     /** It is wholly on the screen: Telegram hears so once. */
     fun adShown(ad: TGNewsAd) {
-        val key = mutable.value.section
+        val key = visibleKey()
+        val section = mutable.value.section
         val page = page(key)
         if (account == null || !current() || ad.id in page.viewed) return
         put(key, page.copy(viewed = page.viewed + ad.id))
-        store.launch { runCatching { api.newsAdEvent(account = account, section = key, adId = ad.id, clicked = false) } }
+        store.launch { runCatching { api.newsAdEvent(account = account, section = section, adId = ad.id, clicked = false) } }
     }
 
     /** Its button: the link, after asking; [open] gives it to the system. */

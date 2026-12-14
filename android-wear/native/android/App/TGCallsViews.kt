@@ -451,19 +451,22 @@ private fun TGModernGroupCall(store: TGStore, calls: TGCalls, group: TGCall, det
                         }
                         Box {
                             TGRoundCallButton(Icons.Filled.MoreVert, store.t("More")) { more = true }
-                            DropdownMenu(more, { more = false }, containerColor = theme.panel) {
-                                val item: @Composable (String, () -> Unit) -> Unit = { text, work ->
-                                    DropdownMenuItem({ Text(text, style = theme.style(TGTextStyle.BODY)) }, {
-                                        more = false
-                                        work()
-                                    })
-                                }
+                            val actions = TGMenuEntries().apply {
                                 if (!group.viewOnly && group.canShareScreen) {
                                     item(store.t(if (group.screen) "Stop sharing screen" else "Share screen")) { act("screen", !group.screen) }
                                 }
                                 if (group.canPip && group.anyVideo(details)) item(store.t("Picture in Picture")) { store.launch { calls.pip(group = true) } }
                                 if (group.conference || group.canManage) item(store.t("Add members")) { store.launch { calls.askInvite() } }
                                 item(store.t("Minimize")) { calls.minimise(true) }
+                            }.items
+                            if (theme.systemMenus) TGSystemPopup(more, { more = false }, actions, Modifier.matchParentSize())
+                            else DropdownMenu(more, { more = false }, containerColor = theme.panel) {
+                                actions.forEach { option ->
+                                    DropdownMenuItem({ Text(option.text, style = theme.style(TGTextStyle.BODY)) }, {
+                                        more = false
+                                        option.action()
+                                    })
+                                }
                             }
                         }
                     }

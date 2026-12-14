@@ -1,0 +1,908 @@
+import Combine
+import SwiftUI
+
+@available(iOS 17.0, *)
+struct TGMessageAction {
+    let title: String
+    let symbol: String
+    let destructive: Bool
+    let separate: Bool
+    let run: @MainActor () -> Void
+}
+
+/// Resolve the touched album tile before dismissing. Both designs use the same permission checks.
+@available(iOS 17.0, *)
+@MainActor struct TGMenuCommands {
+    let store: TGStore
+    let conversation: TGConversation
+    let chat: TGChat
+    let sticker: (TGStickerRequest) -> Void
+
+    func actions(_ message: TGMessage) -> [TGMessageAction] {
+        let ids = message.albumIDs
+        var items: [TGMessageAction] = []
+        func add(_ key: String, _ symbol: String, destructive: Bool = false, separate: Bool = false,
+                 _ work: @escaping @MainActor () -> Void) {
+            let title = store.t(key).replacingOccurrences(of: "{count}", with: String(ids.count))
+            items.append(TGMessageAction(title: title, symbol: symbol, destructive: destructive, separate: separate, run: work))
+        }
+        let secret = chat.kind == "secret"
+        // 4.3: an album's text is one of its messages'; deleting or forwarding it takes the whole album.
+        let shown = message.albumCarrier, album = ids.count > 1
+        if !message.service {
+            add("Responder", "arrowshape.turn.up.left") { conversation.reply(message.id) }
+            // Pressed on one picture of an album: answer that picture alone, as Telegram.
+            if album, let picture = TGAlbumTile.pressed, ids.contains(picture) {
+                add("Reply to photo", "photo") { conversation.reply(picture) }
+            }
+        }
+        if !shown.body.isEmpty {
+            add("Copy text", "doc.on.doc") {
+                UIPasteboard.general.string = shown.body
+                store.toast = store.t("Copiado.")
+            }
+            add("Select text", "selection.pin.in.out") { conversation.tool = .selectText(shown.body) }
+        }
+        if message.kind == "sticker", let sticker = message.stickerID {
+            add("View pack", "square.grid.2x2") { conversation.tool = .pack(id: sticker, custom: false) }
+        }
+        if !secret && !message.service && !shown.body.isEmpty && message.poll == nil {
+            add("Translation", "translate") { conversation.tool = .languages(shown) }
+            add("Summarize with Telegram AI", "text.redaction") { Task { await conversation.summarize(shown) } }
+        }
+        if !secret && (message.voice || message.round) {
+            add("Transcribe audio", "waveform") { Task { await conversation.transcribe(message) } }
+        }
+        if !secret && shown.editable {
+            add("Editar", "pencil") { conversation.startEditing(shown.id) }
+        }
+        if let request = TGStickerRequest(store: store, chat: chat, message: message) {
+            add("Create sticker", "sticker") { sticker(request) }
+        }
+        // An album's pictures are opened, saved and shared one by one, from the viewer.
+        if message.kind != nil && !message.service && message.poll == nil && !album {
+            for (label, action, symbol) in [("Open", "file", "arrow.up.forward.app"), ("Save", "save", "square.and.arrow.down"),
+                     ("Share", "share", "square.and.arrow.up")] {
+                add(label, symbol) { Task { await store.downloads.start(peer: chat.id, message: message, action: action) } }
+            }
+        }
+        if let link = message.link {
+            add("Open link", "safari") {
+                guard !store.openMiniApp(link, peer: chat.id) else { return }
+                store.expectExternal()
+                UIApplication.shared.open(link)
+            }
+            add("Copy link", "link") {
+                UIPasteboard.general.string = link.absoluteString
+                store.toast = store.t("Copiado.")
+            }
+        }
+        if !message.service {
+            if chat.forwards(album ? message.albumItems : [message]) {
+                add("Reenviar", "arrowshape.turn.up.right") { store.sharing.showSoon(.messages(peer: chat.id, ids: ids)) }
+                add("Save to Saved Messages", "bookmark") { Task { await conversation.saveToSaved(ids) } }
+            }
+            if chat.kind != "secret" {
+                let pinned = conversation.isPinned(message.id)
+                add(pinned ? "Desfijar" : "Fijar", pinned ? "pin.slash" : "pin") { Task { await conversation.pin(message.id, unpin: pinned) } }
+            }
+            if !secret && !message.out {
+                add("Denunciar mensaje", "exclamationmark.bubble") { Task { await conversation.report(message.id) } }
+            }
+            if !secret {
+                add("Reactions", "face.smiling") { Task { await conversation.showReactions(message.albumReactor) } }
+            }
+        }
+        if chat.deletesForMe {
+            add("Eliminar", "trash", destructive: true) { Task { await conversation.delete(ids, everyone: false) } }
+        }
+        if chat.deletesForEveryone(message) {
+            add("Eliminar para todos", "trash.fill", destructive: true) { Task { await conversation.delete(ids, everyone: true) } }
+        }
+        if !message.service {
+            let photo = TGAlbumTile.pressed.flatMap { ids.contains($0) ? $0 : nil } ?? message.id
+            add("Select", "checkmark.circle", separate: true) { conversation.toggleSelected(photo) }
+            if album {
+                add("Select {count} items", "rectangle.stack.badge.checkmark", separate: true) { conversation.toggleSelected(ids) }
+            }
+        }
+        return items
+    }
+}
+
+/// All rectangles are in the presenting window. A long action list scrolls in the space
+/// below the original bubble. Moving the bubble is the last resort, after that viewport shrinks.
+struct TGMenuGeometry {
+    let bubble: CGRect
+    let bar: CGRect
+    let menu: CGRect
+    let scale: CGFloat
+
+    /// `whole`: the system menu cannot scroll in a short space, so it keeps its full height (the message moves up).
+    init(source: CGRect, bounds: CGRect, actions: CGSize, reactions: Bool, right: Bool, whole: Bool = false) {
+        let gap = min(8, bounds.height / 12)
+        let barHeight = reactions ? min(52, bounds.height / 4) : 0
+        let first = bounds.minY + (reactions ? barHeight + gap : 0)
+        let last = bounds.maxY - gap
+        let room = max(1, last - first)
+        let factor = min(1, bounds.width / max(1, source.width))
+        let full = source.height * factor
+        // The system menu: all its rows if they fit beside a strip of the message (its end), else as many as fit.
+        let minimum = whole ? min(actions.height, max(room * 0.5, room - min(full, 64)))
+                            : min(actions.height, 126, room * 0.5)
+        let preferred = min(minimum * 2, room / 2, actions.height)
+        let reserve: CGFloat
+        if whole { reserve = minimum }
+        else if full > room - minimum { reserve = preferred }
+        else if full > room / 2 { reserve = min(preferred, room - full) }
+        else { reserve = minimum }
+        let width = source.width * factor, height = min(full, room - reserve)
+        let top = max(first, min(source.minY, last - reserve - height))
+        func x(_ w: CGFloat) -> CGFloat {
+            min(max(bounds.minX, right ? source.maxX - w : source.minX), bounds.maxX - w)
+        }
+        let barWidth = min(356, bounds.width)
+        let menuWidth = min(actions.width, bounds.width)
+        bubble = CGRect(x: x(width), y: top, width: width, height: height)
+        bar = CGRect(x: x(barWidth), y: top - gap - barHeight, width: barWidth, height: barHeight)
+        menu = CGRect(x: x(menuWidth), y: top + height + gap, width: menuWidth,
+                      height: min(actions.height, max(0, last - top - height)))
+        scale = factor
+    }
+}
+
+@available(iOS 17.0, *)
+@MainActor struct TGMenuContent {
+    let store: TGStore
+    let conversation: TGConversation
+    let chat: TGChat
+    let message: TGMessage
+    let actions: [TGMessageAction]
+
+    // A read receipt or new reaction is harmless. Expiry, deletion or a replacement of any
+    // selected photo invalidates both the preview and commands that captured the old content.
+    func matches(_ messages: [TGMessage]) -> Bool {
+        let originals = message.albumItems.isEmpty ? [message] : message.albumItems
+        return originals.allSatisfy { original in
+            let i = TGChatRows.lowerBound(messages, original.id)
+            guard messages.indices.contains(i) else { return false }
+            let current = messages[i]
+            return current.id == original.id && current.editedAt == original.editedAt &&
+                current.protected == original.protected && current.album == original.album
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+@MainActor struct TGMenuLink {
+    let host: TGMessageMenuHost
+    let id: Int64
+    let modern: Bool
+    let content: @MainActor () -> TGMenuContent
+}
+
+@available(iOS 17.0, *)
+private struct TGMenuLinkKey: EnvironmentKey {
+    static let defaultValue: TGMenuLink? = nil
+}
+
+@available(iOS 17.0, *)
+extension EnvironmentValues {
+    @Entry var tgMenuPreview = false
+    var tgMenuLink: TGMenuLink? {
+        get { self[TGMenuLinkKey.self] }
+        set { self[TGMenuLinkKey.self] = newValue }
+    }
+}
+
+@available(iOS 17.0, *)
+extension View {
+    /// Mark only the painted bubble. Neither the row's blank space nor adjacent tiles are lifted.
+    func tgMenuTarget() -> some View { TGMenuTarget(bubble: self) }
+}
+
+@available(iOS 17.0, *)
+private struct TGMenuTarget<Bubble: View>: View {
+    let bubble: Bubble
+    @Environment(\.tgMenuLink) private var link
+    @Environment(\.tgTheme) private var theme
+    @Environment(TGChatAudio.self) private var audio: TGChatAudio?
+    @State private var lifted = false
+
+    var body: some View {
+        bubble.opacity(lifted ? 0 : 1)
+            .background {
+                if let link {
+                    TGMenuSource(link: link, theme: theme, audio: audio, lifted: $lifted) { AnyView(bubble) }
+                }
+            }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGMenuSource: UIViewRepresentable {
+    let link: TGMenuLink
+    let theme: TGTheme
+    let audio: TGChatAudio?
+    @Binding var lifted: Bool
+    let preview: @MainActor () -> AnyView
+
+    final class Anchor: UIView {
+        var source: TGMenuSource?
+        weak var scroll: UIScrollView?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            var parent = superview
+            while let view = parent {
+                if let list = view as? UIScrollView {
+                    scroll = list
+                    source?.link.host.attach(self, scroll: list)
+                    break
+                }
+                parent = view.superview
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> Anchor {
+        let view = Anchor()
+        view.source = self
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ uiView: Anchor, context: Context) { uiView.source = self }
+}
+
+@available(iOS 17.0, *)
+private struct TGMenuRows: View {
+    let content: TGMenuContent
+    let modern: Bool
+    let finish: (@escaping @MainActor () -> Void) -> Void
+    @Environment(\.tgTheme) private var theme
+    @State private var read: String?
+
+    var body: some View {
+        let conversation = content.conversation, message = content.message
+        let receipt = conversation.knowsReadTime(message, chat: content.chat)
+        let edited = conversation.editedLine(message)
+        VStack(alignment: .leading, spacing: 0) {
+            if receipt || edited != nil {
+                VStack(alignment: .leading, spacing: 2) {
+                    if receipt {
+                        Label(read ?? (content.store.t("Read time") + " …"), systemImage: "checkmark.message")
+                            .task(id: message.id) {
+                                let date = await conversation.readLine(message, chat: content.chat)
+                                read = date.map { String($0.drop(while: { $0 == "✓" || $0 == " " })) }
+                                    ?? (content.store.t("Read time") + " —")
+                            }
+                    }
+                    if let edited { Label(edited, systemImage: "pencil") }
+                }
+                .font(theme.font(.subheadline)).foregroundStyle(theme.secondary)
+                .lineLimit(1).minimumScaleFactor(0.75)
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                Divider()
+            }
+            customActions
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var customActions: some View {
+        ForEach(Array(content.actions.enumerated()), id: \.offset) { index, item in
+            if item.separate && index > 0 && !content.actions[index - 1].separate {
+                Rectangle().fill(theme.line.opacity(0.45)).frame(height: 5)
+            }
+            Button { finish(item.run) } label: {
+                HStack(spacing: 12) {
+                    if modern { Image(systemName: item.symbol).frame(width: 23) }
+                    else { Text(">") }
+                    Text(item.title).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                }
+                .font(modern ? theme.font(.body) : theme.ems(1))
+                .foregroundStyle(item.destructive ? theme.danger : theme.text)
+                .padding(.horizontal, 14).padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+/// One presentation in the chat's own window. Native rows and custom rows share
+/// the same preview, interactive reactions, receipt and dismiss animation.
+@available(iOS 17.0, *)
+private final class TGMenuOverlay: UIView {
+    let blur = UIVisualEffectView()
+    let shade = UIControl()
+    let actions = UIScrollView()
+    var controllers: [UIViewController] = []
+    var cancel: (() -> Void)?
+    var removed: (() -> Void)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // The layout is anchored to the original viewport. A rotation or split resize invalidates it.
+        if bounds.size != shade.frame.size { removed?() }
+    }
+
+    override func accessibilityPerformEscape() -> Bool { cancel?(); return true }
+
+    func host<V: View>(_ root: V, source: TGMenuSource, rtl: Bool) -> UIView {
+        let controller = UIHostingController(rootView: root.environment(\.tgTheme, source.theme)
+            // The overlay is not in the SwiftUI scene tree. Its owner dismisses it on inactivity.
+            .environment(\.scenePhase, .active)
+            .environment(\.layoutDirection, rtl ? .rightToLeft : .leftToRight)
+            .environment(\.colorScheme, source.theme.dark ? .dark : .light))
+        controller.safeAreaRegions = []
+        controller.view.backgroundColor = .clear
+        controllers.append(controller)
+        return controller.view
+    }
+}
+
+@available(iOS 17.0, *)
+@MainActor final class TGMessageMenuHost: NSObject, ObservableObject, UIContextMenuInteractionDelegate {
+    private let anchors = NSHashTable<TGMenuSource.Anchor>.weakObjects()
+    /// 4.3: Moderno opens the system's own menu, as in 4.2 (point 3 of 4.0.2); Clásico keeps its own panel.
+    private lazy var interaction = UIContextMenuInteraction(delegate: self)
+    private var native: TGNativeMenu?
+    private var overlay: TGMenuOverlay?
+    private var lifted: Binding<Bool>?
+    private var current: (() -> Bool)?
+    private var closing = false
+    private var still = false
+    private var animate: ((Bool) -> Void)?
+
+    fileprivate func attach(_ anchor: TGMenuSource.Anchor, scroll: UIScrollView) {
+        anchors.add(anchor)
+        guard anchor.source?.link.modern == true, interaction.view !== scroll else { return }
+        interaction.view?.removeInteraction(interaction)
+        scroll.addInteraction(interaction)
+    }
+
+    private func anchor(at location: CGPoint, in view: UIView) -> TGMenuSource.Anchor? {
+        anchors.allObjects.first {
+            $0.window != nil && $0.isDescendant(of: view) && $0.bounds.contains($0.convert(location, from: view))
+        }
+    }
+
+    /// Classic's media, album cells and accessibility actions already handle the hold.
+    func open(_ id: Int64) {
+        guard let anchor = anchors.allObjects.first(where: { $0.window != nil && $0.source?.link.id == id })
+        else { return }
+        present(anchor)
+    }
+
+    @objc private func closePreview() { finish() }
+
+    /// Keep a focused keyboard in place without accepting keystrokes behind the menu.
+    func draft(_ text: Binding<String>) -> Binding<String> {
+        Binding(get: { text.wrappedValue }, set: { [weak self] value in
+            if self?.overlay == nil && self?.native == nil { text.wrappedValue = value }
+        })
+    }
+
+    func dismiss() {
+        if native != nil {
+            interaction.dismissMenu()
+            closeNative()
+        }
+        lifted?.wrappedValue = false
+        lifted = nil
+        animate = nil
+        current = nil
+        overlay?.removeFromSuperview()
+        overlay = nil
+        closing = false
+    }
+
+    private func finish(_ work: @escaping @MainActor () -> Void = {}) {
+        guard let panel = overlay, !closing else { return }
+        closing = true
+        panel.actions.isScrollEnabled = false
+        UIView.animate(withDuration: still ? 0 : 0.21, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseInOut]) { self.animate?(false) }
+        completion: { [weak self, weak panel] _ in
+            guard let self, let panel, self.overlay === panel else { return }
+            let valid = self.current?() == true
+            self.dismiss()
+            if valid { work() }
+        }
+    }
+
+    private func present(_ anchor: TGMenuSource.Anchor) {
+        guard overlay == nil, let source = anchor.source, let window = anchor.window else { return }
+        let content = source.link.content()
+        TGAlbumTile.pressed = nil
+        let store = content.store, conversation = content.conversation, message = content.message
+        let modern = source.link.modern, theme = source.theme
+        let origin = anchor.convert(anchor.bounds, to: window)
+        var safe = window.bounds.inset(by: window.safeAreaInsets)
+        var visible = origin
+        if let list = anchor.scroll {
+            let frame = list.convert(list.bounds, to: window)
+            visible = origin.intersection(frame)
+            // In a split layout the neighbouring column must not become the menu's anchor.
+            safe = safe.intersection(CGRect(x: frame.minX, y: safe.minY, width: frame.width, height: safe.height))
+        }
+        let keyboard = window.keyboardLayoutGuide.layoutFrame
+        if !keyboard.isEmpty, keyboard.intersects(safe) {
+            let available = keyboard.minY - safe.minY
+            if available >= 152 { safe.size.height = available }
+            else { window.endEditing(true) }
+        }
+        let account = conversation.account, peer = conversation.peer, thread = conversation.threadRoot
+        guard !store.locked, !visible.isEmpty, safe.width > 40, safe.height > 60,
+              content.matches(conversation.messages), !content.actions.isEmpty || !message.service else { return }
+        current = {
+            !store.locked && conversation.account == account && conversation.peer == peer &&
+                conversation.threadRoot == thread && content.matches(conversation.messages)
+        }
+        safe = safe.insetBy(dx: 6, dy: 8)
+        let panel = TGMenuOverlay(frame: window.bounds)
+        panel.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        overlay = panel
+        panel.accessibilityViewIsModal = true
+        panel.cancel = { [weak self] in self?.finish() }
+        panel.removed = { [weak self] in self?.dismiss() }
+        panel.blur.frame = panel.bounds
+        panel.addSubview(panel.blur)
+        panel.shade.frame = panel.bounds
+        panel.shade.backgroundColor = .black.withAlphaComponent(0.1)
+        panel.shade.addAction(UIAction { [weak self] _ in self?.finish() }, for: .touchUpInside)
+        panel.addSubview(panel.shade)
+
+        let rows = TGMenuRows(content: content, modern: modern) { [weak self] work in self?.finish(work) }
+        let observed = rows
+            .onReceive(conversation.$messages) { [weak self] messages in
+                if !content.matches(messages) { self?.dismiss() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) {
+                [weak self, weak window] change in
+                guard let window, let end = change.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+                let destination = window.convert(end, from: window.screen.coordinateSpace)
+                if destination.minY < safe.maxY && destination.intersects(safe) { self?.dismiss() }
+            }
+        let column = panel.host(observed, source: source, rtl: store.rtl)
+        let width = min(safe.width, max(260, 268 * theme.scale))
+        let size = CGSize(width: width, height: ceil(column.sizeThatFits(CGSize(width: width, height: 10000)).height))
+        let layout = TGMenuGeometry(source: origin, bounds: safe, actions: size, reactions: !message.service,
+                                    right: origin.midX > safe.midX)
+        let plain = !theme.bubbles && !message.round && message.kind != "sticker"
+        let preview = source.preview().frame(width: origin.width, height: origin.height).clipped()
+            .background(plain ? theme.panel : .clear, in: RoundedRectangle(cornerRadius: theme.bubbleRadius))
+            .environment(\.tgMenuPreview, true)
+            .environment(source.audio ?? TGChatAudio())
+        let drawing = panel.host(preview, source: source, rtl: store.rtl)
+        drawing.isUserInteractionEnabled = false
+        drawing.accessibilityElementsHidden = true
+        drawing.frame = CGRect(origin: .zero, size: origin.size)
+        // Keep long text legible. The end sits next to the actions and a drag reveals the rest.
+        let bubble = UIScrollView()
+        let visibleHeight = layout.bubble.height / layout.scale
+        let overflow = max(0, origin.height - visibleHeight)
+        bubble.contentInsetAdjustmentBehavior = .never
+        bubble.contentSize = origin.size
+        bubble.bounds = drawing.frame
+        bubble.isUserInteractionEnabled = overflow > 0.5
+        bubble.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(closePreview)))
+        bubble.addSubview(drawing)
+        panel.addSubview(bubble)
+        let mask = UIView()
+        mask.backgroundColor = .black
+        bubble.mask = mask
+        let actions = panel.actions
+        actions.bounds.size = layout.menu.size
+        actions.layer.cornerRadius = modern ? 16 : theme.menuRadius
+        actions.layer.cornerCurve = .continuous
+        actions.backgroundColor = UIColor(theme.panel).withAlphaComponent(0.97)
+        actions.contentInsetAdjustmentBehavior = .never
+        actions.contentSize = size
+        column.frame = CGRect(origin: .zero, size: size)
+        actions.addSubview(column)
+        panel.addSubview(actions)
+        let bar = panel.host(TGQuickReactions(store: store, conversation: conversation, message: message.albumReactor,
+            modern: modern, expand: content.chat.kind != "secret", choose: { [weak self] value in
+                self?.finish { Task { await conversation.react(message.albumReactor.id, value) } }
+            }, more: { [weak self] in
+                self?.finish { Task { await conversation.showReactions(message.albumReactor) } }
+            }), source: source, rtl: store.rtl)
+        bar.bounds.size = layout.bar.size
+        if !message.service { panel.addSubview(bar) }
+        still = theme.reduceMotion || UIAccessibility.isReduceMotionEnabled
+        let effect = UIBlurEffect(style: theme.dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
+        // Transform from the same two edges in both directions. The original remains hidden
+        // until the reverse animation has completed, even when a command was chosen.
+        animate = { [weak panel, weak anchor] expanded in
+            guard let panel else { return }
+            panel.blur.effect = expanded ? effect : nil
+            panel.shade.alpha = expanded ? 1 : 0
+            // The chat may have followed a new message while the overlay was up.
+            var home = origin, crop = visible
+            if !expanded, let anchor, anchor.window != nil, anchor.source?.link.id == message.id {
+                home = anchor.convert(anchor.bounds, to: panel)
+                if let list = anchor.scroll { crop = home.intersection(list.convert(list.bounds, to: panel)) }
+            }
+            let target = expanded ? layout.bubble : home
+            bubble.center = CGPoint(x: target.midX, y: target.midY)
+            bubble.bounds = expanded ? CGRect(x: 0, y: overflow, width: origin.width, height: visibleHeight) : drawing.frame
+            let factor = expanded ? layout.scale : home.width / origin.width
+            bubble.transform = CGAffineTransform(scaleX: factor, y: factor)
+            bubble.alpha = expanded || (anchor?.window != nil && !crop.isEmpty) ? 1 : 0
+            // The scroll view itself clips the expanded viewport. Its mask must move with
+            // the content while reading, so the complete drawing is available when expanded.
+            mask.frame = expanded || crop.isEmpty ? drawing.frame : crop.offsetBy(dx: -home.minX, dy: -home.minY)
+            for (view, rect, edge) in [(bar, layout.bar, home.minY), (actions, layout.menu, home.maxY)] {
+                view.center = expanded ? CGPoint(x: rect.midX, y: rect.midY) : CGPoint(x: home.midX, y: edge)
+                view.transform = expanded ? .identity : CGAffineTransform(scaleX: 0.04, y: 0.04)
+                view.alpha = expanded ? 1 : 0
+            }
+        }
+        lifted = source.$lifted
+        source.lifted = true
+        window.addSubview(panel)
+        UIView.performWithoutAnimation {
+            animate?(false)
+            panel.layoutIfNeeded()
+        }
+        UIView.animate(withDuration: still ? 0 : 0.26, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+            self.animate?(true)
+        } completion: { [weak panel] finished in
+            if finished { panel?.actions.flashScrollIndicators() }
+        }
+        UIAccessibility.post(notification: .screenChanged, argument: column)
+    }
+}
+
+// MARK: - 4.3: Moderno's system menu
+
+@available(iOS 17.0, *)
+extension TGMenuContent {
+    /// The system's own menu, as in 4.2: the read and edit times as its title, the commands, then the selection.
+    /// `perform` runs a command only if its message is still the one the menu was opened on.
+    func menu(read: String?, perform: @escaping (@escaping @MainActor () -> Void) -> Void) -> UIMenu {
+        let dates = [read, conversation.editedLine(message).map { "✎ " + $0 }].compactMap { $0 }
+        let row = Set(quick)
+        var top: [UIMenuElement] = [], commands: [UIMenuElement] = [], selection: [UIMenuElement] = []
+        for (index, item) in actions.enumerated() {
+            let action = UIAction(title: item.title, image: UIImage(systemName: item.symbol),
+                                  attributes: item.destructive ? .destructive : []) { _ in perform(item.run) }
+            if row.contains(index) { top.append(action) }
+            else if item.separate { selection.append(action) } else { commands.append(action) }
+        }
+        var entries: [UIMenuElement] = []
+        if top.isEmpty {
+            entries.append(UIMenu(title: dates.joined(separator: "\n"), options: .displayInline, children: commands))
+        } else {
+            // 4.3 (point 28): the most used commands side by side, so the list under them is shorter.
+            let first = UIMenu(title: dates.joined(separator: "\n"), options: .displayInline, children: top)
+            first.preferredElementSize = .medium
+            entries.append(first)
+            if !commands.isEmpty { entries.append(UIMenu(options: .displayInline, children: commands)) }
+        }
+        if !selection.isEmpty { entries.append(UIMenu(options: .displayInline, children: selection)) }
+        return UIMenu(children: entries)
+    }
+
+    /// The commands of the row at the top (indices into `actions`): reply, copy, forward and edit, in that
+    /// order of preference, three at most. Fewer than two stay in the list, as a row of one looks odd.
+    var quick: [Int] {
+        let found = TGMenuContent.quickSymbols.compactMap { symbol in
+            actions.firstIndex { $0.symbol == symbol && !$0.separate && !$0.destructive }
+        }
+        return found.count < TGMenuContent.quickMinimum ? [] : Array(found.prefix(TGMenuContent.quickMaximum)).sorted()
+    }
+
+    static let quickSymbols = ["arrowshape.turn.up.left", "doc.on.doc", "arrowshape.turn.up.right", "pencil"]
+    static let quickMinimum = 2
+    static let quickMaximum = 3
+}
+
+/// The lifted message and its reactions, in a window over the chat while the system menu is up. Only they take
+/// touches; the rest go to the system menu, which closes on a tap outside it.
+@available(iOS 17.0, *)
+private final class TGMenuWindow: UIWindow {
+    var live: [CGRect] = []
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { live.contains { $0.contains(point) } }
+}
+
+/// What one system menu keeps while it is up.
+@available(iOS 17.0, *)
+@MainActor private final class TGNativeMenu {
+    let window: TGMenuWindow
+    /// The invisible line the system menu hangs from, right under the lifted message.
+    let target: UIView
+    let blur = UIVisualEffectView()
+    let content: TGMenuContent
+    let valid: () -> Bool
+    let animate: (Bool) -> Void
+    let lifted: Binding<Bool>
+    var read: String?
+    var reads: Task<Void, Never>?
+    var watch: [NSObjectProtocol] = []
+    var changes: AnyCancellable?
+    var pending: (@MainActor () -> Void)?
+    var controllers: [UIViewController] = []
+
+    init(window: TGMenuWindow, target: UIView, content: TGMenuContent, valid: @escaping () -> Bool,
+         lifted: Binding<Bool>, animate: @escaping (Bool) -> Void) {
+        self.window = window
+        self.target = target
+        self.content = content
+        self.valid = valid
+        self.lifted = lifted
+        self.animate = animate
+    }
+}
+
+@available(iOS 17.0, *)
+extension TGMessageMenuHost {
+    /// A typical system menu row, for room below the message before the menu is drawn (the menu fits itself).
+    private static let rowHeight: CGFloat = 42
+    /// The system menu's icon column and right margin, around a row's text.
+    private static let rowInset: CGFloat = 80
+    /// How far below the message the system menu starts, beyond the geometry's own gap.
+    private static let menuGap: CGFloat = 13
+    /// The tallest the system menu gets, as a share of the window (520 pt of 874 on an iPhone 18 Pro).
+    private static let menuShare: CGFloat = 0.595
+    private static let menuWidth: CGFloat = 250
+    /// The row of side-by-side commands at the top (icon over a short title), and the gap before the next group.
+    private static let quickRowHeight: CGFloat = 70
+    private static let groupGap: CGFloat = 8
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        // A press that never reached its menu leaves nothing behind: the message comes back before the next one.
+        if let stale = native { closeNative(stale) }
+        guard overlay == nil, let view = interaction.view,
+              let anchor = anchor(at: location, in: view), let link = anchor.source?.link else { return nil }
+        // 4.3 (point 10): pressed on a reaction, it lists who reacted to it instead of the menu (as Telegram).
+        if let value = TGReactionChip.value(at: location, in: view) {
+            let content = link.content()
+            TGReactionChip.hold()
+            TGHaptics.tap()
+            Task { @MainActor in content.conversation.showReactors(content.message.albumReactor, value: value) }
+            return nil
+        }
+        TGAlbumTile.pressed = TGAlbumTile.picture(at: location, in: view)
+        defer { TGAlbumTile.pressed = nil }
+        guard let menu = lift(anchor) else { return nil }
+        native = menu
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self, weak menu] _ in
+            guard let self, let menu else { return nil }
+            return menu.content.menu(read: menu.read, perform: self.perform)
+        }
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
+                                highlightPreviewForItemWithIdentifier identifier: NSCopying) -> UITargetedPreview? {
+        native.map { Self.invisible($0.target) }
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
+                                dismissalPreviewForItemWithIdentifier identifier: NSCopying) -> UITargetedPreview? {
+        native.map { Self.invisible($0.target) }
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration,
+                                animator: UIContextMenuInteractionAnimating?) {
+        guard let menu = native else { return }
+        let effect = UIBlurEffect(style: menu.content.store.theme.dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
+        menu.window.isHidden = false
+        if let animator, !still {
+            animator.addAnimations { menu.animate(true); menu.blur.effect = effect }
+        } else {
+            menu.animate(true)
+            menu.blur.effect = effect
+        }
+        let content = menu.content
+        guard content.conversation.knowsReadTime(content.message, chat: content.chat) else { return }
+        menu.reads = Task { [weak self, weak menu] in
+            let line = await content.conversation.readLine(content.message, chat: content.chat)
+            guard !Task.isCancelled, let self, let menu, self.native === menu else { return }
+            menu.read = line ?? (content.store.t("Read time") + " —")
+            interaction.updateVisibleMenu { _ in content.menu(read: menu.read, perform: self.perform) }
+        }
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration,
+                                animator: UIContextMenuInteractionAnimating?) {
+        guard let menu = native else { return }
+        let work = menu.pending
+        menu.pending = nil
+        let finish = { [weak self] in
+            self?.closeNative(menu)
+            if let work, menu.valid() { work() }
+        }
+        if let animator, !still {
+            animator.addAnimations { menu.animate(false); menu.blur.effect = nil }
+            animator.addCompletion(finish)
+        } else { finish() }
+    }
+
+    /// A command of the system menu: the menu is already closing, so it runs once the message is known to be the same.
+    private func perform(_ work: @escaping @MainActor () -> Void) {
+        guard let menu = native else { return }
+        if menu.valid() { work() }
+    }
+
+    /// A reaction chosen on the lifted bar: close the system menu first, then react.
+    private func choose(_ work: @escaping @MainActor () -> Void) {
+        guard let menu = native else { return }
+        menu.pending = work
+        interaction.dismissMenu()
+    }
+
+    fileprivate func closeNative(_ menu: TGNativeMenu? = nil) {
+        guard let menu = menu ?? native, native === menu else { return }
+        native = nil
+        menu.reads?.cancel()
+        menu.watch.forEach(NotificationCenter.default.removeObserver)
+        menu.changes = nil
+        menu.blur.removeFromSuperview()
+        menu.target.removeFromSuperview()
+        menu.window.isHidden = true
+        menu.window.rootViewController = nil
+        menu.lifted.wrappedValue = false
+    }
+
+    private static func invisible(_ view: UIView) -> UITargetedPreview {
+        let parameters = UIPreviewParameters()
+        parameters.backgroundColor = .clear
+        parameters.shadowPath = UIBezierPath()
+        return UITargetedPreview(view: view, parameters: parameters)
+    }
+
+    /// Lift the bubble where it is (point 25), the reactions above it, and leave the system menu room below.
+    private func lift(_ anchor: TGMenuSource.Anchor) -> TGNativeMenu? {
+        guard let source = anchor.source, let window = anchor.window, let scene = window.windowScene else { return nil }
+        let content = source.link.content()
+        let store = content.store, conversation = content.conversation, message = content.message, theme = source.theme
+        let origin = anchor.convert(anchor.bounds, to: window)
+        var safe = window.bounds.inset(by: window.safeAreaInsets)
+        var visible = origin
+        if let list = anchor.scroll {
+            let frame = list.convert(list.bounds, to: window)
+            visible = origin.intersection(frame)
+            safe = safe.intersection(CGRect(x: frame.minX, y: safe.minY, width: frame.width, height: safe.height))
+        }
+        let keyboard = window.keyboardLayoutGuide.layoutFrame
+        if !keyboard.isEmpty, keyboard.intersects(safe) {
+            let available = keyboard.minY - safe.minY
+            if available >= 152 { safe.size.height = available } else { window.endEditing(true) }
+        }
+        let account = conversation.account, peer = conversation.peer, thread = conversation.threadRoot
+        guard !store.locked, !visible.isEmpty, safe.width > 40, safe.height > 60,
+              content.matches(conversation.messages), !content.actions.isEmpty || !message.service else { return nil }
+        let valid = {
+            !store.locked && conversation.account == account && conversation.peer == peer &&
+                conversation.threadRoot == thread && content.matches(conversation.messages)
+        }
+        safe = safe.insetBy(dx: 6, dy: 8)
+        // The menu's height before it is drawn, measured as the system lays it out: rows that wrap to two lines,
+        // the gap between groups and the dates in its title.
+        let receipt = conversation.knowsReadTime(message, chat: content.chat)
+        let edited = conversation.editedLine(message).map { "✎ " + $0 }
+        let title = [receipt ? store.t("Read time") + " 00:00 · 00 000 0000 (00)" : nil, edited].compactMap { $0 }
+        let body = UIFont.preferredFont(forTextStyle: .body), small = UIFont.preferredFont(forTextStyle: .footnote)
+        func height(_ text: String, _ font: UIFont, inset: CGFloat) -> CGFloat {
+            ceil((text as NSString).boundingRect(with: CGSize(width: Self.menuWidth - inset, height: .greatestFiniteMagnitude),
+                                                 options: [.usesLineFragmentOrigin, .usesFontLeading],
+                                                 attributes: [.font: font], context: nil).height)
+        }
+        // Measured on the system menu (iOS 26): a row is its text plus 20 pt (42 pt for one line), the dates add
+        // 20 pt above them, the list ends 4 pt from the edge and the menu starts 21 pt below the message.
+        let row = UIFontMetrics.default.scaledValue(for: Self.rowHeight)
+        let quick = Set(content.quick)
+        let rows = content.actions.enumerated().reduce(CGFloat.zero) { total, entry in
+            quick.contains(entry.offset) ? total : total + max(row, height(entry.element.title, body, inset: Self.rowInset) + 20)
+        } + (quick.isEmpty ? 0 : UIFontMetrics.default.scaledValue(for: Self.quickRowHeight) + Self.groupGap)
+        let heading = title.isEmpty ? 0 : height(title.joined(separator: "\n"), small, inset: 32) + 20
+        // The system never draws the menu taller than ~60 % of the window: longer ones scroll inside it.
+        let estimate = CGSize(width: Self.menuWidth,
+                              height: min(rows + heading + 4, window.bounds.height * Self.menuShare) + Self.menuGap)
+        let layout = TGMenuGeometry(source: origin, bounds: safe, actions: estimate, reactions: !message.service,
+                                    right: origin.midX > safe.midX, whole: true)
+        let overlay = TGMenuWindow(windowScene: scene)
+        overlay.windowLevel = window.windowLevel + 1
+        overlay.isHidden = true
+        let parent = UIViewController()
+        parent.view.backgroundColor = .clear
+        overlay.rootViewController = parent
+        let root = parent.view!
+        var controllers: [UIViewController] = []
+        func host<V: View>(_ view: V) -> UIView {
+            let controller = UIHostingController(rootView: view.environment(\.tgTheme, theme)
+                .environment(\.scenePhase, .active)
+                .environment(\.layoutDirection, store.rtl ? .rightToLeft : .leftToRight)
+                .environment(\.colorScheme, theme.dark ? .dark : .light))
+            controller.safeAreaRegions = []
+            controller.view.backgroundColor = .clear
+            parent.addChild(controller)
+            controller.didMove(toParent: parent)
+            controllers.append(controller)
+            return controller.view
+        }
+        let plain = !theme.bubbles && !message.round && message.kind != "sticker"
+        let drawing = host(source.preview().frame(width: origin.width, height: origin.height).clipped()
+            .background(plain ? theme.panel : .clear, in: RoundedRectangle(cornerRadius: theme.bubbleRadius))
+            .environment(\.tgMenuPreview, true)
+            .environment(source.audio ?? TGChatAudio()))
+        drawing.isUserInteractionEnabled = false
+        drawing.accessibilityElementsHidden = true
+        drawing.frame = CGRect(origin: .zero, size: origin.size)
+        // A long message keeps its end beside the menu; a drag reveals the rest.
+        let bubble = UIScrollView()
+        let visibleHeight = layout.bubble.height / layout.scale
+        let overflow = max(0, origin.height - visibleHeight)
+        bubble.contentInsetAdjustmentBehavior = .never
+        bubble.contentSize = origin.size
+        bubble.bounds = drawing.frame
+        bubble.showsVerticalScrollIndicator = overflow > 0.5
+        bubble.addSubview(drawing)
+        root.addSubview(bubble)
+        let bar = host(TGQuickReactions(store: store, conversation: conversation, message: message.albumReactor,
+            modern: true, expand: content.chat.kind != "secret", choose: { [weak self] value in
+                self?.choose { Task { await conversation.react(message.albumReactor.id, value) } }
+            }, more: { [weak self] in
+                self?.choose { Task { await conversation.showReactions(message.albumReactor) } }
+            }))
+        bar.bounds.size = layout.bar.size
+        if !message.service { root.addSubview(bar) }
+        overlay.live = (message.service ? [] : [layout.bar]) + (overflow > 0.5 ? [layout.bubble] : [])
+        // The system menu hangs from this line, on the bubble's side, right under the lifted message.
+        let width = min(Self.menuWidth, layout.menu.width)
+        let target = UIView(frame: CGRect(x: layout.menu.maxX > origin.midX && origin.midX > safe.midX
+                                              ? layout.menu.maxX - width : layout.menu.minX,
+                                          y: layout.bubble.maxY + 2, width: width, height: 2))
+        target.isUserInteractionEnabled = false
+        target.backgroundColor = .clear
+        window.addSubview(target)
+        still = theme.reduceMotion || UIAccessibility.isReduceMotionEnabled
+        let animate: (Bool) -> Void = { [weak anchor] expanded in
+            var home = origin
+            if !expanded, let anchor, anchor.window != nil, anchor.source?.link.id == message.id {
+                home = anchor.convert(anchor.bounds, to: window)
+            }
+            let goal = expanded ? layout.bubble : home
+            bubble.center = CGPoint(x: goal.midX, y: goal.midY)
+            bubble.bounds = expanded ? CGRect(x: 0, y: overflow, width: origin.width, height: visibleHeight) : drawing.frame
+            let factor = expanded ? layout.scale : home.width / origin.width
+            bubble.transform = CGAffineTransform(scaleX: factor, y: factor)
+            bar.center = expanded ? CGPoint(x: layout.bar.midX, y: layout.bar.midY) : CGPoint(x: home.midX, y: home.minY)
+            bar.transform = expanded ? .identity : CGAffineTransform(scaleX: 0.04, y: 0.04)
+            bar.alpha = expanded ? 1 : 0
+        }
+        UIView.performWithoutAnimation { animate(false) }
+        // The copy sits exactly over the message from the start of the press, so the message never blinks out.
+        overlay.isHidden = false
+        let menu = TGNativeMenu(window: overlay, target: target, content: content, valid: valid,
+                                lifted: source.$lifted, animate: animate)
+        menu.controllers = controllers
+        // The blur sits under the system menu, in the chat's window; the lifted copy is drawn above both.
+        window.insertSubview(menu.blur, belowSubview: target)
+        menu.blur.frame = window.bounds
+        menu.blur.isUserInteractionEnabled = false
+        menu.read = receipt ? store.t("Read time") + " …" : nil
+        menu.changes = conversation.$messages.dropFirst().sink { [weak self, weak menu] messages in
+            guard let self, let menu, self.native === menu, !content.matches(messages) else { return }
+            self.dismiss()
+        }
+        menu.watch.append(NotificationCenter.default.addObserver(
+            forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self, weak menu, weak window] change in
+            // Only a keyboard coming up over the menu closes it.
+            let end = change.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+            MainActor.assumeIsolated {
+                guard let self, let menu, self.native === menu, let window, let end else { return }
+                let destination = window.convert(end, from: window.screen.coordinateSpace)
+                if destination.minY < safe.maxY && destination.intersects(safe) { self.dismiss() }
+            }
+        })
+        source.lifted = true
+        return menu
+    }
+}
+

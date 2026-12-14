@@ -52,7 +52,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -314,15 +313,15 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                         maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis, modifier = Modifier.tgHeading().weight(1f))
                     Box {
                         IconButton({ adding = true }) { Icon(Icons.Filled.Add, store.t("Actions"), tint = theme.controlStrong) }
-                        DropdownMenu(adding, { adding = false }, containerColor = theme.fill(theme.panel), shape = theme.modernFieldShape,
+                        TGActionDropdown(adding, { adding = false }, containerColor = theme.fill(theme.panel), shape = theme.modernFieldShape,
                             modifier = Modifier.tgPanelEffects(theme, theme.modernFieldShape)) {
-                            TGModernMenuItem(store.t("Add contact"), TGModernIcons.PersonAdd) {
+                            item(store.t("Add contact"), TGModernIcons.PersonAdd) {
                                 adding = false
                                 model.show(TGContactForm.Contact(null, "", "", "", adding = true))
                             }
-                            TGModernMenuItem(store.t("Add by username"), TGModernIcons.At) { adding = false; model.show(TGContactForm.Username) }
-                            TGModernMenuItem(store.t("Add with QR code"), TGModernIcons.QrScan) { adding = false; scanPerson() }
-                            TGModernMenuItem(store.t("Nuevo grupo"), TGModernIcons.Group) { adding = false; model.newGroup() }
+                            item(store.t("Add by username"), TGModernIcons.At) { adding = false; model.show(TGContactForm.Username) }
+                            item(store.t("Add with QR code"), TGModernIcons.QrScan) { adding = false; scanPerson() }
+                            item(store.t("Nuevo grupo"), TGModernIcons.Group) { adding = false; model.newGroup() }
                         }
                     }
                 }
@@ -406,24 +405,24 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                                         }
                                     }
                                 }
-                                DropdownMenu(menu == contact.id, { menu = null }, containerColor = theme.fill(theme.panel),
+                                TGActionDropdown(menu == contact.id, { menu = null }, containerColor = theme.fill(theme.panel),
                                     shape = theme.modernFieldShape, modifier = Modifier.tgPanelEffects(theme, theme.modernFieldShape)) {
-                                    TGModernMenuItem(store.t("Open chat"), TGModernIcons.Chat) { menu = null; open(TGModernRoute.Chat(chatOf(contact))) }
-                                    TGModernMenuItem(store.t("Share contact"), TGModernIcons.Forwarded) {
+                                    item(store.t("Open chat"), TGModernIcons.Chat) { menu = null; open(TGModernRoute.Chat(chatOf(contact))) }
+                                    item(store.t("Share contact"), TGModernIcons.Forwarded) {
                                         menu = null
                                         store.sharing.show(TGShareRequest.Contacts(listOf(contact.id)))
                                     }
-                                    TGModernMenuItem(store.t("Contact card"), Icons.Filled.AccountCircle) {
+                                    item(store.t("Contact card"), Icons.Filled.AccountCircle) {
                                         menu = null
                                         hero?.mark(contact.id)
                                         open(TGModernRoute.Profile(chatOf(contact)))
                                     }
-                                    TGModernMenuItem(store.t("Select"), Icons.Filled.CheckCircle) { menu = null; model.toggle(contact.id) }
-                                    TGModernMenuItem(store.t("Edit contact"), Icons.Filled.Edit) {
+                                    item(store.t("Select"), Icons.Filled.CheckCircle) { menu = null; model.toggle(contact.id) }
+                                    item(store.t("Edit contact"), Icons.Filled.Edit) {
                                         menu = null
                                         model.show(TGContactForm.Contact(contact.id, contact.first, contact.last, contact.phone, adding = false))
                                     }
-                                    TGModernMenuItem(store.t("Delete contact"), Icons.Filled.Delete, danger = true) { menu = null; deleting = contact }
+                                    item(store.t("Delete contact"), Icons.Filled.Delete, danger = true) { menu = null; deleting = contact }
                                 }
                             }
                             Box(Modifier.padding(start = 70.dp).fillMaxWidth().height(0.5.dp).background(theme.line))
@@ -464,7 +463,10 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
             }
         }
         deleting?.let { contact ->
-            AlertDialog(
+            if (theme.systemMenus) TGSystemActions(store.t("Delete contact") + ": " + contact.name + "?", { deleting = null },
+                listOf(TGSystemItem(store.t("Delete contact"), danger = true) { scope.launch { model.delete(contact.id) } }),
+                store.t("Cancelar"))
+            else AlertDialog(
                 onDismissRequest = { deleting = null },
                 containerColor = theme.panel,
                 title = { Text(store.t("Delete contact") + ": " + contact.name + "?", style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong)) },

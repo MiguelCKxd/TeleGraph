@@ -334,7 +334,17 @@ internal fun TGFoldersScreen(store: TGStore, modern: Boolean, onGone: () -> Unit
     }
     deleting?.let { folder ->
         val shared = folder.shared && leaving.isNotEmpty()
-        AlertDialog({ deleting = null },
+        if (modern && theme.systemMenus) {
+            TGSystemActions((if (folder.shared) t("Leave folder") else t("Eliminar carpeta")) + "?", { deleting = null },
+                buildList {
+                    add(TGSystemItem(if (shared) t("Leave folder and its chats") else if (folder.shared) t("Leave folder")
+                        else t("Eliminar carpeta"), danger = true) {
+                        scope.launch { manager.delete(folder, if (shared) leaving.map { it.id } else emptyList()) }
+                    })
+                    if (shared) add(TGSystemItem(t("Leave folder, keep the chats")) { scope.launch { manager.delete(folder) } })
+                }, t("Cancelar"), if (shared) leaving.joinToString(", ") { it.name }
+                else t("Eliminar esta carpeta de Telegram? Los chats se conservan."))
+        } else AlertDialog({ deleting = null },
             title = { Text((if (folder.shared) t("Leave folder") else t("Eliminar carpeta")) + "?") },
             text = { Text(if (shared) leaving.joinToString(", ") { it.name } else t("Eliminar esta carpeta de Telegram? Los chats se conservan.")) },
             confirmButton = {
@@ -701,16 +711,24 @@ private fun TGFolderForm(store: TGStore, manager: TGFolderManager, folder: Long?
         TGFolderLinkSheet(store, manager, folder ?: 0L, draft, shareable, modern, { adoptLinks(it) }) { link = null }
     }
     if (deleting) {
-        AlertDialog({ deleting = false }, title = { Text((if (shared) t("Leave folder") else t("Eliminar carpeta")) + "?") },
+        val label = if (shared) t("Leave folder") else t("Eliminar carpeta")
+        val remove = {
+            scope.launch {
+                manager.folders.firstOrNull { it.id == folder }?.let { manager.delete(it) }
+                close()
+            }
+            Unit
+        }
+        if (modern && theme.systemMenus) TGSystemActions("$label?", { deleting = false }, listOf(
+            TGSystemItem(label, danger = true, action = remove)
+        ), t("Cancelar"), t("Eliminar esta carpeta de Telegram? Los chats se conservan."))
+        else AlertDialog({ deleting = false }, title = { Text("$label?") },
             text = { Text(t("Eliminar esta carpeta de Telegram? Los chats se conservan.")) },
             confirmButton = {
                 TextButton({
                     deleting = false
-                    scope.launch {
-                        manager.folders.firstOrNull { it.id == folder }?.let { manager.delete(it) }
-                        close()
-                    }
-                }) { Text(if (shared) t("Leave folder") else t("Eliminar carpeta"), color = theme.danger) }
+                    remove()
+                }) { Text(label, color = theme.danger) }
             },
             dismissButton = { TextButton({ deleting = false }) { Text(t("Cancelar")) } })
     }
@@ -782,17 +800,24 @@ private fun TGFolderChatPicker(store: TGStore, included: Boolean, rules: android
 @Composable
 private fun TGFolderIconPicker(icons: List<String>, chosen: String, title: String, done: (String?) -> Unit) {
     val theme = LocalTGTheme.current
-    Dialog({ done(null) }) {
-        Column(Modifier.clip(RoundedCornerShape(16.dp)).background(theme.background).padding(16.dp)) {
-            Text(title, style = theme.style(TGTextStyle.HEADLINE, bold = true), modifier = Modifier.padding(bottom = 12.dp).tgHeading())
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                icons.forEach { icon ->
-                    Box(Modifier.size(44.dp).clip(CircleShape).background(if (icon == chosen) theme.controlStrong.copy(alpha = 0.25f) else Color.Transparent)
-                        .clickable(role = Role.RadioButton) { done(icon) }.semantics { selected = icon == chosen }, contentAlignment = Alignment.Center) {
-                        Text(icon, style = theme.style(TGTextStyle.TITLE2))
-                    }
+    @Composable fun grid() {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            icons.forEach { icon ->
+                Box(Modifier.size(44.dp).clip(CircleShape).background(if (icon == chosen) theme.controlStrong.copy(alpha = 0.25f) else Color.Transparent)
+                    .clickable(role = Role.RadioButton) { done(icon) }.semantics { selected = icon == chosen }, contentAlignment = Alignment.Center) {
+                    Text(icon, style = theme.style(TGTextStyle.TITLE2))
                 }
             }
+        }
+    }
+    if (theme.systemMenus) {
+        TGSystemDialog(title, { done(null) }) {
+            Column(Modifier.fillMaxWidth().background(theme.background).verticalScroll(rememberScrollState()).padding(16.dp)) { grid() }
+        }
+    } else Dialog({ done(null) }) {
+        Column(Modifier.clip(RoundedCornerShape(16.dp)).background(theme.background).padding(16.dp)) {
+            Text(title, style = theme.style(TGTextStyle.HEADLINE, bold = true), modifier = Modifier.padding(bottom = 12.dp).tgHeading())
+            grid()
         }
     }
 }

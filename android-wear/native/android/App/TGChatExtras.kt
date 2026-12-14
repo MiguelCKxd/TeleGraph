@@ -54,10 +54,18 @@ internal fun TGBotKeyboard(store: TGStore, message: TGMessage, modern: Boolean, 
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val openLink = rememberLinkOpener()
+    val miniApps = LocalTGMiniApps.current
     val routes = LocalTGChatRoutes.current
     var busy by remember(message.id) { mutableStateOf(false) }
     val press: (TGBotKey) -> Unit = press@{ key ->
         if (busy || store.conversation.state.value.selection != null) return@press
+        if (key.kind == "webview" || key.kind == "simplewebview") {
+            val chat = store.conversation.state.value
+            if (key.supported && miniApps != null && chat.account == miniApps.account && chat.peer != null) {
+                miniApps.ask(TGMiniRequest(message.sender.ifBlank { key.text }, chat.peer, message = message.id, key = key))
+            }
+            return@press
+        }
         busy = true
         scope.launch {
             val answer = try { store.conversation.pressButton(message, key) } finally { busy = false }
@@ -151,6 +159,9 @@ internal fun TGEndingQuestion(store: TGStore, ending: TGEnding, modern: Boolean,
     }
     if (!modern) {
         TGChoices(title, onDismiss, listOf(TGChoice(label, danger = true, action = act), TGChoice(store.t("Cancelar")) {}))
+    } else if (theme.systemMenus) {
+        TGSystemActions(title, onDismiss, listOf(TGSystemItem(label, danger = true, action = act)),
+            cancel = store.t("Cancelar"))
     } else TGModernMaterial {
         AlertDialog(onDismissRequest = onDismiss, containerColor = theme.fill(theme.panel),
             title = { Text(title, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.strong)) },

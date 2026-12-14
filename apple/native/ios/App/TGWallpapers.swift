@@ -145,7 +145,7 @@ public struct TGChatTheme: Identifiable, Hashable, Sendable {
     public let id: String
     let name, emoticon: String
     let light, dark: TGChatPalette?
-    let creator: Bool
+    let creator, saved, document: Bool
     let link: URL?
 
     func variant(_ night: Bool) -> TGChatPalette? { night ? dark : light }
@@ -158,8 +158,10 @@ public struct TGChatTheme: Identifiable, Hashable, Sendable {
         light = TGChatPalette(value["light"], id: key)
         dark = TGChatPalette(value["dark"], id: key)
         creator = value["creator"]?.bool ?? false
+        saved = value["saved"]?.bool ?? creator
+        document = value["document"]?.bool ?? false
         link = value["link"]?.string.flatMap { $0.hasPrefix("https://t.me/addtheme/") ? URL(string: $0) : nil }
-        if light == nil && dark == nil { return nil }
+        if light == nil && dark == nil && !(document && saved && !key.isEmpty) { return nil }
     }
 }
 
@@ -904,9 +906,10 @@ public final class TGWallpapers: ObservableObject {
         }
     }
 
-    func themes(_ chat: TGChat) async throws -> [TGChatTheme] {
+    func themes(_ chat: TGChat, id: String? = nil) async throws -> [TGChatTheme] {
         guard let owner = account, current(owner) else { throw CancellationError() }
-        let answer = try await api.chatThemes(account: .string(owner), target: .string(chat.target))
+        let answer = try await api.chatThemes(account: .string(owner), target: .string(chat.target),
+                                              themeId: id.map(JSONValue.string))
         guard current(owner) else { throw CancellationError() }
         return answer.array?.compactMap(TGChatTheme.init) ?? []
     }

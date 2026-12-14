@@ -534,6 +534,7 @@ const downloads = createDownloadController();
 const chatExporter = createChatExporter();
 
 const EVENTS = {
+  news_settings(data) { window.tgNews?.settingsChanged(data); },
   // 4.0: «Ajustes» chosen in a native design shows these Settings, with the way back in the bar.
   designs(payload) { designVisit(payload); },
   downloads(payload) { downloads.update(payload); },
@@ -2633,6 +2634,7 @@ function composeAI() {
   const open = state.open, revision = state.accountRevision, original = field.value;
   const current = () => state.open === open && state.accountRevision === revision && !state.locked && field.isConnected;
   const key = composerPeer();
+  if (!state.editing && (state.formats[key]?.length || state.customEmoji[key]?.length) && window.tgAIWriter) return window.tgAIWriter.classic(field);
   const emojis = (state.customEmoji[key] || []).filter(([, alt]) => original.includes(alt));
   const run = (mode, language = interfaceLanguage()) => current() && attempt(() => api('compose_ai', { text: original, mode, language, emojis }), (result) => {
     if (!current()) return;
@@ -4140,6 +4142,7 @@ function composerMode() {
   const writing = Boolean(field.value.trim() || state.attachments.length || state.editing || state.formatBar);
   line.classList.toggle('writing', writing);
   fitPrompt();
+  window.tgAIWriter?.update(field);
 }
 
 // The full prompt when it fits; otherwise Telegram's short "Message", never cut.
@@ -4164,6 +4167,7 @@ function sendOptions() {
   const isSecret = state.open && state.open.chat && state.open.chat.kind === 'secret';
   sheet(t('Enviar'), [
     !isSecret ? [t('Telegram AI'), composeAI] : null,
+    ...(window.tgAIWriter?.options() || []),
     [t('Send without sound'), () => send({ silent: true })],
     !isSecret ? [t('Schedule message'), scheduleSheet] : null,
   ].filter(Boolean));
@@ -7193,7 +7197,8 @@ function settingsView() {
         section(t('Corners'), ...look.corners), section(t('Backgrounds'), ...look.backgrounds), effectsSection(),
         section(null, reset('customization', 'Restablecer ajustes de personalización'))];
     },
-    chats: () => [section(null, defaultReactionSetting(), toggle('bubbles', t('Burbujas')), toggle('ascii_text', t('Mostrar el texto solo en ASCII')),
+    chats: () => [section(null, button(t('News settings'), tgNews.openNewsSettings), defaultReactionSetting(),
+      toggle('bubbles', t('Burbujas')), toggle('ascii_text', t('Mostrar el texto solo en ASCII')),
       toggle('local_pins', t('Unlimited local pins (device only)')),
       toggle('show_seconds', t('Mostrar segundos en la hora')), toggle('animated_emoji', t('Animated emoji')),
       toggle('inline_media', t('Show media previews inside chats')), toggle('photo_previews', t('Previsualizar las fotos')),

@@ -5,7 +5,7 @@ _lock = Lock()
 _running = None
 
 
-def get_core(root, system, locale, background_notify=None):
+def get_core(root, system, locale, background_notify=None, wait=True):
     global _running
     from .core import Core
     with _lock:
@@ -14,9 +14,12 @@ def get_core(root, system, locale, background_notify=None):
             if background_notify is not None:
                 core.in_background = True
                 core.native_notify = background_notify
-            core.start()
+            core.start(wait=wait)
             _running = core
-        return _running
+        running = _running
+    if wait:  # A job that started after the window must still find the server up before it uses the core.
+        running.started.result(timeout=running.START_TIMEOUT)
+    return running
 
 
 def _android_root(context):

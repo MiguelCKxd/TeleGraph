@@ -660,24 +660,42 @@ struct TGModernContactsScreen: View {
             HStack {
                 Text(store.t("Selected") + ": \(chosen.count)").font(theme.font(.subheadline, bold: true)).foregroundStyle(theme.text)
                 Spacer()
-                Button(store.t("Select all")) { contacts.selectAll() }
+                if theme.systemMenus {
+                    Menu {
+                        Button { contacts.selectAll() } label: { Label(store.t("Select all"), systemImage: "checkmark.circle") }
+                        Button { contacts.newGroup() } label: {
+                            Label(store.t("Nuevo grupo con seleccionados"), systemImage: "person.3")
+                        }.disabled(chosen.isEmpty)
+                        Button { shareSelection(chosen) } label: {
+                            Label(store.t("Share contact"), systemImage: "square.and.arrow.up")
+                        }.disabled(chosen.isEmpty)
+                    } label: { Label(store.t("Actions"), systemImage: "ellipsis.circle") }
+                    .menuOrder(.fixed)
+                } else {
+                    Button(store.t("Select all")) { contacts.selectAll() }
+                }
                 Button(store.t("Cancelar")) { contacts.clearSelection() }
             }
             .font(theme.font(.subheadline))
-            Button(store.t("Nuevo grupo con seleccionados")) { contacts.newGroup() }
-                .buttonStyle(TGModernPrimaryButtonStyle())
-                .disabled(chosen.isEmpty)
-            Button(store.t("Share contact")) {
-                store.sharing.show(.contacts(chosen.sorted()))
-                contacts.clearSelection()
+            if !theme.systemMenus {
+                Button(store.t("Nuevo grupo con seleccionados")) { contacts.newGroup() }
+                    .buttonStyle(TGModernPrimaryButtonStyle())
+                    .disabled(chosen.isEmpty)
+                Button(store.t("Share contact")) { shareSelection(chosen) }
+                    .font(theme.font(.subheadline))
+                    .disabled(chosen.isEmpty)
             }
-            .font(theme.font(.subheadline))
-            .disabled(chosen.isEmpty)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .background(theme.translucent ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(theme.panel))
         .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func shareSelection(_ chosen: Set<Int64>) {
+        guard contacts.selection == chosen, !chosen.isEmpty else { return }
+        store.sharing.show(.contacts(chosen.sorted()))
+        contacts.clearSelection()
     }
 }
 

@@ -56,14 +56,145 @@ struct TGNotePlaybackBar: View {
     }
 }
 
+/// Only an audible note can claim the inline surface. The preference disappears with a
+/// recycled row, even if a jump replaces the whole page without another scroll callback.
+private struct TGInlineNoteKey: PreferenceKey {
+    static let defaultValue: UUID? = nil
+    static func reduce(value: inout UUID?, nextValue: () -> UUID?) {
+        value = nextValue() ?? value
+    }
+}
+
 @available(iOS 17.0, *)
 private struct TGNoteVisibility: ViewModifier {
     @Binding var visible: Bool
+
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content.onScrollVisibilityChange(threshold: 0.1) { visible = $0 }
+            content.onScrollVisibilityChange(threshold: 0.2) { visible = $0 }
         } else {
-            content.onAppear { visible = true }.onDisappear { visible = false }
+            // LazyVStack also prepares rows outside the viewport on iOS 17.
+            content.onGeometryChange(for: Bool.self) { proxy in
+                guard let viewport = proxy.bounds(of: .scrollView), proxy.size.height > 0 else { return false }
+                let rect = CGRect(origin: .zero, size: proxy.size)
+                return rect.intersection(viewport).height >= rect.height * 0.2
+            } action: { visible = $0 }
+        }
+    }
+}
+
+/// A corner is independent of the current size of the chat (keyboard, rotation, split view).
+struct TGNoteDock {
+    var right: Bool
+    var bottom = false
+
+    func centre(in area: CGRect, translation: CGSize) -> CGPoint {
+        CGPoint(x: min(area.maxX, max(area.minX, (right ? area.maxX : area.minX) + translation.width)),
+                y: min(area.maxY, max(area.minY, (bottom ? area.maxY : area.minY) + translation.height)))
+    }
+
+    mutating func snap(in area: CGRect, translation: CGSize) {
+        let target = centre(in: area, translation: translation)
+        if area.width > 0 { right = target.x >= area.midX }
+        if area.height > 0 { bottom = target.y >= area.midY }
+    }
+}
+
+@available(iOS 17.0, *)
+private extension TGChatAudio {
+    func floatingNote(inline: UUID?) -> AVPlayer? {
+        // Paused notes keep the last frame and their dock. A completed note leaves the screen.
+        guard round, !failed, let generation, generation != inline,
+              playing || duration <= 0 || elapsed < duration else { return nil }
+        return player
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGFloatingNoteLayer: ViewModifier {
+    let store: TGStore
+    @Environment(TGChatAudio.self) private var audio: TGChatAudio?
+
+    func body(content: Content) -> some View {
+        content.overlayPreferenceValue(TGInlineNoteKey.self) { inline in
+            if let audio, let player = audio.floatingNote(inline: inline), let track = audio.track {
+                TGFloatingNote(store: store, audio: audio, player: player, track: track)
+                    .id(audio.generation)
+            }
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGFloatingNote: View {
+    let store: TGStore
+    let audio: TGChatAudio
+    let player: AVPlayer
+    let track: TGChatAudio.Track
+    @Environment(\.tgTheme) private var theme
+    @State private var corner = TGNoteDock(right: true)
+    @GestureState private var drag = CGSize.zero
+
+    private func jump() {
+        Task { await store.conversation.jump(track.message) }
+    }
+
+    private func move(in area: CGRect) -> some Gesture {
+        // A Button with a simultaneous drag may also fire on release if the
+        // finger is still inside the moving button. Recognise exactly one action.
+        DragGesture(minimumDistance: 6, coordinateSpace: .global)
+            .updating($drag) { value, state, _ in state = value.translation }
+            .onEnded { value in
+                withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    corner.snap(in: area, translation: value.translation)
+                }
+            }
+            .exclusively(before: TapGesture().onEnded {
+                if audio.playing { jump() } else { audio.pauseOrResume() }
+            })
+    }
+
+    var body: some View {
+        // The scroll view already excludes the chat header, playback strip and composer.
+        GeometryReader { proxy in
+            let side = min(126, proxy.size.width - 20, proxy.size.height - 20)
+            if side >= 64 {
+                let area = CGRect(origin: .zero, size: proxy.size)
+                    .insetBy(dx: side / 2 + 10, dy: side / 2 + 10)
+                ZStack(alignment: .topTrailing) {
+                    ZStack {
+                        Circle().fill(.black)
+                        TGNoteSurface(player: player).clipShape(Circle()).allowsHitTesting(false)
+                        if audio.waiting { ProgressView().tint(.white) }
+                        else if !audio.playing {
+                            Image(systemName: "play.fill").font(.title).foregroundStyle(.white).shadow(radius: 3)
+                        }
+                        Circle().strokeBorder(.white.opacity(0.45), lineWidth: 2)
+                        Circle().trim(from: 0, to: min(1, audio.elapsed / max(0.01, audio.duration)))
+                            .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                            .rotationEffect(.degrees(-90)).padding(1.5)
+                    }
+                    .contentShape(Circle())
+                    .gesture(move(in: area))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel(store.t("Video message"))
+                    .accessibilityHint(store.t(audio.playing ? "Go to message" : "Play"))
+                    .accessibilityAction { if audio.playing { jump() } else { audio.pauseOrResume() } }
+                    .accessibilityAction(named: store.t(audio.playing ? "Pause" : "Go to message")) {
+                        if audio.playing { audio.pauseOrResume() } else { jump() }
+                    }
+                    Button { audio.stop() } label: {
+                        Image(systemName: "xmark.circle.fill").font(.title2)
+                            .foregroundStyle(.white, .black.opacity(0.75)).frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }.accessibilityLabel(store.t("Cerrar"))
+                }
+                .buttonStyle(.plain)
+                .frame(width: side, height: side)
+                .shadow(color: .black.opacity(0.28), radius: 5, y: 2)
+                .position(corner.centre(in: area, translation: drag))
+            }
         }
     }
 }
@@ -76,6 +207,7 @@ struct TGNoteBubble: View {
     @Environment(TGChatAudio.self) private var audio: TGChatAudio?
     @Environment(\.scenePhase) private var phase
     @Environment(\.tgTheme) private var theme
+    @Environment(\.tgMenuPreview) private var menuPreview
     @State private var visible = false
     @State private var loop: AVPlayer?
     @State private var stream = UUID().uuidString
@@ -84,7 +216,7 @@ struct TGNoteBubble: View {
     private var track: TGChatAudio.Track { .init(peer: peer, message: message.id) }
     private var active: Bool { audio?.track == track }
     private var duration: Double { active ? audio?.duration ?? 0 : Double(message.duration ?? 0) }
-    private var player: AVPlayer? { active ? audio?.player : loop }
+    private var player: AVPlayer? { active ? (visible || menuPreview ? audio?.player : nil) : loop }
     private var url: URL {
         store.client.resource("/media", ["peer": String(peer), "id": String(message.id), "thumb": "0",
                                          "stream": stream, "window_account": store.account ?? ""])
@@ -133,7 +265,7 @@ struct TGNoteBubble: View {
     }
 
     var body: some View {
-        let automatic = visible && !active && phase == .active && store.inlineMedia && !store.locked && audio != nil
+        let automatic = !menuPreview && visible && !active && phase == .active && store.inlineMedia && !store.locked && audio != nil
         let seconds = Int(max(0, duration - (active ? seeking ?? audio?.elapsed ?? 0 : 0)))
         ZStack {
             Circle().fill(.black.opacity(0.35))
@@ -174,6 +306,7 @@ struct TGNoteBubble: View {
             if active, let audio { audio.seek(min(duration, max(0, audio.elapsed + ($0 == .increment ? 5 : -5)))) }
         }
         .modifier(TGNoteVisibility(visible: $visible))
+        .preference(key: TGInlineNoteKey.self, value: active && visible && !menuPreview ? audio?.generation : nil)
         .task(id: automatic) {
             stopLoop()
             guard automatic else { return }

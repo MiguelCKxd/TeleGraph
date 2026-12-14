@@ -34,7 +34,7 @@ data class TGTextLink(val kind: Kind, val target: String) {
         /** app.js LINK, with its \w spelled out: JavaScript's is ASCII. */
         private const val W = "A-Za-z0-9_"
         val PATTERN = Regex(
-            "\\b(?:https?://|t\\.me/|www\\.)[^\\s<>\"]+[^\\s<>\".,;:!?)\\]'»]" +
+            "\\b(?:https?://|tg://resolve/?\\?|t\\.me/|telegram\\.me/|www\\.)[^\\s<>\"]+[^\\s<>\".,;:!?)\\]'»]" +
                 "|\\b[$W.+-]+@[$W-]+(?:\\.[$W-]+)+" +
                 "|(?<![$W@])@[A-Za-z][$W]{3,31}\\b" +
                 "|(?<![$W#&])#[\\p{L}\\p{N}_]{1,64}",
@@ -46,7 +46,8 @@ data class TGTextLink(val kind: Kind, val target: String) {
         /** Every alternative in PATTERN requires a mention, hashtag, dotted name or scheme. */
         fun mayContainLink(text: String): Boolean =
             '@' in text || '#' in text || "://" in text || ('.' in text &&
-                (text.contains("www.", ignoreCase = true) || text.contains("t.me/", ignoreCase = true)))
+                (text.contains("www.", ignoreCase = true) || text.contains("t.me/", ignoreCase = true) ||
+                    text.contains("telegram.me/", ignoreCase = true)))
 
         /** The links in [text] (app.js linkify) and where each one is (UTF-16). */
         fun find(text: String): List<Pair<IntRange, TGTextLink>> = PATTERN.findAll(text).mapNotNull { match ->
@@ -66,6 +67,12 @@ data class TGTextLink(val kind: Kind, val target: String) {
             if (value.isEmpty() || value.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7f }) return null
             val full = if (SCHEME.containsMatchIn(value)) value else "https://$value"
             val scheme = full.substringBefore(':').lowercase()
+            // Only recognize Mini App candidates. The app's URI handler validates the full route.
+            if (scheme == "tg") {
+                if (!full.substringBefore('?').removeSuffix("/").equals("tg://resolve", true)) return null
+                val keys = full.substringBefore('#').substringAfter('?', "").split('&').map { it.substringBefore('=') }
+                return full.takeIf { "domain" in keys && ("appname" in keys || "startapp" in keys) }
+            }
             if (scheme != "http" && scheme != "https") return null
             val rest = full.substring(scheme.length + 1)
             if (!rest.startsWith("//")) return null

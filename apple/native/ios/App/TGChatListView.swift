@@ -219,6 +219,8 @@ struct TGChatListView: View {
     @FocusState private var focused: Bool
     @Namespace private var tabs
 
+    /// 4.3 (punto 18): the open shared folder's chats you are not in.
+    @StateObject private var unjoined = TGFolderUnjoinedModel()
     private var rows: [TGChat] { chats.rows(archive: archive, search: query) }
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
@@ -321,7 +323,9 @@ struct TGChatListView: View {
                 .padding(.horizontal, theme.emLength(0.5))
                 .padding(.vertical, theme.emLength(0.3))
             }
-            .onChange(of: chats.folder) { _, id in withAnimation(theme.spring) { reader.scrollTo(id ?? -1, anchor: .center) } }
+            .onChange(of: chats.folder, initial: true) { _, id in
+                withAnimation(theme.spring) { reader.scrollTo(id ?? -1, anchor: .center) }
+            }
         }
         .background(theme.bar)
         .tgSeparator(theme, style: "solid", color: theme.line)
@@ -329,14 +333,18 @@ struct TGChatListView: View {
 
     private func tab(_ id: Int64?, _ title: String) -> some View {
         let on = chats.folder == id
+        let folder = chats.folders.first { $0.id == id }
         return Button {
             TGHaptics.tap()
             withAnimation(theme.spring) { chats.folder = id }
         } label: {
-            TGInlineLabel(store: store, text: title, emoji: chats.folders.first { $0.id == id }?.emoji ?? [])
-                .font(theme.ems(1, bold: on))
-                .foregroundStyle(on ? theme.strong : theme.muted)
-                .lineLimit(1)
+            HStack(spacing: 5) {
+                TGInlineLabel(store: store, text: title, emoji: folder?.emoji ?? [])
+                    .font(theme.ems(1, bold: on))
+                    .foregroundStyle(on ? theme.strong : theme.muted)
+                    .lineLimit(1)
+                if let folder { TGFolderCount(unread: folder.unreadChats(in: chats.chats), modern: false) }
+            }
                 .padding(.horizontal, theme.emLength(0.6))
                 .frame(minHeight: max(theme.presentation.buttonHeight, theme.emLength(2.25)))
                 .background {
@@ -371,6 +379,9 @@ struct TGChatListView: View {
             }
             ForEach(rows) { chat in row(chat) }
                 .onMove(perform: mover)
+            if !archive && query.trimmingCharacters(in: .whitespaces).isEmpty {
+                TGFolderUnjoined(store: store, chats: chats, model: unjoined, modern: false) { path.append(.chat($0.chat)) }
+            }
             if !archive && chats.query.trimmingCharacters(in: .whitespaces).count >= 2 { globalResults }
             // The floating button never hides the last row.
             Color.clear.frame(height: 80).plainRow(theme)
@@ -382,6 +393,7 @@ struct TGChatListView: View {
         .environment(\.defaultMinListRowHeight, 1)
         .animation(theme.spring, value: rows.map(\.id))
         .refreshable { await chats.refresh() }
+        .task(id: archive ? nil : chats.folder) { if !archive { await unjoined.load(store, chats: chats) } }
     }
 
     private func row(_ chat: TGChat) -> some View {
@@ -849,8 +861,32 @@ struct TGFolderTags: View {
     }
 }
 
+/// One counter for the folder strip in both designs. It follows the user's badge colour.
+@available(iOS 17.0, *)
+struct TGFolderCount: View {
+    let unread: Int
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        if unread > 0 {
+            if modern {
+                Text(verbatim: String(unread)).font(theme.font(.caption, bold: true)).foregroundStyle(theme.background)
+                    .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18).background(theme.modernBadge, in: Capsule())
+            } else {
+                Text(verbatim: String(unread)).font(theme.ems(0.75, bold: true)).foregroundStyle(theme.background)
+                    .padding(.horizontal, 4).background(theme.strong)
+            }
+        }
+    }
+}
+
 @available(iOS 17.0, *)
 extension TGFolder {
+    func unreadChats(in list: [TGChat]) -> Int {
+        list.lazy.filter { $0.hasUnread && !$0.muted && chats.contains($0.id) }.count
+    }
+
     /// The SwiftUI colour of a tag colour index (0-6).
     static func tagColor(_ index: Int) -> Color {
         let value = tagColors[max(0, min(index, tagColors.count - 1))]
@@ -939,6 +975,18 @@ struct TGChatMenu: View {
                 } else {
                     if let select {
                         TGSheetItem(store.t("Select")) { select(chat.id); dismiss() }
+                    }
+                    // 4.3: Web's «Vista previa»: the chat opens without marking it as read.
+                    TGSheetItem(store.t("Preview")) {
+                        store.conversation.previewNext = chat.id
+                        open(.chat(chat)); dismiss()
+                    }
+                    // 4.3: the chat's messages for later, over the chat once it is open.
+                    if chat.kind != "secret" {
+                        TGSheetItem(store.t("Scheduled messages")) {
+                            store.conversation.scheduledNext = chat.id
+                            open(.chat(chat)); dismiss()
+                        }
                     }
                     if let action {
                         TGSheetItem(store.t("Add to folder")) { action(chats.request(.folders, peers: [chat.id])); dismiss() }
@@ -1133,6 +1181,14 @@ enum TGChatTime {
     }
 }
 
+/// The same operations, in the same order, in the menu and the original sheet.
+private let tgChatBatchOptions = [
+    ("archive", "Archivar", "Desarchivar", "archivebox", "tray.and.arrow.up"),
+    ("mute", "Silenciar", "Activar sonido", "bell.slash", "bell"),
+    ("read", "Marcar como leido", "Marcar como no leido", "envelope.open", "envelope.badge"),
+    ("pin", "Fijar", "Desfijar", "pin", "pin.slash")
+]
+
 /// Shared by the canonical and modern list. Each command captures the visible account and peers at tap time.
 @available(iOS 17.0, *)
 struct TGChatSelectionBar: View {
@@ -1141,6 +1197,8 @@ struct TGChatSelectionBar: View {
     let visible: [TGChat]
     let modern: Bool
     @Environment(\.tgTheme) private var theme
+    @State private var deleting: TGChatActionRequest?
+    @State private var busy = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1154,17 +1212,136 @@ struct TGChatSelectionBar: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
         .background(theme.bar)
+        .disabled(busy)
+        .confirmationDialog(store.t("Delete chat") + " (\(deleting?.peers.count ?? 0))?",
+                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible, presenting: deleting) { request in
+            Button(store.t("Delete chat"), role: .destructive) { batch(request, "delete", true) }
+            Button(store.t("Volver"), role: .cancel) {}
+        }
     }
 
     @ViewBuilder private var commands: some View {
         command("Select all") { chats.selection = Set(visible.map(\.id)) }
         command("Desmarcar todos") { chats.selection.removeAll() }
-        command("Actions") { chats.present(chats.request(.selection(visible: visible.map(\.id)), peers: chats.selection.sorted())) }
+        if modern && theme.systemMenus {
+            if busy { ProgressView() }
+            else if let request = chats.request(.selection(visible: visible.map(\.id)), peers: chats.selection.sorted()) {
+                Menu {
+                    if case let .selection(ids) = request.kind {
+                        Button {
+                            if chats.valid(request) { chats.selection = Set(ids) }
+                        } label: { Label(store.t("Select all"), systemImage: "checkmark.circle") }
+                    }
+                    ForEach(tgChatBatchOptions, id: \.0) { option in
+                        Button { batch(request, option.0, true) } label: { Label(store.t(option.1), systemImage: option.3) }
+                        Button { batch(request, option.0, false) } label: { Label(store.t(option.2), systemImage: option.4) }
+                    }
+                    Button { chats.present(request) } label: { Label(store.t("Add to folder"), systemImage: "folder.badge.plus") }
+                    Divider()
+                    Button(role: .destructive) {
+                        if chats.valid(request) { deleting = request }
+                    } label: { Label(store.t("Delete chat"), systemImage: "trash") }
+                } label: { Text(store.t("Actions")) }
+                .menuOrder(.fixed)
+                .buttonStyle(.bordered)
+            }
+        } else {
+            command("Actions") { chats.present(chats.request(.selection(visible: visible.map(\.id)), peers: chats.selection.sorted())) }
+        }
+    }
+
+    private func batch(_ request: TGChatActionRequest, _ action: String, _ value: Bool) {
+        guard !busy, chats.valid(request) else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            guard await chats.batch(request, action: action, value: .bool(value)), chats.valid(request) else { return }
+            chats.selection.subtract(request.peers)
+        }
     }
 
     @ViewBuilder private func command(_ key: String, _ action: @escaping () -> Void) -> some View {
         if modern { Button(store.t(key), action: action).buttonStyle(.bordered) }
         else { TGButton(store.t(key), action: action) }
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGModernFolderAssignment: View {
+    @ObservedObject var store: TGStore
+    @ObservedObject var chats: TGChatList
+    let request: TGChatActionRequest
+    private enum Phase { case loading, choosing, applying }
+    @State private var phase = Phase.loading
+    @State private var showing = false
+    @State private var folders: [TGFolder]?
+    @State private var attempt = 0
+    @State private var problem: String?
+
+    private var current: Bool { chats.valid(request) && chats.actionSheet?.id == request.id }
+
+    var body: some View {
+        ZStack {
+            if phase != .choosing {
+                Color.black.opacity(0.1).ignoresSafeArea()
+                VStack {
+                    ProgressView(store.t("Add to folder"))
+                    if phase == .loading { Button(store.t("Cancelar")) { close() } }
+                }
+                .padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            }
+            Color.clear.frame(width: 1, height: 1)
+                .confirmationDialog(store.t("Add to folder"), isPresented: $showing, titleVisibility: .visible) {
+                    if let folders {
+                        ForEach(folders) { folder in
+                            let inside = request.peers.count == 1 && folder.chats.contains(request.peers[0])
+                            Button((inside ? "✓ " : "") + folder.title) { assign(folder) }
+                        }
+                    } else {
+                        Button(store.t("Reintentar")) { phase = .loading; attempt += 1 }
+                    }
+                    Button(store.t("Cancelar"), role: .cancel) {}
+                } message: {
+                    if let problem {
+                        Text(problem)
+                    } else if folders?.isEmpty == true {
+                        Text(store.t("No folders yet. Create one in Folders."))
+                    }
+                }
+        }
+        .task(id: attempt) {
+            let result = await chats.loadMembership(request)
+            guard !Task.isCancelled, current else { return }
+            folders = result
+            problem = result == nil ? (store.toast ?? store.t("Error")) : nil
+            phase = .choosing
+            showing = true
+        }
+        .onChange(of: showing) { _, visible in
+            if !visible, phase == .choosing { close() }
+        }
+    }
+
+    private func close() {
+        if chats.actionSheet?.id == request.id { chats.actionSheet = nil }
+    }
+
+    private func assign(_ folder: TGFolder) {
+        guard current, phase == .choosing else { return }
+        phase = .applying
+        Task {
+            let success = await chats.applyFolder(folder, request: request)
+            guard current else { return }
+            if success {
+                if case .selection = request.kind { chats.selection.subtract(request.peers) }
+                close()
+            } else {
+                problem = store.toast ?? store.t("Error")
+                phase = .choosing
+                showing = true
+            }
+        }
     }
 }
 
@@ -1251,8 +1428,7 @@ struct TGChatActionSheet: View {
             if case let .selection(visible) = request.kind {
                 option(store.t("Select all")) { chats.selection = Set(visible); dismiss() }
             }
-            ForEach([("archive", "Archivar", "Desarchivar"), ("mute", "Silenciar", "Activar sonido"),
-                     ("read", "Marcar como leido", "Marcar como no leido"), ("pin", "Fijar", "Desfijar")], id: \.0) { action in
+            ForEach(tgChatBatchOptions, id: \.0) { action in
                 option(store.t(action.1)) { batch(action.0, true) }
                 option(store.t(action.2)) { batch(action.0, false) }
             }

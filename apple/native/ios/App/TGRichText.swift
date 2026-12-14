@@ -38,7 +38,7 @@ public struct TGTextLink: Hashable, Sendable {
     /// app.js LINK, with its \w spelled out: JavaScript's is ASCII.
     private static let w = "A-Za-z0-9_"
     static let pattern = try! NSRegularExpression(pattern:
-        #"\b(?:https?://|t\.me/|www\.)[^\s<>"]+[^\s<>".,;:!?)\]'»]"# +
+        #"\b(?:https?://|t\.me/|telegram\.me/|tg://resolve\?|www\.)[^\s<>"]+[^\s<>".,;:!?)\]'»]"# +
         "|\\b[\(w).+-]+@[\(w)-]+(?:\\.[\(w)-]+)+" +
         "|(?<![\(w)@])@[A-Za-z][\(w)]{3,31}\\b" +
         "|(?<![\(w)#&])#[\\p{L}\\p{N}_]{1,64}", options: [.caseInsensitive])
@@ -76,6 +76,11 @@ public struct TGTextLink: Hashable, Sendable {
             ? value : "https://" + value
         guard let colon = full.firstIndex(of: ":") else { return nil }
         let name = full[..<colon].lowercased()
+        if name == "tg", let parts = URLComponents(string: full), parts.host?.lowercased() == "resolve",
+           parts.user == nil, parts.password == nil, parts.port == nil,
+           parts.queryItems?.contains(where: { $0.name == "appname" || $0.name == "startapp" }) == true {
+            return full
+        }
         guard name == "http" || name == "https" else { return nil }
         let rest = full[full.index(after: colon)...]
         guard rest.hasPrefix("//") else { return nil }
@@ -309,7 +314,13 @@ struct TGRichTextView: View {
 
     var body: some View {
         let blocks = TGRichText.blocks(text, formats: store.asciiText ? [] : formats, links: store.textLinks)
-        if (emoji.isEmpty || store.asciiText) && blocks.allSatisfy(\.plain) {
+        if !store.asciiText, formats.isEmpty, emoji.isEmpty, text.tgSingleEmoji {
+            TGStickerFrames(url: store.animationURL(emoji: text), size: 128) { frame in
+                if let frame {
+                    Image(uiImage: frame).resizable().frame(width: 48, height: 48).accessibilityLabel(text)
+                } else { Text(text).font(.system(size: 36)).frame(width: 48, height: 48) }
+            }
+        } else if (emoji.isEmpty || store.asciiText) && blocks.allSatisfy(\.plain) {
             Text(text).font(font).foregroundStyle(ink).tgMessageText(theme)
         } else {
             VStack(alignment: .leading, spacing: 4) {
@@ -415,6 +426,7 @@ struct TGRichTextView: View {
             store.folderLink = url.absoluteString
             return .handled
         }
+        if store.openMiniApp(url, peer: conversation.peer) { return .handled }
         guard url.scheme == TGLinkScheme.scheme else {
             store.expectExternal()
             return .systemAction(url)
@@ -443,7 +455,7 @@ struct TGComposerPreview: View {
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
-        if conversation.editing == nil, !conversation.composerFormats.isEmpty, !store.asciiText {
+        if !conversation.editsSent, !conversation.composerFormats.isEmpty, !store.asciiText {
             HStack(alignment: .top, spacing: 6) {
                 Image(systemName: "textformat").font(.caption).foregroundStyle(theme.muted).accessibilityHidden(true)
                 TGRichTextView(store: store, conversation: conversation, text: conversation.composerText,
@@ -485,7 +497,7 @@ struct TGFormatBar: View {
     ]
 
     private var visible: Bool {
-        guard conversation.editing == nil, !store.asciiText else { return false }
+        guard !conversation.editsSent, !store.asciiText else { return false }
         if let choice { return !choice.collapsed || !conversation.composerFormats.isEmpty }
         return focused && !conversation.composerText.isEmpty || !conversation.composerFormats.isEmpty
     }
@@ -896,20 +908,30 @@ struct TGReplyTarget: View {
     var body: some View {
         let style = editing ? TGPeerStyle() : store.peerPalette.apply(target.authorStyle(in: chat))
         let who = editing ? store.t("Editando mensaje") : target.who(store, chat)
+        let photo = !editing && target.album != nil && target.visual
+        let quote = photo ? store.t(target.mediaLabel ?? "Foto") + " × 1" : target.quote
+        let emoji = photo ? [] : target.emoji
         TGPeerBlock(store: store, style: style, fallback: theme.strong, modern: modern) { accent in
+          HStack(spacing: 8) {
+            if photo {
+                TGMediaPreview(store: store, peer: chat.id, message: target, side: 38, fill: theme.panel, ink: theme.text,
+                               modern: modern, tile: CGSize(width: 38, height: 38))
+                    .clipShape(RoundedRectangle(cornerRadius: 5)).accessibilityHidden(true)
+            }
             if modern {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(who).font(theme.font(.footnote, bold: true)).foregroundStyle(accent).tgReadableLines()
-                    TGInlineLabel(store: store, text: target.quote, emoji: target.emoji)
+                    TGInlineLabel(store: store, text: quote, emoji: emoji)
                         .font(theme.font(.footnote)).foregroundStyle(theme.muted).tgReadableLines()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 let what = editing ? who : store.t("Respondiendo a") + " " + who
-                TGInlineLabel(store: store, text: target.quote, emoji: target.emoji, prefix: Text(what + ": ").foregroundColor(accent))
+                TGInlineLabel(store: store, text: quote, emoji: emoji, prefix: Text(what + ": ").foregroundColor(accent))
                     .font(theme.ems(0.82)).foregroundStyle(theme.muted).tgReadableLines()
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+          }
         }
     }
 }
@@ -953,6 +975,7 @@ struct TGLinkPreviewCard: View {
         .contentShape(Rectangle())
         .onTapGesture {
             guard store.textLinks, store.conversation.selection == nil else { return }
+            guard !store.openMiniApp(page.url, peer: chat.id) else { return }
             store.expectExternal()
             openURL(page.url)
         }

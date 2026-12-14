@@ -1,0 +1,183 @@
+import SwiftUI
+import WebKit
+
+/// One local decoder, never a browser per row. The loopback server supplies the same
+/// Lottie player as the web interface. Only the resulting native frames reach a view.
+@available(iOS 17.0, *)
+@MainActor
+enum TGStickerMotion {
+    final class Loop: Sendable {
+        let images: [UIImage]
+        let duration: Double
+
+        nonisolated init?(_ encoded: String, size: Int) {
+            let parts = encoded.split(separator: ",", maxSplits: 2)
+            guard parts.count == 3, let count = Int(parts[0]), (2...48).contains(count),
+                  let ms = Int(parts[1]), (1...10000).contains(ms),
+                  let data = Data(base64Encoded: String(parts[2])), let sheet = UIImage(data: data)?.cgImage,
+                  sheet.width == size * 6, sheet.height == (count + 5) / 6 * size else { return nil }
+            let frames = (0..<count).compactMap { index -> UIImage? in
+                let rect = CGRect(x: index % 6 * size, y: index / 6 * size, width: size, height: size)
+                return sheet.cropping(to: rect).map { UIImage(cgImage: $0) }
+            }
+            guard frames.count == count else { return nil }
+            images = frames
+            duration = Double(ms) / 1000
+        }
+
+        func frame(at time: TimeInterval) -> UIImage {
+            images[Int(time.truncatingRemainder(dividingBy: duration) * Double(images.count) / duration) % images.count]
+        }
+    }
+
+    private static let cache: NSCache<NSString, Loop> = {
+        let cache = NSCache<NSString, Loop>()
+        cache.countLimit = 160
+        cache.totalCostLimit = 40 * 1024 * 1024
+        return cache
+    }()
+    private static let still: NSCache<NSURL, NSNumber> = {
+        let cache = NSCache<NSURL, NSNumber>()
+        cache.countLimit = 800
+        return cache
+    }()
+    private static var page: WKWebView?
+    private static var origin: URL?
+    private struct Request {
+        let task: Task<Loop?, Never>
+        var readers: Set<UUID> = []
+    }
+    private static var pending: [String: Request] = [:]
+    private static func release(_ key: String, reader: UUID) {
+        guard pending[key]?.readers.remove(reader) != nil, pending[key]?.readers.isEmpty == true else { return }
+        pending.removeValue(forKey: key)?.task.cancel()
+    }
+    private static var active = 0
+
+    static func load(_ url: URL, size: Int) async -> Loop? {
+        let key = "\(url.absoluteString)@\(size)"
+        if let result = cache.object(forKey: key as NSString) { return result }
+        guard still.object(forKey: url as NSURL) == nil else { return nil }
+        // Fast scrolling shouldn't start a decode for every row passed.
+        do { try await Task.sleep(for: .milliseconds(100)) } catch { return nil }
+        while active >= 3 && pending[key] == nil {
+            do { try await Task.sleep(for: .milliseconds(45)) } catch { return nil }
+        }
+        guard !Task.isCancelled, still.object(forKey: url as NSURL) == nil else { return nil }
+        if let result = cache.object(forKey: key as NSString) { return result }
+        if pending[key] == nil {
+            active += 1
+            pending[key] = Request(task: Task {
+                defer { active -= 1 }
+                guard !Task.isCancelled, let loop = await render(url, size: size), !Task.isCancelled else { return nil }
+                cache.setObject(loop, forKey: key as NSString, cost: size * size * 4 * loop.images.count)
+                return loop
+            })
+        }
+        let reader = UUID()
+        pending[key]?.readers.insert(reader)
+        guard let task = pending[key]?.task else { return nil }
+        defer { release(key, reader: reader) }
+        return await withTaskCancellationHandler {
+            let loop = await task.value
+            return Task.isCancelled ? nil : loop
+        } onCancel: {
+            Task { @MainActor in release(key, reader: reader) }
+        }
+    }
+
+    private static func render(_ url: URL, size: Int) async -> Loop? {
+        guard url.host == "127.0.0.1", url.scheme == "http", url.path == "/sticker",
+              let local = URL(string: "/sticker_frames.html", relativeTo: url)?.absoluteURL else { return nil }
+        if page == nil || origin != local {
+            let configuration = WKWebViewConfiguration()
+            configuration.websiteDataStore = .nonPersistent()
+            configuration.allowsInlineMediaPlayback = true
+            let decoder = WKWebView(frame: CGRect(x: 0, y: 0, width: 192, height: 192), configuration: configuration)
+            decoder.load(URLRequest(url: local))
+            page = decoder
+            origin = local
+        }
+        guard let decoder = page else { return nil }
+        do {
+            for _ in 0..<120 where decoder.isLoading { try await Task.sleep(for: .milliseconds(50)) }
+            guard decoder.url == local, !decoder.isLoading else { page = nil; return nil }
+            try Task.checkCancellation()
+            let id = UUID().uuidString
+            let result: String? = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    decoder.callAsyncJavaScript(
+                        "return await window.stickerFrames(url, size, key)",
+                        arguments: ["url": url.absoluteString, "size": size, "key": id],
+                        in: nil, in: .page) { answer in
+                        continuation.resume(with: answer.map { $0 as? String })
+                    }
+                }
+            } onCancel: {
+                Task { @MainActor in
+                    page?.evaluateJavaScript("window.cancelSticker?.('\(id)')", completionHandler: nil)
+                }
+            }
+            guard !Task.isCancelled, let text = result, !text.isEmpty else { return nil }
+            if text == "still" { still.setObject(true, forKey: url as NSURL); return nil }
+            return await Task.detached(priority: .utility) { Loop(text, size: size) }.value
+        } catch {
+            if !Task.isCancelled, decoder === page { page = nil }
+            return nil
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+extension TGStore {
+    func animationURL(id: String? = nil, emoji: String = "", client api: TGClient? = nil) -> URL? {
+        guard !locked, settings["animated_emoji"]?.bool != false else { return nil }
+        let source = api ?? account.map { client.bound(to: $0) } ?? client
+        return source.resource("/sticker", id.map { ["id": $0] } ?? ["emoji": emoji])
+    }
+}
+
+extension String {
+    var tgSingleEmoji: Bool {
+        utf16.count <= 24 && count == 1 && unicodeScalars.contains {
+            ($0.properties.isEmoji && $0.value > 127) || $0.value == 0x20e3
+        }
+    }
+}
+
+/// The parent owns layout, tap targets and the static fallback. Only this subtree
+/// ticks, and only while active and allowed by the system and app motion settings.
+@available(iOS 17.0, *)
+struct TGStickerFrames<Content: View>: View {
+    let url: URL?
+    var size = 64
+    @ViewBuilder var content: (UIImage?) -> Content
+    @Environment(\.tgTheme) private var theme
+    @Environment(\.scenePhase) private var phase
+    private struct Source: Equatable {
+        let url: URL
+        let size: Int
+    }
+    @State private var loaded: (Source, TGStickerMotion.Loop)?
+
+    var body: some View {
+        let source = phase == .active && !theme.reduceMotion ? url.map { Source(url: $0, size: size) } : nil
+        Group {
+            if let loaded, loaded.0 == source {
+                let loop = loaded.1
+                TimelineView(.periodic(from: .now, by: max(0.032, loop.duration / Double(loop.images.count)))) { clock in
+                    content(loop.frame(at: clock.date.timeIntervalSinceReferenceDate))
+                }
+            } else {
+                content(nil)
+            }
+        }
+        .task(id: source) {
+            loaded = nil
+            guard let source, let loop = await TGStickerMotion.load(source.url, size: source.size),
+                  !Task.isCancelled else { return }
+            loaded = (source, loop)
+        }
+        .onDisappear { loaded = nil }
+    }
+}

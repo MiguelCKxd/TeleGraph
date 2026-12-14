@@ -147,6 +147,12 @@ internal fun TGCommunitySheets(store: TGStore, model: TGCommunity, modern: Boole
 @Composable
 private fun TGCommunityChoices(store: TGStore, modern: Boolean, title: String, items: List<TGCommunityItem>, onGone: () -> Unit) {
     val theme = LocalTGTheme.current
+    if (modern && theme.systemMenus) {
+        TGSystemActions(title, onGone, items.map { item ->
+            TGSystemItem(item.text, danger = item.danger) { store.launch(item.work) }
+        }, store.t("Cancelar"))
+        return
+    }
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val then: (TGCommunityItem?) -> Unit = { item ->
@@ -180,7 +186,11 @@ private fun TGCommunityChoices(store: TGStore, modern: Boolean, title: String, i
 @Composable
 private fun TGCommunityQuestion(store: TGStore, modern: Boolean, question: TGCommunitySheet.Confirm, onGone: () -> Unit) {
     val theme = LocalTGTheme.current
-    if (!modern) {
+    if (modern && theme.systemMenus) {
+        TGSystemActions(question.text, onGone, listOf(
+            TGSystemItem(store.t("Confirm"), danger = question.danger) { store.launch(question.action) }
+        ), store.t("Cancelar"))
+    } else if (!modern) {
         TGChoices(question.text, onGone, listOf(
             TGChoice(store.t("Confirm"), danger = question.danger) { store.launch(question.action) },
             TGChoice(store.t("Cancelar")) {},

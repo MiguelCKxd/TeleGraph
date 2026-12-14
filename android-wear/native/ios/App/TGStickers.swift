@@ -333,13 +333,15 @@ struct TGStickerImage: View {
     let id: String
     let emoji: String
     var side: CGFloat
+    var api: TGClient? = nil
     @State private var loaded: (url: URL, image: UIImage?)?
 
     var body: some View {
-        let client = store.account.map { store.client.bound(to: $0) } ?? store.client
+        let client = api ?? store.account.map { store.client.bound(to: $0) } ?? store.client
         let url = client.resource("/sticker", ["id": id])
-        Group {
-            if let picture = loaded?.url == url ? loaded?.image : TGEmojiArt.cache.object(forKey: url as NSURL) {
+        let still = loaded?.url == url ? loaded?.image : TGEmojiArt.cache.object(forKey: url as NSURL)
+        TGStickerFrames(url: store.animationURL(id: id) == nil ? nil : url, size: side > 56 ? 128 : 64) { frame in
+            if let picture = frame ?? still {
                 Image(uiImage: picture).resizable().scaledToFit()
             } else {
                 Text(emoji.isEmpty ? "◆" : emoji).font(.system(size: side * 0.6)).opacity(loaded?.url == url ? 1 : 0.35)
@@ -362,12 +364,16 @@ struct TGReactionEmoji: View {
     let value: String
     let font: Font
     var side: CGFloat = 18
+    var api: TGClient? = nil
 
     var body: some View {
         if TGReaction.isCustom(value) {
-            TGStickerImage(store: store, id: value, emoji: "◆", side: side)
+            TGStickerImage(store: store, id: value, emoji: "◆", side: side, api: api)
         } else {
-            Text(value).font(font)
+            TGStickerFrames(url: store.animationURL(emoji: value, client: api)) { frame in
+                if let frame { Image(uiImage: frame).resizable().frame(width: side, height: side).accessibilityLabel(value) }
+                else { Text(value).font(font) }
+            }
         }
     }
 }
@@ -422,7 +428,8 @@ struct TGStickerCell: View {
                 if !doc.standard, let id = doc.docID {
                     TGStickerImage(store: store, id: id, emoji: doc.emoji, side: side)
                 } else {
-                    Text(doc.emoji).font(.system(size: side * 0.7)).frame(width: side, height: side)
+                    TGReactionEmoji(store: store, value: doc.emoji, font: .system(size: side * 0.7), side: side)
+                        .frame(width: side, height: side)
                 }
             }
             .contentShape(Rectangle())
@@ -513,7 +520,9 @@ struct TGStickerSheet: View {
     private var title: String { pickTitle ?? store.t(picker.custom ? "Custom emoji" : "Stickers") }
 
     @ViewBuilder private var tabs: some View {
-        if !choosing {
+        // 4.3: while a message for later is edited only custom emoji go into its words (a sticker would be a new
+        // message), as in Telegram.
+        if !choosing, conversation.scheduledEditing == nil {
             if modern {
                 Picker("", selection: Binding(get: { picker.custom }, set: { value in Task { await picker.show(custom: value) } })) {
                     Text(store.t("Custom emoji")).tag(true)

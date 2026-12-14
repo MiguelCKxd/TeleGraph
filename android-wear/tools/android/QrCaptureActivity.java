@@ -5,6 +5,8 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.Camera;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
@@ -53,8 +55,33 @@ public final class QrCaptureActivity extends CaptureActivity {
                 return true;
             }
         });
-        if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH)) addTorchButton();
+        if (scannerHasTorch()) addTorchButton();
         return scanner;
+    }
+
+    /**
+     * 4.3: whether the camera the scanner opens (the first back camera, else the first camera) has a flash.
+     * The device-wide FEATURE_CAMERA_FLASH may come from another camera, and turning on a torch that the open
+     * camera lacks closed the app; without one the button is simply not shown.
+     */
+    private boolean scannerHasTorch() {
+        if (!getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH)) return false;
+        try {
+            CameraManager cameras = (CameraManager) getSystemService(CAMERA_SERVICE);
+            if (cameras == null) return false;
+            String first = null, back = null;
+            for (String id : cameras.getCameraIdList()) {
+                if (first == null) first = id;
+                Integer facing = cameras.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING);
+                if (facing != null && facing == CameraCharacteristics.LENS_FACING_BACK) { back = id; break; }
+            }
+            String used = back != null ? back : first;
+            if (used == null) return false;
+            Boolean flash = cameras.getCameraCharacteristics(used).get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+            return Boolean.TRUE.equals(flash);
+        } catch (Exception unavailable) {  // CameraAccessException, a missing or busy camera service
+            return false;
+        }
     }
 
     private void addTorchButton() {
@@ -71,7 +98,13 @@ public final class QrCaptureActivity extends CaptureActivity {
         torch.setContentDescription(label != null ? label : "Flashlight");
         torch.setOnClickListener(view -> {
             torchOn = !torchOn;
-            if (torchOn) scanner.setTorchOn(); else scanner.setTorchOff();
+            try {
+                if (torchOn) scanner.setTorchOn(); else scanner.setTorchOff();
+            } catch (RuntimeException refused) {  // the camera turned the torch down: leave the button off
+                torchOn = false;
+                view.setVisibility(android.view.View.GONE);
+                return;
+            }
             round.setColor(torchOn ? 0xCCFFFFFF : 0x66000000);
             view.setSelected(torchOn);
         });

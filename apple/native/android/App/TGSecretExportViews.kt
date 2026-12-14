@@ -184,7 +184,12 @@ private fun TGSecretSheet(store: TGStore, chat: TGChat, info: TGSecretInfo, busy
                         else Text(tgTimerLabel(store, info.ttl), style = theme.style(TGTextStyle.BODY, color = theme.secondary))
                     }
                     TGModernMaterial {
-                        DropdownMenu(timers, { timers = false }, containerColor = theme.fill(theme.panel)) {
+                        if (theme.systemMenus) TGSystemPopup(timers, { timers = false }, info.timers.map { seconds ->
+                            TGSystemItem(tgTimerLabel(store, seconds), checked = seconds == info.ttl) {
+                                if (seconds != info.ttl) setTimer(seconds)
+                            }
+                        }, Modifier.matchParentSize())
+                        else DropdownMenu(timers, { timers = false }, containerColor = theme.fill(theme.panel)) {
                             info.timers.forEach { seconds ->
                                 TGModernMenuItem((if (seconds == info.ttl) "✓ " else "") + tgTimerLabel(store, seconds), null) {
                                     timers = false

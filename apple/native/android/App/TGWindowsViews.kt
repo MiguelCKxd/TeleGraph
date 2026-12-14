@@ -16,8 +16,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +38,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 internal val LocalTGWindowWide = staticCompositionLocalOf { false }
 /** Phase 4a: the width of the window's workspace (dp), the web's innerWidth for the list beside the chat. */
@@ -58,6 +61,7 @@ private fun WindowTool(store: TGStore, symbol: String, key: String, modern: Bool
     } else TGSymbolButton(symbol, label, action)
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TGWindowWorkspace(store: TGStore, modern: Boolean, openMain: (TGChat) -> Unit, content: @Composable BoxScope.() -> Unit) {
     val state by store.windows.state.collectAsState()
@@ -98,22 +102,49 @@ internal fun TGWindowWorkspace(store: TGStore, modern: Boolean, openMain: (TGCha
         }
         if (state.listing && !shell.locked) {
             val close = { store.windows.listing(false) }
-            val choices = visible.map { win -> TGChoice(win.chat.name) { store.windows.raise(win.peer) } }
-            if (!modern) TGChoices(store.t("Windows"), close, choices + TGChoice(store.t("Cerrar")) {},
-                if (choices.isEmpty()) store.t("Sin resultados.") else null)
-            else {
+            if (!modern) {
+                val theme = LocalTGTheme.current
+                val scope = rememberCoroutineScope()
+                val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                fun finish(win: TGWindow? = null) {
+                    scope.launch { sheet.hide() }.invokeOnCompletion {
+                        close()
+                        if (win != null) store.windows.raise(win.peer)
+                    }
+                }
+                TGSheet(close, sheet, store.t("Windows")) {
+                    if (visible.isEmpty()) Text(store.t("Sin resultados."), style = theme.small(0.9f, theme.muted),
+                        modifier = Modifier.padding(theme.emDp(0.6f)))
+                    visible.forEach { win ->
+                        TGInlineLabel(store, win.chat.name, win.chat.nameEmoji, win.chat.emojiStatus, account = win.account,
+                            style = theme.style(TGTextStyle.BODY, color = theme.control),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = maxOf(theme.presentation.buttonHeight, 48).dp)
+                                .tgSeparator(theme, "dashed", color = theme.line)
+                                .clickable(role = Role.Button) { finish(win) }
+                                .padding(horizontal = theme.emDp(0.6f), vertical = theme.emDp(0.5f)))
+                    }
+                    TGSheetItem(store.t("Cerrar")) { finish() }
+                }
+            } else {
                 // The theme's colours, as the app's other dialogs (not Material's default purple).
                 val theme = LocalTGTheme.current
-                AlertDialog(onDismissRequest = close, title = { Text(store.t("Windows")) }, containerColor = theme.panel,
-                    titleContentColor = theme.strong, textContentColor = theme.text,
-                    text = {
-                        LazyColumn {
-                            if (visible.isEmpty()) item { Text(store.t("Sin resultados.")) }
-                            items(visible, key = { it.token }) { win ->
-                                TextButton({ store.windows.raise(win.peer) }) { Text(win.chat.name, color = theme.controlStrong) }
+                val list: @Composable () -> Unit = {
+                    LazyColumn {
+                        if (visible.isEmpty()) item { Text(store.t("Sin resultados."), color = theme.text) }
+                        items(visible, key = { it.token }) { win ->
+                            TextButton({ store.windows.raise(win.peer) }) {
+                                TGInlineLabel(store, win.chat.name, win.chat.nameEmoji, win.chat.emojiStatus, account = win.account,
+                                    style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
                             }
                         }
-                    }, confirmButton = { TextButton(close) { Text(store.t("Cerrar"), color = theme.controlStrong) } })
+                    }
+                }
+                if (theme.systemMenus) TGSystemDialog(store.t("Windows"), close, store.t("Cerrar")) {
+                    Box(Modifier.fillMaxWidth().background(theme.panel).padding(12.dp)) { list() }
+                }
+                else AlertDialog(onDismissRequest = close, title = { Text(store.t("Windows")) }, containerColor = theme.panel,
+                    titleContentColor = theme.strong, textContentColor = theme.text, text = list,
+                    confirmButton = { TextButton(close) { Text(store.t("Cerrar"), color = theme.controlStrong) } })
             }
         }
     }
@@ -282,6 +313,7 @@ private fun TGWindowMessages(store: TGStore, item: TGWindow, modern: Boolean) {
     val theme = LocalTGTheme.current
     val list = rememberLazyListState()
     val messages = item.messages.takeLast(200)
+    val client = remember(store.client, item.account) { store.client.forAccount(item.account) }
     LaunchedEffect(item.token, item.language, item.messages) {
         if (item.language != null) store.windows.translateMissing(item)
     }
@@ -309,8 +341,10 @@ private fun TGWindowMessages(store: TGStore, item: TGWindow, modern: Boolean) {
                 .clickable(enabled = !msg.service, role = Role.Button) { selected = msg }.padding(5.dp)) {
                 if (!msg.service) Text(listOf(msg.sender, msg.time).filter(String::isNotBlank).joinToString(" · "),
                     style = theme.small(0.8f, accent ?: ink ?: theme.muted))
-                if (msg.visual && msg.viewable) {
-                    val thumb = store.client.forAccount(item.account).resource("/media", mapOf("peer" to item.peer.toString(),
+                if (msg.kind == "sticker" && msg.stickerId != null && store.state.value.inlineMedia) {
+                    TGStickerImage(store, msg.stickerId, "", 120.dp, client = client, label = store.t("Stickers"))
+                } else if (msg.visual && msg.viewable) {
+                    val thumb = client.resource("/media", mapOf("peer" to item.peer.toString(),
                         "id" to msg.id.toString(), "thumb" to "1"))
                     val picture by key(thumb) { produceState<ImageBitmap?>(null, thumb) { if (store.state.value.inlineMedia) value = fetchImage(thumb) } }
                     Box(Modifier.fillMaxWidth().heightIn(min = 32.dp, max = 120.dp).clickable(role = Role.Button) {
@@ -326,7 +360,7 @@ private fun TGWindowMessages(store: TGStore, item: TGWindow, modern: Boolean) {
                     val shown = translation?.takeUnless { original }
                     TGRichText(theme, shown?.text ?: msg.body, shown?.formats ?: msg.formats,
                         theme.style(TGTextStyle.BODY, color = ink ?: theme.text), linkColor = accent ?: ink,
-                        store = store, client = store.client.forAccount(item.account), emoji = if (shown == null) msg.emoji else emptyList())
+                        store = store, client = client, emoji = if (shown == null) msg.emoji else emptyList())
                     if (translation != null) Text(store.t(if (original) "Translation" else "Show original"), style = theme.small(0.8f, ink ?: theme.muted),
                         modifier = Modifier.clickable(role = Role.Button) { original = !original })
                 }
@@ -335,7 +369,17 @@ private fun TGWindowMessages(store: TGStore, item: TGWindow, modern: Boolean) {
                 }
                 // Phase 3w: «Join call» under a conference invitation, as in the chat (calls are the active account's).
                 if (msg.kind == "conference" && item.account == store.state.value.account) TGConferenceButton(store, item.peer, msg.id, modern)
-                if (msg.reactions.isNotEmpty()) Text(msg.reactions.joinToString(" · ") { it.value + " " + it.count }, style = theme.small(0.8f, accent ?: ink ?: theme.strong))
+                if (msg.reactions.isNotEmpty()) {
+                    val style = theme.small(0.8f, accent ?: ink ?: theme.strong)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        msg.reactions.forEachIndexed { index, reaction ->
+                            if (index > 0) Text("·", style = style)
+                            TGReactionEmoji(store, reaction.value, style, 16.dp, client)
+                            Text(reaction.count.toString(), style = style)
+                        }
+                    }
+                }
             }
         }
     }
@@ -363,7 +407,10 @@ private fun TGWindowMessages(store: TGStore, item: TGWindow, modern: Boolean) {
 @Composable
 private fun WindowChoices(store: TGStore, modern: Boolean, title: String, choices: List<TGChoice>, close: () -> Unit) {
     val theme = LocalTGTheme.current
-    if (modern) AlertDialog(onDismissRequest = close, title = { Text(store.t(title)) }, containerColor = theme.panel,
+    if (modern && theme.systemMenus) TGSystemActions(store.t(title), close, choices.map {
+        TGSystemItem(it.text, danger = it.danger, action = it.action)
+    }, store.t("Cerrar"))
+    else if (modern) AlertDialog(onDismissRequest = close, title = { Text(store.t(title)) }, containerColor = theme.panel,
         titleContentColor = theme.strong, textContentColor = theme.text, text = {
         LazyColumn { items(choices) { option -> TextButton({ close(); option.action() }) { Text(option.text, color = theme.controlStrong) } } }
     }, confirmButton = { TextButton(close) { Text(store.t("Cerrar"), color = theme.controlStrong) } })

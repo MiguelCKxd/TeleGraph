@@ -202,7 +202,8 @@ class ContactCardZoom(unittest.TestCase):
         self.assertIn('fun take(id: Long): Rect?', tabs)
         self.assertIn('private class TGModernLayer(val id: Int, val route: TGModernRoute, val from: Rect? = null)', home)
         self.assertIn('heroes.takeIf { !wide && !theme.reduceMotion }', home)
-        self.assertIn('?.takeIf { !it.fromChat }?.let { hero?.take(it.chat.id) }', home)
+        # 4.3: the marked chat header is also a valid origin for the profile card.
+        self.assertIn('(route as? TGModernRoute.Profile)?.let { hero?.take(it.chat.id) }', home)
         self.assertIn('profile = { hero?.mark(it.id); open(TGModernRoute.Profile(it)) }', home)
         self.assertIn('hero?.mark(contact.id)', contacts)
         self.assertIn('.tgHeroSource(hero, contact.id)', contacts)

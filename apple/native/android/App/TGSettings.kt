@@ -174,6 +174,17 @@ sealed class TGSettingsSheet {
 
     /** 4.2 (point 3): Telegram's «Chat folders». */
     data object Folders : TGSettingsSheet()
+
+    data object News : TGSettingsSheet()
+
+    /** 4.3 (punto 21): a chat or person to add as an exception, with a search field. */
+    class Pick(val name: String, val title: String, val items: List<TGSettingItem>) : TGSettingsSheet()
+
+    /** 4.3 (punto 21): a privacy setting with its exceptions. */
+    data class Privacy(val rule: TGPrivacyRule) : TGSettingsSheet()
+
+    /** 4.3 (punto 21): a chat's own «Guardar en la galería». */
+    data class AutoSaveException(val exception: TGAutoSaveException) : TGSettingsSheet()
 }
 
 /** A choice of a sheet: its text, red when it cannot be undone, ticked when chosen; [work] starts once the sheet has gone. */
@@ -239,6 +250,13 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
         val busy: Boolean = false,
         /** Phase 3o: «My profile» (api_my_profile), once asked. */
         val me: JSONObject? = null,
+        /** 4.3 (punto 23): every signed-in account with its own notification settings. */
+        val accountNotify: List<JSONObject> = emptyList(),
+        /** 4.3 (punto 22): the account's «Guardar en la galería», as Telegram's server has it. */
+        val autoSave: JSONObject? = null,
+        /** 4.3 (punto 21): the account's privacy settings and its «Automatic media download». */
+        val privacyRules: JSONArray? = null,
+        val autoDownload: JSONObject? = null,
         /** Phase 3o: «Telegram Premium» (api_premium_settings), once asked. */
         val premium: JSONObject? = null,
         /** Phase 3o: where Settings sends the screen («devices», or a page for the system); the screen clears it. */
@@ -351,7 +369,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
         TGSettingsTab.APPEARANCE -> appearance()
         TGSettingsTab.CUSTOMIZATION -> customizationSections()
         TGSettingsTab.CHATS -> listOf(TGSettingSection("", chats()))
-        TGSettingsTab.NOTIFICATIONS -> listOf(TGSettingSection("", notifications()))
+        TGSettingsTab.NOTIFICATIONS -> listOf(TGSettingSection("", notifications())) + accountNotifications()
         TGSettingsTab.ACCOUNT -> accountSections()
         TGSettingsTab.PREMIUM -> premiumSections(searching)
         TGSettingsTab.LOGOS -> logoSections()
@@ -474,6 +492,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
     private fun chats(): List<TGSettingRow> = listOf(
         // 4.2: Telegram's folder editor, first, as Telegram's «Chat folders».
         TGSettingRow.Button("a:chat_folders", t("Folders"), ""),
+        TGSettingRow.Button("a:news", t("News settings"), ""),
         TGSettingRow.Button("a:default_reaction", t("Default reaction"), text("quick_reaction").ifEmpty { "👍" }),
         toggle("bubbles", "Burbujas"),
         toggle("ascii_text", "Mostrar el texto solo en ASCII"),
@@ -505,6 +524,32 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             if (platform == "Android") t("Android keeps TG-ASCII connected with a permanent notification, so new messages arrive with the app closed. Uses more battery.") else ""),
     )
 
+    /** 4.3 (punto 23): with several accounts, each one's own switches under the app-wide ones, so one account can
+     *  stay silent, or quieter, while another notifies. The app-wide switches stay the master ones. */
+    private fun accountNotifications(): List<TGSettingSection> {
+        val list = mutable.value.accountNotify
+        if (list.size < 2) return emptyList()
+        val names = listOf("notifications" to "Notificaciones", "notify_preview" to "Preview",
+            "notify_sound" to "Play a sound", "notify_active" to "Notify for the open chat")
+        return list.mapNotNull { item ->
+            val key = item.optString("key").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            TGSettingSection(item.optString("label", key), names.map { (name, label) ->
+                TGSettingRow.Toggle("an:$key|$name", t(label), item.optBoolean(name, name != "notify_active"))
+            })
+        }
+    }
+
+    /** Saves one account's own notification setting and shows every account's again. */
+    private suspend fun accountNotify(target: String, value: Boolean): Boolean {
+        val account = target.substringBeforeLast('|')
+        val name = target.substringAfterLast('|')
+        if (account == target) return false
+        val list = call { api.setAccountNotifications(account = account, name = name, value = value) as? JSONArray }
+            ?.getOrNull() ?: return false
+        update { it.copy(accountNotify = (0 until list.length()).mapNotNull(list::optJSONObject)) }
+        return true
+    }
+
     private fun advanced(): List<TGSettingRow> {
         val enabled = mutable.value.values.optJSONObject("advanced_features") ?: JSONObject()
         val on = { key: String -> if (key in FEATURES_OFF) enabled.opt(key) == true else enabled.opt(key) != false }
@@ -514,7 +559,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             t("The watch connects to Telegram by itself, with its own session approved by this app, and keeps working with the phone off. Off: the watch shows what this app receives."))
     }
 
-    private fun data(): List<TGSettingSection> = listOf(
+    private fun data(): List<TGSettingSection> = autoSaveSections() + autoDownloadSections() + listOf(
         TGSettingSection("", listOfNotNull(
             TGSettingRow.Info("a:cache", t("Caché"), mutable.value.cache),
             TGSettingRow.Button("a:clear_cache", t("Borrar caché")),
@@ -568,6 +613,9 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             "m" -> saveProfile(name, value as? String ?: "")
             "k" -> lockOption(name, value)
             "g" -> privacy(name, value == true)
+            "an" -> accountNotify(name, value == true)
+            "as", "ax" -> setAutoSave(key.substringBefore(':'), name, value)
+            "ad" -> setAutoDownload(name, value)
             "alias" -> alias(name, value as? String ?: "")
             else -> lookSet(key.substringBefore(':'), name, value)
         }
@@ -675,9 +723,11 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             "a:reset:appearance", "a:reset:customization", "a:reset:all" -> reset(key.substringAfterLast(':'))
             "a:default_reaction" -> reactions()
             "a:chat_folders" -> show(TGSettingsSheet.Folders)
+            "a:news" -> show(TGSettingsSheet.News)
             "a:check_notifications" -> checkNotifications()
             "a:notification_history" -> history("notifications")
             "a:download_history" -> history("downloads")
+            "a:auto_save_clear" -> clearAutoSaveExceptions()
             "a:telegram_notifications" -> store.notifications.telegram()
             "a:clear_cache" -> call { api.clearCache() as? String }?.getOrNull()?.let { freed ->
                 store.showToast(t("Liberado: {size}").replace("{size}", freed))
@@ -689,7 +739,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             "a:quit" -> call { api.quit() }
             "a:delete_all" -> show(TGSettingsSheet.Confirm(t("¿Borrar todos los datos? Se cerraran todas las sesiones de este dispositivo."),
                 danger = true) { call { api.deleteAll() } })
-            else -> if (!lookAct(key)) accountAct(key)
+            else -> if (!exceptionAct(key) && !lookAct(key)) accountAct(key)
         }
     }
 
@@ -1066,12 +1116,18 @@ data class TGReactionNotify(val messages: String, val stories: String, val pollV
     }
 }
 
+/** A chat with its own notification settings: private, groups or channels, and whether it is muted now (4.3, punto 21). */
+data class TGNotifyChat(val id: Long, val name: String, val kind: String = "", val muted: Boolean = false)
+
 /** The sheet of Telegram's notification settings. */
 sealed class TGNotifySheet {
     /** «Telegram settings (synchronized)»: private chats, groups, channels, exceptions, reactions and reset. */
     data object Menu : TGNotifySheet()
 
-    data class Exceptions(val chats: List<Pair<Long, String>>) : TGNotifySheet()
+    data class Exceptions(val chats: List<TGNotifyChat>) : TGNotifySheet()
+
+    /** 4.3 (punto 21): «Add exception», a chat to give its own settings. */
+    class Pick(val items: List<TGSettingItem>) : TGNotifySheet()
 
     /** A kind of chat ([target] private, groups or channels) or one chat (its id). */
     data class Form(val title: String, val target: Any, val current: TGNotifySettings, val ringtones: List<TGRingtone>) : TGNotifySheet()
@@ -1144,12 +1200,42 @@ class TGNotifications(private val store: TGStore) {
         if (current(account)) show(TGNotifySheet.Form(name, peer, TGNotifySettings.from(settings), sounds), account)
     }
 
-    /** «Exceptions»: the chats with their own settings. */
+    /** «Exceptions»: the chats with their own settings, «Add exception» and «Delete all exceptions» (4.3, punto 21). */
     suspend fun exceptions() {
         val account = store.state.value.account
         val items = call(account) { api.notifyExceptions() as? JSONArray } ?: return
-        val chats = (0 until items.length()).mapNotNull { index -> items.optJSONObject(index)?.let { it.optLong("id") to it.optString("name") } }
-        if (chats.isEmpty()) store.showToast(t("Sin resultados.")) else show(TGNotifySheet.Exceptions(chats), account)
+        val chats = (0 until items.length()).mapNotNull { index ->
+            items.optJSONObject(index)?.let { TGNotifyChat(it.optLong("id"), it.optString("name"), it.optString("kind"), it.optBoolean("muted")) }
+        }
+        if (current(account)) show(TGNotifySheet.Exceptions(chats), account)
+    }
+
+    /** «Add exception»: a chat without its own settings yet; its form saves them on Telegram's server. */
+    fun addException(taken: List<TGNotifyChat>) {
+        val account = store.state.value.account
+        val skip = taken.map { it.id }.toSet()
+        val chats = store.chats.state.value.chats.filter { it.id !in skip }
+        show(TGNotifySheet.Pick(chats.map { chat -> TGSettingItem(chat.name) { chat(chat.id, chat.name) } }), account)
+    }
+
+    /** «Remove» of a chat's form: Telegram's defaults for it again. */
+    suspend fun removeException(peer: Long) {
+        val account = mutable.value.account
+        if (call(account) { api.removeNotifyException(peer = peer, account = account ?: JSONObject.NULL) } != null) {
+            store.showToast(t("Saved."))
+            store.play(TGHaptic.SUCCESS)
+        }
+    }
+
+    /** «Delete all exceptions», after its question. */
+    fun askClearExceptions() {
+        val account = mutable.value.account
+        show(TGNotifySheet.Confirm(t("Delete all exceptions?")) {
+            if (call(account) { api.clearNotifyExceptions(account = account ?: JSONObject.NULL) } != null) {
+                store.showToast(t("Saved."))
+                store.play(TGHaptic.SUCCESS)
+            }
+        }, account)
     }
 
     /** «Reactions» and «Contact joined Telegram». */

@@ -18,6 +18,8 @@ struct TGViewerRequest: Identifiable {
     let items: @MainActor () -> [TGMessage]
     /// Loads the page before the oldest; false when there is nothing more.
     let more: (@MainActor () async -> Bool)?
+    /// 4.3: answers the picture shown (one photo of an album, too), from the chat it was opened in.
+    var reply: (@MainActor (TGMessage) -> Void)? = nil
 }
 
 @available(iOS 17.0, *)
@@ -434,16 +436,32 @@ struct TGViewer: View {
                 Text(caption).font(modern ? theme.font(.body) : theme.ems(1)).foregroundStyle(.white)
                     .lineLimit(6).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14)
             }
-            if item != nil {
-                Button(action: reveal) {
-                    Text(resolving == nil ? store.t("Go to message") : store.t("Cargando..."))
-                        .font(modern ? theme.font(.footnote, bold: true) : theme.ems(0.9, bold: true))
-                        .padding(.horizontal, 12).frame(minHeight: 44)
-                        .background(.black.opacity(0.55), in: Capsule())
+            if let item {
+                HStack(spacing: 10) {
+                    // 4.3: answers this very picture, also when it is one photo of an album.
+                    if let reply = request.reply, !item.service {
+                        Button {
+                            reply(item)
+                            leave()
+                        } label: {
+                            Text(store.t("Responder"))
+                                .font(modern ? theme.font(.footnote, bold: true) : theme.ems(0.9, bold: true))
+                                .padding(.horizontal, 12).frame(minHeight: 44)
+                                .background(.black.opacity(0.55), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(leaving)
+                    }
+                    Button(action: reveal) {
+                        Text(resolving == nil ? store.t("Go to message") : store.t("Cargando..."))
+                            .font(modern ? theme.font(.footnote, bold: true) : theme.ems(0.9, bold: true))
+                            .padding(.horizontal, 12).frame(minHeight: 44)
+                            .background(.black.opacity(0.55), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(resolving != nil || leaving)
                 }
-                .buttonStyle(.plain)
                 .foregroundStyle(.white)
-                .disabled(resolving != nil || leaving)
             }
             if store.inlineMedia && entries.count > 1 { strip }
         }

@@ -1,6 +1,6 @@
 // 4.0 phase 2b: the open chat in «Moderno» on iOS. The same conversation as «Clásico»
 // (TGChatView.swift) with the system's look: bubbles with the person's «Bubble corners», who wrote in
-// groups, the answered message inside the bubble, ticks as symbols, reactions as chips; the system
+// groups, the answered message inside the bubble, ticks as symbols, reactions as chips; the message
 // menu lifts the message with its reactions and actions, a swipe answers it, and the
 // composer is a round field with a round «send». As native/android/App/TGModernChatView.kt.
 import SwiftUI
@@ -27,9 +27,14 @@ struct TGModernChatScreen: View {
     @StateObject private var messageMenu = TGMessageMenuHost()
     @State private var profile = false
     @State private var viewer: TGViewerRequest?
+    @State private var stickerPhoto: TGStickerRequest?
     /// Phase 3c: the question before deleting the chosen messages.
     @State private var deleting = false
     @Namespace private var hero
+    /// 4.3 (point 16): where the header's photo is, on screen. It sits in the system's bar, which iOS does not
+    /// take as the source of a zoom (the profile grew from the middle of the screen), so the source is a copy
+    /// of the photo laid over it in the chat itself.
+    @State private var photoFrame: CGRect?
 
     init(store: TGStore, chats: TGChatList, seed: TGChat, topic: TGForumTopic? = nil, comments: Int64? = nil) {
         self.store = store
@@ -58,8 +63,14 @@ struct TGModernChatScreen: View {
             .environment(\.tgTheme, theme)
             .tint(theme.controlStrong)
             .onDisappear { messageMenu.dismiss() }
+            .onChange(of: store.locked) { if store.locked { messageMenu.dismiss() } }
+            .onChange(of: conversation.peer) { messageMenu.dismiss() }
+            .onChange(of: store.revision) { messageMenu.dismiss() }
             .onChange(of: scenePhase) { _, phase in if phase != .active { messageMenu.dismiss() } }
-            .modifier(TGChatAudioScope(store: store, revision: store.revision, active: mine && viewer == nil))
+            .modifier(TGChatAudioScope(store: store, revision: store.revision, active: mine && viewer == nil && stickerPhoto == nil))
+            .fullScreenCover(item: $stickerPhoto) { request in
+                TGPhotoEditor(store: store, sticker: request).environment(\.tgTheme, theme)
+            }
             .fullScreenCover(item: $viewer) { request in
                 TGViewer(store: store, request: request, modern: true, jumpInChat: { id in
                     guard mine, conversation.peer == request.peer else { return }
@@ -180,9 +191,12 @@ struct TGModernChatScreen: View {
             return
         }
         let conversation = conversation
+        var reply: (@MainActor (TGMessage) -> Void)?
+        if conversation.canWrite { reply = { (picture: TGMessage) in conversation.reply(picture.id) } }
         tgPresentViewer($viewer, TGViewerRequest(peer: chat.id, title: heading,
                                                  selected: message, items: { conversation.messages },
-                                                 more: { await conversation.older(); return !conversation.reachedStart }))
+                                                 more: { await conversation.older(); return !conversation.reachedStart },
+                                                 reply: reply))
     }
 
     private var screen: some View {
@@ -199,7 +213,7 @@ struct TGModernChatScreen: View {
                     case .message(let message):
                         if let chosen = conversation.selection {
                             // While choosing: a mark before each message, and a tap chooses it.
-                            let picked = chosen.contains(message.id)
+                            let picked = message.albumIDs.allSatisfy(chosen.contains)
                             HStack(alignment: .center, spacing: 8) {
                                 if !message.service {
                                     Image(systemName: picked ? "checkmark.circle.fill" : "circle")
@@ -207,17 +221,18 @@ struct TGModernChatScreen: View {
                                         .transition(.scale.combined(with: .opacity))
                                 }
                                 TGModernMessageView(store: store, chat: chat, message: message,
-                                                    replied: conversation.message(message.replyTo))
-                                    .allowsHitTesting(false)
+                                                    replied: conversation.message(message.replyTo),
+                                                    picked: chosen, pick: { conversation.toggleSelected([$0]) })
+                                    .allowsHitTesting(message.visualAlbum)
                             }
                             .background(picked ? theme.selected.opacity(0.6) : .clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .contentShape(Rectangle())
-                            .onTapGesture { conversation.toggleSelected(message.id) }
+                            .onTapGesture { conversation.toggleSelected(message.albumIDs) }
                             .accessibilityAddTraits(picked ? [.isButton, .isSelected] : .isButton)
                         } else {
                             TGModernMessageView(store: store, chat: chat, message: message, replied: conversation.message(message.replyTo),
                                                 quickReact: { react(message, conversation.doubleTapReaction) },
-                                                react: { react(message, $0) }, view: { view(message) },
+                                                react: { react(message, $0) }, view: { view(message) }, viewItem: { view($0) },
                                                 jump: { if let id = message.replyTo { Task { await conversation.jump(id) } } })
                                 .equatable()
                                 .accessibilityActions {
@@ -230,12 +245,10 @@ struct TGModernChatScreen: View {
                                         Button(item.title, action: item.run)
                                     }
                                 }
-                                .background {
-                                    TGMenuSource(host: messageMenu) {
-                                        TGMenuContent(store: store, conversation: conversation, chat: chat, message: message,
-                                                      actions: actions(message))
-                                    }
-                                }
+                                .environment(\.tgMenuLink, TGMenuLink(host: messageMenu, id: message.id, modern: true) {
+                                    TGMenuContent(store: store, conversation: conversation, chat: chat,
+                                                  message: message, actions: actions(message))
+                                })
                                 .tgSwipeToReply(!message.service, rtl: store.rtl) { conversation.reply(message.id) }
                         }
                     case .pending(let pending):
@@ -260,14 +273,17 @@ struct TGModernChatScreen: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if mine, let latest = conversation.pinned.first { pinnedBar(latest) }
+            VStack(spacing: 0) {
+                if mine, conversation.preview { TGPreviewStrip(store: store, conversation: conversation, modern: true) }
+                if mine, let latest = conversation.pinned.first { pinnedBar(latest) }
+            }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if mine {
                 if conversation.selection != nil {
                     selectionBar(conversation.selected)
                 } else if conversation.canWrite {
-                    TGModernComposer(store: store, chat: chat, conversation: conversation)
+                    TGModernComposer(store: store, chat: chat, conversation: conversation, menu: messageMenu)
                 } else {
                     // forums.js: a closed topic, or one that is gone, cannot be written to.
                     Label(store.t(conversation.topicGone ? "This topic is no longer available." : "No puedes enviar mensajes a este tema"),
@@ -318,12 +334,16 @@ struct TGModernChatScreen: View {
             // Phase 3j (app.js conversationMenu): the linked discussion, then clearing, leaving or deleting the chat.
             ToolbarItem(placement: .topBarTrailing) {
                 if mine && topic != nil && comments == nil {
-                    Menu { TGModernChatActions(store: store, chats: chats, chat: chat, topic: topic) } label: {
+                    Menu {
+                        TGModernChatActions(store: store, chats: chats, chat: chat, topic: topic)
+                        scheduledItem
+                    } label: {
                         Image(systemName: "ellipsis.circle")
                     }.accessibilityLabel(store.t("More options"))
                 } else if mine && topic == nil && comments == nil {
                     Menu {
                         TGModernChatActions(store: store, chats: chats, chat: chat)
+                        scheduledItem
                         if chat.hasLink {
                             Button {
                                 Task { if let linked = await chats.linkedDiscussion(chat) { navigate(.chat(linked)) } }
@@ -352,9 +372,34 @@ struct TGModernChatScreen: View {
             }
         }
         .tgConversation(conversation, peer: seed.id, topic: topic, comments: comments, channel: whole.name,
-                        covered: profile || viewer != nil)
+                        covered: profile || viewer != nil || stickerPhoto != nil)
+        .overlay(alignment: .topLeading) { photoSource }
         .navigationDestination(isPresented: $profile) {
             TGModernProfileScreen(store: store, chats: chats, seed: whole, fromChat: true).tgZoom(whole.id, in: hero, !theme.reduceMotion)
+                .modifier(TGLeavingStopsTouches())
+        }
+    }
+
+    /// The zoom's source: the header's photo, drawn again where it is (invisibly), outside the bar.
+    /// 4.3: «Scheduled messages» in the chat's «⋯» (it left «Enviar»'s menu), outside secret chats.
+    @ViewBuilder private var scheduledItem: some View {
+        if chat.kind != "secret" {
+            Button { conversation.showScheduled(chat) } label: { Label(store.t("Scheduled messages"), systemImage: "clock") }
+        }
+    }
+
+    @ViewBuilder private var photoSource: some View {
+        if let photoFrame, topic == nil, !theme.reduceMotion {
+            GeometryReader { proxy in
+                let origin = proxy.frame(in: .global).origin
+                TGModernChatAvatar(store: store, chat: whole, size: photoFrame.width)
+                    .opacity(0.001)
+                    .tgZoomSource(whole.id, in: hero, true, circle: photoFrame.width)
+                    .offset(x: photoFrame.minX - origin.x, y: photoFrame.minY - origin.y)
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
     }
 
@@ -365,7 +410,7 @@ struct TGModernChatScreen: View {
                 TGTopicIcon(store: store, topic: (mine ? conversation.topic : nil) ?? topic, size: 34)
             } else {
                 TGModernChatAvatar(store: store, chat: whole, size: 34)
-                    .tgZoomSource(whole.id, in: hero, !theme.reduceMotion)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { photoFrame = $0 }
             }
             VStack(alignment: .leading, spacing: 0) {
                 TGInlineLabel(store: store, text: heading, emoji: whole.nameEmoji, status: topic == nil && comments == nil ? whole.emojiStatus : nil)
@@ -391,79 +436,12 @@ struct TGModernChatScreen: View {
 
     private func react(_ message: TGMessage, _ value: String?) {
         guard let value else { return }
-        Task { await conversation.react(message.id, value) }
+        // 4.3: a reaction to an album goes to the message that carries its reactions.
+        Task { await conversation.react(message.albumReactor.id, value) }
     }
 
     private func actions(_ message: TGMessage) -> [TGMessageAction] {
-        var items: [TGMessageAction] = []
-        func add(_ key: String, _ symbol: String, destructive: Bool = false, separate: Bool = false,
-                 _ work: @escaping @MainActor () -> Void) {
-            items.append(TGMessageAction(title: store.t(key), symbol: symbol, destructive: destructive,
-                                         separate: separate, run: work))
-        }
-        let secret = chat.kind == "secret"
-        if !message.service {
-            add("Responder", "arrowshape.turn.up.left") { conversation.reply(message.id) }
-        }
-        if !message.body.isEmpty {
-            add("Copy text", "doc.on.doc") {
-                UIPasteboard.general.string = message.body
-                store.toast = store.t("Copiado.")
-            }
-            add("Select text", "selection.pin.in.out") { conversation.tool = .selectText(message.body) }
-        }
-        if message.kind == "sticker", let sticker = message.stickerID {
-            add("View pack", "square.grid.2x2") { conversation.tool = .pack(id: sticker, custom: false) }
-        }
-        if !secret && !message.service && !message.body.isEmpty && message.poll == nil {
-            add("Translation", "translate") { conversation.tool = .languages(message) }
-            add("Summarize with Telegram AI", "text.redaction") { Task { await conversation.summarize(message) } }
-        }
-        if !secret && (message.voice || message.round) {
-            add("Transcribe audio", "waveform") { Task { await conversation.transcribe(message) } }
-        }
-        if !secret && message.editable {
-            add("Editar", "pencil") { conversation.startEditing(message.id) }
-        }
-        if message.kind != nil && !message.service && message.poll == nil {
-            for (label, action, symbol) in [("Open", "file", "arrow.up.forward.app"), ("Save", "save", "square.and.arrow.down"),
-                     ("Share", "share", "square.and.arrow.up")] {
-                add(label, symbol) { Task { await store.downloads.start(peer: chat.id, message: message, action: action) } }
-            }
-        }
-        if let link = message.link {
-            add("Open link", "safari") { store.expectExternal(); UIApplication.shared.open(link) }
-            add("Copy link", "link") {
-                UIPasteboard.general.string = link.absoluteString
-                store.toast = store.t("Copiado.")
-            }
-        }
-        if !message.service {
-            if chat.forwards([message]) {
-                add("Reenviar", "arrowshape.turn.up.right") { store.sharing.showSoon(.messages(peer: chat.id, ids: [message.id])) }
-                add("Save to Saved Messages", "bookmark") { Task { await conversation.saveToSaved([message.id]) } }
-            }
-            if chat.kind != "secret" {
-                let pinned = conversation.isPinned(message.id)
-                add(pinned ? "Desfijar" : "Fijar", pinned ? "pin.slash" : "pin") { Task { await conversation.pin(message.id, unpin: pinned) } }
-            }
-            if !secret && !message.out {
-                add("Denunciar mensaje", "exclamationmark.bubble") { Task { await conversation.report(message.id) } }
-            }
-            if !secret {
-                add("Reactions", "face.smiling") { Task { await conversation.showReactions(message) } }
-            }
-        }
-        if chat.deletesForMe {
-            add("Eliminar", "trash", destructive: true) { Task { await conversation.delete(message.id, everyone: false) } }
-        }
-        if chat.deletesForEveryone(message) {
-            add("Eliminar para todos", "trash.fill", destructive: true) { Task { await conversation.delete(message.id, everyone: true) } }
-        }
-        if !message.service {
-            add("Select", "checkmark.circle", separate: true) { conversation.toggleSelected(message.id) }
-        }
-        return items
+        TGMenuCommands(store: store, conversation: conversation, chat: chat) { stickerPhoto = $0 }.actions(message)
     }
 }
 
@@ -484,6 +462,11 @@ struct TGModernMessageView: View, Equatable {
     var react: (String) -> Void = { _ in }
     /// Opens the photo or video in the viewer.
     var view: (() -> Void)?
+    /// 4.3: opens one picture of an album in the viewer.
+    var viewItem: ((TGMessage) -> Void)?
+    /// 4.3: while choosing messages, the chosen ones; an album's pictures can then be chosen one by one.
+    var picked: Set<Int64>?
+    var pick: ((Int64) -> Void)?
     /// Goes to the message this one answers.
     var jump: (() -> Void)?
     @Environment(\.tgTheme) private var theme
@@ -499,6 +482,7 @@ struct TGModernMessageView: View, Equatable {
                     TGConferenceButton(store: store, peer: chat.id, message: message, modern: true)
                 }
             }
+            .tgMenuTarget()
             .frame(maxWidth: .infinity).padding(.vertical, 4)
         } else {
             TGBubbleWidth(fraction: 0.82, trailing: message.out && theme.bubbles) { bubble }
@@ -516,6 +500,9 @@ struct TGModernMessageView: View, Equatable {
         // A sticker on its own goes without a bubble, as in the system's chat apps.
         let bare = message.round || (message.kind == "sticker" && message.body.isEmpty && message.replyTo == nil && message.forwarded == nil)
         let fill: Color = bare ? .clear : chosen ?? (filled ? theme.strong : theme.bubbles ? theme.panel : .clear)
+        // 4.3: an album's text and reactions are those of one of its messages (TGMessage.albumCarrier).
+        let shown = message.albumCarrier
+        let reactions = message.albumReactor.reactions
         return VStack(alignment: .trailing, spacing: 3) {
           VStack(alignment: .leading, spacing: 3) {
             if !theme.bubbles || (!message.out && chat.kind == "group") {
@@ -532,6 +519,15 @@ struct TGModernMessageView: View, Equatable {
             }
             if message.round {
                 TGNoteBubble(store: store, peer: chat.id, message: message)
+                if message.transcriptOpen {
+                    TGTranscript(store: store, message: message, ink: theme.text, modern: true)
+                        .padding(10)
+                        .background(theme.panel.opacity(0.9), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+            } else if message.visualAlbum {
+                TGAlbumGrid(store: store, peer: chat.id, items: message.albumItems, side: 280, radius: 10,
+                            fill: ink.opacity(0.08), ink: quiet, modern: true, open: { viewItem?($0) },
+                            picked: picked, pick: pick)
             } else if message.visual {
                 TGMediaPreview(store: store, peer: chat.id, message: message,
                                side: message.kind == "sticker" ? 150 : 280,
@@ -540,15 +536,23 @@ struct TGModernMessageView: View, Equatable {
                     .onTapGesture { if message.viewable || message.stickerID != nil { view?() } }
                     .accessibilityAddTraits(message.viewable || message.stickerID != nil ? .isButton : [])
             }
-            if message.fileBox {
+            if !message.albumItems.isEmpty && !message.visualAlbum {
+                TGAlbumFiles(items: message.albumItems) { item in
+                    if item.fileBox { TGModernFileBox(store: store, peer: chat.id, message: item, ink: ink, quiet: quiet) }
+                }
+            } else if message.fileBox {
                 TGModernFileBox(store: store, peer: chat.id, message: message, ink: ink, quiet: quiet)
             }
             if let poll = message.poll {
                 TGPollBox(store: store, peer: chat.id, message: message, poll: poll, modern: true, ink: ink, quiet: quiet)
-            } else if !message.body.isEmpty {
+            } else if !store.asciiText, shown.emoji.isEmpty, shown.formats.isEmpty, shown.body.tgSingleEmoji,
+                      store.conversation.translation(shown) == nil {
+                TGReactionEmoji(store: store, value: shown.body, font: .largeTitle, side: 48)
+                    .frame(width: 48, height: 48)
+            } else if !shown.body.isEmpty {
                 // Phase 3i: its formatting, links and quotes.
                 // Phase 3l: or its translation, while the chat is translated.
-                TGMessageBody(store: store, conversation: store.conversation, message: message, font: theme.messageFont, ink: ink,
+                TGMessageBody(store: store, conversation: store.conversation, message: shown, font: theme.messageFont, ink: ink,
                               linkColor: theme.chatLink(out: message.out, fallback: tinted ? ink : theme.strong), quiet: quiet, modern: true, quoteStyle: author)
             }
             if let page = message.webpage {
@@ -564,11 +568,11 @@ struct TGModernMessageView: View, Equatable {
             if message.comments != nil {
                 TGCommentsButton(store: store, chat: chat, message: message, modern: true, ink: tinted ? ink : nil)
             }
-            if !message.reactions.isEmpty {
+            if !reactions.isEmpty {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 4) {
-                        ForEach(message.reactions, id: \.value) { reaction in
-                            Button { react(reaction.value) } label: {
+                        ForEach(reactions, id: \.value) { reaction in
+                            Button { if !TGReactionChip.endsHold() { react(reaction.value) } } label: {
                                 HStack(spacing: 3) {
                                     TGReactionEmoji(store: store, value: reaction.value, font: theme.font(.footnote), side: 17)
                                     Text("\(reaction.count)")
@@ -577,8 +581,13 @@ struct TGModernMessageView: View, Equatable {
                                     .foregroundStyle(!reaction.chosen ? ink : tinted ? (chosen ?? theme.strong) : theme.background)
                                     .padding(.horizontal, 8).padding(.vertical, 3)
                                     .background(reaction.chosen ? (tinted ? ink : theme.strong) : ink.opacity(0.1), in: Capsule())
+                                    // 4.3: a long press here lists who reacted (TGMessageMenuHost asks).
+                                    .background(TGReactionChip(value: reaction.value))
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAction(named: store.t("Reactions")) {
+                                store.conversation.showReactors(message.albumReactor, value: reaction.value)
+                            }
                         }
                     }
                 }
@@ -598,6 +607,7 @@ struct TGModernMessageView: View, Equatable {
         .padding(.horizontal, 12).padding(.vertical, 7)
         .tgChatBubble(theme, out: message.out && !bare, fill: fill, shape: theme.modernBubbleShape)
         .overlay(alignment: .leading) { if message.out && !theme.bubbles && !bare { Capsule().fill(theme.line).frame(width: 3) } }
+        .tgMenuTarget()
         .contentShape(theme.modernBubbleShape)
         .onTapGesture(count: 2, perform: quickReact)
         .accessibilityElement(children: message.ownButtons ? .contain : .combine)
@@ -668,6 +678,7 @@ struct TGModernComposer: View {
     @ObservedObject var store: TGStore
     let chat: TGChat
     @ObservedObject var conversation: TGConversation
+    let menu: TGMessageMenuHost
     @Environment(\.tgTheme) private var theme
     @State private var text = ""
     @State private var focused = false
@@ -677,14 +688,16 @@ struct TGModernComposer: View {
     @State private var sending: TGSendSheet?
     /// Phase 3i: the chosen words (iOS 18) and where the format bar puts the cursor.
     @State private var choice: TGComposerChoice?
+    @State private var showWriter = false
     @State private var caret: Int?
 
     var body: some View {
         let target = conversation.message(conversation.editing ?? conversation.replyTo)
         let ready = conversation.canSubmit
         VStack(spacing: 6) {
-            if conversation.editing == nil { TGModernAttachmentsBar(store: store, conversation: conversation) }
+            if conversation.composesAttachments { TGModernAttachmentsBar(store: store, conversation: conversation) }
             TGComposerPreview(store: store, conversation: conversation, modern: true).padding(.horizontal, 12)
+            if chat.kind == "bot", conversation.editing == nil { TGMiniAppMenu(store: store, chat: chat) }
             if let target {
                 HStack(spacing: 10) {
                     Image(systemName: conversation.editing != nil ? "pencil" : "arrowshape.turn.up.left").foregroundStyle(theme.strong)
@@ -705,7 +718,7 @@ struct TGModernComposer: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             HStack(alignment: .bottom, spacing: 6) {
-                if conversation.editing == nil {
+                if conversation.composesAttachments {
                     Menu {
                         ForEach(TGAttachKind.offered(store, chat)) { kind in
                             Button {
@@ -725,18 +738,24 @@ struct TGModernComposer: View {
                     }
                     .disabled(conversation.attachmentRoom == 0)
                     .accessibilityLabel(store.t("Adjuntar"))
+                    .modifier(TGAIWriterAccess(store: store, conversation: conversation, chat: chat, modern: true, visible: showWriter))
                 }
                 HStack(alignment: .bottom, spacing: 0) {
-                    TGComposerField(text: $text, choice: $choice, caret: $caret, prompt: TGPrompt(store.t("Escribe un mensaje"), theme),
+                    TGComposerField(text: menu.draft($text), choice: $choice, caret: $caret, prompt: TGPrompt(store.t("Escribe un mensaje"), theme),
                                     focus: $focused, store: store, emoji: conversation.visibleEmoji(in: text))
                         .lineLimit(1...6)
+                        .modifier(TGAIWriterMeasure(visible: $showWriter))
                         .font(theme.font(.body))
                         .foregroundStyle(theme.text)
                         .tint(theme.strong)
-                        .padding(.leading, 16).padding(.vertical, 11)
+                        // 4.3: at least as tall as the buttons beside it and centred in that height, so «Mensaje» and
+                        // what is typed sit in the middle of the pill whatever the font and its size (the row aligns
+                        // at the bottom, and a shorter field used to sink to the pill's lower edge).
+                        .padding(.leading, 16).padding(.vertical, 8)
+                        .frame(minHeight: 44)
                         .accessibilityLabel(store.t("Escribe un mensaje"))
                     // Phase 3h: stickers and custom emoji (app.js stickerPicker, custom emoji first).
-                    if conversation.editing == nil {
+                    if conversation.composesAttachments {
                         Button {
                             if !theme.closePicker { focused = false }
                             conversation.tool = .stickers(custom: true, reactTo: nil)
@@ -747,7 +766,7 @@ struct TGModernComposer: View {
                         .accessibilityLabel(store.t("Custom emoji") + " / " + store.t("Stickers"))
                     }
                 }
-                .padding(.trailing, conversation.editing == nil ? 2 : 16)
+                .padding(.trailing, conversation.composesAttachments ? 2 : 16)
                 // 4.0.1: «Modo transparente»: the field is an island of glass over the conversation.
                 .tgIsland(theme, fill: theme.fill(theme.panel), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 let audio = conversation.editing == nil && conversation.attachments.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -756,18 +775,22 @@ struct TGModernComposer: View {
                         attaching = .voice
                     }.disabled(conversation.uploading > 0)
                 } else {
-                    Button { if ready { Task { await conversation.submit() } } } label: {
+                    // 4.3: a tap sends; holding opens the choices as the button's own menu, where it is: the
+                    // button is not lifted out of the bar and the keyboard stays up (a context menu took both).
+                    Menu { sendMenu } label: {
                         Image(systemName: conversation.editing != nil ? "checkmark" : "arrow.up")
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(theme.background)
                             .frame(width: 44, height: 44)
                             .background(theme.strong, in: Circle())
-                    }
+                    } primaryAction: { if ready { Task { await conversation.submit() } } }
+                    .menuIndicator(.hidden)
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
                     .disabled(conversation.uploading > 0)
                     .opacity(ready ? 1 : 0.4)
                     .animation(theme.spring, value: ready)
                     .accessibilityLabel(store.t(conversation.editing == nil ? "Enviar" : "Save"))
-                    .contextMenu { sendMenu }
                     .accessibilityActions { sendMenu }
                 }
             }
@@ -778,11 +801,12 @@ struct TGModernComposer: View {
         .background(theme.glassBars ? AnyShapeStyle(Color.clear) : theme.fill(theme.bar))
         .animation(theme.spring, value: target?.id)
         .modifier(TGComposerText(conversation: conversation, text: $text, focus: $focused))
+        .modifier(TGKeyboardDismiss(store: store, focused: $focused, modern: true))
         .tgAttachPickers(store, conversation, kind: $attaching, modern: true)
         .background { Color.clear.tgSendSheets(store, conversation, chat: chat, modern: true, sheet: $sending) }
     }
 
-    /// «Send without sound», «Schedule message» and «Scheduled messages».
+    /// «Telegram AI», «Send without sound» and «Schedule message».
     @ViewBuilder private var sendMenu: some View {
         let choices = conversation.sendChoices(chat)
         if choices.contains(.ai) {
@@ -796,8 +820,10 @@ struct TGModernComposer: View {
         if choices.contains(.schedule) {
             Button { raise(.schedule) } label: { Label(store.t("Schedule message"), systemImage: "calendar.badge.clock") }
         }
-        if choices.contains(.scheduled) {
-            Button { raise(.scheduled) } label: { Label(store.t("Scheduled messages"), systemImage: "clock") }
+        if conversation.sendsWhenOnline(chat) {
+            Button { Task { await conversation.submitWhenOnline() } } label: {
+                Label(store.t("Send when online"), systemImage: "person.badge.clock")
+            }
         }
     }
 
@@ -862,225 +888,4 @@ struct TGModernFileBox: View {
         TGHaptics.tap()
         Task { await store.downloads.start(peer: peer, message: message, action: action) }
     }
-}
-
-@available(iOS 17.0, *)
-private struct TGMessageAction {
-    let title: String
-    let symbol: String
-    let destructive: Bool
-    let separate: Bool
-    let run: @MainActor () -> Void
-}
-
-@available(iOS 17.0, *)
-@MainActor private struct TGMenuContent {
-    let store: TGStore
-    let conversation: TGConversation
-    let chat: TGChat
-    let message: TGMessage
-    let actions: [TGMessageAction]
-
-    func menu(read: String?) -> UIMenu {
-        var entries: [UIMenuElement] = []
-        let dates = [read, conversation.editedLine(message).map { "✎   " + $0 }].compactMap { $0 }
-        var commands: [UIMenuElement] = []
-        var selection: [UIMenuElement] = []
-        for item in actions {
-            let action = UIAction(title: item.title, image: UIImage(systemName: item.symbol),
-                                  attributes: item.destructive ? .destructive : []) { _ in item.run() }
-            if item.separate { selection.append(action) }
-            else { commands.append(action) }
-        }
-        entries.append(UIMenu(title: dates.joined(separator: "\n"), options: .displayInline, children: commands))
-        if !selection.isEmpty { entries.append(UIMenu(options: .displayInline, children: selection)) }
-        return UIMenu(children: entries)
-    }
-}
-
-/// Keep the lifted message and the live reaction controls separate from the
-/// native action menu. Pass touches outside the preview back to UIKit.
-@available(iOS 17.0, *)
-private final class TGReactionWindow: UIWindow {
-    var bar = CGRect.zero
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        bar.contains(point)
-    }
-}
-
-@available(iOS 17.0, *)
-private final class TGMessageMenuHost: NSObject, ObservableObject, UIContextMenuInteractionDelegate {
-    private lazy var interaction = UIContextMenuInteraction(delegate: self)
-    private let anchors = NSHashTable<TGMenuSource.Anchor>.weakObjects()
-    private var receipts: Task<Void, Never>?
-    private var panel: TGReactionWindow?
-    private var target: UIView?
-    private var backdrop: UIVisualEffectView?
-    private var active: TGMenuContent?
-    private var pending: (() -> Void)?
-
-    func attach(_ anchor: TGMenuSource.Anchor, scroll: UIScrollView) {
-        anchors.add(anchor)
-        if interaction.view !== scroll {
-            interaction.view?.removeInteraction(interaction)
-            scroll.addInteraction(interaction)
-        }
-    }
-
-    private func finish(_ work: @escaping () -> Void) {
-        pending = work
-        interaction.dismissMenu()
-    }
-
-    func dismiss() {
-        guard panel != nil else { return }
-        pending = nil
-        interaction.dismissMenu()
-        close()
-    }
-
-    private func close(animator: UIContextMenuInteractionAnimating? = nil) {
-        let overlay = panel, blur = backdrop, anchor = target
-        let animate = active?.store.theme.reduceMotion == false
-        active = nil
-        backdrop = nil
-        receipts?.cancel()
-        receipts = nil
-        panel = nil
-        target = nil
-        let remove = {
-            overlay?.isHidden = true
-            blur?.removeFromSuperview()
-            anchor?.removeFromSuperview()
-        }
-        if animate, let animator {
-            animator.addAnimations { overlay?.alpha = 0; blur?.effect = nil }
-            animator.addCompletion { remove() }
-        } else { remove() }
-    }
-
-    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration,
-                                animator: UIContextMenuInteractionAnimating?) {
-        let work = pending
-        pending = nil
-        close(animator: animator)
-        if let animator, let work { animator.addCompletion(work) } else { work?() }
-    }
-
-    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
-                                configuration: UIContextMenuConfiguration,
-                                highlightPreviewForItemWithIdentifier identifier: NSCopying) -> UITargetedPreview? {
-        guard let target else { return nil }
-        return UITargetedPreview(view: target)
-    }
-
-    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
-                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        guard let view = interaction.view, let source = anchors.allObjects.first(where: {
-            $0.window != nil && $0.isDescendant(of: view) && $0.bounds.contains($0.convert(location, from: view))
-        }), let window = source.window, let scene = window.windowScene, let content = source.content?() else { return nil }
-        let message = content.message, store = content.store, conversation = content.conversation
-        let overlay = TGReactionWindow(windowScene: scene)
-        active = content
-        overlay.windowLevel = .normal + 1
-        let parent = UIViewController()
-        parent.view.backgroundColor = .clear
-        overlay.rootViewController = parent
-        panel = overlay
-        let root = parent.view!
-        let bounds = window.bounds.inset(by: window.safeAreaInsets).insetBy(dx: 14, dy: 8)
-        let width = max(1, min(bounds.width, 370))
-        let x = min(max(source.convert(source.bounds, to: window).midX - width / 2, bounds.minX), bounds.maxX - width)
-        // Leave the native menu room below even for media and long quotes.
-        let maxMessage = min(174, max(48, bounds.height * 0.3 - 61))
-        let body = VStack(alignment: message.out ? .trailing : .leading, spacing: 10) {
-            if !message.service {
-                TGQuickReactions(store: store, conversation: conversation, message: message, modern: true,
-                                  expand: content.chat.kind != "secret", choose: { [weak self] value in
-                    self?.finish { Task { await conversation.react(message.id, value) } }
-                }, more: { [weak self] in
-                    self?.finish { Task { await conversation.showReactions(message) } }
-                })
-                .overlay(alignment: message.out ? .bottomTrailing : .bottomLeading) {
-                    Circle().fill(.regularMaterial).frame(width: 13, height: 13)
-                        .offset(x: (message.out ? -1 : 1) * width * 0.34, y: 6)
-                        .allowsHitTesting(false)
-                }
-            }
-            TGModernMessageView(store: store, chat: content.chat, message: message,
-                                replied: conversation.message(message.replyTo))
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxHeight: maxMessage, alignment: .top).clipped()
-                .background(store.theme.bubbles ? .clear : store.theme.panel, in: RoundedRectangle(cornerRadius: 16))
-                .allowsHitTesting(false)
-        }
-        .frame(width: width).environment(\.tgTheme, store.theme)
-        let controller = UIHostingController(rootView: body)
-        controller.safeAreaRegions = []
-        controller.view.backgroundColor = .clear
-        let height = controller.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        controller.view.frame = CGRect(x: x, y: bounds.minY, width: width, height: height)
-        parent.addChild(controller)
-        root.addSubview(controller.view)
-        controller.didMove(toParent: parent)
-        overlay.bar = message.service ? .zero : CGRect(x: x, y: bounds.minY, width: width, height: 52)
-        let anchor = UIView(frame: CGRect(x: message.out ? x + width - 250 : x,
-                                          y: bounds.minY + height + 6, width: 250, height: 2))
-        anchor.isUserInteractionEnabled = false
-        window.addSubview(anchor)
-        target = anchor
-        return UIContextMenuConfiguration(previewProvider: nil, actionProvider: { _ in content.menu(read: nil) })
-    }
-
-    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration,
-                                animator: UIContextMenuInteractionAnimating?) {
-        guard let content = active, let window = target?.window else { return }
-        let effect = UIBlurEffect(style: .systemThinMaterialDark)
-        let blur = UIVisualEffectView()
-        blur.frame = window.bounds
-        blur.isUserInteractionEnabled = false
-        if let target { window.insertSubview(blur, belowSubview: target) }
-        backdrop = blur
-        if let animator, !content.store.theme.reduceMotion, let overlay = panel {
-            overlay.alpha = 0
-            animator.addAnimations { overlay.alpha = 1; blur.effect = effect }
-        } else { blur.effect = effect }
-        panel?.isHidden = false
-        receipts = Task {
-            if let value = await content.conversation.readLine(content.message, chat: content.chat), !Task.isCancelled {
-                interaction.updateVisibleMenu { _ in content.menu(read: value) }
-            }
-        }
-    }
-}
-
-@available(iOS 17.0, *)
-private struct TGMenuSource: UIViewRepresentable {
-    let host: TGMessageMenuHost
-    let content: () -> TGMenuContent
-    final class Anchor: UIView {
-        weak var host: TGMessageMenuHost?
-        var content: (() -> TGMenuContent)?
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            guard window != nil else { return }
-            var parent = superview
-            while let view = parent {
-                if let scroll = view as? UIScrollView {
-                    host?.attach(self, scroll: scroll)
-                    break
-                }
-                parent = view.superview
-            }
-        }
-    }
-
-    func makeUIView(context: Context) -> Anchor {
-        let view = Anchor()
-        view.host = host
-        view.isUserInteractionEnabled = false
-        return view
-    }
-
-    func updateUIView(_ uiView: Anchor, context: Context) { uiView.content = content }
 }

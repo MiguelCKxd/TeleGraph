@@ -31,6 +31,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 
 /** At most 48 previews and 24 MiB of decoded ARGB pixels, even for large thumbnails. */
@@ -56,14 +57,19 @@ fun TGMediaPreview(
     shape: Shape = RectangleShape,
     border: Color? = null,
     modern: Boolean = false,
+    /** 4.3: a picture of an album fills this size, cropped, instead of keeping its own shape. */
+    tile: DpSize? = null,
 ) {
     val theme = LocalTGTheme.current
     val sticker = message.kind == "sticker"
     val video = message.kind == "video" || message.kind == "round"
     val shell by store.state.collectAsState()
-    val label = message.mediaLabel
+    val label = if (sticker) "Stickers" else message.mediaLabel
     if (!shell.inlineMedia && !sticker && label != null) {
-        Text((if (label == "Vídeo") "▶ " else "▣ ") + store.t(label), style = theme.small(0.85f, ink), modifier = modifier)
+        val words = (if (label == "Vídeo") "▶ " else "▣ ") + store.t(label)
+        if (tile != null) Box(modifier.size(tile).background(fill), contentAlignment = Alignment.Center) {
+            Text(words, style = theme.small(0.85f, ink))
+        } else Text(words, style = theme.small(0.85f, ink), modifier = modifier)
         return
     }
     // An edit can replace the photo. Keep its old image only within the same message and account.
@@ -73,29 +79,43 @@ fun TGMediaPreview(
             (message.editedAt?.let { mapOf("v" to it.toString()) } ?: emptyMap()))
     }
     var shown by remember(shell.account, peer, message.id) { mutableStateOf(url to mediaCache.get(url)) }
-    val picture = shown.second
+    val frameImage = if (sticker && message.stickerId != null) {
+        val source = remember(store.client, shell.account, message.stickerId) {
+            val client = shell.account?.let(store.client::forAccount) ?: store.client
+            client.resource("/sticker", mapOf("id" to message.stickerId))
+        }
+        stickerFrame(store, source, 192).value
+    } else null
+    val picture = frameImage ?: shown.second
     var failed by remember(url) { mutableStateOf(false) }
     if (picture == null || shown.first != url) LaunchedEffect(url) {
         val cached = mediaCache.get(url)
         val fetched = cached ?: fetchImage(url)?.also { mediaCache.put(url, it) }
         if (fetched != null) shown = url to fetched else if (picture == null) failed = true
     }
-    if (failed) {
-        Text("[" + (message.filename ?: message.kind.orEmpty()) + "]", style = theme.small(0.85f, ink), modifier = modifier)
+    if (failed && !sticker) {
+        val words = "[" + (message.filename ?: message.kind.orEmpty()) + "]"
+        if (tile != null) Box(modifier.size(tile).background(fill), contentAlignment = Alignment.Center) {
+            Text(words, style = theme.small(0.85f, ink))
+        } else Text(words, style = theme.small(0.85f, ink), modifier = modifier)
         return
     }
     val ratio = if (message.width > 0 && message.height > 0)
         (message.width.toFloat() / message.height).coerceIn(0.25f, 4f) else if (sticker) 1f else 4f / 3f
     val frame = if (sticker) RectangleShape else shape
     Box(
-        modifier.widthIn(max = side * minOf(1f, ratio)).fillMaxWidth().aspectRatio(ratio)
+        (if (tile != null) modifier.size(tile) else modifier.widthIn(max = side * minOf(1f, ratio)).fillMaxWidth().aspectRatio(ratio))
             .then(if (frame == RectangleShape) Modifier else Modifier.clip(frame))
             .then(if (sticker || picture != null) Modifier else Modifier.background(fill))
             .then(if (border != null && !sticker) Modifier.border(1.dp, border, frame) else Modifier)
             .semantics { contentDescription = store.t(label ?: "Foto") },
         contentAlignment = Alignment.Center,
     ) {
-        picture?.let { Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize()) }
+        if (picture != null) {
+            Image(picture, null, contentScale = if (sticker) ContentScale.Fit else ContentScale.Crop, modifier = Modifier.matchParentSize())
+        } else if (sticker && failed) {
+            Text(store.t("Media unavailable."), style = theme.small(0.85f, ink))
+        }
         if (video) {
             if (modern) {
                 Canvas(Modifier.size(48.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape)) {

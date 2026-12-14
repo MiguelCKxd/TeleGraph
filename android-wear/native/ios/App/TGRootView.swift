@@ -64,6 +64,7 @@ public struct TGRootView: View {
         // Phase 3w: a link that leaves for another app does not lock TeleGraph meanwhile.
         .environment(\.openURL, OpenURLAction { url in
             if tgIsFolderLink(url) { store.folderLink = url.absoluteString; return .handled }
+            if store.openMiniApp(url) { return .handled }
             store.expectExternal()
             return .systemAction(url)
         })
@@ -74,6 +75,7 @@ public struct TGRootView: View {
             }
         }
         .onOpenURL { url in if tgIsFolderLink(url) { store.folderLink = url.absoluteString } }
+        .modifier(TGMiniAppPresenter(store: store))
         .onAppear { store.start() }
     }
 }

@@ -40,7 +40,6 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -365,10 +364,10 @@ internal fun TGModernForumScreen(store: TGStore, chats: TGChatsState, seed: TGCh
                                             modifier = Modifier.clip(CircleShape).background(theme.strong).padding(horizontal = 8.dp, vertical = 2.dp))
                                     }
                                 }
-                                DropdownMenu(menu == topic.id, { menu = null }, containerColor = theme.fill(theme.panel),
+                                TGActionDropdown(menu == topic.id, { menu = null }, containerColor = theme.fill(theme.panel),
                                     shape = theme.modernFieldShape, modifier = Modifier.tgPanelEffects(theme, theme.modernFieldShape)) {
                                     forums.choices(topic, open = { openTopic(topic) }, ask = { prompt = it }).forEach { choice ->
-                                        TGModernMenuItem(choice.text, topicIcon(choice.icon), danger = choice.danger) {
+                                        item(choice.text, topicIcon(choice.icon), danger = choice.danger) {
                                             menu = null
                                             choice.action()
                                         }

@@ -44,6 +44,8 @@ WALLPAPERS = ROOT / 'native' / 'android' / 'App' / 'TGWallpapers.kt'
 COMMUNITY = ROOT / 'native' / 'android' / 'App' / 'TGCommunity.kt'
 SETTINGS = ROOT / 'native' / 'android' / 'App' / 'TGSettings.kt'
 SETTINGS_ACCOUNT = ROOT / 'native' / 'android' / 'App' / 'TGSettingsAccount.kt'
+SETTINGS_AUTO_SAVE = SETTINGS.with_name('TGSettingsAutoSave.kt')
+SETTINGS_EXCEPTIONS = SETTINGS.with_name('TGSettingsExceptions.kt')
 DEVICES = ROOT / 'native' / 'android' / 'App' / 'TGDevices.kt'
 STORIES = ROOT / 'native' / 'android' / 'App' / 'TGStories.kt'
 WINDOWS = ROOT / 'native' / 'android' / 'App' / 'TGWindows.kt'
@@ -224,7 +226,7 @@ fun main(args: Array<String>): Unit = runBlocking {
     val opened = talk { !it.loading && it.messages.isNotEmpty() }
     report.put("opened", JSONObject().put("count", opened.messages.size).put("last", opened.messages.last().text)
         .put("status", talk { it.status.isNotEmpty() }.status)
-        .put("photo", opened.messages.first { it.kind == "image" }.body))
+        .put("photo", opened.messages.first { it.kind == "image" && it.album == null }.body))
     store.conversation.older()
     report.put("older", JSONObject().put("count", store.conversation.state.value.messages.size)
         .put("sorted", store.conversation.state.value.messages.zipWithNext().all { (a, b) -> a.id < b.id }))
@@ -611,16 +613,17 @@ suspend fun menu(store: TGStore, report: JSONObject) {
             val line = store.conversation.editedLine(msg)
             listOf("Edited at", "Edited today at").any { line?.startsWith(store.t(it) + " ") == true }
         }))
-    // A voice message transcribed: still on its way the first time, whole the next.
+    // 4.3: Telegram fills in the open transcription under the voice note without a second request.
     store.conversation.open(201L)
     val voice = talk { s -> !s.loading && s.messages.any { it.voice } }.messages.last { it.voice }
     store.conversation.transcribe(voice)
-    val first = result()
-    val pendingTold = store.state.value.toast == store.t("Transcription pending. Open this action again later.")
-    store.conversation.showTool(null)
-    store.conversation.transcribe(voice)
-    report.put("transcribed", JSONObject().put("first", first).put("told", pendingTold).put("then", result()))
-    store.conversation.showTool(null)
+    val first = store.conversation.state.value.message(voice.id)!!
+    check(first.transcriptOpen && first.transcriptPending)
+    val whole = talk { s -> s.message(voice.id)?.let { it.transcriptOpen && !it.transcriptPending } == true }
+        .message(voice.id)!!
+    store.conversation.transcribe(whole)
+    check(!store.conversation.state.value.message(voice.id)!!.transcriptOpen)
+    report.put("transcribed", JSONObject().put("first", first.transcript).put("then", whole.transcript))
     store.conversation.close()
 }
 
@@ -1423,7 +1426,7 @@ suspend fun settingsScreen(store: TGStore, report: JSONObject) {
     val anaAfter = form()
     val anaSound = notify.soundChoices(anaAfter.current.sound, anaAfter.ringtones).first().label
     notify.exceptions()
-    val exceptions = (notify.state.value.sheet as TGNotifySheet.Exceptions).chats.map { it.first }
+    val exceptions = (notify.state.value.sheet as TGNotifySheet.Exceptions).chats.map { it.id }
     notify.chat(201L, "Ana García")
     notify.save(form(), emptyMap(), "", "", "0")
     val unmuted = withTimeout(10_000) { store.chats.state.first { it.chat(201L)?.muted == false } }.chat(201L)!!.muted
@@ -2301,10 +2304,16 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
             request = next(line for line in (STORE.parent / 'TGQRCode.kt').read_text('utf-8').splitlines()
                            if line.startswith('data class TGQRRequest('))
             qr.write_text('package org.tgas.nativeui\nimport java.util.UUID\n' + request + '\n', 'utf-8')
+            # The reaction list's data class is also in a Compose file (4.3).
+            reactor = Path(folder) / 'TGReactor.kt'
+            screen = (STORE.parent / 'TGReactors.kt').read_text('utf-8')
+            model = screen[screen.index('data class TGReactor('):screen.index('/** When someone reacted')]
+            reactor.write_text('package org.tgas.nativeui\nimport org.json.JSONObject\n' + model, 'utf-8')
             classpath = await asyncio.to_thread(native.build_kotlin, Path(folder) / 'classes',
                                                 (STORE, CHATS, CONVERSATION, DOWNLOADS, CONTACTS, SHARE, ATTACH, FORUM, STICKERS,
-                                                 RICH_TEXT, SECRET, WALLPAPERS, COMMUNITY, SETTINGS, SETTINGS_ACCOUNT, DEVICES,
-                                                 SETTINGS_LOOK, STORIES, NEWS, CALLS, NOTICES, WINDOWS, qr, main))
+                                                 RICH_TEXT, SECRET, WALLPAPERS, COMMUNITY, SETTINGS, SETTINGS_ACCOUNT,
+                                                 SETTINGS_AUTO_SAVE, SETTINGS_EXCEPTIONS, DEVICES,
+                                                 SETTINGS_LOOK, STORIES, NEWS, CALLS, NOTICES, WINDOWS, qr, reactor, main))
             core = preview.PreviewCore('store-test')
             # A slow close must finish before the same peer can be reopened.
             # Otherwise the real core can clear the newly opened chat, even
@@ -2446,7 +2455,7 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(report['sharing_locked'])
         # phase 3d: attachments and voice messages
         self.assertEqual(report['attached'], {'ok': True, 'name': 'foto.png', 'photo': True, 'quality': 'sd', 'can': True})
-        self.assertEqual(report['as_file'], {'names': ['foto.png', 'documento.pdf'], 'quality': 'original', 'room': 8})
+        self.assertEqual(report['as_file'], {'names': ['foto.png', 'documento.pdf'], 'quality': 'original', 'room': 98})
         self.assertEqual(report['draft_files'], {'names': ['foto.png', 'documento.pdf'], 'quality': 'hd'})
         self.assertEqual(report['removed'], ['foto.png'])
         self.assertEqual(report['sending_files'], {'ok': True, 'text': 'Con pie', 'left': 0, 'composer': ''})
@@ -2520,8 +2529,8 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
         self.assertIs(read['long_ago'], False)
         self.assertIs(read.get('edited'), True)
         self.assertEqual(report['transcribed'], {
-            'first': {'title': 'Transcribe audio', 'text': 'Hola, te llamo en cinco minutos…'}, 'told': True,
-            'then': {'title': 'Transcribe audio', 'text': 'Hola, te llamo en cinco minutos y lo hablamos con calma.'}})
+            'first': 'Hola, te llamo en cinco minutos',
+            'then': 'Hola, te llamo en cinco minutos y lo hablamos con calma.'})
         # phase 3h: stickers and custom emoji
         self.assertEqual(report['draft_emoji'], {'typed_before': 2, 'typed_after': 1, 'cut': 0,
                                                  'spans': [[2, 3, '8502', '😎']], 'placed': 3, 'gone': 0,
@@ -2735,9 +2744,12 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(settings['loaded'], 'true|notifications|true|true')
         self.assertEqual(settings['tabs'], ['appearance', 'customization', 'chats', 'notifications', 'account', 'premium',
                                             'logos', 'advanced', 'data'])
-        self.assertEqual(settings['notifications'], ['s:notifications', 's:notify_preview', 's:notify_sound', 's:notify_active',
-                                                     'a:check_notifications', 'a:notification_history',
-                                                     's:history_retention_days', 'a:telegram_notifications', 'l:keep_connected'])
+        switches = ['notifications', 'notify_preview', 'notify_sound', 'notify_active']
+        general = ['s:' + name for name in switches] + [
+            'a:check_notifications', 'a:notification_history', 's:history_retention_days',
+            'a:telegram_notifications', 'l:keep_connected']
+        accounts = [f'an:{key}|{name}' for key in ('account', 'work') for name in switches]
+        self.assertEqual(settings['notifications'], general + accounts)
         data = ['a:cache', 'a:clear_cache', 'a:download_history', 'a:reconnect', 'a:restart', 'a:quit', 'a:reset:all',
                 'a:delete_all', 'a:version', 'a:privacy']
         self.assertEqual(settings['data'], data)
@@ -2841,6 +2853,9 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
         account = ['a:edit_account', 'm:first', 'm:last', 'm:username', 'm:about', 'c:', 'c:', 'a:account_add', 'a:delete_account',
                    'a:devices', 'a:qr_code', 'a:scan_qr', 's:ask_account_startup', 'k:biometric', 'k:delay', 'a:lock_now',
                    'a:lock_change', 'a:lock_disable']
+        account += ['pv:' + key for key in ('Phone number', 'Last seen and online', 'Profile photo', 'Bio', 'Birthday',
+                                              'Forwarded messages', 'Calls', 'Peer-to-peer calls', 'Groups and channels',
+                                              'Voice messages', 'Find me by phone')]
         self.assertEqual(tabs['account'], account)
         self.assertEqual(tabs['ios_account'], account + ['a:siri'])
         self.assertEqual(tabs['premium'], ['premium:status', 'premium:note', 'a:emoji_status', 'a:name_color',

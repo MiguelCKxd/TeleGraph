@@ -116,6 +116,7 @@ def interface_look(values, appearance, theme):
         'swipe_right': swipe('swipe_right', 'read'), 'swipe_left': swipe('swipe_left', 'menu'),
         'presentation': presentation,
         'list_activity': mobile_features(values)['chat_list_activity'],
+        'native_dialogs': appearance.get('native_dialogs') is True,
         # The bottom tabs follow Appearance's «Navegación» (one setting for every design).
         'native': {**native_options(appearance.get('native')), 'tab_bar': presentation['navigation'] == 'tabs'},
     }

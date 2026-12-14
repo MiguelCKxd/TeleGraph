@@ -66,6 +66,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -94,6 +96,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Calendar
@@ -117,21 +120,33 @@ internal val LocalTGTextLinks = staticCompositionLocalOf { TGTextLinks(formats =
 @Composable
 internal fun TGTextLinksProvider(store: TGStore, openChat: (TGChat) -> Unit, content: @Composable () -> Unit) {
     val shell by store.state.collectAsState()
-    val openLink = rememberLinkOpener()
+    // Only the visible conversation supplies a peer. Notifications, profiles and inbound intents
+    // use the root handler, so no unrelated chat is attached to their Mini App links.
+    val parent = LocalUriHandler.current
+    val miniApps = LocalTGMiniApps.current
+    val handler = remember(store, miniApps, parent) {
+        object : UriHandler {
+            override fun openUri(uri: String) {
+                val current = store.conversation.state.value
+                if (miniApps != null && current.account == miniApps.account && miniApps.openLink(uri, current.peer)) return
+                parent.openUri(uri)
+            }
+        }
+    }
     val scope = rememberCoroutineScope()
     val opening by rememberUpdatedState(openChat)
-    val opener by rememberUpdatedState(openLink)
+    val opener by rememberUpdatedState(handler)
     val spoiler = store.t("Spoiler")
     val links = remember(shell.asciiText, "links" in shell.featuresOff, spoiler) {
         TGTextLinks(formats = !shell.asciiText, links = "links" !in shell.featuresOff, spoiler = spoiler) { link ->
             if (store.conversation.state.value.selection == null) when (link.kind) {
-                TGTextLink.Kind.WEB, TGTextLink.Kind.MAIL -> opener(link.target)
+                TGTextLink.Kind.WEB, TGTextLink.Kind.MAIL -> runCatching { opener.openUri(link.target) }
                 TGTextLink.Kind.MENTION -> scope.launch { store.conversation.chatNamed(link.target)?.let { opening(it) } }
                 TGTextLink.Kind.HASHTAG -> store.conversation.showTool(TGMessageTool.Search(link.target))
             }
         }
     }
-    CompositionLocalProvider(LocalTGTextLinks provides links, content = content)
+    CompositionLocalProvider(LocalTGTextLinks provides links, LocalUriHandler provides handler, content = content)
 }
 
 /**
@@ -146,6 +161,14 @@ internal fun TGRichText(theme: TGTheme, text: String, formats: List<TGFormat>, s
     val context = LocalTGTextLinks.current
     val shown = if (context.formats) formats else emptyList()
     val custom = if (context.formats && client != null && store != null) emoji else emptyList()
+    if (store != null && context.formats && shown.isEmpty() && custom.isEmpty() && text.isSingleEmoji()) {
+        val frame by standardFrame(store, text, 128, client ?: store.client)
+        Box(modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            frame?.let { Image(it, text, Modifier.matchParentSize()) }
+                ?: Text(text, fontSize = 36.sp, maxLines = 1)
+        }
+        return
+    }
     // Ordinary words need neither a link regex nor a paragraph and span tree.
     if (shown.isEmpty() && custom.isEmpty() && (!context.links || !TGTextLink.mayContainLink(text))) {
         TGMessageText(theme, text, style, modifier)
@@ -579,11 +602,17 @@ internal fun TGReplyTarget(
     val theme = LocalTGTheme.current
     val style = if (editing) TGPeerStyle() else store.peerPalette.apply(target.authorStyle(chat))
     val name = if (editing) store.t("Editando mensaje") else target.who(store, chat)
+    val photo = !editing && target.album != null && target.visual
+    val quote = if (photo) store.t(target.mediaLabel ?: "Foto") + " × 1" else target.quote()
+    val emoji = if (photo) emptyList() else target.emoji
     TGPeerBlock(store, style, theme.strong, modern, modifier = modifier) { accent ->
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (photo) TGMediaPreview(store, chat.id, target, 38.dp, theme.panel, theme.text,
+            shape = RoundedCornerShape(5.dp), modern = modern, tile = DpSize(38.dp, 38.dp))
         if (modern) {
             Column {
                 Text(name, style = theme.style(TGTextStyle.FOOTNOTE, bold = true, color = accent), maxLines = tgReadableLines())
-                TGInlineLabel(store, target.quote(), target.emoji, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.muted),
+                TGInlineLabel(store, quote, emoji, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.muted),
                     maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
             }
         } else {
@@ -592,11 +621,12 @@ internal fun TGReplyTarget(
                     if (!editing) append(store.t("Respondiendo a") + " ")
                     append(name + ": ")
                 }
-                append(target.quote())
+                append(quote)
             }
-            TGInlineLabel(store, label, target.emoji, style = theme.small(0.82f, theme.muted),
+            TGInlineLabel(store, label, emoji, style = theme.small(0.82f, theme.muted),
                 maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
         }
+      }
     }
 }
 

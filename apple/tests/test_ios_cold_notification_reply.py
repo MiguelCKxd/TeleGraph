@@ -20,7 +20,7 @@ class ColdLaunchTests(unittest.TestCase):
         class TogaApp:
             pass
 
-        def make_core(*args):
+        def make_core(*args, **kwargs):
             events.append('core')
             return SimpleNamespace(port=12345)
 

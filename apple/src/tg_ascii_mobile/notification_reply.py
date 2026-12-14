@@ -3,6 +3,13 @@ import asyncio
 import hashlib
 
 
+
+def account_allows(core, name, key):
+    """4.3 (punto 23): `name` (notifications, notify_preview) as it applies to `key`'s account; a core without
+    per-account settings follows the app-wide switch."""
+    own = getattr(core, 'notify_pref', None)
+    return own(name, key) if own else core.prefs.values.get(name, True) is not False
+
 def offer_banner_reply(core, key, owner, peer, message_id):
     import secrets
     import time
@@ -46,7 +53,7 @@ async def reply_to_banner(core, token, text):
     def allowed():
         return (getattr(core, '_notice_replies', {}).get(token) == entry and time.monotonic() < expires
                 and core.account == active and core.accounts and core.accounts.identities.get(key) == owner
-                and core.prefs and core.prefs.values.get('notify_preview', True))
+                and core.prefs and account_allows(core, 'notify_preview', key))
     if core.locked or not allowed():
         return 'locked' if core.locked else 'unavailable'
     result = await core.reply_from_notification(owner, peer, message_id, text, token, still_authorized=allowed)
@@ -104,7 +111,7 @@ async def send_reply(core, user_id, peer, message_id, text, action_id, *, still_
             def allowed():
                 return (core.accounts is users and users.identities.get(owner) == user_id
                         and core.push_clients().get(owner) is client
-                        and core.prefs and core.prefs.values.get('notifications', True)
+                        and core.prefs and account_allows(core, 'notifications', owner)
                         and (still_authorized is None or still_authorized()))
 
             if core.locked or not allowed():

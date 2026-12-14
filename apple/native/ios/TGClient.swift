@@ -162,7 +162,10 @@ public final class TGClient: @unchecked Sendable {
                 if error.code == .cancelled || Task.isCancelled { throw CancellationError() }
                 // A window may have opened or its message reached the outbox before the reply was lost.
                 let oneShot = ["system_window", "window_send", "send", "send_files"]
-                guard windowAccount == nil || !oneShot.contains(method), attempt < 6 else { throw TGClientError.reconnecting }
+                // A lost response must never launch a second session or resend the bot's data.
+                guard method != "sticker_create", method != "mini_app_open", method != "mini_app_session",
+                      method != "ai_write", method != "ai_tone", method != "news_update", method != "news_action",
+                      windowAccount == nil || !oneShot.contains(method), attempt < 6 else { throw TGClientError.reconnecting }
                 attempt += 1
                 try await Task.sleep(nanoseconds: UInt64(400_000_000 * attempt))
             }

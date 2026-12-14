@@ -117,24 +117,32 @@ internal fun rememberStickerPicture(url: String, onFailure: () -> Unit = {}): Im
 
 /** A sticker's or custom emoji's picture (/sticker, the still one); its emoji while it comes or if it cannot. */
 @Composable
-internal fun TGStickerImage(store: TGStore, id: String, emoji: String, side: Dp, modifier: Modifier = Modifier, client: TGClient = store.client) {
+internal fun TGStickerImage(store: TGStore, id: String, emoji: String, side: Dp, modifier: Modifier = Modifier,
+                            client: TGClient = store.client, label: String? = null) {
     val owner = client.windowAccount ?: store.state.value.account
     val url = remember(client, owner, id) {
         (owner?.let(client::forAccount) ?: client).resource("/sticker", mapOf("id" to id))
     }
     val failed = remember(url) { mutableStateOf(false) }
-    val picture = rememberStickerPicture(url) { failed.value = true }
+    val still = rememberStickerPicture(url) { failed.value = true }
+    val frame by stickerFrame(store, url, if (side > 56.dp) 128 else 64)
+    val picture = frame ?: still
     val size = with(LocalDensity.current) { (side * 0.6f).toSp() }
-    Box(modifier.size(side).semantics { contentDescription = emoji }, contentAlignment = Alignment.Center) {
+    Box(modifier.size(side).semantics { contentDescription = label ?: emoji }, contentAlignment = Alignment.Center) {
         picture?.let { Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.matchParentSize()) }
+            ?: label?.let { Text(it, style = LocalTGTheme.current.small(0.9f, LocalTGTheme.current.muted)) }
             ?: Text(emoji.ifEmpty { "◆" }, fontSize = size, modifier = Modifier.alpha(if (failed.value) 1f else 0.35f))
     }
 }
 
 /** A reaction's emoji, or the picture of a custom emoji reaction (app.js reactionEmoji). */
 @Composable
-internal fun TGReactionEmoji(store: TGStore, value: String, style: TextStyle, side: Dp) {
-    if (tgCustomReaction(value)) TGStickerImage(store, value, "◆", side) else Text(value, style = style)
+internal fun TGReactionEmoji(store: TGStore, value: String, style: TextStyle, side: Dp, client: TGClient = store.client) {
+    if (tgCustomReaction(value)) TGStickerImage(store, value, "◆", side, client = client)
+    else {
+        val frame by standardFrame(store, value, client = client)
+        frame?.let { Image(it, value, Modifier.size(side)) } ?: Text(value, style = style)
+    }
 }
 
 /** Observe after the grid. A second finger, a drag or an event taken by a scroll cancels the cell
@@ -183,7 +191,8 @@ private fun TGStickerCell(store: TGStore, doc: TGStickerDoc, side: Dp, use: () -
     if (doc.standard || id == null) {
         val size = with(LocalDensity.current) { (side * 0.7f).toSp() }
         Box(touch.size(side).semantics { contentDescription = doc.emoji }, contentAlignment = Alignment.Center) {
-            Text(doc.emoji, fontSize = size)
+            val frame by standardFrame(store, doc.emoji)
+            frame?.let { Image(it, doc.emoji, Modifier.size(side)) } ?: Text(doc.emoji, fontSize = size)
         }
     } else {
         TGStickerImage(store, id, doc.emoji, side, touch)
@@ -260,7 +269,8 @@ internal fun TGStickerSheet(
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     // Only custom emoji count when reacting, or choosing one; choosing from the stickers (4.1, a profile photo) keeps them.
-    val only = tool.reactTo != null || pick != null || pickEmoji != null
+    // 4.3: and while a message for later is edited: only custom emoji go into its words (a sticker is a new message).
+    val only = tool.reactTo != null || pick != null || pickEmoji != null || store.conversation.state.value.scheduledEditing != null
     val picker = remember {
         val docs = reactions?.let { row ->
             row.custom.map { TGStickerDoc(it, "◆") } + row.values.map { TGStickerDoc(null, it, true) }

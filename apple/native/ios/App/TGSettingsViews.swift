@@ -748,7 +748,9 @@ private struct TGSettingsSheets: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(item: $settings.sheet, onDismiss: { settings.sheetGone() }) { sheet in
+            .tgChoiceSheet(store, item: $settings.sheet, modern: modern, onDismiss: settings.sheetGone, choices: { sheet in
+                TGSettingsSheetView(store: store, settings: settings, modern: modern, sheet: sheet, open: open).choices
+            }) { sheet in
                 TGSettingsSheetView(store: store, settings: settings, modern: modern, sheet: sheet, open: open)
             }
             .tgSettingQuestion(store, modern: modern, question: $settings.question)
@@ -786,13 +788,32 @@ private struct TGSettingsSheetView: View {
     let sheet: TGSettingsSheet
     let open: (TGChat, Int64) -> Void
 
-    var body: some View {
+    var choices: TGSystemChoices? {
         switch sheet {
         case .choose(let row):
-            if case .choice(_, let label, let value, let options, _) = row {
-                TGSettingChoices(store: store, title: label, modern: modern, items: options.map { option in
-                    TGSettingItem(text: option.label, chosen: option.value == value) { await settings.choose(row, option) }
-                }, then: settings.then, cancel: settings.dismiss)
+            guard case .choice(_, let label, let value, let options, _) = row else { return nil }
+            return TGSystemChoices(title: label, items: options.map { option in
+                TGSettingItem(text: option.label, chosen: option.value == value) { await settings.choose(row, option) }
+            })
+        case .download(let row):
+            return TGSystemChoices(title: row.title, items: settings.downloadChoices(row).map { choice, label in
+                TGSettingItem(text: label) {
+                    if let chat = await settings.download(row, choice), let id = row.messageID { open(chat, id) }
+                }
+            })
+        case .actions(_, let title, let items):
+            return TGSystemChoices(title: title, items: items)
+        default:
+            return nil
+        }
+    }
+
+    var body: some View {
+        switch sheet {
+        case .choose, .download, .actions:
+            if let choices {
+                TGSettingChoices(store: store, title: choices.title, modern: modern, items: choices.items,
+                                 then: settings.then, cancel: settings.dismiss)
             }
         case .prompt(let prompt):
             TGSettingPromptForm(store: store, settings: settings, prompt: prompt, modern: modern)
@@ -804,14 +825,6 @@ private struct TGSettingsSheetView: View {
             TGSettingHistorySheet(store: store, settings: settings, modern: modern, history: history)
         case .period(let kind):
             TGSettingPeriodForm(store: store, settings: settings, kind: kind, modern: modern)
-        case .download(let row):
-            TGSettingChoices(store: store, title: row.title, modern: modern, items: settings.downloadChoices(row).map { choice, label in
-                TGSettingItem(text: label) {
-                    if let chat = await settings.download(row, choice), let id = row.messageID { open(chat, id) }
-                }
-            }, then: settings.then, cancel: settings.dismiss)
-        case .actions(_, let title, let items):
-            TGSettingChoices(store: store, title: title, modern: modern, items: items, then: settings.then, cancel: settings.dismiss)
         case .pin(let form):
             TGSettingPinForm(store: store, settings: settings, form: form, modern: modern)
         case .palette(let palette):
@@ -829,6 +842,15 @@ private struct TGSettingsSheetView: View {
             TGProfileStyleScreen(store: store, modern: modern, field: field)
         case .folders:
             TGFoldersScreen(store: store, modern: modern)
+        case .newsSettings:
+            TGNewsSettingsScreen(store: store, news: TGNews.feed(store), modern: modern)
+        case .pick(_, let title, let items):
+            TGSettingChoices(store: store, title: title, modern: modern, items: items, then: settings.then, cancel: settings.dismiss,
+                             search: true)
+        case .privacy(let rule):
+            TGPrivacyForm(store: store, settings: settings, rule: rule, modern: modern)
+        case .autoSaveException(let exception):
+            TGAutoSaveExceptionForm(store: store, settings: settings, exception: exception, modern: modern)
         }
     }
 }
@@ -853,14 +875,23 @@ struct TGSettingChoices: View {
     let items: [TGSettingItem]
     let then: (@escaping @MainActor () async -> Void) -> Void
     let cancel: () -> Void
+    /// 4.3 (punto 21): a search field over the choices (a chat to add as an exception).
+    var search = false
     @Environment(\.tgTheme) private var theme
+    @State private var query = ""
+
+    private var shown: [TGSettingItem] {
+        let wanted = query.trimmingCharacters(in: .whitespaces)
+        if !search || wanted.isEmpty { return items }
+        return items.filter { $0.text.range(of: wanted, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+    }
 
     var body: some View {
         if modern {
             NavigationStack {
                 List {
                     Section {
-                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        ForEach(Array(shown.enumerated()), id: \.offset) { _, item in
                             Button { then(item.work) } label: {
                                 HStack {
                                     Text(item.text).foregroundStyle(item.danger ? theme.danger : theme.text)
@@ -884,6 +915,7 @@ struct TGSettingChoices: View {
                 .font(theme.font(.body))
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
+                .modifier(TGSettingSearch(on: search, query: $query, prompt: store.t("Buscar")))
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button(store.t("Cancelar"), action: cancel).foregroundStyle(theme.controlStrong)
@@ -901,14 +933,35 @@ struct TGSettingChoices: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, theme.emLength(0.6)).padding(.bottom, theme.emLength(0.3))
                 }
+                if search {
+                    TGComposeField(label: store.t("Buscar"), text: $query, modern: false)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .padding(.horizontal, theme.emLength(0.6))
+                }
                 TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.55) {
-                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    ForEach(Array(shown.enumerated()), id: \.offset) { _, item in
                         TGSheetItem((item.chosen ? "✓ " : "") + item.text, danger: item.danger) { then(item.work) }
                             .accessibilityAddTraits(item.chosen ? .isSelected : [])
                     }
                 }
                 TGSheetItem(store.t("Cancelar"), action: cancel)
             }
+        }
+    }
+}
+
+/// 4.3 (punto 21): the system's search field on a list, only when it is wanted.
+@available(iOS 17.0, *)
+private struct TGSettingSearch: ViewModifier {
+    let on: Bool
+    @Binding var query: String
+    let prompt: String
+
+    func body(content: Content) -> some View {
+        if on {
+            content.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
+        } else {
+            content
         }
     }
 }
@@ -1332,7 +1385,14 @@ struct TGSettingRadio: View {
             if !label.isEmpty {
                 Text(label).font(modern ? theme.font(.footnote) : theme.ems(0.85)).foregroundStyle(modern ? theme.secondary : theme.muted)
             }
-            if modern {
+            if modern && theme.systemMenus {
+                Picker(label, selection: $chosen) {
+                    ForEach(options, id: \.value) { option in Text(option.label).tag(option.value) }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .tint(theme.controlStrong)
+            } else if modern {
                 VStack(spacing: 0) {
                     ForEach(Array(options.enumerated()), id: \.offset) { index, option in
                         if index > 0 { Rectangle().fill(theme.line).frame(height: 0.5).padding(.leading, 14) }
@@ -1381,7 +1441,10 @@ private struct TGNotificationSheets: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(item: $notifications.sheet, onDismiss: { notifications.sheetGone() }) { sheet in
+            .tgChoiceSheet(store, item: $notifications.sheet, modern: modern, onDismiss: notifications.sheetGone, choices: { sheet in
+                let view = TGNotificationSheetView(store: store, model: notifications, modern: modern, sheet: sheet)
+                return view.needsSearch ? nil : view.choices
+            }) { sheet in
                 TGNotificationSheetView(store: store, model: notifications, modern: modern, sheet: sheet)
             }
             .tgSettingQuestion(store, modern: modern, question: $notifications.question)
@@ -1395,22 +1458,49 @@ private struct TGNotificationSheetView: View {
     let modern: Bool
     let sheet: TGNotifySheet
 
-    var body: some View {
+    var choices: TGSystemChoices? {
         let t = store.t
         switch sheet {
         case .menu:
-            TGSettingChoices(store: store, title: t("Telegram settings (synchronized)"), modern: modern, items: [
+            return TGSystemChoices(title: t("Telegram settings (synchronized)"), items: [
                 TGSettingItem(text: t("Private chats")) { await model.kind("private", title: t("Private chats")) },
                 TGSettingItem(text: t("Groups")) { await model.kind("groups", title: t("Groups")) },
                 TGSettingItem(text: t("Channels")) { await model.kind("channels", title: t("Channels")) },
                 TGSettingItem(text: t("Exceptions")) { await model.exceptions() },
                 TGSettingItem(text: t("Reactions")) { await model.reactions() },
                 TGSettingItem(text: t("Reset all notifications"), danger: true) { model.askReset() },
-            ], then: model.then, cancel: model.dismiss)
+            ])
         case .exceptions(let chats):
-            TGSettingChoices(store: store, title: t("Exceptions"), modern: modern, items: chats.map { chat in
+            // 4.3 (punto 21): «Add exception», the chats (🔕 when muted) and «Delete all exceptions», as in Telegram.
+            let items = [TGSettingItem(text: t("Add exception")) { model.addException(chats) }]
+                + chats.map { chat in
+                    TGSettingItem(text: chat.name + (chat.muted ? " 🔕" : "")) { await model.chat(chat.id, name: chat.name) }
+                }
+                + (chats.isEmpty ? [] : [TGSettingItem(text: t("Delete all exceptions"), danger: true) { model.askClearExceptions() }])
+            return TGSystemChoices(title: t("Exceptions"), items: items)
+        default:
+            return nil
+        }
+    }
+
+    var needsSearch: Bool {
+        if case .exceptions(let chats) = sheet { return chats.count > 8 }
+        return false
+    }
+
+    var body: some View {
+        let t = store.t
+        switch sheet {
+        case .menu, .exceptions:
+            if let choices {
+                TGSettingChoices(store: store, title: choices.title, modern: modern, items: choices.items,
+                                 then: model.then, cancel: model.dismiss, search: needsSearch)
+            }
+        case .pick(let chats):
+            TGSettingChoices(store: store, title: t("Add exception"), modern: modern, items: chats.map { chat in
                 TGSettingItem(text: chat.name) { await model.chat(chat.id, name: chat.name) }
-            }, then: model.then, cancel: model.dismiss)
+            }, then: model.then,
+                             cancel: model.dismiss, search: true)
         case .form(let form):
             TGNotifyFormView(store: store, model: model, form: form, modern: modern)
         case .reactions(let form):
@@ -1468,6 +1558,14 @@ private struct TGNotifyFormView: View {
             TGSettingRadio(label: t("Sound"), options: model.soundChoices(form.current.sound, form.ringtones), chosen: $sound, modern: modern)
             TGSettingRadio(label: t("Stories") + " · " + t("Sound"), options: model.soundChoices(form.current.storiesSound, form.ringtones),
                            chosen: $storiesSound, modern: modern)
+            if case .chat(let peer) = form.target {
+                // 4.3 (punto 21): the chat stops being an exception.
+                if modern {
+                    Button(t("Remove"), role: .destructive) { model.removeException(peer) }.foregroundStyle(theme.danger).padding(.top, 8)
+                } else {
+                    TGButton(t("Remove"), danger: true) { model.removeException(peer) }
+                }
+            }
         }
     }
 }

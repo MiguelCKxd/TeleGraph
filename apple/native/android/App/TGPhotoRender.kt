@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -14,7 +15,14 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.ExifInterface
 import android.os.Build
+import android.text.Layout
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.style.ReplacementSpan
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntSize
 import java.io.File
 import kotlin.math.*
 import kotlinx.coroutines.currentCoroutineContext
@@ -31,18 +39,97 @@ internal data class PhotoInk(
 internal data class PhotoStroke(val frame: PhotoFrame, val ink: PhotoInk, val points: List<Offset>)
 
 internal data class PhotoLettering(
-    val content: String = "", val color: Int = Color.WHITE, val font: String = "sans-serif",
-    val style: Int = 0, val align: Paint.Align = Paint.Align.CENTER
-)
+    val words: PhotoWords = PhotoWords(), val color: Int = Color.WHITE, val font: String = "sans-serif",
+    val style: Int = 0, val align: Paint.Align = Paint.Align.CENTER, val pictures: Map<String, Bitmap> = emptyMap()
+) {
+    val content get() = words.content
+
+    fun updated(next: PhotoWords, doc: TGStickerDoc? = null, picture: Bitmap? = null): PhotoLettering {
+        val images = if (doc?.docId != null && picture != null) pictures + (doc.docId to picture) else pictures
+        val ids = next.spans.mapTo(mutableSetOf()) { it.id }
+        return copy(words = next, pictures = images.filterKeys { it in ids })
+    }
+}
+
+/** Draw the picked artwork at the font's size, including on the higher-resolution exported photo.
+ * StaticLayout handles bidi, line breaks and alignment for runs around a replacement. */
+private class PhotoEmojiSpan(private val image: Bitmap) : ReplacementSpan() {
+    override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int =
+        paint.textSize.roundToInt().coerceAtLeast(1)
+
+    override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,
+                      top: Int, y: Int, bottom: Int, paint: Paint) {
+        if (paint.style == Paint.Style.STROKE) return
+        val side = paint.textSize
+        val t = y + (paint.ascent() + paint.descent() - side) / 2f
+        canvas.drawBitmap(image, null, RectF(x, t, x + side, t + side), Paint(Paint.FILTER_BITMAP_FLAG))
+    }
+}
 
 internal data class PhotoLayer(
     val frame: PhotoFrame, val sticker: Bitmap? = null, val text: PhotoLettering = PhotoLettering(),
     val at: Offset = Offset(.5f, .5f), val scale: Float = 1f, val rotation: Float = 0f, val emoji: Boolean = false
-)
+) {
+    val isText get() = sticker == null && !emoji
+
+    fun duplicate(): PhotoLayer {
+        fun shifted(value: Float) = value + if (value > .8f) -.07f else .07f
+        return copy(at = Offset(shifted(at.x), shifted(at.y)))
+    }
+
+    /** Vectors in the original stamp frame, measured from its fixed centre. */
+    fun turned(start: Offset, end: Offset): PhotoLayer {
+        val before = start.getDistance()
+        val after = end.getDistance()
+        if (before < .001f || start == end) return this
+        val delta = atan2(end.y, end.x) - atan2(start.y, start.x)
+        val raw = (rotation + delta * (180 / PI).toFloat()) % 360f
+        val nearest = (raw / 90f).roundToInt() * 90f
+        val angle = if (after < .001f) rotation else if (abs(raw - nearest) < 3f) nearest else raw
+        return copy(scale = (scale * after / before).coerceIn(.18f, 4f), rotation = angle)
+    }
+}
+
+/** Screen-space handles use the same transform as the painted stamp, including
+ * crops and changes of perspective made since it was added. Never exported. */
+internal class PhotoSelection(private val transform: Matrix, bounds: RectF, private val density: Float) {
+    private val dp = density / transform.mapRadius(1f).coerceAtLeast(.001f)
+    private val halfWidth = max(38 * dp, bounds.width() / 2 + 10 * dp)
+    private val halfHeight = max(20 * dp, bounds.height() / 2 + 6 * dp)
+    private val box = RectF(-halfWidth, -halfHeight, halfWidth, halfHeight)
+    val screen = RectF().also { transform.mapRect(it, box) }
+    private val handles = floatArrayOf(-halfWidth, 0f, halfWidth, 0f).also { transform.mapPoints(it) }
+
+    fun onHandle(point: Offset) = (0..2 step 2).any { i ->
+        hypot(point.x - handles[i], point.y - handles[i + 1]) <= 22 * density
+    }
+
+    fun draw(canvas: Canvas) {
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = dp * 1.3f
+            pathEffect = DashPathEffect(floatArrayOf(7 * dp, 5 * dp), 0f)
+        }
+        canvas.save()
+        canvas.concat(transform)
+        canvas.drawRoundRect(box, 10 * dp, 10 * dp, ink)
+        canvas.restore()
+        ink.style = Paint.Style.FILL
+        ink.pathEffect = null
+        for (i in 0..2 step 2) {
+            ink.color = Color.WHITE
+            canvas.drawCircle(handles[i], handles[i + 1], 6 * density, ink)
+            ink.color = 0xff168cff.toInt()
+            canvas.drawCircle(handles[i], handles[i + 1], 4.5f * density, ink)
+        }
+    }
+}
 
 internal data class PhotoEdits(
     val frame: PhotoFrame = PhotoFrame(), val tuning: PhotoTuning = PhotoTuning(),
-    val strokes: List<PhotoStroke> = emptyList(), val layers: List<PhotoLayer> = emptyList()
+    val strokes: List<PhotoStroke> = emptyList(), val layers: List<PhotoLayer> = emptyList(),
+    val pose: StickerPose = StickerPose(), val mask: StickerMask = StickerMask()
 )
 
 internal fun decodePhoto(file: File, limit: Int): Bitmap {
@@ -114,7 +201,25 @@ internal class PhotoProjection(val source: Bitmap, val frame: PhotoFrame) {
         }
     }
 
-    fun decorate(canvas: Canvas, edits: PhotoEdits, selected: Int = -1, active: PhotoStroke? = null) {
+    fun selection(layer: PhotoLayer, display: IntSize, density: Float): PhotoSelection {
+        val view = if (layer.frame == frame) this else PhotoProjection(source, layer.frame)
+        val matrix = Matrix().apply {
+            setScale(layer.scale, layer.scale)
+            postRotate(layer.rotation)
+            postTranslate(layer.at.x * view.width, layer.at.y * view.height)
+            if (view !== this@PhotoProjection) postConcat(from(view))
+            postScale(display.width.toFloat() / width, display.height.toFloat() / height)
+        }
+        return PhotoSelection(matrix, view.stamp(null, layer), density)
+    }
+
+    fun vector(layer: PhotoLayer, point: Offset): Offset {
+        val view = if (layer.frame == frame) this else PhotoProjection(source, layer.frame)
+        val d = toLayer(layer, point) - layer.at
+        return Offset(d.x * view.width, d.y * view.height)
+    }
+
+    fun decorate(canvas: Canvas, edits: PhotoEdits, active: PhotoStroke? = null) {
         if (edits.strokes.isEmpty() && edits.layers.isEmpty() && active == null) return
         val previous = mutableMapOf(frame to this)
         fun viewOf(frame: PhotoFrame) = previous.getOrPut(frame) { PhotoProjection(source, frame) }
@@ -133,23 +238,14 @@ internal class PhotoProjection(val source: Bitmap, val frame: PhotoFrame) {
             if (active != null) stroke(canvas, active)
             if (erasing) canvas.restore()
         }
-        edits.layers.forEachIndexed { index, layer ->
+        for (layer in edits.layers) {
             val view = viewOf(layer.frame)
             canvas.save()
             if (view !== this) canvas.concat(from(view))
             canvas.translate(layer.at.x * view.width, layer.at.y * view.height)
             canvas.rotate(layer.rotation)
             canvas.scale(layer.scale, layer.scale)
-            val bounds = view.stamp(canvas, layer)
-            if (index == selected) {
-                bounds.inset(-view.unit * .015f, -view.unit * .015f)
-                canvas.drawRect(bounds, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.WHITE
-                    style = Paint.Style.STROKE
-                    strokeWidth = view.unit * .003f / layer.scale
-                    setShadowLayer(strokeWidth, 0f, 0f, Color.BLACK)
-                })
-            }
+            view.stamp(canvas, layer)
             canvas.restore()
         }
     }
@@ -228,6 +324,56 @@ internal class PhotoProjection(val source: Bitmap, val frame: PhotoFrame) {
         canvas.drawPath(path, ink)
     }
 
+    private fun richStamp(canvas: Canvas?, format: PhotoLettering): RectF {
+        val text = SpannableString(format.content)
+        for (span in format.words.spans) {
+            val image = format.pictures[span.id] ?: continue
+            if (format.content.startsWith(span.alt, span.at)) {
+                text.setSpan(PhotoEmojiSpan(image), span.at, span.at + span.alt.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
+        // Keep sub-pixel sizes legible when scaled down by laying out above the preview resolution.
+        val ink = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = format.color
+            typeface = Typeface.create(format.font, Typeface.BOLD)
+            textSize = 128f
+        }
+        val alignment = when (format.align) {
+            Paint.Align.LEFT -> Layout.Alignment.ALIGN_NORMAL
+            Paint.Align.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+            else -> Layout.Alignment.ALIGN_CENTER
+        }
+        val widthPx = ceil(Layout.getDesiredWidth(text, ink)).toInt().coerceAtLeast(1)
+        val layout = StaticLayout.Builder.obtain(text, 0, text.length, ink, widthPx)
+            .setAlignment(alignment).setIncludePad(false).build()
+        val scale = minOf(unit * .09f / ink.textSize, width * .88f / widthPx, height * .88f / layout.height)
+        val w = widthPx * scale / 2
+        val h = layout.height * scale / 2
+        val bounds = RectF(-w, -h, w, h)
+        val contrast = if (Color.luminance(format.color) < .35f) Color.WHITE else Color.BLACK
+        if (format.style == 2) {
+            val pad = ink.textSize * .2f * scale
+            bounds.inset(-pad, -pad / 2)
+            canvas?.drawRoundRect(bounds, pad, pad, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = contrast })
+        }
+        if (canvas == null) return bounds
+        canvas.save()
+        canvas.translate(-w, -h)
+        canvas.scale(scale, scale)
+        if (format.style == 1) {
+            ink.style = Paint.Style.STROKE
+            ink.strokeJoin = Paint.Join.ROUND
+            ink.strokeWidth = ink.textSize * .12f
+            ink.color = contrast
+            layout.draw(canvas)
+            ink.color = format.color
+            ink.style = Paint.Style.FILL
+        }
+        layout.draw(canvas)
+        canvas.restore()
+        return bounds
+    }
+
     private fun stamp(canvas: Canvas?, layer: PhotoLayer): RectF {
         layer.sticker?.let { bitmap ->
             val scale = unit * .32f / max(bitmap.width, bitmap.height)
@@ -238,6 +384,7 @@ internal class PhotoProjection(val source: Bitmap, val frame: PhotoFrame) {
             return rect
         }
         val format = layer.text
+        if (format.words.spans.isNotEmpty()) return richStamp(canvas, format)
         val lines = format.content.lines()
         val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = format.color
@@ -250,13 +397,13 @@ internal class PhotoProjection(val source: Bitmap, val frame: PhotoFrame) {
         val halfWidth = lines.maxOf { ink.measureText(it) } / 2
         val halfHeight = (ink.descent() - ink.ascent() + (lines.size - 1) * ink.fontSpacing) / 2
         val bounds = RectF(-halfWidth, -halfHeight, halfWidth, halfHeight)
-        if (canvas == null) return bounds
         val contrast = if (Color.luminance(format.color) < .35f) Color.WHITE else Color.BLACK
         if (format.style == 2) {
             val pad = ink.textSize * .2f
             bounds.inset(-pad, -pad / 2)
-            canvas.drawRoundRect(bounds, pad, pad, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = contrast })
+            canvas?.drawRoundRect(bounds, pad, pad, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = contrast })
         }
+        if (canvas == null) return bounds
         val x = when (format.align) {
             Paint.Align.LEFT -> -halfWidth
             Paint.Align.RIGHT -> halfWidth

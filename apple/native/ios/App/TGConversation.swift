@@ -117,6 +117,15 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
     public var size: Int64?
     public var duration: Int?
     public var voice = false
+    /// 4.3: the transcription made of a voice or round video message, and whether Telegram is still writing it.
+    public var transcript: String?
+    public var transcriptPending = false
+    /// Whether the transcription is open under the player (Telegram's «→A» toggles it).
+    public var transcriptOpen = false
+    /// 4.3: the album the photo or video belongs to (Telegram's `grouped_id`), and, on an album's first
+    /// message as the chat draws it, every message of the album in order (TGChatRows).
+    public var album: String?
+    public var albumItems: [TGMessage] = []
     public var title: String?
     public var performer: String?
     public var time = ""
@@ -137,6 +146,10 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
     /// Phase 3f: its poll, and when a message for later goes (seconds since 1970).
     public var poll: TGPoll?
     public var scheduled: Double?
+    /// 4.3: a message for later's words, its text or caption, that an edit starts from (nil: it has none).
+    public var words: String?
+    /// 4.3: it waits for the other person to come online («Send when online»), not for a time.
+    public var whenOnline = false
     /// Phase 3i: its formatting (UTF-16, as the core sends it).
     public var formats: [TGFormat] = []
     public var emoji: [TGDraftEmoji] = []
@@ -182,6 +195,7 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
         caption = value["caption"]?.string
         kind = value["kind"]?.string.flatMap { $0.isEmpty ? nil : $0 }
         visual = value["visual"]?.bool ?? false
+        album = value["album"]?.string
         width = Int(value["w"]?.int ?? 0)
         height = Int(value["h"]?.int ?? 0)
         filename = value["filename"]?.string.flatMap { $0.isEmpty ? nil : $0 }
@@ -189,6 +203,8 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
         size = value["size"]?.int
         duration = value["duration"]?.int.map { Int($0) }
         voice = value["voice"]?.bool ?? false
+        transcript = value["transcript"]?.string
+        transcriptPending = value["transcript_pending"]?.bool ?? false
         title = value["title"]?.string.flatMap { $0.isEmpty ? nil : $0 }
         performer = value["performer"]?.string.flatMap { $0.isEmpty ? nil : $0 }
         time = value["time"]?.string ?? ""
@@ -209,6 +225,8 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
         } ?? []
         poll = TGPoll(value["poll"])
         scheduled = value["scheduled"]?.double
+        words = value["words"]?.string
+        whenOnline = value["when_online"]?.bool ?? false
         formats = TGFormat.list(value["formats"])
         if let spans = value["custom_spans"]?.array, !spans.isEmpty {
             emoji = TGDraftEmoji.list(.array(spans), text: body)
@@ -384,15 +402,30 @@ public enum TGChatLine: Identifiable, Hashable, Sendable {
 struct TGChatRows: RandomAccessCollection {
     struct Row: Identifiable {
         let id: String
+        /// The message's index (an album's first), or `messages.count` plus the pending one's.
         let index: Int
     }
     let messages: [TGMessage]
     let pending: [TGPending]
+    /// 4.3: the messages that get a row. An album is one row, its first message's, as Telegram draws it.
+    private let shown: [Int]
     var startIndex: Int { 0 }
-    var endIndex: Int { messages.count + pending.count }
+    var endIndex: Int { shown.count + pending.count }
+
+    init(messages: [TGMessage], pending: [TGPending]) {
+        self.messages = messages
+        self.pending = pending
+        var shown: [Int] = []
+        shown.reserveCapacity(messages.count)
+        for index in messages.indices {
+            if index > 0, let album = messages[index].album, messages[index - 1].album == album { continue }
+            shown.append(index)
+        }
+        self.shown = shown
+    }
 
     // Pages stay in strictly increasing ID order, even after jumping to a result.
-    func lowerBound(_ id: Int64) -> Int {
+    static func lowerBound(_ messages: [TGMessage], _ id: Int64) -> Int {
         var lower = 0, upper = messages.count
         while lower < upper {
             let mid = lower + (upper - lower) / 2
@@ -401,12 +434,32 @@ struct TGChatRows: RandomAccessCollection {
         return lower
     }
 
-    subscript(index: Int) -> Row {
-        Row(id: index < messages.count ? "m\(messages[index].id)" : "p\(pending[index - messages.count].key)", index: index)
+    subscript(position: Int) -> Row {
+        if position < shown.count {
+            let index = shown[position]
+            return Row(id: "m\(messages[index].id)", index: index)
+        }
+        let index = position - shown.count
+        return Row(id: "p\(pending[index].key)", index: messages.count + index)
     }
 
     func line(_ row: Row) -> TGChatLine {
-        row.index < messages.count ? .message(messages[row.index]) : .pending(pending[row.index - messages.count])
+        guard row.index < messages.count else { return .pending(pending[row.index - messages.count]) }
+        var message = messages[row.index]
+        if let album = message.album {
+            var end = row.index + 1
+            while end < messages.count, messages[end].album == album { end += 1 }
+            if end - row.index > 1 { message.albumItems = Array(messages[row.index..<end]) }
+        }
+        return .message(message)
+    }
+
+    /// The row a message is drawn in: a photo of an album is in its album's row.
+    func rowID(_ id: Int64) -> String {
+        var index = Self.lowerBound(messages, id)
+        guard index < messages.count, messages[index].id == id else { return "m\(id)" }
+        while index > 0, let album = messages[index].album, messages[index - 1].album == album { index -= 1 }
+        return "m\(messages[index].id)"
     }
 }
 
@@ -426,6 +479,15 @@ extension TGChat {
 }
 
 extension TGMessage {
+    /// 4.3: an album's text, shown under its photos (Telegram: the first photo with a caption, else the first).
+    var albumCarrier: TGMessage { albumItems.first { !$0.body.isEmpty } ?? albumItems.first ?? self }
+    /// Where the album's reactions are: the photo that already has some, else the carrier.
+    var albumReactor: TGMessage { albumItems.first { !$0.reactions.isEmpty } ?? albumCarrier }
+    /// The messages an action on the whole album covers (one for an ordinary message).
+    var albumIDs: [Int64] { albumItems.isEmpty ? [id] : albumItems.map(\.id) }
+    /// An album of photos and videos, drawn as a grid; an album of files is drawn as their list.
+    var visualAlbum: Bool { albumItems.count > 1 && albumItems.allSatisfy(\.visual) }
+
     /// The first link in what it says, for «Open link» and «Copy link».
     public var link: URL? {
         guard !body.isEmpty, let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
@@ -452,6 +514,15 @@ public final class TGConversation: ObservableObject {
     @Published public private(set) var messages: [TGMessage] = []
     /// True until the first page arrives.
     @Published public private(set) var loading = false
+    /// 4.3: «Vista previa» from the chat list: the chat is open without marking anything as read
+    /// (the core's `open` with `read: false`) until «Mark as read» or the next normal opening.
+    @Published public private(set) var preview = false
+    /// The chat the next `open` shows as a preview; the list sets it right before going to the chat.
+    public var previewNext: Int64?
+    /// 4.3: the chat whose «Scheduled messages» rise once it is open (its menu in the chat list).
+    public var scheduledNext: Int64?
+    /// How long after opening the chat its scheduled messages rise, once the screen has come in.
+    private static let scheduledDelay: UInt64 = 450_000_000
     @Published public private(set) var loadingOlder = false
     /// No earlier messages to ask for.
     @Published public private(set) var reachedStart = false
@@ -469,6 +540,15 @@ public final class TGConversation: ObservableObject {
     /// The message the next one answers, and the one being edited.
     @Published public private(set) var replyTo: Int64?
     @Published public private(set) var editing: Int64?
+    /// 4.3: the message for later being edited in the input bar (``editing`` is its number), as in Telegram:
+    /// words, formatting, emoji and a new photo, video or file, never a voice message.
+    @Published public private(set) var scheduledEditing: TGMessage?
+    /// What was attached for the draft when the edit began, back in the bar when it ends.
+    private var attachmentsBeforeEdit: [TGAttachment] = []
+    /// «+» and «☺» in the input bar: for a new message and for the edit of one for later.
+    public var composesAttachments: Bool { editing == nil || scheduledEditing != nil }
+    /// Editing a message already sent: its words only, plain (a message for later is written as a new one).
+    public var editsSent: Bool { editing != nil && scheduledEditing == nil }
     /// The composer's text; `composerRevision` changes when it is replaced from here.
     /// 4.0.1: a key typed changed it and redrew the whole chat (every message) once per key. Now it only
     /// tells the screen when what the screen draws from it changes: whether there is something to send
@@ -592,7 +672,9 @@ public final class TGConversation: ObservableObject {
 
     public func message(_ id: Int64?) -> TGMessage? {
         guard let id else { return nil }
-        let lower = rows.lowerBound(id)
+        // A message for later is not in the history; while it is edited it stands for its own number.
+        if let scheduledEditing, scheduledEditing.id == id, editing == id { return scheduledEditing }
+        let lower = TGChatRows.lowerBound(messages, id)
         guard lower < messages.count, messages[lower].id == id else { return nil }
         return messages[lower]
     }
@@ -609,6 +691,7 @@ public final class TGConversation: ObservableObject {
 
     private func reset() {
         composeSession = UUID()
+        preview = false
         reactionChoices = ["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥"]
         doubleTapReaction = "👍"
         peer = nil
@@ -643,6 +726,7 @@ public final class TGConversation: ObservableObject {
         detached = false
         wantsLatest = false
         attachments = []
+        photoCaptions = [:]
         uploading = 0
         photoQuality = "sd"
         draftFiles = []
@@ -693,6 +777,17 @@ public final class TGConversation: ObservableObject {
         self.peer = peer
         self.account = account
         self.topic = topic
+        let previewing = topic == nil && previewNext == peer
+        previewNext = nil
+        preview = previewing
+        if topic == nil, scheduledNext == peer {
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: Self.scheduledDelay)
+                guard let self, self.peer == peer, self.account == account, self.topic == nil else { return }
+                self.tool = .scheduled
+            }
+        }
+        scheduledNext = nil
         loading = true
         let openedAt = composerRevision
         let previous = closing[peer]?.task
@@ -711,7 +806,7 @@ public final class TGConversation: ObservableObject {
                     return
                 }
             } else {
-                answer = try? await api.open(peer: Self.number(peer))
+                answer = try? await api.open(peer: Self.number(peer), read: previewing ? .bool(false) : nil)
             }
             guard current(peer, account, place: topic.map { .topic($0.id) }), !Task.isCancelled else { return }
             guard let answer, answer.object != nil else {
@@ -825,6 +920,18 @@ public final class TGConversation: ObservableObject {
     }
 
     /// Leaves the chat: the composer's text stays as its draft.
+    /// Ends the preview: the core marks the chat as read now (and from here on, as a normal opening).
+    public func endPreview() async {
+        guard preview, let peer else { return }
+        let account = self.account
+        do {
+            _ = try await api.read(peer: Self.number(peer))
+            if current(peer, account) { preview = false }
+        } catch {
+            if current(peer, account) { store.toast = store.failureText(error) ?? store.toast }
+        }
+    }
+
     public func close() {
         guard let peer else { return }
         loadTask?.cancel()
@@ -910,6 +1017,9 @@ public final class TGConversation: ObservableObject {
         let text: String
         let emoji: [TGDraftEmoji]
         let formats: [TGFormat]
+        // Only ai_write returns the draft's spans as well as the preview, including an explicit empty list.
+        var draftFormats: [TGDraftFormat]?
+        var diff: JSONValue?
     }
 
     func composeInput(_ chat: TGChat) -> ComposeInput? {
@@ -926,6 +1036,11 @@ public final class TGConversation: ObservableObject {
 
     func composeAI(_ input: ComposeInput, mode: String, language: String?) async throws -> ComposeResult? {
         guard composeCurrent(input), !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        if input.editing == nil, !input.formats.isEmpty || !input.emoji.isEmpty {
+            let options = TGAIWriterOptions(proofread: mode == "proofread", emojify: mode == "emojify",
+                                            language: mode == "translate" ? language ?? interfaceLanguage : "")
+            return try await rewriteDraft(input, options: options, client: api)
+        }
         let spans = TGDraftEmoji.spans(input.emoji, in: input.text).array ?? []
         let pairs = spans.compactMap { span -> JSONValue? in
             guard let id = span[2], let alt = span[3] else { return nil }
@@ -955,6 +1070,7 @@ public final class TGConversation: ObservableObject {
             return
         }
         changed(result.text, emoji: result.emoji)
+        if editing == nil, let formats = result.draftFormats { composerFormats = formats }
         composerRevision += 1
         composerFocus += 1
     }
@@ -965,10 +1081,26 @@ public final class TGConversation: ObservableObject {
         composerRevision += 1
     }
 
+    /// 4.3: the text of one photo of an album that is not the first, set in the photo editor.
+    /// The first photo's text is the composer's; the others' stay on their photo (seen in the viewer).
+    @Published public private(set) var photoCaptions: [String: String] = [:]
+
+    /// Whether the photo editor writes this attachment's own text rather than the composer's.
+    func ownsCaption(_ key: String?) -> Bool {
+        guard let key, attachments.count > 1, editing == nil else { return false }
+        return attachments.firstIndex { $0.key == key }.map { $0 > 0 } ?? false
+    }
+
+    func setOwnCaption(_ text: String, for key: String) {
+        guard ownsCaption(key) else { return }
+        let trimmed = String(text.prefix(4096))
+        photoCaptions[key] = trimmed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : trimmed
+    }
+
     /// The text changed: «typing…» for the other side (at most every 5 s) and the draft after a pause.
     public func edited(_ text: String) {
         guard peer != nil, text != composerText else { return }
-        changed(text, emoji: editing == nil ? TGDraftEmoji.follow(composerEmoji, from: composerText, to: text) : composerEmoji)
+        changed(text, emoji: !editsSent ? TGDraftEmoji.follow(composerEmoji, from: composerText, to: text) : composerEmoji)
     }
 
     /// The composer now holds `text`, with `emoji` in it.
@@ -977,7 +1109,7 @@ public final class TGConversation: ObservableObject {
         // 4.0.1: assigned only when they change: each assignment redraws the chat.
         if composerEmoji != emoji { composerEmoji = emoji }
         // Phase 3i: the formatting follows its words (app.js refreshFormats).
-        if editing == nil, !composerFormats.isEmpty {
+        if !editsSent, !composerFormats.isEmpty {
             let formats = TGDraftFormat.follow(composerFormats, text: text)
             if formats != composerFormats { composerFormats = formats }
         }
@@ -1042,7 +1174,12 @@ public final class TGConversation: ObservableObject {
     }
 
     /// How many more files fit (ten go with a message).
-    public var attachmentRoom: Int { max(0, 10 - attachments.count - uploading) }
+    /// 4.3: up to 100 files; the core sends them as albums of 10 (core.MAX_ATTACHMENTS).
+    public static let maxAttachments = 100
+    public var attachmentRoom: Int {
+        // 4.3: the edit of a message for later replaces one photo, video or file.
+        max(0, (scheduledEditing == nil ? Self.maxAttachments : 1) - attachments.count - uploading)
+    }
 
     /// A file chosen in the system: it goes to the core and then waits over the composer. `asFile`
     /// (the files' picker) sends photos untouched, as app.js does for «Archivo».
@@ -1057,7 +1194,7 @@ public final class TGConversation: ObservableObject {
             return false
         }
         uploading = max(0, uploading - 1)
-        guard let added = TGAttachment(answer?["result"]), attachments.count < 10 else {
+        guard let added = TGAttachment(answer?["result"]), attachments.count < Self.maxAttachments else {
             if let key = answer?["result"]?["key"]?.string { _ = try? await api.discardFiles(keys: [.string(key)]) }
             store.toast = store.t("Error")
             TGHaptics.error()
@@ -1092,7 +1229,7 @@ public final class TGConversation: ObservableObject {
 
     /// Replace only the staged photo that was edited. Keep its place even in a full album.
     func replacePhoto(_ original: TGAttachment, file: URL) async -> Bool {
-        guard let peer, !store.locked, attachments.contains(original), editing == nil else { return false }
+        guard let peer, !store.locked, attachments.contains(original), composesAttachments else { return false }
         let session = composeSession, account = account
         let name = (original.name as NSString).deletingPathExtension + ".png"
         uploading += 1
@@ -1105,6 +1242,7 @@ public final class TGConversation: ObservableObject {
             return false
         }
         attachments[index] = photo
+        photoCaptions[photo.key] = photoCaptions.removeValue(forKey: original.key)
         saveDraftSoon()
         Task { _ = try? await api.discardFiles(keys: [.string(original.key)]) }
         return true
@@ -1114,6 +1252,7 @@ public final class TGConversation: ObservableObject {
     public func removeAttachment(_ key: String) {
         guard attachments.contains(where: { $0.key == key }) else { return }
         attachments.removeAll { $0.key == key }
+        photoCaptions[key] = nil
         saveDraftSoon()
         Task { _ = try? await api.discardFiles(keys: [.string(key)]) }
     }
@@ -1127,7 +1266,7 @@ public final class TGConversation: ObservableObject {
     /// The composer has something to send: text or files, and none of them still on its way.
     public var canSubmit: Bool {
         uploading == 0 && (!composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                           || (editing == nil && !attachments.isEmpty))
+                           || (composesAttachments && !attachments.isEmpty))
     }
 
     public func reply(_ id: Int64?) {
@@ -1139,7 +1278,7 @@ public final class TGConversation: ObservableObject {
 
     /// Editing uses the original message's emoji, independently of any pending draft.
     func visibleEmoji(in text: String) -> [TGDraftEmoji] {
-        guard let editing else { return composerEmoji }
+        guard let editing, scheduledEditing == nil else { return composerEmoji }
         guard let original = message(editing) else { return [] }
         return TGDraftEmoji.follow(original.emoji, from: original.body, to: text)
     }
@@ -1153,7 +1292,26 @@ public final class TGConversation: ObservableObject {
         composerRevision += 1
     }
 
+    /// 4.3: edit a message for later in the input bar (its words; the attachments of the draft wait aside).
+    public func startEditingScheduled(_ message: TGMessage) {
+        if scheduledEditing == nil { attachmentsBeforeEdit = attachments }
+        attachments = []
+        scheduledEditing = message
+        editing = message.id
+        replyTo = nil
+        composerText = message.words ?? ""
+        // Its custom emoji stay where they are when they were placed in these very words.
+        composerEmoji = message.body == (message.words ?? "") ? message.emoji : []
+        composerFormats = []
+        composerRevision += 1
+    }
+
     public func cancelEditing() {
+        if scheduledEditing != nil {
+            scheduledEditing = nil
+            attachments = attachmentsBeforeEdit
+            attachmentsBeforeEdit = []
+        }
         editing = nil
         replyTo = draftReply
         composerText = draft
@@ -1173,9 +1331,15 @@ public final class TGConversation: ObservableObject {
         let editing = self.editing, reply = replyTo, emoji = composerEmoji, formatting = composerFormats
         let custom = TGDraftEmoji.spans(visibleEmoji(in: text), in: text)
         let spans = TGDraftFormat.spans(formatting, in: text)
+        if let scheduled = scheduledEditing {
+            return await submitScheduled(scheduled, text: text, spans: spans, custom: custom)
+        }
         // Files go with a new message only; its text is their caption (and may be empty).
         let files = editing == nil ? attachments : []
         let quality = photoQuality
+        // 4.3: each photo's own text (from the editor) goes with it; nil when none has one.
+        let own = files.map { photoCaptions[$0.key] ?? "" }
+        let captions: JSONValue? = own.contains(where: { !$0.isEmpty }) ? .array(own.map(JSONValue.string)) : nil
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return false }
         draftTask?.cancel()
         // An edit that changes nothing only leaves the editing (app.js: nothing is sent).
@@ -1195,6 +1359,7 @@ public final class TGConversation: ObservableObject {
             draftEmoji = []
             draftFormats = []
             attachments = []
+            photoCaptions = [:]
             draftFiles = []
         }
         let thread = thread, topicValue = topicValue
@@ -1207,7 +1372,7 @@ public final class TGConversation: ObservableObject {
                                                  replyTo: reply.map(Self.number) ?? .null, silent: silent ? .bool(true) : nil,
                                                  schedule: schedule.map(JSONValue.string), account: account.map(JSONValue.string),
                                                  threadRoot: thread, spans: spans, custom: custom, topicId: topicValue,
-                                                 photoQuality: .string(quality))
+                                                 photoQuality: .string(quality), captions: captions)
                 } else {
                     try await self.api.send(peer: Self.number(peer), text: .string(text), replyTo: reply.map(Self.number) ?? .null,
                                             silent: silent ? .bool(true) : nil, schedule: schedule.map(JSONValue.string),
@@ -1237,12 +1402,25 @@ public final class TGConversation: ObservableObject {
         }
         if done {
             TGHaptics.success()
-            if schedule != nil, current(peer, account) { store.toast = store.t("Schedule message") + " ✓" }
+            if let schedule, current(peer, account) {
+                store.toast = store.t(schedule == "online" ? "Send when online" : "Schedule message") + " ✓"
+            }
         }
         return done
     }
 
     @discardableResult
+    /// 4.3: a whole album at once.
+    public func delete(_ ids: [Int64], everyone: Bool) async -> Bool {
+        guard let peer, let first = ids.first else { return false }
+        if ids.count == 1 { return await delete(first, everyone: everyone) }
+        let account = self.account
+        return await run(peer, account) {
+            try await self.api.deleteMany(peer: Self.number(peer), ids: .array(ids.sorted().map(Self.number)),
+                                          everyone: .bool(everyone), account: account.map(JSONValue.string))
+        }
+    }
+
     public func delete(_ id: Int64, everyone: Bool) async -> Bool {
         guard let peer else { return false }
         let account = self.account
@@ -1448,6 +1626,60 @@ public final class TGConversation: ObservableObject {
         return TGMessage.list(list).filter { topic == nil || $0.topicID == topic?.id }
     }
 
+    /// 4.3: new words (nil keeps them), a new time or both for a message for later: the list that is left,
+    /// or nil when it failed (the reason is the toast).
+    /// The time a message for later keeps when only its words or its file change.
+    static func keptTime(_ message: TGMessage) -> String {
+        message.whenOnline ? "online" : TGScheduleSheet.stamp(Date(timeIntervalSince1970: message.scheduled ?? Date().timeIntervalSince1970))
+    }
+
+    /// 4.3: saves the edit of a message for later made in the input bar, then shows the list again. Only what
+    /// changed goes: the same words keep their formatting and custom emoji; a new attachment takes the place of
+    /// its photo, video or file.
+    private func submitScheduled(_ scheduled: TGMessage, text: String, spans: JSONValue?, custom: JSONValue?) async -> Bool {
+        guard let peer else { return false }
+        let account = self.account, file = attachments.first
+        // New words, formatting or custom emoji (the ones it came with are the same words' own).
+        let changed = text != (scheduled.words ?? "") || !composerFormats.isEmpty
+            || composerEmoji != (scheduled.body == (scheduled.words ?? "") ? scheduled.emoji : [])
+        guard changed || file != nil else {
+            cancelEditing()
+            tool = .scheduled
+            return true
+        }
+        // A text alone cannot become empty; a photo's or a file's caption can.
+        let media = scheduled.kind != nil && scheduled.kind != "webpage"
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || file != nil || media else { return false }
+        draftTask?.cancel()
+        let done = await write { [self] in
+            await run(peer, account) {
+                try await self.api.scheduledEdit(peer: Self.number(peer), id: Self.number(scheduled.id),
+                                                 schedule: .string(Self.keptTime(scheduled)),
+                                                 text: changed ? .string(text) : nil, spans: changed ? spans : nil,
+                                                 custom: changed ? custom : nil, media: file.map { .string($0.key) })
+            }
+        }
+        guard done, current(peer, account) else { return false }
+        if file != nil { attachmentsBeforeEdit.removeAll { $0.key == file?.key } }
+        cancelEditing()
+        TGHaptics.success()
+        store.toast = store.t("Saved.")
+        tool = .scheduled
+        return true
+    }
+
+    public func scheduledEdit(_ id: Int64, text: String?, when: String) async -> [TGMessage]? {
+        guard let peer else { return nil }
+        let account = self.account
+        guard let list = await answer(peer, account, {
+            try await self.api.scheduledEdit(peer: Self.number(peer), id: Self.number(id), schedule: .string(when),
+                                             text: text.map(JSONValue.string))
+        }), current(peer, account) else { return nil }
+        TGHaptics.success()
+        store.toast = store.t("Saved.")
+        return TGMessage.list(list).filter { topic == nil || $0.topicID == topic?.id }
+    }
+
     /// An article whole (app.js articleView): its text and how many photos its carousel has.
     public func article(_ id: Int64) async -> (text: String, photos: Int)? {
         guard let peer else { return nil }
@@ -1619,19 +1851,30 @@ public final class TGConversation: ObservableObject {
         tool = .result(title: store.t("Summarize with Telegram AI"), text: result["text"]?.string ?? "")
     }
 
-    /// «Transcribe audio» of a voice or round video message (app.js transcribeMessage).
+    /// «Transcribe audio» of a voice or round video message: as Telegram, the text opens under the player
+    /// (pending while Telegram writes it; the `transcript` event brings the rest). A second tap closes it.
     public func transcribe(_ message: TGMessage) async {
-        guard let peer else { return }
-        let account = self.account, loading = store.t("Cargando...")
-        store.toast = loading
+        guard let peer, let index = messages.firstIndex(where: { $0.id == message.id }) else { return }
+        if messages[index].transcriptOpen {
+            messages[index].transcriptOpen = false
+            return
+        }
+        messages[index].transcriptOpen = true
+        if let text = messages[index].transcript, !text.isEmpty, !messages[index].transcriptPending { return }
+        let account = self.account
+        messages[index].transcriptPending = true
         guard let result = await answer(peer, account, {
             try await self.api.transcribe(peer: Self.number(peer), id: Self.number(message.id))
-        }), current(peer, account) else { return }
-        tool = .result(title: store.t("Transcribe audio"), text: result["text"]?.string ?? "")
-        if result["pending"]?.bool == true {
-            store.toast = store.t("Transcription pending. Open this action again later.")
-        } else if store.toast == loading {
-            store.toast = nil
+        }), current(peer, account) else {
+            if let index = messages.firstIndex(where: { $0.id == message.id }) {
+                messages[index].transcriptOpen = false
+                messages[index].transcriptPending = false
+            }
+            return
+        }
+        if let index = messages.firstIndex(where: { $0.id == message.id }) {
+            messages[index].transcript = result["text"]?.string ?? ""
+            messages[index].transcriptPending = result["pending"]?.bool ?? false
         }
     }
 
@@ -1675,6 +1918,22 @@ public final class TGConversation: ObservableObject {
         }), current(peer, account) else { return }
         tool = .reactions(id: message.id, values: data["standard"]?.array?.compactMap(\.string) ?? [],
                           custom: data["custom"]?.array?.compactMap(\.string) ?? [])
+    }
+
+    /// 4.3 (point 10): a long press on a reaction lists who reacted, starting on that reaction.
+    public func showReactors(_ message: TGMessage, value: String) {
+        guard peer != nil, !message.reactions.isEmpty else { return }
+        tool = .reactors(id: message.id, value: value, reactions: message.reactions)
+    }
+
+    /// A page of who reacted to message [id] (with [value], or with anything when nil) and where the next starts.
+    func reactors(id: Int64, value: String?, offset: String?) async throws -> (people: [TGReactor], next: String?) {
+        guard let peer, let account else { throw CancellationError() }
+        let answer = try await api.reactionList(account: .string(account), peer: Self.number(peer), id: Self.number(id),
+                                                value: value.map { .string($0) }, offset: offset.map { .string($0) })
+        guard current(peer, account) else { throw CancellationError() }
+        let people = (answer["people"]?.array ?? []).compactMap(TGReactor.init)
+        return (people, answer["next"]?.string)
     }
 
     /// A date as a message's menu writes it: «10 dic 2026, 12:30».
@@ -1741,12 +2000,12 @@ public final class TGConversation: ObservableObject {
     /// is); with `id` it is a custom emoji, which goes with the message and the draft (app.js
     /// insertDraftEmoji: not while editing a message, which keeps plain text). `at` (UTF-16) puts it elsewhere.
     public func insertEmoji(_ alt: String, id: String? = nil, at: Int? = nil, focus: Bool = true) {
-        guard peer != nil, !alt.isEmpty, id == nil || editing == nil else { return }
+        guard peer != nil, !alt.isEmpty, id == nil || !editsSent else { return }
         let units = Array(composerText.utf16)
         let place = min(max(at ?? units.count, 0), units.count)
         let text = String(decoding: units[..<place], as: UTF16.self) + alt + String(decoding: units[place...], as: UTF16.self)
         var emoji = composerEmoji
-        if editing == nil {
+        if !editsSent {
             // Those after it move; one it fell inside is gone.
             let length = alt.utf16.count
             emoji = emoji.compactMap { item in
@@ -1797,10 +2056,14 @@ public final class TGConversation: ObservableObject {
     }
 
     /// «Select»: chooses a message or lets it go; leaving none ends the selection.
-    public func toggleSelected(_ id: Int64) {
-        guard message(id)?.service == false else { return }
+    public func toggleSelected(_ id: Int64) { toggleSelected([id]) }
+
+    /// 4.3: an album is chosen (or left) whole.
+    public func toggleSelected(_ ids: [Int64]) {
+        let usable = ids.filter { message($0)?.service == false }
+        guard !usable.isEmpty else { return }
         var chosen = selection ?? []
-        if chosen.contains(id) { chosen.remove(id) } else { chosen.insert(id) }
+        if usable.allSatisfy(chosen.contains) { chosen.subtract(usable) } else { chosen.formUnion(usable) }
         selection = chosen.isEmpty ? nil : chosen
         TGHaptics.tap()
     }
@@ -1889,7 +2152,7 @@ public final class TGConversation: ObservableObject {
     /// the link's sheet, or on iOS 17); the format bar moves the cursor itself.
     @discardableResult
     public func format(_ style: String, start: Int, end: Int, argument: String = "", caret: Bool = true) -> Bool {
-        guard peer != nil, editing == nil else { return false }
+        guard peer != nil, !editsSent else { return false }
         let length = composerText.utf16.count
         let from = min(max(min(start, end), 0), length), to = min(max(max(start, end), 0), length)
         if style == "clear" {
@@ -2058,7 +2321,7 @@ public final class TGConversation: ObservableObject {
     }
 
     private func replace(_ message: TGMessage) {
-        let index = rows.lowerBound(message.id)
+        let index = TGChatRows.lowerBound(messages, message.id)
         if index < messages.count, messages[index].id == message.id, messages[index] != message {
             messages[index] = message
         }
@@ -2066,7 +2329,7 @@ public final class TGConversation: ObservableObject {
 
     private func upsert(_ message: TGMessage) {
         if let last = messages.last, last.id >= message.id {
-            let index = rows.lowerBound(message.id)
+            let index = TGChatRows.lowerBound(messages, message.id)
             if messages[index].id != message.id { messages.insert(message, at: index) }
             else if messages[index] != message { messages[index] = message }
         } else {
@@ -2097,7 +2360,7 @@ public final class TGConversation: ObservableObject {
     /// The conversation's events. True when the event was one of them (even for another chat).
     @discardableResult
     func receive(_ event: TGEvent) -> Bool {
-        guard ["history", "message", "edit", "delete", "read", "outbox", "draft", "header", "chat_translation", "reply_styles"].contains(event.type)
+        guard ["history", "message", "edit", "delete", "read", "outbox", "draft", "header", "chat_translation", "reply_styles", "transcript"].contains(event.type)
         else { return false }
         // Comments asked for: the channel's own events are not theirs (app.js: open.thread).
         guard let peer, !awaitingThread, event.account == nil || event.account == account, event.data["peer"]?.int == peer else { return true }
@@ -2125,7 +2388,7 @@ public final class TGConversation: ObservableObject {
             if detached { return true }
             // The latest messages again: the earlier pages already loaded stay before them (app.js).
             let oldest = fresh.first?.id ?? .max
-            let start = rows.lowerBound(oldest)
+            let start = TGChatRows.lowerBound(messages, oldest)
             if !messages[start...].elementsEqual(fresh) { messages.replaceSubrange(start..., with: fresh) }
             if loading { loading = false }
         case "message":
@@ -2142,6 +2405,13 @@ public final class TGConversation: ObservableObject {
                     upsert(message)
                     translatePending()
                 }
+            }
+        case "transcript":
+            // 4.3: a transcription asked for, or finished by Telegram later, goes under its message.
+            guard let id = data["id"]?.int else { break }
+            if let index = messages.firstIndex(where: { $0.id == id }) {
+                messages[index].transcript = data["text"]?.string ?? ""
+                messages[index].transcriptPending = data["pending"]?.bool ?? false
             }
         case "edit":
             if let message = TGMessage(data["message"]) {

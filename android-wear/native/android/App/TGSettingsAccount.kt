@@ -95,11 +95,19 @@ internal suspend fun TGSettings.loadTab(tab: TGSettingsTab) {
                 if (state.value.me == null) call { api.myProfile() as? JSONObject }?.getOrNull()?.let { me -> update { it.copy(me = me) } }
                 val lock = runCatching { api.lockInfo() }.getOrNull()
                 if (lock != null && current()) shell.adoptLock(lock)
+                loadPrivacy()
             }
             TGSettingsTab.PREMIUM -> if (state.value.premium == null) {
                 call { api.premiumSettings() as? JSONObject }?.getOrNull()?.let { data -> update { it.copy(premium = data) } }
             }
             TGSettingsTab.LOGOS -> loadLogos()
+            TGSettingsTab.NOTIFICATIONS -> call { api.accountNotifications() as? JSONArray }?.getOrNull()?.let { list ->
+                update { it.copy(accountNotify = (0 until list.length()).mapNotNull(list::optJSONObject)) }
+            }
+            TGSettingsTab.DATA -> {
+                loadAutoSave()
+                loadAutoDownload()
+            }
             else -> {}
         }
     } finally {
@@ -151,6 +159,7 @@ internal fun TGSettings.accountSections(): List<TGSettingSection> {
         locking += TGSettingRow.Button("a:lock_enable", t("Enable app lock"))
     }
     sections += TGSettingSection(t("App lock"), locking)
+    sections += privacySections()  // 4.3 (punto 21).
     if (device == "iOS") sections += TGSettingSection("Siri", listOf(TGSettingRow.Button("a:siri", t("Nombres de chats para Siri"))))
     return sections
 }

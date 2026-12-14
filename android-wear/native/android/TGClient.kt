@@ -61,7 +61,9 @@ class TGClient(private val port: Int, private val token: String, val windowAccou
         }
 
     /** POST /api/<method>. Retries while the local server comes back, like the web interface did. */
-    suspend fun call(method: String, params: Map<String, Any?>): Any? = request(method, params, retry = true)
+    suspend fun call(method: String, params: Map<String, Any?>): Any? = request(method, params,
+        retry = method != "sticker_create" && method != "mini_app_open" && method != "mini_app_session" &&
+            method != "ai_write" && method != "ai_tone" && method != "news_update" && method != "news_action")
 
     /** Opening a task and sending a message must not be replayed after an ambiguous response. */
     suspend fun callOnce(method: String, params: Map<String, Any?>): Any? = request(method, params, retry = false)

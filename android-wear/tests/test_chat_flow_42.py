@@ -27,12 +27,20 @@ class ChatFlow(unittest.TestCase):
         program = '''
 import Foundation
 ''' + section(rich, 'public struct TGTextLink:', '/// A stretch') + '''
-public struct TGMessage: Hashable, Sendable { let id: Int64; var text = "" }
+public struct TGMessage: Hashable, Sendable {
+    let id: Int64
+    var text = ""
+    var album: String?
+    var albumItems: [TGMessage] = []
+}
 public struct TGPending: Hashable, Sendable { let key: String }
 ''' + section(source, 'public enum TGChatLine', 'extension TGChat {') + '''
 final class Conversation {
     var messages: [TGMessage]
     var pending: [TGPending]
+    // 4.3 (point 32): the message for later being edited stands for its own number.
+    var editing: Int64?
+    var scheduledEditing: TGMessage?
     init(messages: [TGMessage], pending: [TGPending]) { self.messages = messages; self.pending = pending }
     func add(_ message: TGMessage) { upsert(message) }
     func edit(_ message: TGMessage) { replace(message) }
@@ -43,11 +51,21 @@ final class Conversation {
 let a = [TGMessage(id: 5), TGMessage(id: 8), TGMessage(id: 5, text: "new")]
 let b = [TGMessage(id: 4), TGMessage(id: 8, text: "edited")]
 var chat = Conversation(messages: Conversation.merge(a, b), pending: [TGPending(key: "5"), TGPending(key: "6")])
+let albumChat = Conversation(messages: [TGMessage(id: 1, album: "a"), TGMessage(id: 2, album: "a")], pending: [])
+precondition(albumChat.rows.map { $0.id } == ["m1"])
 let old = chat.rows
 precondition(old.map { old.line($0).id } == ["m4", "m5", "m8", "p5", "p6"])
 precondition(old.map { $0.id } == old.map { old.line($0).id })
 precondition(chat.message(4)?.id == 4 && chat.message(5)?.text == "new" && chat.message(8)?.text == "edited")
 precondition(chat.message(nil) == nil && chat.message(3) == nil && chat.message(6) == nil && chat.message(9) == nil)
+// 4.3 (point 32): only while it is the one being edited does a scheduled message answer for its number.
+let SCHEDULED_ID: Int64 = 70
+chat.scheduledEditing = TGMessage(id: SCHEDULED_ID, text: "later")
+precondition(chat.message(SCHEDULED_ID) == nil)
+chat.editing = SCHEDULED_ID
+precondition(chat.message(SCHEDULED_ID)?.text == "later" && chat.message(4)?.id == 4)
+chat.editing = nil; chat.scheduledEditing = nil
+precondition(chat.message(SCHEDULED_ID) == nil)
 chat.pending.removeFirst()
 chat.messages = Conversation.merge(chat.messages, [TGMessage(id: 9)])
 chat.messages = Conversation.merge([TGMessage(id: 1)], chat.messages)
@@ -83,7 +101,8 @@ for sample in ["https://telegram.org", "HTTP://intranet", "T.Me/chat", "WWW.tele
         screen = (ANDROID / 'TGChatView.kt').read_text()
         rich = (ANDROID / 'TGRichText.kt').read_text()
         program = '''
-data class TGMessage(val id: Long, val text: String = "", val service: Boolean = false, val kind: String? = null)
+data class TGMessage(val id: Long, val text: String = "", val service: Boolean = false, val kind: String? = null,
+                     val album: String? = null, val albumItems: List<TGMessage> = emptyList())
 data class TGPending(val key: String)
 ''' + section(rich, 'data class TGTextLink(', '/** A stretch') + section(
             screen, 'internal sealed interface TGChatLine', '@Composable') + '''
@@ -102,6 +121,8 @@ fun main() {
     val a = listOf(TGMessage(5), TGMessage(8), TGMessage(5, "new"))
     val b = listOf(TGMessage(4), TGMessage(8, "edited"))
     val chat = Conversation(Conversation.merge(a, b))
+    val album = TGChatLines(listOf(TGMessage(1, album = "a"), TGMessage(2, album = "a")), emptyList())
+    check(album.size == 1 && album.messageIndex(2) == 0 && album.key(0) == "m1" && album.type(0) == "album")
     val rows = TGChatLines(chat.messages, listOf(TGPending("5"), TGPending("6")))
     check((0 until rows.size).map(rows::key) == listOf("p6", "p5", "m8", "m5", "m4"))
     check((0 until rows.size).map(rows::type) == listOf("pending", "pending", "text", "text", "text"))

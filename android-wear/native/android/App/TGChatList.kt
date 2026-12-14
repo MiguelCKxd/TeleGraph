@@ -51,6 +51,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -159,6 +160,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 
 /** Where the stack can go from the list. */
@@ -352,7 +354,7 @@ fun TGHome(store: TGStore, state: TGState) {
         }
         // 4.0.1: the bottom tabs: over the base of a tab, without a search or the keyboard up.
         val atRoot = if (nowWide) layers.none { !it.route.beside } else layers.isEmpty()
-        val showsBar = tabs.size > 1 && atRoot && !searching && !keyboard
+        val showsBar = tabs.isNotEmpty() && atRoot && !searching && !keyboard
         var measuredBar by remember { mutableStateOf(0.dp) }
         val barSpace = if (showsBar) tgTabBarSpace(modern = false, measuredBar) else 0.dp
         // The tab's base: the list, or the screen the tab names, without its «<».
@@ -541,11 +543,8 @@ private fun TGChatListScreen(
             val ids = listOf<Long?>(null) + chats.folders.map { it.id }
             if (!archive && chats.folders.isNotEmpty() && chats.query.isBlank()) {
                 val pager = rememberPagerState(initialPage = ids.indexOf(chats.folder).coerceAtLeast(0)) { ids.size }
-                LaunchedEffect(pager, ids) {
-                    snapshotFlow { pager.currentPage }.collect { store.chats.selectFolder(ids.getOrNull(it)) }
-                }
-                TGFolderTabs(store, ids.map { id -> chats.folders.firstOrNull { it.id == id }?.emoji.orEmpty() }, ids.map { id -> if (id == null) store.t("Todos los chats") else chats.folders.first { it.id == id }.title },
-                    pager) { scope.launch { pager.animateScrollToPage(it) } }
+                TGSyncFolderPager(store, chats.folder, ids, pager)
+                TGFolderTabs(store, chats, pager) { scope.launch { pager.animateScrollToPage(it) } }
                 HorizontalPager(pager, Modifier.fillMaxSize(), key = { ids.getOrNull(it) ?: -1L }, beyondViewportPageCount = 1) { page ->
                     TGChatRows(store, state, chats, chats.rows(folderId = ids.getOrNull(page)), archive, ::openResult, selection) { menu = it }
                 }
@@ -583,11 +582,48 @@ private fun TGSearchBox(store: TGStore, query: String, changeQuery: (String) -> 
     }
 }
 
+/** A folder can also be chosen with a long press on «Chats», without leaving this page. Publish
+ * only settled pages so an intervening page on the way there cannot undo that choice. */
+@Composable
+internal fun TGSyncFolderPager(store: TGStore, folder: Long?, ids: List<Long?>, pager: PagerState) {
+    val reduced = LocalTGTheme.current.reduceMotion
+    // Keep observing gestures even when a finger interrupts the animation from the menu.
+    // The restored page is not a gesture. The selected folder below takes precedence.
+    LaunchedEffect(pager, ids) {
+        snapshotFlow { pager.settledPage to pager.isScrollInProgress }.drop(1).collect { (page, scrolling) ->
+            if (!scrolling && page in ids.indices) store.chats.selectFolder(ids[page])
+        }
+    }
+    LaunchedEffect(pager, ids, folder) {
+        val target = ids.indexOf(folder).coerceAtLeast(0)
+        if (target != pager.currentPage) {
+            if (reduced) pager.scrollToPage(target) else pager.animateScrollToPage(target)
+        }
+    }
+}
+
+/** Counts chats, not individual messages, using the same exclusions as the bottom bar. */
+internal fun TGFolder.unreadChats(chats: List<TGChat>) = chats.count { it.hasUnread && !it.muted && it.id in this.chats }
+
+@Composable
+internal fun TGFolderCount(unread: Int, modern: Boolean) {
+    if (unread <= 0) return
+    val theme = LocalTGTheme.current
+    if (modern) {
+        Box(Modifier.clip(CircleShape).background(theme.modernBadge).sizeIn(minWidth = 18.dp, minHeight = 18.dp)
+            .padding(horizontal = 5.dp), contentAlignment = Alignment.Center) {
+            Text(unread.toString(), style = theme.style(TGTextStyle.CAPTION, bold = true, color = theme.background), maxLines = 1)
+        }
+    } else Text(unread.toString(), style = theme.small(0.75f, theme.background, bold = true), maxLines = 1,
+        modifier = Modifier.background(theme.strong).padding(horizontal = 4.dp))
+}
+
 /** The folders (`.tabs`): the chosen one is framed in the text colour, and the frame follows the
  *  finger while the pages are swiped. */
 @Composable
-private fun TGFolderTabs(store: TGStore, emoji: List<List<TGDraftEmoji>>, titles: List<String>, pager: PagerState, select: (Int) -> Unit) {
+private fun TGFolderTabs(store: TGStore, chats: TGChatsState, pager: PagerState, select: (Int) -> Unit) {
     val theme = LocalTGTheme.current
+    val folders = listOf<TGFolder?>(null) + chats.folders
     val scroll = rememberScrollState()
     val bounds = remember { mutableStateMapOf<Int, Triple<Int, Int, Int>>() }  // x, width, height in px
     val density = LocalDensity.current
@@ -602,7 +638,7 @@ private fun TGFolderTabs(store: TGStore, emoji: List<List<TGDraftEmoji>>, titles
             .horizontalScroll(scroll)
             .padding(horizontal = theme.emDp(0.5f), vertical = theme.emDp(0.3f)),
     ) {
-        val position = (pager.currentPage + pager.currentPageOffsetFraction).coerceIn(0f, titles.lastIndex.toFloat())
+        val position = (pager.currentPage + pager.currentPageOffsetFraction).coerceIn(0f, folders.lastIndex.toFloat())
         val from = floor(position).toInt()
         val fraction = position - from
         val a = bounds[from]
@@ -616,7 +652,7 @@ private fun TGFolderTabs(store: TGStore, emoji: List<List<TGDraftEmoji>>, titles
                 .border(1.dp, theme.text, theme.buttonShape))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.2f))) {
-            titles.forEachIndexed { index, title ->
+            folders.forEachIndexed { index, folder ->
                 val on = pager.currentPage == index
                 Box(
                     Modifier
@@ -627,7 +663,11 @@ private fun TGFolderTabs(store: TGStore, emoji: List<List<TGDraftEmoji>>, titles
                         .padding(horizontal = theme.emDp(0.6f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    TGInlineLabel(store, title, emoji[index], style = theme.style(TGTextStyle.BODY, bold = on, color = if (on) theme.strong else theme.muted), maxLines = 1)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        TGInlineLabel(store, folder?.title ?: store.t("Todos los chats"), folder?.emoji.orEmpty(),
+                            style = theme.style(TGTextStyle.BODY, bold = on, color = if (on) theme.strong else theme.muted), maxLines = 1)
+                        if (folder != null) TGFolderCount(remember(folder, chats.chats) { folder.unreadChats(chats.chats) }, modern = false)
+                    }
                 }
             }
         }
@@ -719,6 +759,7 @@ private fun TGChatRows(
         first.id = firstId
     }
     val pull = rememberPullToRefreshState()
+    val unjoined = rememberFolderUnjoined(store, chats, archive)
 
     PullToRefreshBox(
         isRefreshing = refreshing,
@@ -829,6 +870,10 @@ private fun TGChatRows(
                     }
                 }
             }
+            // 4.3 (punto 18): the open shared folder's chats you are not in, with «Join».
+            if (!archive && !searching) tgFolderUnjoined(store, chats, unjoined, modern = false,
+                join = { peer -> scope.launch { unjoined.join(peer, store) } },
+                open = { peer -> open(TGRoute.Chat(peer.chat)) })
             if (!archive && chats.query.trim().length >= 2) {
                 item("global-title") { TGSectionTitle(store.t("Search in Telegram")) }
                 val found = chats.global
@@ -1137,6 +1182,16 @@ internal fun TGChatMenu(store: TGStore, request: TGMenuRequest, onDismiss: () ->
                     TGSheetItem(store.t("Cancelar")) { if (request.muting) finish {} else muting = false }
                 } else {
                     TGSheetItem(store.t("Select")) { onDismiss(); select() }
+                    // 4.3: Web's «Vista previa»: the chat opens without marking it as read.
+                    TGSheetItem(store.t("Preview")) {
+                        store.conversation.previewNext = chat.id
+                        finish { open(TGRoute.Chat(chat)) }
+                    }
+                    // 4.3: the chat's messages for later, over the chat once it is open.
+                    if (chat.kind != "secret") TGSheetItem(store.t("Scheduled messages")) {
+                        store.conversation.scheduledNext = chat.id
+                        finish { open(TGRoute.Chat(chat)) }
+                    }
                     TGSheetItem(store.t("Add to folder")) { onDismiss(); folders() }
                     TGSheetItem(store.t(if (chat.hasUnread) "Marcar como leido" else "Marcar como no leido")) {
                         finish { if (chat.hasUnread) store.chats.markRead(chat) else store.chats.markUnread(chat) }
