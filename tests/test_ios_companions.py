@@ -42,7 +42,7 @@ class CompanionStartupTests(unittest.TestCase):
         native, events, lookups = self.fixture()
         class CoreReached(Exception):
             pass
-        def core_start(*args):
+        def core_start(*args, **kwargs):
             self.assertEqual(events, [('start',)])
             self.assertEqual({selector for _, selector, _ in lookups}, {
                 'replaceJSON_', 'start', 'disconnect', 'connectionID',

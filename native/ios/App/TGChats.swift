@@ -106,6 +106,8 @@ public struct TGChat: Identifiable, Hashable, Sendable {
     public var peerStyle = TGPeerStyle()
     public var photo: String?
     public var online = false
+    /// 4.3: Telegram offers «Send when online» here: a person offline whose last seen shows (not a bot, not you).
+    public var sendWhenOnline = false
     public var unreadMark = false
     public var emojiStatus: TGEmojiStatus?
     public var nameEmoji: [TGDraftEmoji] = []
@@ -168,6 +170,7 @@ public struct TGChat: Identifiable, Hashable, Sendable {
         peerStyle = TGPeerStyle(value["peer_style"])
         photo = value["photo"]?.string
         online = value["online"]?.bool ?? false
+        sendWhenOnline = value["send_when_online"]?.bool ?? false
         unreadMark = value["unread_mark"]?.bool ?? false
         preview = value["preview"]?.string ?? ""
         emojiStatus = TGEmojiStatus(value)

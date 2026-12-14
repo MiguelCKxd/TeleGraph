@@ -55,6 +55,9 @@ async def reset_settings(core, scope, account):
             for path in (core.root / 'chat-wallpapers').glob('*/settings.json'):
                 write_json(path, {})
         if scope == 'all':
+            # 4.3 (punto 23): every account's own notification settings go too.
+            core.account_notify.clear()
+            core.auto_download.forget()  # 4.3 (punto 21).
             vocabulary = core.siri_vocabulary
             write_json(vocabulary.path, {})
             vocabulary.accounts = {}

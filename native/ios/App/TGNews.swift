@@ -16,6 +16,14 @@ public struct TGNewsPost: Hashable, Sendable {
     let media: String
     /// It may go to the Apple TV («Mostrar en Apple TV»).
     let canShare: Bool
+    let protected: Bool
+    let views: Int64
+    let duration: Int
+    let url: URL?
+    let linkTitle: String
+    let linkDescription: String
+    let original: String
+    var unread: Bool
     /// Its picture may be shown (not a spoiler, not protected).
     let previewSafe: Bool
     let date: Double
@@ -29,8 +37,18 @@ public struct TGNewsPost: Hashable, Sendable {
         channel = value["channel"]?.string ?? ""
         text = value["text"]?.string ?? ""
         media = value["media"]?.string ?? ""
-        canShare = value["can_share"]?.bool == true
-        previewSafe = value["preview_safe"]?.bool == true
+        protected = value["protected"]?.bool ?? (value["can_share"]?.bool != true)
+        canShare = !protected && value["can_share"]?.bool == true
+        views = value["views"]?.int ?? 0
+        duration = Int(value["duration"]?.int ?? 0)
+        let link = URL(string: value["url"]?.string ?? "")
+        url = ["http", "https"].contains(link?.scheme?.lowercased() ?? "") &&
+            link?.host != nil && link?.user == nil && link?.password == nil ? link : nil
+        linkTitle = value["link_title"]?.string ?? ""
+        linkDescription = value["link_description"]?.string ?? ""
+        original = value["original"]?.string ?? ""
+        unread = value["unread"]?.bool == true
+        previewSafe = value["protected"]?.bool != true && value["preview_safe"]?.bool == true
         date = value["date"]?.double ?? 0
         preview = value["preview"]?.string.flatMap { Data(base64Encoded: $0) }
     }
@@ -46,7 +64,7 @@ public struct TGNewsPost: Hashable, Sendable {
         message.visual = true
         message.caption = text
         message.date = date > 0 ? date : nil
-        message.protected = !canShare
+        message.protected = protected
         return message
     }
     var photo: Bool { media == "photo" || media.hasPrefix("image/") }
@@ -99,6 +117,17 @@ public enum TGNewsItem: Identifiable, Hashable, Sendable {
 /// One section's feed, as far as it was read.
 struct TGNewsPage {
     var items: [TGNewsItem] = []
+    /// The server counts posts, not the ads inserted by the client.
+    var interestsAt: Int?
+    var interestAnchor: String? {
+        guard let interestsAt else { return nil }
+        var index = 0
+        for case .post(let post) in items {
+            if index == interestsAt { return post.key }
+            index += 1
+        }
+        return nil
+    }
     /// The posts already shown («peer/id»): a page that repeats one leaves it out.
     var seen = Set<String>()
     /// The sponsored posts still to place, after `nextAd` posts and then every `adGap`.
@@ -129,11 +158,58 @@ struct TGNewsPage {
     }
 }
 
+struct TGNewsChoice: Identifiable, Hashable {
+    let id: Int64
+    let title: String
+    let emoji: String
+    let emojiID: String
+
+    init?(_ data: JSONValue) {
+        guard let id = data["id"]?.int ?? data["peer"]?.int else { return nil }
+        self.id = id
+        title = data["title"]?.string ?? data["channel"]?.string ?? ""
+        emoji = data["emoji"]?.string ?? ""
+        emojiID = data["emoji_id"]?.string ?? ""
+    }
+}
+
+/// Setting updates and the server's notifications omit the category and folder lists.
+struct TGNewsOptions {
+    var expanded = true
+    var includeArchived = true
+    var language = ""
+    var skipped = Set<String>()
+    var folders: [TGNewsChoice] = []
+    var folderIDs = Set<Int64>()
+    var interests: [TGNewsChoice] = []
+    var selected = Set<Int64>()
+
+    mutating func merge(_ data: JSONValue) {
+        if let value = data["expanded"]?.bool { expanded = value }
+        if let value = data["include_archived"]?.bool { includeArchived = value }
+        if let value = data["translate_to"]?.string { language = value }
+        if let values = data["skip_languages"]?.array { skipped = Set(values.compactMap(\.string)) }
+        if let values = data["folders"]?.array { folders = values.compactMap(TGNewsChoice.init) }
+        if let values = data["folder_ids"]?.array { folderIDs = Set(values.compactMap(\.int)) }
+        if let values = data["categories"]?.array { interests = values.compactMap(TGNewsChoice.init) }
+        if let values = data["selected"]?.array { selected = Set(values.compactMap(\.int)) }
+    }
+}
+
+@available(iOS 17.0, *)
+extension TGStore {
+    /// The tab action calls this after switching to News. The request survives the tab being mounted.
+    public func openNewsSettings() {
+        guard account != nil, !locked else { return }
+        TGNews.feed(self).showSettings = true
+    }
+}
+
 @available(iOS 17.0, *)
 @MainActor
 final class TGNews: ObservableObject {
     /// The sections, as news.js names them.
-    static let sections = [("added", "Añadidos"), ("for_you", "Para ti")]
+    static let sections = [("for_you", "Para ti"), ("added", "Añadidos")]
     /// What a feed Telegram does not give says (news.js messages).
     static let messages = ["premium_required": "Noticias requiere Telegram Premium.",
                            "unavailable": "Noticias no está disponible en esta cuenta.",
@@ -142,6 +218,23 @@ final class TGNews: ObservableObject {
     @Published private(set) var section = "added"
     @Published private(set) var pages: [String: TGNewsPage] = [:]
     @Published var question: TGSettingQuestion?
+    @Published var showSettings = false
+    @Published private(set) var options = TGNewsOptions()
+    @Published private(set) var saving = false
+    @Published private(set) var problem: String?
+    @Published private(set) var query = ""
+    @Published private(set) var pending: TGNewsPost?
+    @Published private var excludedChannels = Set<Int64>()
+    @Published private var excludedPosts = Set<String>()
+    @Published private(set) var hidden: [TGNewsChoice] = []
+    @Published private(set) var nextHidden = ""
+    @Published private(set) var loadingHidden = false
+    private var hiddenSerial = 0
+    private var settingsSerial = 0
+    private var selectionSerial = 0
+    private var choosing = false
+    private var pendingSection = ""
+    private var timer: Task<Void, Never>?
     let store: TGStore
     private let account: String?
     /// Each page asked for, by section: an answer for an older one (before «Actualizar») is dropped.
@@ -158,7 +251,7 @@ final class TGNews: ObservableObject {
     private static var feeds: [String: TGNews] = [:]
     static func feed(_ store: TGStore) -> TGNews {
         let key = store.account ?? ""
-        if let feed = feeds[key] { return feed }
+        if let feed = feeds[key], feed.store === store { return feed }
         let feed = TGNews(store: store)
         feeds[key] = feed
         return feed
@@ -167,7 +260,7 @@ final class TGNews: ObservableObject {
     /// 4.1: the feed starts loading as soon as the app is ready, before «Noticias» is opened.
     static func warm(_ store: TGStore) async {
         guard store.account != nil, !store.locked else { return }
-        await feed(store).appear()
+        await feed(store).start()
     }
 
     /// 4.1: the posts the core kept from this section's last first page go on screen at once; Telegram's first
@@ -185,39 +278,200 @@ final class TGNews: ObservableObject {
         pages[key] = page
     }
 
-    private var api: TGClient { store.client }
+    private var api: TGClient { account.map { store.client.bound(to: $0) } ?? store.client }
     private func current() -> Bool { store.account == account && !store.locked }
     func t(_ key: String) -> String { store.t(key) }
 
-    var page: TGNewsPage { pages[section] ?? TGNewsPage() }
+    private func pageKey(_ key: String) -> String { key == "for_you" && !query.isEmpty ? "search" : key }
+
+    var page: TGNewsPage {
+        var page = pages[pageKey(section)] ?? TGNewsPage()
+        if !excludedChannels.isEmpty || !excludedPosts.isEmpty {
+            page.items.removeAll {
+                guard case .post(let row) = $0 else { return false }
+                return excludedChannels.contains(row.peer) || excludedPosts.contains(row.key)
+            }
+        }
+        if section == "added", !query.isEmpty {
+            page.items = page.items.filter {
+                guard case .post(let post) = $0 else { return false }
+                return post.channel.localizedCaseInsensitiveContains(query) || post.text.localizedCaseInsensitiveContains(query) ||
+                    post.original.localizedCaseInsensitiveContains(query)
+            }
+            if page.items.isEmpty && !page.loading && page.status.isEmpty { page.status = t("Sin resultados.") }
+        }
+        if page.items.isEmpty && page.tried && !page.loading && page.status.isEmpty {
+            page.status = t("No hay publicaciones.")
+        }
+        return page
+    }
+
+    func search(_ text: String) async {
+        let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard current(), term != query else { return }
+        asking["search"] = nil
+        pages["search"] = nil
+        query = term
+        if section == "for_you" { await appear() }
+    }
+
+    // MARK: per-account settings
+
+    func start() async {
+        async let snapshot: Void = seed(section)
+        await settings()
+        await snapshot
+        await appear()
+    }
+
+    func settings(details: Bool = false) async {
+        guard let account, current(), details || !saving else { return }
+        let token = settingsSerial
+        let selection = selectionSerial
+        do {
+            let value = try await api.newsSettings(account: .string(account), details: .bool(details))
+            guard current(), !Task.isCancelled else { return }
+            guard token == settingsSerial, !saving else {
+                // A concurrent settings change supersedes the preferences, not the lists of choices.
+                if details {
+                    options.merge(["folders": value["folders"] ?? .null, "categories": value["categories"] ?? .null])
+                }
+                return
+            }
+            problem = nil
+            merge(value, syncSection: !details && selection == selectionSerial)
+        } catch {
+            if details, current(), token == settingsSerial { problem = store.failureText(error) }
+        }
+    }
+
+    private func merge(_ data: JSONValue, syncSection: Bool = false) {
+        let old = options
+        options.merge(data)
+        if syncSection, !choosing, let source = data["section"]?.string,
+           Self.sections.contains(where: { $0.0 == source }) { section = source }
+        if old.folderIDs != options.folderIDs || old.includeArchived != options.includeArchived {
+            invalidate(["added"])
+        }
+        if old.language != options.language || old.skipped != options.skipped {
+            invalidate(["for_you", "search"])
+        }
+    }
+
+    private func invalidate(_ keys: [String]) {
+        for key in keys {
+            asking[key] = nil
+            pages[key] = nil
+        }
+    }
+
+    func receiveSettings(_ data: JSONValue) {
+        guard current(), !saving else { return }
+        settingsSerial += 1
+        merge(data, syncSection: true)
+        Task { await appear() }
+    }
+
+    /// The selection follows the tap immediately. Only the matching server reply can replace it.
+    func update(_ changes: JSONValue) async {
+        guard let account, current(), !saving else { return }
+        let old = options
+        settingsSerial += 1
+        saving = true
+        problem = nil
+        options.merge(changes)
+        defer { settingsSerial += 1; saving = false }
+        do {
+            let value = try await api.newsUpdate(account: .string(account), changes: changes)
+            guard current() else { return }
+            options = old
+            merge(value)
+            if !page.tried { Task { await appear() } }
+        } catch {
+            options = old
+            guard current() else { return }
+            problem = store.failureText(error)
+            store.toast = problem
+        }
+    }
+
+    func setExpanded(_ expanded: Bool) {
+        guard expanded != options.expanded, !saving else { return }
+        TGHaptics.select()
+        Task { await update(["expanded": .bool(expanded)]) }
+    }
+
+    func toggleChoice(_ key: String, _ id: Int64) {
+        var selected = key == "selected" ? options.selected : options.folderIDs
+        if !selected.insert(id).inserted { selected.remove(id) }
+        let value = JSONValue.array(selected.sorted().map { .number(Double($0)) })
+        Task { await update(.object([key: value])) }
+    }
+
+    func loadHidden(query: String, more: Bool = false) async {
+        guard let account, current(), !more || (!nextHidden.isEmpty && !loadingHidden) else { return }
+        hiddenSerial += 1
+        let token = hiddenSerial
+        loadingHidden = true
+        if !more { hidden = []; nextHidden = "" }
+        defer { if token == hiddenSerial { loadingHidden = false } }
+        do {
+            let value = try await api.newsHidden(account: .string(account), offset: .string(nextHidden), query: .string(query))
+            guard current(), token == hiddenSerial, !Task.isCancelled else { return }
+            problem = nil
+            var known = Set(hidden.map(\.id))
+            hidden += (value["channels"]?.array?.compactMap(TGNewsChoice.init) ?? []).filter { known.insert($0.id).inserted }
+            let next = value["next"]?.string ?? ""
+            nextHidden = next == nextHidden ? "" : next
+        } catch {
+            if current(), token == hiddenSerial { problem = store.failureText(error) }
+        }
+    }
 
     /// The section shown asks for its first page once.
     func appear() async {
         let key = section
         guard !page.tried else { return }
-        await seed(key)
+        if query.isEmpty { await seed(key) }
+        guard current(), section == key, !page.tried else { return }
         await load(key)
     }
 
     func choose(_ key: String) async {
-        guard key != section, current() else { return }
+        guard let account, current(), key != section, Self.sections.contains(where: { $0.0 == key }) else { return }
+        selectionSerial += 1
         section = key
-        await appear()
+        Task { await appear() }
+        // Reading either tab must work even when saving the preferred tab takes time or fails.
+        // Coalesce rapid taps and keep at most one preference request in flight.
+        guard !choosing else { return }
+        choosing = true
+        defer { choosing = false }
+        while current() {
+            let requested = section
+            do {
+                _ = try await api.newsUpdate(account: .string(account), changes: ["section": .string(requested)])
+            } catch {
+                if current(), requested == section { store.toast = store.failureText(error) }
+            }
+            if requested == section { return }
+        }
     }
 
     /// «Actualizar»: the section again from its newest posts.
     func refresh() async {
         guard current() else { return }
-        let key = section
+        let key = pageKey(section)
         asking[key] = nil
         pages[key] = TGNewsPage()
-        await load(key)
+        await load(section, refresh: true)
     }
 
     /// The section's next page (or its first). A failure is tried again once, quietly: it covers a
     /// reconnect right after the app comes back.
-    func load(_ key: String, again: Bool = false) async {
+    func load(_ source: String, again: Bool = false, refresh: Bool = false) async {
         guard let account, current() else { return }
+        let key = pageKey(source)
         var page = pages[key] ?? TGNewsPage()
         guard again || !page.loading, page.more else { return }
         serial += 1
@@ -229,9 +483,17 @@ final class TGNews: ObservableObject {
         page.detail = nil
         page.action = nil
         pages[key] = page
+        defer {
+            // A locked/suspended account may return to this model later. Let its page be retried.
+            if asking[key] == asked, pages[key]?.loading == true {
+                pages[key]?.loading = false
+                pages[key]?.tried = false
+            }
+        }
         do {
-            let value = try await api.newsPage(account: .string(account), section: .string(key), cursor: page.cursor,
-                                               limit: .number(20), first: .bool(page.first))
+            let value = try await api.newsPage(account: .string(account), section: .string(source), cursor: page.cursor,
+                                               limit: .number(20), first: .bool(page.first), refresh: .bool(refresh),
+                                               query: .string(key == "search" ? query : ""))
             guard current(), asking[key] == asked, var page = pages[key] else { return }
             page.loading = false
             guard value["status"]?.string == "ok" else {
@@ -250,6 +512,9 @@ final class TGNews: ObservableObject {
                 page.nextAd = max(0, Int(value["ad_policy"]?["first_after_posts"]?.int ?? 0))
                 page.adGap = max(1, Int(value["ad_policy"]?["posts_between"]?.int ?? 1))
             }
+            if let at = value["interests_at"]?.int, at >= 0, page.interestsAt == nil, key == "for_you" {
+                page.interestsAt = page.seen.count + Int(at)
+            }
             page.addDueAd()
             for post in value["rows"]?.array?.compactMap(TGNewsPost.init) ?? [] where !page.seen.contains(post.key) {
                 page.seen.insert(post.key)
@@ -258,18 +523,19 @@ final class TGNews: ObservableObject {
             }
             let cursor = value["cursor"]?.array != nil ? value["cursor"] : nil
             // «Para ti» has no cursor; «Añadidos» stops if Telegram gives the same place again.
-            page.more = value["more"]?.bool == true && (key == "for_you" || (cursor != nil && cursor != page.cursor))
+            page.more = value["more"]?.bool == true && (source == "for_you" || (cursor != nil && cursor != page.cursor))
             page.cursor = cursor
             page.first = false
             page.status = page.items.isEmpty ? t("No hay publicaciones.") : ""
             page.action = page.more ? "Cargar más" : nil
             pages[key] = page
         } catch {
-            guard current(), asking[key] == asked, !(error is CancellationError) else { return }
+            guard current(), asking[key] == asked else { return }
+            if error is CancellationError || Task.isCancelled { return }
             if !again {
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 guard current(), asking[key] == asked else { return }
-                return await load(key, again: true)
+                return await load(source, again: true, refresh: refresh)
             }
             guard var page = pages[key] else { return }
             page.loading = false
@@ -277,6 +543,119 @@ final class TGNews: ObservableObject {
             page.detail = store.failureText(error, or: "")
             page.action = "Reintentar"
             pages[key] = page
+        }
+    }
+
+    // MARK: interactions
+
+    func preview(_ post: TGNewsPost) async -> [TGNewsPost] {
+        guard let account, current(),
+              let value = try? await api.newsPreview(account: .string(account), peer: .number(Double(post.peer)),
+                                                     id: .number(Double(post.id))), current(), !Task.isCancelled else { return [] }
+        return (value["rows"]?.array?.compactMap(TGNewsPost.init) ?? []).filter { $0.peer == post.peer }
+    }
+
+    @discardableResult
+    private func action(_ command: String, source: String, peer: Int64, id: Int64 = 0, silent: Bool = false) async -> Bool {
+        guard let account, current() else { return false }
+        do {
+            _ = try await api.newsAction(account: .string(account), section: .string(source), action: .string(command),
+                                         peer: .number(Double(peer)), id: .number(Double(id)))
+            return current()
+        } catch {
+            if !silent, current() { store.toast = store.failureText(error) }
+            return false
+        }
+    }
+
+    func report(_ command: String, _ post: TGNewsPost) {
+        let source = section
+        Task {
+            let liked = command == "more"
+            if await action(command, source: source, peer: post.peer, id: post.id, silent: !liked), liked {
+                TGHaptics.select()
+                store.toast = "👍 " + t("More like this")
+            }
+        }
+    }
+
+    func share(_ post: TGNewsPost) {
+        guard current(), !post.protected else { return }
+        report("forward", post)
+        Task {
+            // As in TGSharing.showSoon, wait for the native preview to close, then recheck its owner.
+            do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+            guard current(), store.sharing.request == nil else { return }
+            store.sharing.show(.messages(peer: post.peer, ids: [post.id]))
+        }
+    }
+
+    func readAll() {
+        let source = section
+        Task {
+            guard await action("read_all", source: source, peer: 0) else { return }
+            for key in Array(pages.keys) {
+                guard var page = pages[key] else { continue }
+                page.items = page.items.map { item in
+                    guard case .post(var post) = item else { return item }
+                    post.unread = false
+                    return .post(post)
+                }
+                pages[key] = page
+            }
+            TGHaptics.select()
+        }
+    }
+
+    /// Keep the post at the same index while its undo controls replace it. The timer belongs to the
+    /// account model, not to the row (which the system may recycle as soon as the user scrolls).
+    func less(_ post: TGNewsPost) {
+        guard current() else { return }
+        commitHide()
+        pending = post
+        pendingSection = section
+        timer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            self?.commitHide()
+        }
+    }
+
+    func undo() {
+        timer?.cancel()
+        timer = nil
+        pending = nil
+    }
+
+    func commitHide(channel: Bool = false) {
+        guard let post = pending else { return }
+        let source = pendingSection
+        undo()
+        guard current() else { return }
+        // A post can also occur on the other tab or in search. Retain its position until confirmed.
+        if channel { excludedChannels.insert(post.peer) }
+        else { excludedPosts.insert(post.key) }
+        Task {
+            let saved = await action(channel ? "hide_channel" : "less", source: source, peer: post.peer, id: post.id)
+            guard !saved else { return }
+            if channel { excludedChannels.remove(post.peer) }
+            else { excludedPosts.remove(post.key) }
+        }
+    }
+
+    func unhide(_ item: TGNewsChoice) async {
+        if await action("show_channel", source: "for_you", peer: item.id) {
+            excludedChannels.remove(item.id)
+            hidden.removeAll { $0.id == item.id }
+            invalidate(["for_you", "added", "search"])
+            await appear()
+        }
+    }
+
+    func openLink(_ url: URL) {
+        question = TGSettingQuestion(text: t("Abrir enlace externo") + "\n" + url.absoluteString, danger: false) { [weak self] in
+            guard let self, self.current() else { return }
+            self.store.expectExternal()
+            await UIApplication.shared.open(url)
         }
     }
 
@@ -347,11 +726,12 @@ final class TGNews: ObservableObject {
 
     /// It is wholly on the screen: Telegram hears so once.
     func adShown(_ ad: TGNewsAd) {
-        let key = section
+        let key = pageKey(section)
+        let source = section
         guard let account, current(), var page = pages[key], !page.viewed.contains(ad.id) else { return }
         page.viewed.insert(ad.id)
         pages[key] = page
-        Task { _ = try? await api.newsAdEvent(account: .string(account), section: .string(key), adId: .string(ad.id), clicked: .bool(false)) }
+        Task { _ = try? await api.newsAdEvent(account: .string(account), section: .string(source), adId: .string(ad.id), clicked: .bool(false)) }
     }
 
     /// Its button: the link, after asking.

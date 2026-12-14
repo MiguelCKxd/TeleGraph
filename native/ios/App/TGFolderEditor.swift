@@ -427,16 +427,35 @@ struct TGFolderForm: View {
 
     // MARK: sections
 
+    private var iconLabel: some View {
+        Text(icon.isEmpty ? "📁" : icon).font(.system(size: 22))
+            .frame(width: 36, height: 36)
+            .background(modern ? Color.secondary.opacity(0.15) : theme.panel, in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    @ViewBuilder private var iconButton: some View {
+        if modern && theme.systemMenus {
+            Menu {
+                Picker(t("Folder icon"), selection: $icon) {
+                    Text(t("Restablecer")).tag("")
+                    ForEach(details?["icons"]?.array?.compactMap(\.string) ?? [], id: \.self) { value in
+                        Text(value).tag(value)
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: { iconLabel }
+            .menuOrder(.fixed)
+            .menuIndicator(.hidden)
+            .accessibilityValue(icon.isEmpty ? "📁" : icon)
+        } else {
+            Button { choosingIcon = true } label: { iconLabel }
+        }
+    }
+
     private var nameSection: some View {
         Section {
             HStack(spacing: 12) {
-                Button { choosingIcon = true } label: {
-                    Text(icon.isEmpty ? "📁" : icon).font(.system(size: 22))
-                        .frame(width: 36, height: 36)
-                        .background(modern ? Color.secondary.opacity(0.15) : theme.panel, in: RoundedRectangle(cornerRadius: 9))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(t("Folder icon"))
+                iconButton.buttonStyle(.plain).accessibilityLabel(t("Folder icon"))
                 TextField(t("Folder name"), text: Binding(get: { title }, set: { rename($0) }))
                 Button { choosingEmoji = true } label: {
                     Image(systemName: "face.smiling").font(.title3).foregroundStyle(faint)

@@ -7,7 +7,7 @@ from add_watch_target import IOS_TARGET, add_to_list, add_to_section
 
 
 # 4.0: native/ios/App, in a fixed order (their place gives their project IDs).
-NATIVE_APP = ('TGStore.swift', 'TGTheme.swift', 'TGRootView.swift', 'TGLoginViews.swift', 'TGNativeRoot.swift',
+NATIVE_APP = ('TGStore.swift', 'TGFolderUnjoined.swift', 'TGSettingsAutoSave.swift', 'TGSettingsExceptions.swift', 'TGTheme.swift', 'TGRootView.swift', 'TGLoginViews.swift', 'TGNativeRoot.swift',
               'TGChats.swift', 'TGChatListView.swift', 'TGTerminal.swift', 'TGModern.swift',
               'TGConversation.swift', 'TGChatView.swift', 'TGModernChatView.swift', 'TGMedia.swift',
               'TGProfile.swift', 'TGModernProfile.swift', 'TGDownloads.swift', 'TGViewer.swift',
@@ -25,7 +25,8 @@ NATIVE_APP = ('TGStore.swift', 'TGTheme.swift', 'TGRootView.swift', 'TGLoginView
               'TGPhotoRender.swift', 'TGPhotoTools.swift', 'TGVideoNote.swift', 'TGVideoCapture.swift',
               'TGVideoPlayback.swift',
               # 4.2: the chat folder manager and the QR codes.
-              'TGFolderEditor.swift', 'TGQRCode.swift')
+              'TGFolderEditor.swift', 'TGQRCode.swift', 'TGAlbum.swift', 'TGReactors.swift',
+              'TGStickerEditor.swift', 'TGStickerMotion.swift', 'TGMessageMenu.swift', 'TGMiniApp.swift', 'TGAIWriter.swift')
 
 
 def configure_glass(xcode):

@@ -16,7 +16,7 @@ class ChatEdit(IsolatedAsyncioTestCase):
         self.assertEqual(message_emoji_spans(message, 'Unrelated', False), [])
 
     async def test_edit_preserves_the_surviving_document(self):
-        core = SimpleNamespace(backend=Mock(), outgoing_format=Core.outgoing_format, _action=AsyncMock())
+        core = SimpleNamespace(backend=Mock(), account='owner', outgoing_format=Core.outgoing_format, _action=AsyncMock())
         await Core.api_edit(core, 201, 7, '😀a😀!', custom=[[2, 3, '8502', '😀']])
         entities = core.backend.edit_existing.call_args.kwargs['entities']
         self.assertEqual([(e.document_id, e.offset, e.length) for e in entities], [(8502, 3, 2)])
@@ -34,7 +34,7 @@ class PhotoReplaced(IsolatedAsyncioTestCase):
         from pathlib import Path
         staged = Path(folder) / 'k-photo.png'
         staged.write_bytes(b'png')
-        core = SimpleNamespace(backend=Mock(), outgoing_format=Core.outgoing_format,
+        core = SimpleNamespace(backend=Mock(), account='owner', outgoing_format=Core.outgoing_format,
                                _action=AsyncMock(return_value={'queued': queued}),
                                staged=lambda key: Path(folder) / key)
         core.backend.checked_message = AsyncMock(return_value=SimpleNamespace(raw_text='La terraza'))
@@ -61,3 +61,27 @@ class PhotoReplaced(IsolatedAsyncioTestCase):
         core = SimpleNamespace(backend=Mock(), _action=AsyncMock())
         with self.assertRaises(ValueError):
             await Core.api_edit(core, 201, 7)
+
+
+class OwnEditShownAtOnce(IsolatedAsyncioTestCase):
+    """4.3, point 7: one's own edit reaches the open chat without waiting for Telegram's update."""
+
+    async def test_edit_reports_the_changed_message(self):
+        edited = SimpleNamespace(id=7)
+        changes = []
+        core = SimpleNamespace(backend=Mock(), account='owner', message_json=lambda message: {'id': message.id},
+                               on_change=lambda *change: changes.append(change))
+        core._action = lambda coroutine, done=None: Core._action(core, coroutine, done)
+        core.backend.edit_existing = AsyncMock(return_value=edited)
+        result = await Core.api_edit(core, 201, 7, 'nuevo')
+        self.assertEqual(result, {'queued': False, 'message': {'id': 7}})
+        self.assertEqual(changes, [('owner', 'edit', (201, edited))])
+
+    async def test_an_edit_kept_for_later_reports_nothing(self):
+        from tg_ascii.pending_actions import Queued
+        changes = []
+        core = SimpleNamespace(backend=Mock(), account='owner', on_change=lambda *change: changes.append(change))
+        core._action = lambda coroutine, done=None: Core._action(core, coroutine, done)
+        core.backend.edit_existing = AsyncMock(return_value=Queued.__new__(Queued))
+        self.assertEqual(await Core.api_edit(core, 201, 7, 'nuevo'), {'queued': True})
+        self.assertEqual(changes, [])

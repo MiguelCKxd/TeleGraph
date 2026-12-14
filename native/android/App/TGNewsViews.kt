@@ -1,10 +1,45 @@
-// 4.0 phase 3r: «Noticias» drawn in both designs (news.js view): «Añadidos» and «Para ti» as tabs, the posts
-// one under another with their channel, date, text and picture, and «Cargar más» at the end. TeleGraph's bar,
-// framed tabs and dashed rows in «Clásico»; Material's bar, a segmented row and cards in «Moderno», which also
-// refreshes with a pull. The model is TGNews.kt; as native/ios/App/TGNewsViews.swift.
+// News uses the same account-bound model, viewer, gestures and accessibility actions in both layouts.
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class,
+    androidx.compose.foundation.ExperimentalFoundationApi::class,
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package org.tgas.nativeui
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
+import org.json.JSONArray
+import kotlin.math.abs
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -82,23 +117,43 @@ internal fun TGNewsScreen(store: TGStore, modern: Boolean, openPost: (TGChat, Lo
     val news = remember(shell.account) { TGNews.feed(store) }
     val state by news.state.collectAsState()
     val links = rememberLinkOpener()
-    LaunchedEffect(news) { news.appear() }
-    // 4.0.2: what the held «News» tab asks for.
+    var preview by remember(news) { mutableStateOf<TGNewsPost?>(null) }
+    // The store keeps the page request alive even if the user switches tabs.
+    LaunchedEffect(news, shell.revision) { store.launch { news.appear() } }
     LaunchedEffect(news) {
-        tgNewsCommands.collect { command -> if (command == "refresh") news.refresh() else news.choose(command) }
+        tgNewsCommands.collect { command ->
+            store.launch { if (command == "refresh") news.refresh() else news.choose(command) }
+        }
     }
     val actions = TGNewsActions(
-        open = { post -> openPost(news.chat(post), post.id) },
+        open = { post -> news.report(post, "open_post"); openPost(news.chat(post), post.id) },
+        channel = { post ->
+            news.report(post, "open_channel")
+            store.conversation.previewNext = post.peer
+            openPost(news.chat(post), post.id)
+        },
+        preview = { preview = it },
+        openLink = { news.askLink(it, links) },
         openAd = { ad -> news.openAd(ad, links) },
-        load = { store.launch { news.load(news.state.value.section) } },
+        load = { store.launch { news.nextPage() } },
     )
-    if (modern) TGModernNews(store, news, state, actions, close) else TGClassicNews(store, news, state, actions, close)
+    key(news) {
+        if (modern) TGModernMaterial { TGNewsFeed(store, news, state, actions, close, true) }
+        else TGNewsFeed(store, news, state, actions, close, false)
+    }
+    preview?.let { post ->
+        TGNewsPreview(store, news, post, actions, modern) { preview = null }
+    }
+    if (state.showSettings) TGNewsSettingsScreen(store, modern) { news.showSettings(false) }
     state.question?.let { question ->
         key(question) { TGSettingQuestion(store, modern, question.text, question.danger, question.action) { news.answered() } }
     }
 }
 
-private class TGNewsActions(val open: (TGNewsPost) -> Unit, val openAd: (TGNewsAd) -> Unit, val load: () -> Unit)
+private class TGNewsActions(
+    val open: (TGNewsPost) -> Unit, val channel: (TGNewsPost) -> Unit, val preview: (TGNewsPost) -> Unit,
+    val openLink: (String) -> Unit, val openAd: (TGNewsAd) -> Unit, val load: () -> Unit,
+)
 
 /** A sponsored post wholly inside the feed counts as seen (news.js inspectAds). */
 @Composable
@@ -118,7 +173,8 @@ private fun TGNewsAdWatch(list: LazyListState, news: TGNews, page: TGNewsPage) {
 
 /** The picture of a post, or what is attached in words («[Foto]», «Vídeo»…). */
 @Composable
-private fun TGNewsMedia(store: TGStore, news: TGNews, post: TGNewsPost, modern: Boolean) {
+private fun TGNewsMedia(store: TGStore, news: TGNews, post: TGNewsPost, modern: Boolean, compact: Boolean,
+                        onHold: (() -> Unit)? = null) {
     val theme = LocalTGTheme.current
     val url = news.thumbnail(post)
     val label = post.mediaLabel?.let { store.t(it) }
@@ -136,8 +192,13 @@ private fun TGNewsMedia(store: TGStore, news: TGNews, post: TGNewsPost, modern: 
     // 4.0.2: a tap opens it in the viewer, as in the chat.
     var viewer by remember { mutableStateOf<TGViewerRequest?>(null) }
     viewer?.let { request -> TGViewer(store, request, modern) { viewer = null } }
-    Box(Modifier.fillMaxWidth().heightIn(max = 320.dp).clip(shape)
-        .clickable(role = Role.Button, onClickLabel = label ?: store.t("Foto")) { viewer = news.viewer(post) }
+    val size = if (compact) Modifier.size(78.dp) else Modifier.fillMaxWidth().heightIn(max = 320.dp)
+    val fit = if (compact) ContentScale.Crop else ContentScale.FillWidth
+    Box(size.clip(shape).combinedClickable(role = Role.Button, onClickLabel = label ?: store.t("Foto"), onLongClick = onHold,
+        onClick = {
+            viewer = news.viewer(post)
+            if (viewer != null) news.report(post, "open_media")
+        })
         .semantics { contentDescription = label ?: store.t("Foto") },
         contentAlignment = Alignment.Center) {
         val image = picture
@@ -151,13 +212,22 @@ private fun TGNewsMedia(store: TGStore, news: TGNews, post: TGNewsPost, modern: 
             }
         }
         if (image == null && preview != null) {
-            Image(preview, null, contentScale = ContentScale.FillWidth, modifier = Modifier.fillMaxWidth().blur(6.dp))
+            Image(preview, null, contentScale = fit, modifier = (if (compact) Modifier.fillMaxSize() else Modifier.fillMaxWidth()).blur(6.dp))
         } else if (image == null) {
             Box(Modifier.fillMaxWidth().height(180.dp).background(if (modern) theme.panel else theme.line.copy(alpha = 0.4f)))
         } else {
-            Image(image, null, contentScale = ContentScale.FillWidth, modifier = Modifier.fillMaxWidth())
+            Image(image, null, contentScale = fit, modifier = if (compact) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
         }
         if (post.video) {
+            if (post.duration > 0) {
+                Row(Modifier.align(Alignment.BottomStart).padding(4.dp).clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 5.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.PlayArrow, null, Modifier.size(12.dp), tint = Color.White)
+                    Text(tgClockTime(post.duration), style = theme.style(TGTextStyle.CAPTION2, color = Color.White))
+                }
+            }
+            if (compact && post.duration > 0) return@Box
             if (modern) {
                 Icon(Icons.Filled.PlayArrow, null, tint = Color.White,
                     modifier = Modifier.size(48.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape).padding(10.dp))
@@ -165,70 +235,6 @@ private fun TGNewsMedia(store: TGStore, news: TGNews, post: TGNewsPost, modern: 
                 Text("▶", color = Color.White, fontSize = theme.ems(1.4f))
             }
         }
-    }
-}
-
-// ---- Clásico
-
-@Composable
-private fun TGClassicNews(store: TGStore, news: TGNews, state: TGNews.State, actions: TGNewsActions, close: () -> Unit) {
-    val theme = LocalTGTheme.current
-    val page = state.page
-    var details by rememberSaveable { mutableStateOf(setOf<String>()) }
-    Box(Modifier.fillMaxSize()) {
-        TGBackdrop(store)
-        Column(Modifier.fillMaxSize()) {
-            TGBar {
-                // 4.0.1: a bottom tab's base has no way back.
-                if (!LocalTGTabRoot.current) TGSymbolButton("<", store.t("Volver"), close)
-                TGBarTitle(store.t("Noticias"))
-                TGSymbolButton("↻", store.t("Actualizar"), { store.launch { news.refresh() } })
-            }
-            TGTabs(store, TGNews.SECTIONS, { it == state.section }) { store.launch { news.choose(it) } }
-            key(state.section) {
-                val list = rememberLazyListState()
-                TGNewsAdWatch(list, news, page)
-                LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = theme.emDp(2f))) {
-                    page.items.forEach { item ->
-                        item(item.key) {
-                            when (item) {
-                                is TGNewsItem.Post -> TGClassicNewsPost(store, news, item.post, actions)
-                                is TGNewsItem.Ad -> TGClassicNewsAd(store, news, item.ad, item.ad.id in details, actions) {
-                                    details = if (item.ad.id in details) details - item.ad.id else details + item.ad.id
-                                }
-                            }
-                        }
-                    }
-                    // No key: the list keeps its place by the first item shown, and the posts come in above this one.
-                    item {
-                        Column(Modifier.fillMaxWidth().padding(theme.emDp(0.8f)), horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(theme.emDp(0.5f))) {
-                            if (page.status.isNotEmpty()) Box(Modifier.fillMaxWidth().heightIn(min = 48.dp)) { TGEmpty(page.status, busy = page.loading) }
-                            page.detail?.takeIf { it.isNotEmpty() }?.let {
-                                Text(it, style = theme.small(0.85f, theme.muted), textAlign = TextAlign.Center)
-                            }
-                            page.action?.let { TGButton(store.t(it), actions.load) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TGClassicNewsPost(store: TGStore, news: TGNews, post: TGNewsPost, actions: TGNewsActions) {
-    val theme = LocalTGTheme.current
-    Column(Modifier.fillMaxWidth().tgSeparator(theme, "dashed", color = theme.line)
-        .padding(horizontal = theme.emDp(0.8f), vertical = theme.emDp(0.6f)), verticalArrangement = Arrangement.spacedBy(theme.emDp(0.35f))) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.5f))) {
-            Text(post.channel.ifEmpty { store.t("Channel") }, style = theme.small(1f, theme.strong, bold = true), maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            Text(news.date(post), style = theme.small(0.8f, theme.muted), maxLines = 1)
-        }
-        if (post.text.isNotEmpty()) SelectionContainer { Text(post.text, style = theme.small(1f, theme.text)) }
-        TGNewsMedia(store, news, post, modern = false)
-        TGButton(store.t("Abrir publicación"), { actions.open(post) })
     }
 }
 
@@ -249,89 +255,6 @@ private fun TGClassicNewsAd(store: TGStore, news: TGNews, ad: TGNewsAd, shown: B
                 if (shown) ad.info.forEach { Text(it, style = theme.small(0.9f, theme.text)) }
             }
             if (ad.url != null) TGButton(news.buttonTitle(ad), { actions.openAd(ad) }, primary = true)
-        }
-    }
-}
-
-// ---- Moderno
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun TGModernNews(store: TGStore, news: TGNews, state: TGNews.State, actions: TGNewsActions, close: () -> Unit) {
-    val theme = LocalTGTheme.current
-    val scope = rememberCoroutineScope()
-    val page = state.page
-    var refreshing by remember { mutableStateOf(false) }
-    var details by rememberSaveable { mutableStateOf(setOf<String>()) }
-    TGModernMaterial {
-        Column(Modifier.fillMaxSize().background(theme.background)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).background(theme.fill(theme.bar)).padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                // 4.0.1: a bottom tab's base has no way back.
-                if (!LocalTGTabRoot.current) IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
-                else androidx.compose.foundation.layout.Spacer(Modifier.padding(start = 12.dp))
-                Text(store.t("Noticias"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong),
-                    maxLines = tgReadableLines(), modifier = Modifier.tgHeading().weight(1f))
-                IconButton({ store.launch { news.refresh() } }, enabled = !page.loading) {
-                    Icon(Icons.Filled.Refresh, store.t("Actualizar"), tint = theme.controlStrong)
-                }
-            }
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp)) {
-                TGNews.SECTIONS.forEachIndexed { index, (value, label) ->
-                    SegmentedButton(state.section == value, { store.launch { news.choose(value) } },
-                        SegmentedButtonDefaults.itemShape(index, TGNews.SECTIONS.size),
-                        colors = SegmentedButtonDefaults.colors(activeContainerColor = theme.strong.copy(alpha = 0.18f),
-                            activeContentColor = theme.strong, inactiveContainerColor = Color.Transparent,
-                            inactiveContentColor = theme.text, activeBorderColor = theme.line, inactiveBorderColor = theme.line)) {
-                        Text(store.t(label), style = theme.style(TGTextStyle.SUBHEADLINE), maxLines = 1)
-                    }
-                }
-            }
-            PullToRefreshBox(refreshing, { scope.launch { refreshing = true; news.refresh(); refreshing = false } }, Modifier.fillMaxSize()) {
-                key(state.section) {
-                    val list = rememberLazyListState()
-                    TGNewsAdWatch(list, news, page)
-                    LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        page.items.forEach { item ->
-                            item(item.key) {
-                                when (item) {
-                                    is TGNewsItem.Post -> TGModernNewsPost(store, news, item.post, actions)
-                                    is TGNewsItem.Ad -> TGModernNewsAd(store, news, item.ad, item.ad.id in details, actions) {
-                                        details = if (item.ad.id in details) details - item.ad.id else details + item.ad.id
-                                    }
-                                }
-                            }
-                        }
-                        // No key: the list keeps its place by the first item shown, and the posts come in above this one.
-                        item { TGModernNewsFooter(store, page, actions) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TGModernNewsPost(store: TGStore, news: TGNews, post: TGNewsPost, actions: TGNewsActions) {
-    val theme = LocalTGTheme.current
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(theme.panel).padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            TGModernChatAvatar(store, news.chat(post).let { if (it.photo == null) it.copy(photo = "") else it }, 36.dp)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(post.channel.ifEmpty { store.t("Channel") }, style = theme.style(TGTextStyle.SUBHEADLINE, bold = true, color = theme.strong),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(news.date(post), style = theme.style(TGTextStyle.CAPTION, color = theme.secondary), maxLines = 1)
-            }
-        }
-        if (post.text.isNotEmpty()) SelectionContainer { Text(post.text, style = theme.style(TGTextStyle.BODY)) }
-        TGNewsMedia(store, news, post, modern = true)
-        FilledTonalButton({ actions.open(post) }, contentPadding = PaddingValues(horizontal = 14.dp),
-            colors = ButtonDefaults.filledTonalButtonColors(containerColor = theme.strong.copy(alpha = 0.16f), contentColor = theme.strong)) {
-            Icon(TGModernIcons.OpenInNew, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(store.t("Abrir publicación"), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.strong), maxLines = 1)
         }
     }
 }
@@ -392,4 +315,611 @@ private fun TGModernNewsFooter(store: TGStore, page: TGNewsPage, actions: TGNews
 internal fun TGNews.viewer(post: TGNewsPost): TGViewerRequest? {
     val selected = post.viewable ?: return null
     return TGViewerRequest(post.peer, chat(post).name, selected, items = { channelMedia(post) })
+}
+
+// ---- Feed controls
+
+@Composable
+private fun TGNewsFeed(store: TGStore, news: TGNews, state: TGNews.State, actions: TGNewsActions, close: () -> Unit, modern: Boolean) {
+    val theme = LocalTGTheme.current
+    val page = remember(state.page, state.query, state.excludedPosts, state.excludedChannels) { state.visible(store::t) }
+    val scope = rememberCoroutineScope()
+    var refreshing by remember { mutableStateOf(false) }
+    var details by rememberSaveable { mutableStateOf(setOf<String>()) }
+    Box(Modifier.fillMaxSize()) {
+        if (!modern) TGBackdrop(store)
+        Column(Modifier.fillMaxSize().then(if (modern) Modifier.background(theme.background) else Modifier)) {
+            TGNewsBar(store, news, state, modern, close)
+            key(state.section) {
+                val list = rememberLazyListState()
+                TGNewsAdWatch(list, news, page)
+                val entries: @Composable () -> Unit = {
+                    LazyColumn(Modifier.fillMaxSize().newsPinch(news), list, contentPadding = PaddingValues(bottom = 32.dp)) {
+                        item("search") { TGNewsSearch(store, state.query, modern, news::search) }
+                        val interests = page.interestsAt.takeIf { state.query.isBlank() && state.settings.categories.isNotEmpty() }
+                        var position = 0
+                        page.items.forEach { item ->
+                            if (item is TGNewsItem.Post && position++ == interests) {
+                                item("interests") { TGNewsInterests(store, news, state, modern) }
+                            }
+                            item(item.key) {
+                                when (item) {
+                                    is TGNewsItem.Post -> {
+                                        val hidden = state.pending?.takeIf { it.post.key == item.key && it.section == state.section }
+                                        if (hidden != null) TGNewsRemoved(store, news, hidden, modern)
+                                        else TGNewsRow(store, news, item.post, state.settings.expanded, actions, modern)
+                                    }
+                                    is TGNewsItem.Ad -> {
+                                        val toggle = { details = if (item.ad.id in details) details - item.ad.id else details + item.ad.id }
+                                        if (modern) Box(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                                            TGModernNewsAd(store, news, item.ad, item.ad.id in details, actions, toggle)
+                                        } else TGClassicNewsAd(store, news, item.ad, item.ad.id in details, actions, toggle)
+                                    }
+                                }
+                            }
+                        }
+                        if (interests != null && interests >= position) {
+                            item("interests") { TGNewsInterests(store, news, state, modern) }
+                        }
+                        item {
+                            if (modern) TGModernNewsFooter(store, page, actions)
+                            else Column(Modifier.fillMaxWidth().padding(theme.emDp(0.8f)), horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(theme.emDp(0.5f))) {
+                                if (page.status.isNotEmpty()) Box(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                                    TGEmpty(page.status, busy = page.loading)
+                                }
+                                page.detail?.takeIf { it.isNotEmpty() }?.let {
+                                    Text(it, style = theme.small(0.85f, theme.muted), textAlign = TextAlign.Center)
+                                }
+                                page.action?.let { TGButton(store.t(it), actions.load) }
+                            }
+                        }
+                    }
+                }
+                if (modern) PullToRefreshBox(refreshing, {
+                    scope.launch {
+                        refreshing = true
+                        try { news.refresh() } finally { refreshing = false }
+                    }
+                }, Modifier.fillMaxSize()) { entries() }
+                else entries()
+            }
+        }
+    }
+}
+
+@Composable
+private fun TGNewsBar(store: TGStore, news: TGNews, state: TGNews.State, modern: Boolean, close: () -> Unit) {
+    val theme = LocalTGTheme.current
+    val expanded = state.settings.expanded
+    var menu by remember { mutableStateOf(false) }
+    val switch = { news.expanded(!expanded) }
+    val label = store.t(if (expanded) "Compact" else "Expanded")
+    Row(Modifier.fillMaxWidth().background(theme.fill(theme.bar)).heightIn(min = 58.dp).padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (LocalTGTabRoot.current) Spacer(Modifier.size(48.dp))
+        else if (modern) IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
+        else TGSymbolButton("<", store.t("Volver"), close)
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            if (modern) {
+                SingleChoiceSegmentedButtonRow(Modifier.widthIn(max = 288.dp).fillMaxWidth()) {
+                    TGNews.SECTIONS.forEachIndexed { index, (value, key) ->
+                        SegmentedButton(state.section == value, { store.launch { news.choose(value) } },
+                            SegmentedButtonDefaults.itemShape(index, TGNews.SECTIONS.size), icon = {},
+                            colors = SegmentedButtonDefaults.colors(activeContainerColor = theme.controlStrong.copy(alpha = 0.18f),
+                                activeContentColor = theme.controlStrong, inactiveContainerColor = theme.panel,
+                                inactiveContentColor = theme.text, activeBorderColor = theme.line, inactiveBorderColor = theme.line)) {
+                            Text(store.t(key), style = theme.style(TGTextStyle.SUBHEADLINE, bold = value == state.section),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            } else {
+                Row(Modifier.clip(CircleShape).background(theme.fill(theme.panel))) {
+                    TGNews.SECTIONS.forEach { (value, key) ->
+                        val selectedNow = value == state.section
+                        TGButton(store.t(key), { store.launch { news.choose(value) } },
+                            modifier = Modifier.weight(1f).semantics { selected = selectedNow }, primary = selectedNow)
+                    }
+                }
+            }
+        }
+        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            if (!modern) TGButton(if (expanded) "↙" else "↗", switch, symbol = if (expanded) "↙" else "↗", label = label,
+                onLongClick = { menu = true }, longClickLabel = store.t("More options"))
+            else {
+                val ink = theme.controlStrong
+                Canvas(Modifier.size(44.dp).clip(CircleShape).background(theme.panel)
+                    .combinedClickable(role = Role.Button, onClickLabel = label, onClick = switch,
+                        onLongClickLabel = store.t("More options"), onLongClick = { menu = true })
+                    .semantics { contentDescription = label }.padding(12.dp)) {
+                    val half = size.minDimension / 2f
+                    val axis = if (expanded) 1f else -1f
+                    val width = 1.8.dp.toPx()
+                    for (sign in listOf(-1f, 1f)) {
+                        val vector = Offset(sign, -sign)
+                        val head = center + vector * (half * if (expanded) 0.2f else 0.94f)
+                        val tail = center + vector * (half * if (expanded) 0.94f else 0.2f)
+                        val step = half * sign * 0.53f * axis
+                        drawLine(ink, head, tail, width, StrokeCap.Round)
+                        drawLine(ink, head, head + Offset(step, 0f), width, StrokeCap.Round)
+                        drawLine(ink, head, head - Offset(0f, step), width, StrokeCap.Round)
+                    }
+                }
+            }
+            if (modern) TGPlainDropdown(menu, { menu = false }) {
+                item(store.t("Reload feed"), Icons.Filled.Refresh) { store.launch { news.refresh() } }
+                item(store.t("Mark all as read"), TGModernIcons.Read, action = news::readAll)
+                divider()
+                item(store.t("Compact"), checked = !expanded) { news.expanded(false) }
+                item(store.t("Expanded"), checked = expanded) { news.expanded(true) }
+            } else if (menu) TGSettingList(store, false, store.t("Noticias"), listOf(
+                TGSettingItem(store.t("Reload feed")) { news.refresh() },
+                TGSettingItem(store.t("Mark all as read")) { news.readAll() },
+                TGSettingItem(store.t("Compact"), chosen = !expanded) { news.expanded(false) },
+                TGSettingItem(store.t("Expanded"), chosen = expanded) { news.expanded(true) },
+            ), { menu = false })
+        }
+    }
+}
+
+@Composable
+private fun TGNewsSearch(store: TGStore, value: String, modern: Boolean, change: (String) -> Unit) {
+    val theme = LocalTGTheme.current
+    val focus = LocalFocusManager.current
+    val hint = store.t("Buscar")
+    if (!modern) {
+        TGInput(value, change, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp), hint,
+            action = ImeAction.Search, onAction = { focus.clearFocus() },
+            trailing = if (value.isEmpty()) null else ({ TGSymbolButton("×", store.t("Cancelar"), { change("") }) }))
+        return
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp).clip(CircleShape)
+        .background(theme.panel).heightIn(min = 44.dp).padding(start = 16.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.Search, null, Modifier.size(20.dp), tint = theme.secondary)
+        BasicTextField(value, change, Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 10.dp)
+            .semantics { contentDescription = hint }, singleLine = true,
+            textStyle = theme.style(TGTextStyle.BODY), cursorBrush = SolidColor(theme.controlStrong),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }), decorationBox = { inner ->
+                Box { if (value.isEmpty()) Text(hint, style = theme.style(TGTextStyle.BODY, color = theme.secondary)); inner() }
+            })
+        if (value.isNotEmpty()) IconButton({ change("") }) {
+            Icon(Icons.Filled.Close, store.t("Cancelar"), tint = theme.controlStrong)
+        }
+    }
+}
+
+/** Ignore one-finger scrolls. A pinch changes mode at most once until both fingers are lifted. */
+private fun Modifier.newsPinch(news: TGNews) = pointerInput(news) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        var zoom = 1f
+        var applied = false
+        do {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            if (event.changes.count { it.pressed } >= 2) {
+                zoom *= event.calculateZoom()
+                if (!applied && (zoom > 1.15f || zoom < 0.85f)) {
+                    applied = true
+                    news.expanded(zoom > 1f)
+                }
+                event.changes.forEach { it.consume() }
+            }
+        } while (event.changes.any { it.pressed })
+    }
+}
+
+@Composable
+private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, expanded: Boolean, actions: TGNewsActions, modern: Boolean) {
+    val theme = LocalTGTheme.current
+    val more = store.t("More like this")
+    val less = store.t("Less like this")
+    var shift by remember { mutableFloatStateOf(0f) }
+    val hold = { actions.preview(post) }
+    val chat = news.chat(post)
+    val color = if (modern) theme.controlStrong else theme.strong
+    val avatarSize = if (expanded) 36.dp else 21.dp
+    val avatar: @Composable () -> Unit = {
+        val shown = if (chat.photo == null) chat.copy(photo = "") else chat
+        if (modern) TGModernChatAvatar(store, shown, avatarSize)
+        else TGChatAvatar(store, shown, avatarSize)
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().semantics {
+            customActions = listOf(
+                CustomAccessibilityAction(more) { news.more(post); true },
+                CustomAccessibilityAction(less) { news.less(post); true },
+            )
+        }.pointerInput(news, post) {
+            val threshold = 72.dp.toPx()
+            awaitEachGesture {
+                val first = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                var dragging = false
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val point = event.changes.singleOrNull()?.takeIf { it.id == first.id && !it.isConsumed } ?: break
+                        val delta = point.position - first.position
+                        if (!dragging && delta.getDistance() > viewConfiguration.touchSlop) {
+                            if (abs(delta.y) >= abs(delta.x)) break
+                            dragging = true
+                        }
+                        if (dragging) {
+                            point.consume()
+                            shift = delta.x.coerceIn(-threshold * 1.65f, threshold * 1.65f)
+                        }
+                        if (!point.pressed) {
+                            if (shift >= threshold) news.more(post)
+                            if (shift <= -threshold) news.less(post)
+                            break
+                        }
+                    }
+                } finally { shift = 0f }
+            }
+        }) {
+            if (shift != 0f) {
+                val right = shift > 0
+                Column(Modifier.align(if (right) Alignment.CenterStart else Alignment.CenterEnd)
+                    .padding(6.dp).width(100.dp).clip(RoundedCornerShape(15.dp))
+                    .background(color.copy(alpha = 0.13f)).padding(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(if (right) "👍" else "👎")
+                    Text(if (right) more else less, textAlign = TextAlign.Center,
+                        style = if (modern) theme.style(TGTextStyle.CAPTION, color = color) else theme.small(0.8f, color))
+                }
+            }
+            Row(Modifier.fillMaxWidth().graphicsLayer { translationX = shift }
+                .then(if (modern || shift != 0f) Modifier.background(theme.background) else Modifier)
+                .combinedClickable(onClickLabel = store.t("Abrir publicación"), onClick = { actions.open(post) }, onLongClick = hold)
+                .padding(horizontal = 13.dp, vertical = 11.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (expanded) Box(Modifier.combinedClickable(onClick = { actions.channel(post) }, onLongClick = hold)) { avatar() }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(Modifier.fillMaxWidth().combinedClickable(onClick = { actions.channel(post) }, onLongClick = hold),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        if (!expanded) avatar()
+                        Text(chat.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = if (modern) theme.style(TGTextStyle.SUBHEADLINE, bold = true, color = color)
+                            else theme.small(0.95f, color, bold = true))
+                        if (post.unread) Box(Modifier.size(6.dp).clip(CircleShape).background(color))
+                        if (expanded && post.views > 0) {
+                            val count = post.views.toString()
+                            Icon(TGModernIcons.Eye, store.t("{count} views").replace("{count}", count), Modifier.size(14.dp), tint = theme.muted)
+                            Text(count, style = theme.small(0.78f, theme.muted))
+                        }
+                        if (post.date > 0) {
+                            val stamp = post.date.toLong()
+                            val time = if (modern) TGModernChatTime.short(stamp) else TGChatTime.short(stamp)
+                            Text(time, Modifier.widthIn(max = 96.dp).semantics { contentDescription = news.date(post) },
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = if (modern) theme.style(TGTextStyle.CAPTION, color = theme.secondary) else theme.small(0.78f, theme.muted))
+                        }
+                    }
+                    if (expanded || news.thumbnail(post) == null) TGNewsMedia(store, news, post, modern, false, hold)
+                    var original by rememberSaveable { mutableStateOf(false) }
+                    var full by rememberSaveable { mutableStateOf(false) }
+                    var truncated by remember { mutableStateOf(false) }
+                    val text = if (original) post.original.ifEmpty { post.text } else post.text
+                    if (text.isNotBlank()) Text(text, style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(1f, theme.text),
+                        maxLines = if (!expanded) 3 else if (full) Int.MAX_VALUE else 10,
+                        overflow = TextOverflow.Ellipsis, onTextLayout = { truncated = it.hasVisualOverflow })
+                    if (expanded && !full && truncated) TGNewsButton(store.t("Show more"), modern) { full = true }
+                    if (post.original.isNotBlank()) TGNewsButton(store.t(if (original) "Show translation" else "Show original"), modern) {
+                        original = !original
+                    }
+                    if (expanded) post.link?.let { link ->
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(color.copy(alpha = 0.08f))
+                            .combinedClickable(onClick = { actions.openLink(link.url) }, onLongClick = hold).padding(10.dp)) {
+                            Text(link.site.ifBlank { link.url }, style = theme.small(0.85f, color), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (link.title.isNotBlank()) Text(link.title, style = theme.small(0.95f, theme.text, bold = true))
+                            if (link.summary.isNotBlank()) Text(link.summary, style = theme.small(0.9f, theme.text),
+                                maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                if (!expanded && news.thumbnail(post) != null) TGNewsMedia(store, news, post, modern, true, hold)
+            }
+        }
+        TGEditDivider(modern)
+    }
+}
+
+@Composable
+private fun TGNewsButton(text: String, modern: Boolean, enabled: Boolean = true, action: () -> Unit) {
+    val theme = LocalTGTheme.current
+    if (modern) TextButton(action, enabled = enabled) {
+        Text(text, style = theme.style(TGTextStyle.SUBHEADLINE, color = if (enabled) theme.controlStrong else theme.muted))
+    } else TGButton(text, action, enabled = enabled)
+}
+
+@Composable
+private fun TGNewsRemoved(store: TGStore, news: TGNews, hidden: TGNewsRemoval, modern: Boolean) {
+    val theme = LocalTGTheme.current
+    Column(Modifier.fillMaxWidth().padding(10.dp).clip(RoundedCornerShape(16.dp))
+        .background(theme.fill(theme.panel)).padding(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(store.t("Post hidden. Anything else?"), Modifier.weight(1f),
+                style = if (modern) theme.style(TGTextStyle.HEADLINE, bold = true) else theme.small(1f, theme.strong))
+            TGNewsButton(store.t("Undo"), modern) { news.undo(hidden) }
+        }
+        val hideChannel = store.t("Don't show posts from {channel}").replace("{channel}", news.chat(hidden.post).name)
+        val hide = { news.commit(hidden, channel = true) }
+        if (modern) TGNewsButton(hideChannel, true, action = hide)
+        else {
+            // Channel titles can be long. Keep the whole name visible even with the bracketed controls.
+            val brackets = theme.presentation.controls == "brackets"
+            Row(Modifier.heightIn(min = theme.presentation.buttonHeight.dp).clip(theme.buttonShape)
+                .clickable(role = Role.Button, onClick = hide).padding(horizontal = theme.emDp(0.35f), vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (brackets) Text("[ ", style = theme.small(1f, theme.muted))
+                Text(hideChannel, Modifier.weight(1f, fill = false), style = theme.small(1f, theme.control))
+                if (brackets) Text(" ]", style = theme.small(1f, theme.muted))
+            }
+        }
+        TGNewsButton(store.t("Don't show posts like this"), modern) { news.commit(hidden) }
+    }
+}
+
+@Composable
+private fun TGNewsInterests(store: TGStore, news: TGNews, state: TGNews.State, modern: Boolean) {
+    val theme = LocalTGTheme.current
+    val settings = state.settings
+    Column(Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(store.t("What interests you?"), textAlign = TextAlign.Center,
+            style = if (modern) theme.style(TGTextStyle.HEADLINE, bold = true) else theme.small(1f, theme.strong, bold = true))
+        FlowRow(Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)) {
+            settings.categories.forEach { category ->
+                val chosen = category.id in settings.selected
+                val click: () -> Unit = {
+                    val next = if (chosen) settings.selected - category.id else settings.selected + category.id
+                    news.set("selected", JSONArray(next.toList()))
+                }
+                if (modern) FilterChip(chosen, click, enabled = !state.saving, shape = CircleShape,
+                    label = { Text(category.title) }, leadingIcon = {
+                        if (category.document.isNotEmpty()) TGStickerImage(store, category.document, category.emoji, 20.dp)
+                        else if (category.emoji.isNotEmpty()) Text(category.emoji)
+                    })
+                else TGButton((category.emoji + " " + category.title).trim(), click, primary = chosen,
+                    enabled = !state.saving, modifier = Modifier.padding(vertical = 3.dp).semantics { selected = chosen })
+            }
+        }
+    }
+}
+
+/** A channel peek does not enter the chat, advance its history, or emit read receipts. */
+@Composable
+private fun TGNewsPreview(store: TGStore, news: TGNews, post: TGNewsPost, actions: TGNewsActions, modern: Boolean, gone: () -> Unit) {
+    val theme = LocalTGTheme.current
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var posts by remember(post.key) { mutableStateOf(news.fallbackPreview(post)) }
+    LaunchedEffect(post.key) {
+        val recent = news.preview(post)
+        if (recent.isNotEmpty()) posts = (recent + post).distinctBy { it.id }.sortedBy { it.id }
+    }
+    val content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
+        val chat = news.chat(post)
+        Row(Modifier.fillMaxWidth().clickable { gone(); actions.channel(post) }.padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val shown = if (chat.photo == null) chat.copy(photo = "") else chat
+            if (modern) TGModernChatAvatar(store, shown, 36.dp) else TGChatAvatar(store, shown, 36.dp)
+            Text(chat.name, Modifier.weight(1f), style = if (modern) theme.style(TGTextStyle.HEADLINE, bold = true)
+                else theme.small(1f, theme.strong, bold = true))
+            if (modern) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = theme.secondary)
+            else Text(">", style = theme.small(1f, theme.strong))
+        }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 340.dp)
+            .background(theme.background), reverseLayout = true, contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            posts.asReversed().forEach { row ->
+                item(row.key) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        TGNewsMedia(store, news, row, modern, false)
+                        val message: @Composable () -> Unit = {
+                            if (modern) TGModernBubble(row.text, false, row.date.toLong(), store = store)
+                            else if (row.text.isNotEmpty()) Text(row.text, style = theme.small(1f, theme.text))
+                        }
+                        if (row.protected) message() else SelectionContainer { message() }
+                        if (!modern) Text(news.date(row), style = theme.small(0.75f, theme.muted))
+                    }
+                }
+            }
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp)) {
+            TGNewsButton("👍 " + store.t("More like this"), modern) { gone(); news.more(post) }
+            TGEditDivider(modern)
+            TGNewsButton("👎 " + store.t("Less like this"), modern) { gone(); news.less(post) }
+            if (!post.protected) {
+                TGEditDivider(modern)
+                TGNewsButton(store.t("Compartir"), modern) { gone(); news.share(post) }
+            }
+        }
+    }
+    val title = store.t("Noticias")
+    if (modern) TGToolModernSheet(sheet, title, store.t("Cancelar"), gone, gone, content = content)
+    else TGSheet(gone, sheet, title, content)
+}
+
+private enum class TGNewsPanel(val title: String) {
+    MAIN("News settings"), INTERESTS("Interests"), LANGUAGES("Do not translate posts in"),
+    FOLDERS("Channels from folders"), HIDDEN("Hidden channels"),
+}
+
+@Composable
+private fun TGNewsSettingLink(label: String, value: String, modern: Boolean, click: () -> Unit) {
+    val theme = LocalTGTheme.current
+    Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable(role = Role.Button, onClick = click)
+        .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Text(label, Modifier.weight(1f), style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(1f, theme.text))
+        if (value.isNotEmpty()) Text(value, Modifier.widthIn(max = 145.dp), maxLines = 2,
+            overflow = TextOverflow.Ellipsis, style = if (modern) theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary)
+            else theme.small(0.88f, theme.muted))
+        if (modern) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = theme.secondary)
+        else Text(">", style = theme.small(1f, theme.strong))
+    }
+}
+
+/** Shared by Settings and the News tab, both pointing at the active account's feed model. */
+@Composable
+internal fun TGNewsSettingsScreen(store: TGStore, modern: Boolean, onGone: () -> Unit) {
+    val shell by store.state.collectAsState()
+    val news = remember(shell.account) { TGNews.feed(store) }
+    val state by news.state.collectAsState()
+    val settings = state.settings
+    val theme = LocalTGTheme.current
+    val scope = rememberCoroutineScope()
+    var panel by rememberSaveable(news) { mutableStateOf(TGNewsPanel.MAIN) }
+    var language by remember { mutableStateOf(false) }
+    val languages = store.conversation.translationLanguages
+    val back = { if (panel == TGNewsPanel.MAIN) onGone() else panel = TGNewsPanel.MAIN }
+    LaunchedEffect(news) { news.syncSettings(details = true) }
+    Dialog(back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val page: @Composable () -> Unit = {
+            Column(Modifier.fillMaxSize().background(theme.background)) {
+                Row(Modifier.fillMaxWidth().background(theme.fill(theme.bar)).heightIn(min = 56.dp).padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    if (modern) IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
+                    else TGSymbolButton("<", store.t("Volver"), back)
+                    Text(store.t(panel.title), Modifier.weight(1f).padding(horizontal = 8.dp).tgHeading(),
+                        style = if (modern) theme.style(TGTextStyle.HEADLINE, bold = true) else theme.small(1f, theme.strong, bold = true))
+                    if (state.saving) CircularProgressIndicator(Modifier.size(18.dp), color = theme.strong, strokeWidth = 2.dp)
+                }
+                state.settingsError?.let { problem ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(problem, Modifier.weight(1f), style = theme.small(0.9f, theme.text))
+                        TGNewsButton(store.t("Reintentar"), modern) { scope.launch { news.syncSettings(details = true) } }
+                    }
+                }
+                key(panel) {
+                    if (panel == TGNewsPanel.HIDDEN) TGNewsHiddenList(store, news, modern)
+                    else if (!settings.details) {
+                        if (state.settingsError == null) Box(Modifier.fillMaxSize()) {
+                            TGEmpty(store.t("Cargando..."), busy = true)
+                        }
+                    } else Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(14.dp)) {
+                        when (panel) {
+                            TGNewsPanel.MAIN -> {
+                                if (settings.categories.isNotEmpty()) TGEditSection(modern, null) {
+                                    val selected = settings.categories.filter { it.id in settings.selected }.joinToString(", ") { it.title }
+                                    TGNewsSettingLink(store.t("Interests"), selected, modern) {
+                                        panel = TGNewsPanel.INTERESTS
+                                    }
+                                }
+                                TGEditSection(modern, null) {
+                                    TGComposeToggle(store.t("Translate posts"), settings.translateTo.isNotEmpty(), {
+                                        news.set("translate_to", if (it) store.conversation.interfaceLanguage else "")
+                                    }, modern, !state.saving)
+                                    if (settings.translateTo.isNotEmpty()) {
+                                        TGEditDivider(modern)
+                                        TGNewsSettingLink(store.t("Idioma"), languages.find { it.first == settings.translateTo }?.second
+                                            ?: settings.translateTo, modern) { language = true }
+                                    }
+                                    TGEditDivider(modern)
+                                    val skipped = settings.excludedLanguages.joinToString(", ") { code ->
+                                        languages.find { it.first == code }?.second ?: code
+                                    }
+                                    TGNewsSettingLink(store.t("Do not translate posts in"), skipped, modern) {
+                                        panel = TGNewsPanel.LANGUAGES
+                                    }
+                                }
+                                TGEditSection(modern, null) {
+                                    TGComposeToggle(store.t("Include archived channels"), settings.includeArchived,
+                                        { news.set("include_archived", it) }, modern, !state.saving)
+                                    TGEditDivider(modern)
+                                    val folders = if (settings.folderIds.isEmpty()) store.t("All folders")
+                                        else settings.folders.filter { it.id in settings.folderIds }.joinToString(", ") { it.title }
+                                    TGNewsSettingLink(store.t("Channels from folders"), folders, modern) { panel = TGNewsPanel.FOLDERS }
+                                    TGEditDivider(modern)
+                                    TGNewsSettingLink(store.t("Hidden channels"), "", modern) { panel = TGNewsPanel.HIDDEN }
+                                }
+                            }
+                            TGNewsPanel.INTERESTS -> TGNewsInterests(store, news, state, modern)
+                            TGNewsPanel.LANGUAGES -> TGEditSection(modern, null) {
+                                val all = languages + (settings.excludedLanguages - languages.map { it.first }.toSet()).map { it to it }
+                                all.forEachIndexed { index, (code, name) ->
+                                    if (index > 0) TGEditDivider(modern)
+                                    TGComposeToggle(name, code in settings.excludedLanguages, { add ->
+                                        val next = if (add) settings.excludedLanguages + code else settings.excludedLanguages - code
+                                        news.set("skip_languages", JSONArray(next.toList()))
+                                    }, modern, !state.saving)
+                                }
+                            }
+                            TGNewsPanel.FOLDERS -> TGEditSection(modern, null) {
+                                TGComposeToggle(store.t("All folders"), settings.folderIds.isEmpty(),
+                                    { news.set("folder_ids", JSONArray()) }, modern, !state.saving && settings.folderIds.isNotEmpty())
+                                settings.folders.forEach { folder ->
+                                    TGEditDivider(modern)
+                                    TGComposeToggle(folder.title, folder.id in settings.folderIds, { add ->
+                                        val next = if (add) settings.folderIds + folder.id else settings.folderIds - folder.id
+                                        news.set("folder_ids", JSONArray(next.toList()))
+                                    }, modern, !state.saving)
+                                }
+                            }
+                            TGNewsPanel.HIDDEN -> Unit
+                        }
+                    }
+                }
+            }
+        }
+        if (modern) TGModernMaterial { page() } else page()
+        if (language) TGSettingList(store, modern, store.t("Idioma"), languages.map { (code, name) ->
+            TGSettingItem(name, chosen = code == settings.translateTo) { news.change("translate_to", code) }
+        }, { language = false }, search = true)
+    }
+}
+
+@Composable
+private fun TGNewsHiddenList(store: TGStore, news: TGNews, modern: Boolean) {
+    val theme = LocalTGTheme.current
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var offset by remember(query) { mutableStateOf("") }
+    var results by remember(query) { mutableStateOf(TGNewsHidden(emptyList(), "")) }
+    var pending by remember(query) { mutableStateOf(true) }
+    var error by remember(query) { mutableStateOf(false) }
+    var retry by remember { mutableIntStateOf(0) }
+    var restoring by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(query, offset, retry) {
+        pending = true
+        error = false
+        if (query.isNotBlank() && offset.isEmpty()) delay(300)
+        val page = news.hidden(offset, query.trim())
+        if (page == null) error = true
+        else results = TGNewsHidden((results.channels + page.channels).distinctBy { it.id }, page.next)
+        pending = false
+    }
+    TGNewsSearch(store, query, modern) { query = it }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp)) {
+        results.channels.forEach { channel ->
+            item(channel.id) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    if (modern) TGModernChatAvatar(store, channel, 36.dp) else TGChatAvatar(store, channel, 36.dp)
+                    Text(channel.name, Modifier.weight(1f), style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(1f, theme.text))
+                    TGNewsButton(store.t("Show channel"), modern, restoring == null && !pending) {
+                        restoring = channel.id
+                        scope.launch {
+                            try {
+                                if (news.restore(channel.id)) results = results.copy(channels = results.channels.filter { it.id != channel.id })
+                            } finally { restoring = null }
+                        }
+                    }
+                }
+                TGEditDivider(modern)
+            }
+        }
+        item {
+            Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                when {
+                    pending -> TGEmpty(store.t("Cargando..."), busy = true)
+                    error -> TGNewsButton(store.t("Reintentar"), modern) { retry++ }
+                    results.next.isNotEmpty() -> TGNewsButton(store.t("Cargar más"), modern) { offset = results.next }
+                    results.channels.isEmpty() -> Text(store.t(if (query.isBlank()) "No hidden channels" else "Sin resultados."),
+                        style = theme.small(0.9f, theme.muted))
+                }
+            }
+        }
+    }
 }

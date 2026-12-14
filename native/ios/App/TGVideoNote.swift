@@ -2,6 +2,36 @@
 import Combine
 import SwiftUI
 
+/// Freeze the starting interval for a gesture. An interior drag moves a cut without changing its length.
+struct TGNoteTrimDrag {
+    enum Part { case start, end, range }
+    let start: Double
+    let end: Double
+    let duration: Double
+    let part: Part
+
+    init(start: Double, end: Double, duration: Double, position: Double, width: Double) {
+        self.start = start
+        self.end = end
+        self.duration = duration
+        let left = position - width * start / max(0.001, duration)
+        let right = width * end / max(0.001, duration) - position
+        if left > 14 && right > 14 && end - start < duration { part = .range }
+        else { part = left < right ? .start : .end }
+    }
+
+    func moved(by delta: Double) -> ClosedRange<Double> {
+        let minimum = min(0.5, duration)
+        switch part {
+        case .start: return max(0, min(start + delta, end - minimum))...end
+        case .end: return start...min(duration, max(end + delta, start + minimum))
+        case .range:
+            let shift = min(duration - end, max(-start, delta))
+            return (start + shift)...min(duration, end + shift)
+        }
+    }
+}
+
 @available(iOS 17.0, *)
 @MainActor @Observable
 final class TGNoteSession {
@@ -21,6 +51,7 @@ final class TGNoteSession {
     var frames: [UIImage] = []
     var preview: AVPlayer?
     var playing = false
+    private(set) var listening = false
     var seekPosition: Double?
     var problem: String?
     var camera: TGNoteCamera?
@@ -160,10 +191,13 @@ final class TGNoteSession {
             let item = AVPlayerItem(asset: film)
             item.videoComposition = layout
             let player = AVPlayer(playerItem: item)
-            player.isMuted = muted
+            // The first loop is private. Muting the outgoing file is a separate, explicit action.
+            listening = false
+            player.isMuted = true
             seekPosition = nil
             preview = player
             phase = .reviewing
+            replay()
             thumbs = Task {
                 let image = AVAssetImageGenerator(asset: film)
                 image.videoComposition = layout
@@ -183,15 +217,38 @@ final class TGNoteSession {
         }
     }
 
-    func play() {
+    func replay() {
+        guard phase == .reviewing, let preview else { return }
+        preview.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        startPlaying()
+    }
+
+    private func startPlaying() {
         guard let preview else { return }
         seekPosition = nil
-        if playing { preview.pause(); playing = false; return }
-        let position = preview.currentTime().seconds
-        if !position.isFinite || position < start || position >= end - 0.05 { seek(start) }
         preview.currentItem?.forwardPlaybackEndTime = CMTime(seconds: end, preferredTimescale: 600)
         preview.play()
         playing = true
+    }
+
+    func toggleMute() {
+        muted.toggle()
+        listening = !muted
+        preview?.isMuted = muted
+    }
+
+    func play() {
+        guard phase == .reviewing, let preview else { return }
+        if !listening && !muted {
+            listening = true
+            preview.isMuted = false
+            replay()
+            return
+        }
+        if playing { preview.pause(); playing = false; return }
+        let position = preview.currentTime().seconds
+        if !position.isFinite || position < start || position >= end - 0.05 { replay() }
+        else { startPlaying() }
     }
 
     func seek(_ value: Double, scrubbing: Bool = false) {
@@ -320,7 +377,11 @@ struct TGNoteControl: View {
                 if !held { switchMode() } else if camera { recording.released() }
             })
         .onChange(of: pressing) { _, down in
-            if !down, let hold {
+            // 4.3: the press can end before `onEnded` runs (SwiftUI resets the gesture state first). Waiting one turn
+            // lets a normal release send the note; only a press the system cancels (a call, a sheet) still discards it.
+            guard !down else { return }
+            DispatchQueue.main.async {
+                guard let hold else { return }
                 hold.cancel()
                 self.hold = nil
                 if !recording.locked { recording.cancel() }
@@ -359,12 +420,17 @@ private struct TGNoteFinder: UIViewRepresentable {
 struct TGNoteOverlay: View {
     let store: TGStore
     let note: TGNoteSession
+    @State private var trimDrag: TGNoteTrimDrag?
+    @State private var resumeLoop = false
 
-    private func icon(_ key: String, _ symbol: String, fill: Color = .white.opacity(0.17),
+    private var screenLight: Bool { note.front && note.flash && note.phase == .capturing }
+    private var glass: Color { screenLight ? .black.opacity(0.62) : .white.opacity(0.17) }
+
+    private func icon(_ key: String, _ symbol: String, fill: Color? = nil,
                       _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 19, weight: .semibold)).foregroundStyle(.white)
-                .frame(width: 48, height: 48).background(fill, in: Circle())
+                .frame(width: 48, height: 48).background(fill ?? glass, in: Circle())
         }.accessibilityLabel(store.t(key)).buttonStyle(.plain)
     }
 
@@ -376,9 +442,16 @@ struct TGNoteOverlay: View {
                     .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime, object: player.currentItem)
                         .receive(on: RunLoop.main)) { event in
                         guard let item = event.object as? AVPlayerItem, note.preview?.currentItem === item else { return }
-                        note.playing = false
+                        if note.playing { note.replay() }
                     }
                 if !note.playing { Image(systemName: "play.fill").font(.largeTitle).shadow(radius: 3) }
+                if !note.listening {
+                    VStack {
+                        Spacer()
+                        Image(systemName: "speaker.slash.fill").font(.caption.bold()).padding(7)
+                            .background(.black.opacity(0.6), in: Circle()).padding(.bottom, 16)
+                    }
+                }
             } else if note.phase == .capturing, let camera = note.camera {
                 TGNoteFinder(session: camera.session).clipShape(Circle())
             } else if note.phase != .reviewing { ProgressView().tint(.white) }
@@ -393,7 +466,7 @@ struct TGNoteOverlay: View {
         }
         .aspectRatio(1, contentMode: .fit).frame(maxWidth: 420, maxHeight: 420)
         .contentShape(Circle()).onTapGesture { note.play() }
-        .accessibilityLabel(store.t(note.playing ? "Pause" : "Play"))
+        .accessibilityLabel(store.t(!note.listening && !note.muted ? "Unmute" : note.playing ? "Pause" : "Play"))
     }
 
     private var timer: some View {
@@ -412,28 +485,44 @@ struct TGNoteOverlay: View {
         let point = first ? note.start : note.end
         return Capsule().fill(.white).frame(width: 3, height: 21)
             .frame(width: 15, height: 51).background(.blue, in: RoundedRectangle(cornerRadius: 5))
-            .frame(width: 36, height: 56).contentShape(Rectangle())
-            .position(x: width * point / max(0.01, note.duration), y: 28)
-            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("note-strip")).onChanged { drag in
-                trim(first, to: drag.location.x / max(1, width) * note.duration, scrubbing: true)
-            }.onEnded { _ in
-                note.seek(first ? note.start : note.end - 0.04)
-            })
+            .position(x: width * point / max(0.01, note.duration) + (first ? -7 : 7), y: 28)
             .accessibilityLabel(store.t(first ? "Trim start" : "Trim end"))
             .accessibilityValue(String(format: "%.2f", point))
-            .accessibilityAdjustableAction { trim(first, to: point + ($0 == .increment ? 0.1 : -0.1)) }
+            .accessibilityAdjustableAction {
+                let drag = TGNoteTrimDrag(start: note.start, end: note.end, duration: note.duration,
+                                          position: first ? 0 : width, width: width)
+                adjust(drag, by: $0 == .increment ? 0.1 : -0.1, finish: true)
+            }
     }
 
-    private func trim(_ first: Bool, to seconds: Double, scrubbing: Bool = false) {
-        let minimum = min(0.5, note.duration)
-        if first { note.start = max(0, min(seconds, note.end - minimum)) }
-        else { note.end = min(note.duration, max(seconds, note.start + minimum)) }
-        note.seek(first ? note.start : note.end - 0.04, scrubbing: scrubbing)
+    private func adjust(_ drag: TGNoteTrimDrag, by delta: Double, finish: Bool) {
+        let bounds = drag.moved(by: delta)
+        note.start = bounds.lowerBound
+        note.end = bounds.upperBound
+        if finish && (resumeLoop || note.playing) { note.replay() }
+        else { note.seek(drag.part == .end ? note.end - 0.04 : note.start, scrubbing: !finish) }
+    }
+
+    private func trimGesture(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 1)
+            .onChanged { value in
+                if trimDrag == nil {
+                    resumeLoop = note.playing
+                    trimDrag = TGNoteTrimDrag(start: note.start, end: note.end, duration: note.duration,
+                                              position: value.startLocation.x - 16, width: width)
+                }
+                if let trimDrag { adjust(trimDrag, by: value.translation.width / width * note.duration, finish: false) }
+            }
+            .onEnded { value in
+                if let trimDrag { adjust(trimDrag, by: value.translation.width / width * note.duration, finish: true) }
+                trimDrag = nil
+                resumeLoop = false
+            }
     }
 
     private var strip: some View {
         GeometryReader { geo in
-            let width = geo.size.width
+            let width = max(1, geo.size.width - 32)
             let scale = width / max(0.01, note.duration)
             ZStack(alignment: .leading) {
                 HStack(spacing: 0) {
@@ -447,10 +536,18 @@ struct TGNoteOverlay: View {
                 Rectangle().fill(.black.opacity(0.55)).frame(width: max(0, width - note.end * scale), height: 48).offset(x: note.end * scale)
                 Rectangle().stroke(.blue, lineWidth: 3).frame(width: max(0, (note.end - note.start) * scale), height: 48)
                     .offset(x: note.start * scale)
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !note.playing)) { _ in
+                    let time = note.seekPosition ?? note.preview?.currentTime().seconds ?? note.start
+                    let value = time.isFinite ? min(note.end, max(note.start, time)) : note.start
+                    Capsule().fill(.white).frame(width: 2, height: 46).shadow(radius: 1)
+                        .offset(x: value * scale - 1)
+                }
                 handle(true, width: width)
                 handle(false, width: width)
-            }.frame(height: 56).coordinateSpace(name: "note-strip")
-        }.frame(height: 56).padding(.horizontal, 12).environment(\.layoutDirection, .leftToRight)
+            }.frame(width: width, height: 56).padding(.horizontal, 16)
+                .contentShape(Rectangle()).gesture(trimGesture(width: width))
+                .onDisappear { trimDrag = nil; resumeLoop = false }
+        }.frame(height: 56).environment(\.layoutDirection, .leftToRight)
     }
 
     @ViewBuilder private var controls: some View {
@@ -460,7 +557,7 @@ struct TGNoteOverlay: View {
                 icon("Delete", "trash", fill: .red.opacity(0.75)) { note.cancel() }
                 Spacer()
                 icon(note.muted ? "Unmute" : "Mute", note.muted ? "speaker.slash.fill" : "speaker.wave.2.fill") {
-                    note.muted.toggle(); note.preview?.isMuted = note.muted
+                    note.toggleMute()
                 }
                 Spacer()
                 timer
@@ -478,7 +575,7 @@ struct TGNoteOverlay: View {
                     VStack(spacing: 6) {
                         Image(systemName: "lock.fill")
                         Image(systemName: "chevron.up")
-                    }.frame(width: 48, height: 72).background(.white.opacity(0.18), in: Capsule())
+                    }.frame(width: 48, height: 72).background(glass, in: Capsule())
                         .offset(y: -min(60, note.up)).accessibilityLabel(store.t("Lock recording"))
                 }
             }
@@ -497,7 +594,7 @@ struct TGNoteOverlay: View {
                             .accessibilityLabel(store.t("Slide to cancel"))
                     }
                 }.lineLimit(1).minimumScaleFactor(0.6).padding(.horizontal, 9)
-                    .frame(maxWidth: .infinity, minHeight: 46).background(.black.opacity(0.32), in: Capsule())
+                    .frame(maxWidth: .infinity, minHeight: 46).background(.black.opacity(screenLight ? 0.62 : 0.32), in: Capsule())
                 if note.locked {
                     icon("Enviar", "arrow.up", fill: .blue) { note.send(store) }.disabled(note.phase != .capturing)
                 } else {
@@ -520,7 +617,7 @@ struct TGNoteOverlay: View {
         }
         .padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: 560).frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(.white)
-        .background(note.front && note.flash && note.phase == .capturing ? Color.white.opacity(0.92) : Color.black.opacity(0.42))
+        .background(screenLight ? Color.white.opacity(0.92) : Color.black.opacity(0.42))
         .background(.ultraThinMaterial).contentShape(Rectangle())
         .accessibilityAction(.escape) { if note.phase != .sending { note.cancel() } }
     }

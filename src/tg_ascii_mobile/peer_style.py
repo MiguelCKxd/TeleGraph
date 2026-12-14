@@ -150,6 +150,9 @@ class PeerStyles:
     def rows(self, core, peer, messages):
         """Enrich from this page or the local history first. Only request missing originals in batches."""
         rows = [core.message_json(message) for message in messages]
+        attach = getattr(core, 'attach_transcripts', None)
+        if attach is not None:  # 4.3: voice messages show the transcription already made of them
+            attach(peer, rows)
         replies = [row for row in rows if row and row.get('reply_to')]
         if not replies:
             return rows

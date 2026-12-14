@@ -60,7 +60,6 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -234,8 +233,11 @@ private fun TGClassicStoryRow(store: TGStore, stories: TGStories, group: TGStory
             horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.6f))) {
             TGStoryRing(group.unread, modern = false) { TGChatAvatar(store, stories.avatar(group), theme.emDp(2.4f)) }
             Column(Modifier.weight(1f)) {
-                Text(name + (group.reacted?.let { " $it" } ?: ""), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = theme.small(1f, if (group.unread) theme.strong else theme.text, bold = group.unread))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val style = theme.small(1f, if (group.unread) theme.strong else theme.text, bold = group.unread)
+                    Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = style, modifier = Modifier.weight(1f, fill = false))
+                    group.reacted?.let { TGReactionEmoji(store, it, style, theme.emDp(1.1f)) }
+                }
                 Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = theme.small(0.82f, theme.muted))
             }
         }
@@ -335,17 +337,17 @@ private fun TGModernStoryRow(store: TGStore, stories: TGStories, group: TGStoryG
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(name, style = theme.style(TGTextStyle.BODY, bold = true), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false))
-                    group.reacted?.let { Text(it, style = theme.style(TGTextStyle.FOOTNOTE)) }
+                    group.reacted?.let { TGReactionEmoji(store, it, theme.style(TGTextStyle.FOOTNOTE), 16.dp) }
                 }
                 Text(subtitle, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        DropdownMenu(menu, { menu = false }, containerColor = theme.fill(theme.panel), shape = RoundedCornerShape(12.dp)) {
-            TGModernMenuItem(store.t("Open chat"), TGModernIcons.Chat) {
+        TGActionDropdown(menu, { menu = false }, containerColor = theme.fill(theme.panel), shape = RoundedCornerShape(12.dp)) {
+            item(store.t("Open chat"), TGModernIcons.Chat) {
                 menu = false
                 openChat(stories.chat(group))
             }
-            TGModernMenuItem(store.t(if (group.hidden) "Show stories" else "Hide stories"),
+            item(store.t(if (group.hidden) "Show stories" else "Hide stories"),
                 if (group.hidden) TGModernIcons.Eye else TGModernIcons.EyeOff) {
                 menu = false
                 stories.toggleHidden(group.peer)
@@ -443,6 +445,11 @@ private fun TGStorySheets(store: TGStore, stories: TGStories, state: TGStories.S
 @Composable
 private fun TGStoryChoices(store: TGStore, modern: Boolean, title: String, items: List<TGStoryItem>, onGone: () -> Unit) {
     val theme = LocalTGTheme.current
+    if (modern && theme.systemMenus) {
+        TGSystemActions(title, onGone, items.map { TGSystemItem(it.text, danger = it.danger, action = it.action) },
+            store.t("Cancelar"))
+        return
+    }
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val then: (TGStoryItem?) -> Unit = { item ->
@@ -495,7 +502,7 @@ private fun TGStorySeers(store: TGStore, stories: TGStories, seers: TGStorySheet
                             Text(row.name, style = theme.small(1f, theme.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(stories.ago(row.date), style = theme.small(0.82f, theme.muted))
                         }
-                        row.reaction?.let { Text(it) }
+                        row.reaction?.let { TGReactionEmoji(store, it, theme.small(1f, theme.text), theme.emDp(1.2f)) }
                     }
                 }
             }
@@ -520,7 +527,7 @@ private fun TGStorySeers(store: TGStore, stories: TGStories, seers: TGStorySheet
                                 Text(row.name, style = theme.style(TGTextStyle.BODY), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(stories.ago(row.date), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
                             }
-                            row.reaction?.let { Text(it) }
+                            row.reaction?.let { TGReactionEmoji(store, it, theme.style(TGTextStyle.BODY), 20.dp) }
                         }
                     }
                 }
@@ -702,10 +709,10 @@ private fun TGStoryViewerContent(store: TGStore, stories: TGStories, state: TGSt
                             { value -> drag = value }, { drag }, leave, scope))
                     if (face.active && modern) {
                         Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 40.dp, end = 52.dp)) {
-                            DropdownMenu(menu, { menu = false }, containerColor = theme.fill(theme.panel), shape = RoundedCornerShape(12.dp)) {
+                            TGActionDropdown(menu, { menu = false }, containerColor = theme.fill(theme.panel), shape = RoundedCornerShape(12.dp)) {
                                 face.group.stories.getOrNull(face.story)?.let { current ->
                                     tgStoryActions(store, stories, face.group, current, clipboard, leaveTo).forEach { action ->
-                                        TGModernMenuItem(action.title, null, action.danger) {
+                                        item(action.title, null, action.danger) {
                                             menu = false
                                             action.run()
                                         }
@@ -844,13 +851,20 @@ private fun TGStoryPage(store: TGStore, stories: TGStories, face: TGStoryFace, m
                         Text(story.caption, style = if (modern) theme.style(TGTextStyle.BODY, color = Color.White) else theme.small(0.95f, Color.White))
                     }
                     if (group.own) {
-                        val stats = stories.stats(story)
-                        if (stats.isNotEmpty()) {
-                            Text(stats, style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = Color.White.copy(alpha = 0.8f))
-                                else theme.small(0.85f, Color.White.copy(alpha = 0.8f)),
-                                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(role = Role.Button, onClickLabel = store.t("Viewers")) {
-                                    store.launch { stories.showSeers() }
-                                }.padding(vertical = 6.dp))
+                        story.views?.let { views ->
+                            val style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = Color.White.copy(alpha = 0.8f))
+                                else theme.small(0.85f, Color.White.copy(alpha = 0.8f))
+                            FlowRow(Modifier.clip(RoundedCornerShape(6.dp)).clickable(role = Role.Button, onClickLabel = store.t("Viewers")) {
+                                store.launch { stories.showSeers() }
+                            }.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(store.t("{count} views").replace("{count}", views.toString()), style = style)
+                                story.reactions.take(4).forEach { reaction ->
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        TGReactionEmoji(store, reaction.emoji, style, 16.dp)
+                                        Text(reaction.count.toString(), style = style)
+                                    }
+                                }
+                            }
                         }
                     } else {
                         Row(Modifier.fillMaxWidth().semantics { contentDescription = store.t("React") },
@@ -863,7 +877,8 @@ private fun TGStoryPage(store: TGStore, stories: TGStories, face: TGStoryFace, m
                                     .then(if (chosen && !modern) Modifier.border(1.dp, Color.White, shape) else Modifier)
                                     .clickable(role = Role.Button) { store.launch { stories.react(emoji) } }
                                     .semantics { selected = chosen }, contentAlignment = Alignment.Center) {
-                                    Text(emoji, fontSize = if (modern) 24.sp else 22.sp)
+                                    TGReactionEmoji(store, emoji, theme.style(TGTextStyle.BODY).copy(fontSize = if (modern) 24.sp else 22.sp),
+                                        if (modern) 26.dp else 24.dp)
                                 }
                             }
                         }

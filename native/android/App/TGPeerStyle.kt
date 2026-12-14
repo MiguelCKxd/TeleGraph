@@ -89,7 +89,8 @@ fun TGPeerPattern(store: TGStore, icon: String?, color: Color, modifier: Modifie
             if (value == null) value = fetchImage(url)?.also { stickerCache.put(url, it) }
         }
     }
-    val stamp = image ?: return
+    val frame by stickerFrame(store, url)
+    val stamp = frame ?: image ?: return
     Canvas(modifier) {
         val tint = ColorFilter.tint(color)
         fun draw(x: Float, y: Float, side: Float, alpha: Float) {

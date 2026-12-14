@@ -47,6 +47,7 @@ struct TGChatThemeViews: View {
     @State private var selected = ""
     @State private var dark = false
     @State private var loading = true
+    @State private var downloading: String?
     @State private var saving = false
     @State private var problem: String?
     @State private var editing: TGThemeDraft?
@@ -57,26 +58,59 @@ struct TGChatThemeViews: View {
         wallpapers.look.themes[chat.target]?.variant(night)?.id ?? ""
     }
 
+    private func select(_ entry: TGChatTheme?) {
+        problem = nil
+        if let entry, entry.document {
+            downloading = entry.id
+            return
+        }
+        if let entry, entry.variant(dark) == nil { dark.toggle() }
+        selected = entry?.id ?? ""
+    }
+
+    private func resolveDocument() async {
+        guard let id = downloading else { return }
+        defer { if downloading == id { downloading = nil } }
+        do {
+            let rows = try await wallpapers.themes(chat, id: id)
+            guard !Task.isCancelled, downloading == id else { return }
+            guard let item = rows.first(where: { $0.id == id && !$0.document }),
+                  let index = choices.firstIndex(where: { $0.id == id }) else {
+                problem = store.t("Error")
+                return
+            }
+            choices[index] = item
+            select(item)
+        } catch { if !Task.isCancelled { problem = store.failureText(error) } }
+    }
+
     private func tile(_ entry: TGChatTheme?) -> some View {
         let id = entry?.id ?? ""
         let chosen = selected == id
         let palette = entry?.variant(dark) ?? entry?.variant(!dark)
         let background = palette?.colors.map { Color(hex: $0) } ?? []
         let shape = RoundedRectangle(cornerRadius: modern ? 15 : theme.buttonRadius)
-        return Button { selected = id } label: {
+        return Button { select(entry) } label: {
             VStack(spacing: 5) {
                 ZStack {
                     LinearGradient(colors: background.isEmpty ? [theme.panel, theme.background] : background,
                                    startPoint: .topLeading, endPoint: .bottomTrailing)
-                    VStack(spacing: 8) {
-                        Capsule().fill(palette.map { Color(hex: $0.incoming) } ?? theme.panel)
-                            .frame(width: 46, height: 18).frame(maxWidth: .infinity, alignment: .leading)
-                        Capsule().fill(LinearGradient(colors: palette?.outgoing.map { Color(hex: $0) } ?? [theme.strong],
-                                                      startPoint: .topLeading, endPoint: .bottomTrailing))
-                            .frame(width: 61, height: 22).frame(maxWidth: .infinity, alignment: .trailing)
-                        Text(entry?.emoticon ?? "").font(.title2).frame(height: 28)
-                    }.padding(12)
+                    if downloading == id {
+                        ProgressView()
+                    } else if entry?.document == true {
+                        Image(systemName: "icloud.and.arrow.down").font(.title2)
+                    } else {
+                        VStack(spacing: 8) {
+                            Capsule().fill(palette.map { Color(hex: $0.incoming) } ?? theme.panel)
+                                .frame(width: 46, height: 18).frame(maxWidth: .infinity, alignment: .leading)
+                            Capsule().fill(LinearGradient(colors: palette?.outgoing.map { Color(hex: $0) } ?? [theme.strong],
+                                                          startPoint: .topLeading, endPoint: .bottomTrailing))
+                                .frame(width: 61, height: 22).frame(maxWidth: .infinity, alignment: .trailing)
+                            Text(entry?.emoticon ?? "").font(.title2).frame(height: 28)
+                        }.padding(12)
+                    }
                 }
+                .frame(height: 114)
                 .clipShape(shape)
                 .overlay(shape.strokeBorder(chosen ? theme.strong : theme.line, lineWidth: chosen ? 3 : 1))
                 .overlay(alignment: .topTrailing) {
@@ -86,37 +120,60 @@ struct TGChatThemeViews: View {
                     }
                 }
                 Text(entry?.name ?? store.t("Default")).font(theme.font(.caption, bold: chosen))
-                    .foregroundStyle(chosen ? theme.strong : theme.text).lineLimit(1).minimumScaleFactor(0.7)
+                    .foregroundStyle(chosen ? theme.strong : theme.text).lineLimit(2, reservesSpace: true)
+                    .minimumScaleFactor(0.8).multilineTextAlignment(.center)
             }
         }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected : [])
     }
 
+    private func section(_ title: String) -> some View {
+        Text(store.t(title)).font(theme.font(.subheadline, bold: true)).foregroundStyle(theme.text)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var catalogue: some View {
+        let saved = choices.filter { chat.isAll && $0.saved }
+        let shared = choices.filter { (!chat.isAll || !$0.saved) && $0.variant(dark) != nil }
+        return ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 94), spacing: 10)], spacing: 14) {
+                if !saved.isEmpty {
+                    Section {
+                        ForEach(saved) { item in tile(item) }
+                    } header: { section("My themes") }
+                }
+                Section {
+                    tile(nil)
+                    ForEach(shared) { item in tile(item) }
+                } header: { if !saved.isEmpty { section("Telegram chat themes") } }
+            }
+        }
+    }
+
     private var browser: some View {
         VStack(spacing: 14) {
-            Picker(store.t("Preview"), selection: $dark) {
+            Picker(store.t("Preview"), selection: Binding(get: { dark }, set: { value in
+                dark = value
+                if chat.isAll, choice?.creator == true, choice?.variant(value) == nil { return }
+                if chat.isAll || choice?.variant(value) == nil { selected = selection(value) }
+            })) {
                 Text(store.t("Light")).tag(false)
                 Text(store.t("Dark")).tag(true)
             }.pickerStyle(.segmented)
-            .onChange(of: dark) { _, value in
-                if chat.isAll || choice?.variant(value) == nil { selected = selection(value) }
-            }
             if loading { ProgressView() }
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 94), spacing: 10)], spacing: 14) {
-                    tile(nil)
-                    ForEach(choices.filter { $0.variant(dark) != nil || (chat.isAll && $0.creator) }) { item in tile(item) }
-                }
-            }
+            catalogue
             if let problem { Text(problem).font(.footnote).foregroundStyle(theme.danger) }
             if chat.isAll {
+                if let choice {
+                    Text(choice.name).font(theme.font(.subheadline, bold: true)).lineLimit(2).foregroundStyle(theme.text)
+                }
                 HStack {
-                    Button { editing = TGThemeDraft(choice, dark: dark, copy: true) } label: {
+                    Button { editing = TGThemeDraft(nil, dark: dark, copy: false) } label: {
                         Label(store.t("New theme"), systemImage: "plus")
                     }
                     Spacer()
-                    if let choice, choice.creator {
-                        Button { editing = TGThemeDraft(choice, dark: dark, copy: false) } label: {
-                            Label(store.t("Edit theme"), systemImage: "pencil")
+                    if let choice, !choice.document {
+                        Button { editing = TGThemeDraft(choice, dark: dark, copy: !choice.creator) } label: {
+                            Label(store.t(choice.creator ? "Edit theme" : "Edit a copy"), systemImage: "pencil")
                         }
                     }
                     if let link = choice?.link {
@@ -143,7 +200,7 @@ struct TGChatThemeViews: View {
             }.frame(minHeight: 44)
         }
         .padding(.horizontal, 16)
-        .disabled(saving)
+        .disabled(saving || downloading != nil)
         .navigationTitle(store.t("Telegram chat themes"))
         .navigationBarTitleDisplayMode(.inline)
         .background(theme.background)
@@ -162,6 +219,7 @@ struct TGChatThemeViews: View {
         .tint(theme.controlStrong)
         .presentationDetents([.large])
         .interactiveDismissDisabled(saving || editing != nil)
+        .task(id: downloading) { await resolveDocument() }
         .presentationBackground(theme.background)
         .task {
             dark = theme.dark
@@ -183,7 +241,7 @@ struct TGChatThemeViews: View {
 }
 
 private struct TGThemeDraft: Hashable {
-    let id: String
+    let id, sourceID, incoming: String
     let dark: Bool
     var name: String
     private let original: TGChatPalette?
@@ -196,13 +254,15 @@ private struct TGThemeDraft: Hashable {
     init(_ choice: TGChatTheme?, dark: Bool, copy: Bool) {
         let palette = choice?.variant(dark) ?? choice?.variant(!dark)
         self.dark = dark
-        original = copy ? nil : choice?.variant(dark)
+        original = choice?.variant(dark)
         id = copy ? "" : choice?.id ?? ""
-        name = copy ? "" : choice?.name ?? ""
+        sourceID = copy ? choice?.id ?? "" : ""
+        name = choice?.name ?? ""
+        incoming = original?.incoming ?? (dark ? "#182533" : "#ffffff")
         let background = palette?.colors ?? []
         colors = background.isEmpty ? (dark ? ["#18293e", "#353150"] : ["#b6d59f", "#e7e5b7"]) : background
         initialColors = colors
-        outgoing = Array((palette?.outgoing ?? (dark ? ["#4057ad", "#754abb"] : ["#95e19d", "#a9e3ca"])).prefix(3))
+        outgoing = palette?.outgoing ?? (dark ? ["#4057ad", "#754abb"] : ["#95e19d", "#a9e3ca"])
         accent = palette?.accent ?? (dark ? "#78bdff" : "#1884cb")
         outbox = palette?.outbox ?? (dark ? "#dfedff" : "#166141")
         pattern = palette?.pattern ?? ""
@@ -211,10 +271,14 @@ private struct TGThemeDraft: Hashable {
         animated = palette?.animated ?? false
     }
 
-    var settings: JSONValue {
-        let sameBackground = initialColors == colors && original?.rotation == rotation && original?.intensity == intensity
+    var sameBackground: Bool {
+        initialColors == colors && original?.rotation == rotation && original?.intensity == intensity
             && original?.pattern == pattern.components(separatedBy: "-d")[0]
+    }
+
+    var settings: JSONValue {
         return .object(["keep_background": .bool(sameBackground), "colors": .array(colors.map(JSONValue.string)),
+                 "source_id": .string(sourceID),
                  "outgoing": .array(outgoing.map(JSONValue.string)),
                  "accent": .string(accent), "outbox": .string(outbox), "pattern": .string(pattern),
                  "rotation": .number(Double(rotation)), "intensity": .number(Double(intensity)),
@@ -332,9 +396,9 @@ private struct TGCloudThemeEditor: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("TeleGraph").bold().foregroundStyle(Color(hex: draft.accent))
                         Text(store.t("Preview"))
-                    }.foregroundStyle(draft.dark ? Color.white : .black)
+                    }.foregroundStyle(TGTheme.gradientInk([draft.incoming]))
                         .padding(.horizontal, 13).padding(.vertical, 7)
-                        .background(draft.dark ? Color(hex: "#182533") : .white, in: bubble)
+                        .background(Color(hex: draft.incoming), in: bubble)
                     Spacer()
                 }
                 HStack {
@@ -370,7 +434,7 @@ private struct TGCloudThemeEditor: View {
                         .padding(3).overlay(Circle().stroke(position == i ? theme.strong : theme.line, lineWidth: 2))
                 }.accessibilityLabel(store.t(position == i && swatches.count > 1 ? "Remove" : "Color") + " " + swatches[i])
             }
-            if swatches.count < (tab == 0 ? 4 : 3) {
+            if swatches.count < 4 {
                 Button {
                     let next = ["#41a7e8", "#9658d7", "#f79a78", "#83caa2"][swatches.count]
                     index = swatches.count
@@ -478,15 +542,16 @@ private struct TGCloudThemeEditor: View {
                 Button(store.t("Cancelar")) { dismiss() }
                 Spacer()
                 if saving { ProgressView() }
-                Button(store.t("Set"), action: apply).bold()
-                    .disabled(!hexValid || (!draft.pattern.isEmpty && patterns.isEmpty) || draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.name.count > 128)
+                Button(store.t("Save to Telegram"), action: apply).bold()
+                    .disabled(!hexValid || (!draft.sameBackground && !draft.pattern.isEmpty && patterns.isEmpty)
+                        || draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.name.count > 128)
             }.frame(minHeight: 50).padding(.horizontal, 20).background(theme.panel)
         }
         .disabled(saving)
         .background(theme.background)
         .foregroundStyle(theme.text)
         .navigationBarBackButtonHidden()
-        .navigationTitle(store.t(draft.id.isEmpty ? "New theme" : "Edit theme"))
+        .navigationTitle(store.t(!draft.sourceID.isEmpty ? "Edit a copy" : (draft.id.isEmpty ? "New theme" : "Edit theme")))
         .navigationBarTitleDisplayMode(.inline)
         .task {
             do {

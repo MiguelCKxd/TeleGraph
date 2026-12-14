@@ -43,19 +43,21 @@ internal class TGComposerArt(
 internal fun tgComposerArt(store: TGStore, state: TGConversationState, field: TextFieldValue): TGComposerArt {
     val theme = LocalTGTheme.current
     val emoji = state.visibleEmoji(field.text)
-    val formats = remember(theme, state.editing, state.composerFormats) {
-        if (state.editing == null) tgFormatTransformation(theme, state.composerFormats, theme.text)
+    val formats = remember(theme, state.editsSent, state.composerFormats) {
+        if (!state.editsSent) tgFormatTransformation(theme, state.composerFormats, theme.text)
         else VisualTransformation.None
     }
     val plain = remember(formats) { TGComposerArt(formats) }
     if (emoji.isEmpty() || store.state.value.asciiText) return plain
     val images = mutableMapOf<String, ImageBitmap>()
+    val motion = mutableMapOf<String, State<ImageBitmap?>>()
     val ids = remember(emoji) { emoji.mapTo(linkedSetOf()) { it.id } }
     val owner = store.state.value.account
     val client = remember(store.client, owner) { owner?.let(store.client::forAccount) ?: store.client }
     for (id in ids) key(id) {
         val url = remember(client) { client.resource("/sticker", mapOf("id" to id)) }
-        rememberStickerPicture(url)?.let { images[id] = it }
+        motion[id] = stickerFrame(store, url)
+        (rememberStickerPicture(url) ?: motion.getValue(id).value)?.let { images[id] = it }
     }
     val spans = remember(emoji, images, field.text) {
         emoji.filter { it.id in images && field.text.startsWith(it.alt, it.at) }
@@ -89,7 +91,7 @@ internal fun tgComposerArt(store: TGStore, state: TGConversationState, field: Te
             for (span in spans) {
                 val box = result.getBoundingBox(span.at)
                 val side = minOf(box.width, box.height).roundToInt().coerceAtLeast(1)
-                drawImage(images.getValue(span.id), dstSize = IntSize(side, side),
+                drawImage(motion[span.id]?.value ?: images.getValue(span.id), dstSize = IntSize(side, side),
                     dstOffset = IntOffset((box.center.x - side / 2f).roundToInt(), (box.center.y - side / 2f).roundToInt()))
             }
         }) { inner() }

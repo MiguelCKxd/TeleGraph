@@ -175,7 +175,7 @@ class SystemTabBar(unittest.TestCase):
         self.assertIn('TabView(selection: Binding(get: { router.tab }', wide)
         self.assertIn('Tab(value: tab) {', wide)
         self.assertIn('.toolbar(barHidden || !router.atRoot ? .hidden : .visible, for: .tabBar)', wide)
-        self.assertIn('if #available(iOS 26.0, *), systemTabs, !router.wide { return false }', wide)
+        self.assertIn('if #available(iOS 26.0, *), systemTabs { return false }', wide)  # 4.3: dual view too
 
     def test_stories_leaves_a_full_bar(self):
         wide = read(IOS / 'TGWide.swift')

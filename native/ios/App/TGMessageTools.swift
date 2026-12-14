@@ -21,6 +21,8 @@ public enum TGMessageTool: Identifiable, Hashable, Sendable {
     case reportReasons(id: Int64, title: String, reasons: [TGReportReason])
     case reportComment(id: Int64, option: String, optional: Bool)
     case reactions(id: Int64, values: [String], custom: [String])
+    /// 4.3 (point 10): who reacted to a message, starting on one of its reactions.
+    case reactors(id: Int64, value: String, reactions: [TGReaction])
     case editPending(TGPending)
     /// Phase 3h: the composer's picker (or, with `reactTo`, a custom emoji to react with) and «View pack».
     case stickers(custom: Bool, reactTo: Int64?)
@@ -30,6 +32,8 @@ public enum TGMessageTool: Identifiable, Hashable, Sendable {
     case formatLink(start: Int, end: Int)
     /// Phase 3l: the language «Traducción automática (Premium)» translates the chat into.
     case chatLanguages
+    /// 4.3: «Scheduled messages», from the chat's «⋯» or from its menu in the chat list (no longer from «Enviar»).
+    case scheduled
 
     public var id: Self { self }
 
@@ -51,6 +55,27 @@ extension View {
     }
 }
 
+/// Keep the same language codes, report options and targets in the native dialog and the themed sheet.
+@available(iOS 17.0, *)
+@MainActor private func tgMessageChoices(_ tool: TGMessageTool, store: TGStore, conversation: TGConversation) -> TGSystemChoices? {
+    switch tool {
+    case .languages(let message):
+        return TGSystemChoices(title: store.t("Translation"), items: conversation.translationLanguages.map { language in
+            TGSettingItem(text: language.name) { await conversation.translate(message, to: language.code) }
+        })
+    case .chatLanguages:
+        return TGSystemChoices(title: store.t("Automatic translation (Premium)"), items: conversation.translationLanguages.map { language in
+            TGSettingItem(text: language.name) { await conversation.translateChat(language.code) }
+        })
+    case .reportReasons(let id, let title, let reasons):
+        return TGSystemChoices(title: title.isEmpty ? store.t("Denunciar mensaje") : title, items: reasons.map { reason in
+            TGSettingItem(text: reason.text) { await conversation.report(id, option: reason.option) }
+        })
+    default:
+        return nil
+    }
+}
+
 /// Presents `conversation.tool`; what a choice starts runs once its sheet has gone (another may follow).
 @available(iOS 17.0, *)
 private struct TGMessageToolsModifier: ViewModifier {
@@ -60,11 +85,12 @@ private struct TGMessageToolsModifier: ViewModifier {
     @State private var next: (() -> Void)?
 
     func body(content: Content) -> some View {
-        content.sheet(item: Binding(get: { conversation.tool }, set: { conversation.tool = $0 }), onDismiss: {
+        content.tgChoiceSheet(store, item: Binding(get: { conversation.tool }, set: { conversation.tool = $0 }),
+                              modern: modern, onDismiss: {
             let work = next
             next = nil
             work?()
-        }) { tool in
+        }, choices: { tgMessageChoices($0, store: store, conversation: conversation) }) { tool in
             TGMessageToolSheet(store: store, conversation: conversation, tool: tool, modern: modern) { work in
                 next = work
                 conversation.tool = nil
@@ -99,18 +125,10 @@ struct TGMessageToolSheet: View {
             reading(store.t("Select text"), text, copyLabel: store.t("Copy text"))
         case .result(let title, let text):
             reading(title, text, copyLabel: store.t("Copy"))
-        case .languages(let message):
-            choices(store.t("Translation"), conversation.translationLanguages.map { language in
-                (language.name, go { await conversation.translate(message, to: language.code) })
-            })
-        case .chatLanguages:
-            choices(store.t("Automatic translation (Premium)"), conversation.translationLanguages.map { language in
-                (language.name, go { await conversation.translateChat(language.code) })
-            })
-        case .reportReasons(let id, let title, let reasons):
-            choices(title.isEmpty ? store.t("Denunciar mensaje") : title, reasons.map { reason in
-                (reason.text, go { await conversation.report(id, option: reason.option) })
-            })
+        case .languages, .chatLanguages, .reportReasons:
+            if let options = tgMessageChoices(tool, store: store, conversation: conversation) {
+                choices(options.title, options.items.map { ($0.text, go($0.work)) })
+            }
         case .reportComment(let id, let option, let optional):
             TGComposeForm(store: store, title: store.t("Denunciar mensaje"), action: store.t("Enviar"), modern: modern,
                           ready: optional || !written.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -122,12 +140,17 @@ struct TGMessageToolSheet: View {
         case .reactions(let id, let values, let custom):
             TGStickerSheet(store: store, conversation: conversation, custom: true, reactTo: id, modern: modern,
                            then: then, pickTitle: store.t("Reactions"), reactionValues: custom + values)
+        case .reactors(let id, let value, let reactions):
+            TGReactorsSheet(store: store, conversation: conversation, message: id, start: value, reactions: reactions,
+                            modern: modern, then: then)
         case .stickers(let custom, let reactTo):
             TGStickerSheet(store: store, conversation: conversation, custom: custom, reactTo: reactTo, modern: modern, then: then)
         case .pack(let id, let custom):
             TGPackSheet(store: store, conversation: conversation, docID: id, custom: custom, modern: modern, then: then)
         case .search(let query):
             TGChatSearchSheet(store: store, conversation: conversation, query: query, modern: modern, then: then)
+        case .scheduled:
+            TGScheduledSheet(store: store, conversation: conversation, modern: modern, close: close)
         case .formatLink(let start, let end):
             TGComposeForm(store: store, title: store.t("Link"), action: store.t("Guardar"), modern: modern,
                           ready: !written.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,

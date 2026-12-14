@@ -7,7 +7,10 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
@@ -21,9 +24,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -37,6 +42,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.AudioAttributes
@@ -48,15 +54,19 @@ import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /** The active player belongs to the chat, not a row, so the top controls keep working when scrolled away.
  * Muted loops and the trim preview are discarded as soon as their own surfaces leave composition. */
-internal class TGVideoPlayback(context: Context, items: List<MediaItem>, audible: Boolean, loop: Boolean) {
+internal class TGVideoPlayback(context: Context, items: List<MediaItem>, audible: Boolean, loop: Boolean,
+                               initiallyMuted: Boolean = false) {
     var playing by mutableStateOf(true)
         private set
     var loading by mutableStateOf(true)
         private set
     var failed by mutableStateOf(false)
+        private set
+    var ended by mutableStateOf(false)
         private set
     var speed by mutableFloatStateOf(1f)
         private set
@@ -73,7 +83,8 @@ internal class TGVideoPlayback(context: Context, items: List<MediaItem>, audible
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { index = player.currentMediaItemIndex }
             override fun onPlaybackStateChanged(state: Int) {
                 loading = state == Player.STATE_BUFFERING
-                if (state == Player.STATE_ENDED) player.pause()
+                ended = state == Player.STATE_ENDED
+                if (ended) player.pause()
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { playing = playWhenReady }
             override fun onPlayerError(error: PlaybackException) {
@@ -86,19 +97,35 @@ internal class TGVideoPlayback(context: Context, items: List<MediaItem>, audible
         // The muted loop never becomes the audible player. Avoid allocating an audio decoder for it.
         if (!audible) player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
+        mute(initiallyMuted)
         playItems(items)
     }
 
-    fun playItems(items: List<MediaItem>) {
+    fun playItems(items: List<MediaItem>, autoplay: Boolean = true) {
         if (released) return
         failed = false
         index = 0
+        if (!autoplay) player.pause()
         player.setMediaItems(items)
         player.prepare()
-        player.play()
+        if (autoplay) player.play()
+    }
+
+    fun previewAt(clips: List<TGVideoClip>, timeMs: Long) {
+        if (released) return
+        val (item, offset) = clips.previewFrame(timeMs)
+        player.seekTo(item, offset)
+    }
+
+    fun previewTime(clips: List<TGVideoClip>): Long {
+        if (released) return 0
+        var ms = player.currentPosition
+        for (i in 0 until minOf(player.currentMediaItemIndex, clips.size)) ms += clips[i].length
+        return ms
     }
 
     fun pause() { if (!released) player.pause() }
+    fun play() { if (!released) player.play() }
 
     fun mute(muted: Boolean) { if (!released) player.volume = if (muted) 0f else 1f }
 
@@ -162,7 +189,76 @@ internal class TGVideoPlayback(context: Context, items: List<MediaItem>, audible
     }
 }
 
-internal data class TGAudibleVideo(val message: TGMessage, val url: String, val player: TGVideoPlayback)
+internal class TGAudibleVideo(val message: TGMessage, val url: String, val player: TGVideoPlayback) {
+    var inline by mutableStateOf(true)
+        private set
+    val visibility = TGVideoVisibility { inline = it }
+}
+
+/** The list area already excludes the composer and keyboard. Modern also deducts
+ * the floating glass header before positioning the note or reporting visibility. */
+@Composable
+internal fun TGFloatingVideo(store: TGStore, modifier: Modifier) {
+    val hub = LocalTGVideo.current
+    val current = hub.audible ?: return
+    val playback = current.player
+    val scope = rememberCoroutineScope()
+    Box(modifier.onGloballyPositioned {
+        val area = it.boundsInWindow()
+        current.visibility.viewport(area.top, area.bottom)
+    }) {
+        if (current.inline || playback.ended || playback.failed || !hub.foreground || hub.capture != null) return@Box
+        BoxWithConstraints(Modifier.fillMaxSize().padding(10.dp)) {
+            val side = minOf(126.dp, maxWidth, maxHeight)
+            if (side < 64.dp) return@BoxWithConstraints
+            val pixels = with(LocalDensity.current) { side.roundToPx() }
+            val xmax = (constraints.maxWidth - pixels).coerceAtLeast(0).toFloat()
+            val ymax = (constraints.maxHeight - pixels).coerceAtLeast(0).toFloat()
+            var right by remember(current) { mutableStateOf(true) }
+            var bottom by remember(current) { mutableStateOf(false) }
+            var drag by remember(current, xmax, ymax) { mutableStateOf(Offset.Zero) }
+            fun x() = ((if (right) xmax else 0f) + drag.x).coerceIn(0f, xmax)
+            fun y() = ((if (bottom) ymax else 0f) + drag.y).coerceIn(0f, ymax)
+            Box(Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset { IntOffset(x().roundToInt(), y().roundToInt()) }
+                .size(side).pointerInput(current, xmax, ymax) {
+                    detectDragGestures(onDragCancel = { drag = Offset.Zero }, onDragEnd = {
+                        if (xmax > 0) right = x() >= xmax / 2
+                        if (ymax > 0) bottom = y() >= ymax / 2
+                        drag = Offset.Zero
+                    }) { change, delta -> change.consume(); drag += delta }
+                }) {
+                val label = store.t("Video message")
+                Box(Modifier.fillMaxSize().shadow(6.dp, CircleShape).clip(CircleShape).background(Color.Black)
+                    .border(2.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+                    .semantics { contentDescription = label }
+                    .clickable(role = Role.Button, onClickLabel = store.t(if (playback.playing) "Go to message" else "Play")) {
+                        if (playback.playing) scope.launch { store.conversation.jump(current.message.id) }
+                        else playback.toggle()
+                    }, contentAlignment = Alignment.Center) {
+                    playback.Picture()
+                    if (!playback.playing) Icon(TGModernIcons.Play, null, Modifier.size(40.dp), tint = Color.White)
+                    else if (playback.loading) CircularProgressIndicator(color = Color.White)
+                    // This ring only paints progress. The whole surface remains draggable.
+                    val progress = produceState(0f, playback, playback.playing) {
+                        do {
+                            value = playback.progress
+                            delay(100)
+                        } while (playback.playing)
+                    }
+                    Canvas(Modifier.fillMaxSize().padding(1.5.dp)) {
+                        drawArc(Color.White, -90f, progress.value * 360f, false,
+                            style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
+                    }
+                }
+                IconButton(hub::stopPlayback, Modifier.align(Alignment.TopEnd)) {
+                    Icon(Icons.Filled.Close, store.t("Cerrar"),
+                        Modifier.size(26.dp).background(Color.Black.copy(alpha = 0.75f), CircleShape).padding(4.dp),
+                        tint = Color.White)
+                }
+            }
+        }
+    }
+}
 
 @Composable
 internal fun TGVideoBar(store: TGStore, chat: TGChat) {
@@ -265,7 +361,10 @@ internal fun TGVideoNote(store: TGStore, chat: TGChat, message: TGMessage, menu:
         store.client.resource("/media", mapOf("peer" to chat.id.toString(), "id" to message.id.toString(),
             "thumb" to "0", "window_account" to shell.account.orEmpty()))
     }
-    val active = hub.audible?.takeIf { it.url == url && menu != null }?.player
+    val current = hub.audible?.takeIf { it.url == url && menu != null }
+    val active = current?.player
+    val token = remember(url) { Any() }
+    DisposableEffect(current, token) { onDispose { current?.visibility?.leave(token) } }
     val size by animateDpAsState(if (active != null) 292.dp else 196.dp, theme.spring(), label = "video-note")
     var visible by remember(url) { mutableStateOf(false) }
     var loop by remember(url) { mutableStateOf<TGVideoPlayback?>(null) }
@@ -289,13 +388,17 @@ internal fun TGVideoNote(store: TGStore, chat: TGChat, message: TGMessage, menu:
         } else active.toggle()
     }
     Box(Modifier.widthIn(max = size).fillMaxWidth().aspectRatio(1f)
-        .onGloballyPositioned { visible = it.boundsInWindow().height >= it.size.height * 0.35f }
+        .onGloballyPositioned {
+            val rect = it.boundsInWindow()
+            visible = rect.height >= it.size.height * 0.35f
+            current?.visibility?.place(token, rect.top, rect.bottom, it.size.height.toFloat())
+        }
         .then(if (menu == null) Modifier else Modifier.combinedClickable(role = Role.Button, onClick = toggle,
             onLongClick = menu, onDoubleClick = quickReact, onLongClickLabel = store.t("More options"),
             onClickLabel = store.t(if (active?.playing == true) "Pause" else "Play")))) {
         Box(Modifier.fillMaxSize().padding(4.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.65f)),
             contentAlignment = Alignment.Center) {
-            if (playback != null && !playback.failed) playback.Picture()
+            if (playback != null && !playback.failed && current?.inline != false) playback.Picture()
             if (active != null && playback?.loading == true) CircularProgressIndicator(color = Color.White)
             else if (active?.playing == false || playback == null || playback.failed) {
                 Icon(TGModernIcons.Play, store.t("Play"), Modifier.size(44.dp), tint = Color.White)

@@ -92,6 +92,8 @@ data class TGChat(
     val color: Int? = null,
     val photo: String? = null,
     val online: Boolean = false,
+    /** 4.3: Telegram offers «Send when online» here: a person offline whose last seen shows (not a bot, not you). */
+    val sendWhenOnline: Boolean = false,
     val unreadMark: Boolean = false,
     val preview: String = "",
     val out: Boolean = false,
@@ -156,6 +158,7 @@ data class TGChat(
                 color = if (item.isNull("color") || !item.has("color")) null else item.optInt("color"),
                 photo = if (item.isNull("photo") || !item.has("photo")) null else item.optString("photo"),
                 online = item.optBoolean("online"),
+                sendWhenOnline = item.optBoolean("send_when_online"),
                 unreadMark = item.optBoolean("unread_mark"),
                 preview = text("preview"),
                 out = item.optBoolean("out"),

@@ -294,25 +294,36 @@ private struct TGWallpaperSheets: ViewModifier {
     let modern: Bool
     @State private var photo: PhotosPickerItem?
 
+    private func choices(_ sheet: TGWallpaperSheet) -> TGSystemChoices? {
+        let wallpapers = self.wallpapers
+        switch sheet {
+        case .menu(let chat):
+            return TGSystemChoices(title: chat.name, items: wallpapers.actions(chat).map { action in
+                TGSettingItem(text: store.t(action.rawValue)) { await wallpapers.choose(chat, action) }
+            })
+        case .restore(let chat):
+            let sync = wallpapers.look.choices[String(chat.id)]?.sync ?? ""
+            let scopes = [(store.t("Only on this device"), ""), (store.t("Also in Telegram"), sync)]
+            return TGSystemChoices(title: store.t("Restore default"), items: scopes.map { label, scope in
+                TGSettingItem(text: label) { await wallpapers.apply(chat, source: "reset", sync: scope) }
+            })
+        case .themes, .gallery, .editor:
+            return nil
+        }
+    }
+
     func body(content: Content) -> some View {
         content
-            .sheet(item: $wallpapers.sheet, onDismiss: { wallpapers.sheetGone() }) { sheet in
+            .tgChoiceSheet(store, item: $wallpapers.sheet, modern: modern, onDismiss: wallpapers.sheetGone, choices: choices) { sheet in
                 switch sheet {
-                case .menu(let chat):
-                    TGWallpaperChoices(store: store, wallpapers: wallpapers, title: chat.name, modern: modern,
-                                       items: wallpapers.actions(chat).map { action in
-                                           (store.t(action.rawValue), { await wallpapers.choose(chat, action) })
-                                       })
+                case .menu, .restore:
+                    if let menu = choices(sheet) {
+                        TGWallpaperChoices(store: store, wallpapers: wallpapers, title: menu.title, modern: modern, items: menu.items)
+                    }
                 case .themes(let chat):
                     TGChatThemeViews(store: store, wallpapers: wallpapers, chat: chat, modern: modern)
                 case .gallery(let chat, let records):
                     TGWallpaperGallery(store: store, wallpapers: wallpapers, chat: chat, records: records, modern: modern)
-                case .restore(let chat):
-                    let sync = wallpapers.look.choices[String(chat.id)]?.sync ?? ""
-                    TGWallpaperChoices(store: store, wallpapers: wallpapers, title: store.t("Restore default"), modern: modern,
-                                       items: [(store.t("Only on this device"), ""), (store.t("Also in Telegram"), sync)].map { label, scope in
-                                           (label, { await wallpapers.apply(chat, source: "reset", sync: scope) })
-                                       })
                 case .editor:
                     TGWallpaperEditorSheet(store: store, wallpapers: wallpapers, modern: modern)
                 }
@@ -453,7 +464,7 @@ private struct TGWallpaperChoices: View {
     @ObservedObject var wallpapers: TGWallpapers
     let title: String
     let modern: Bool
-    let items: [(String, @MainActor () async -> Void)]
+    let items: [TGSettingItem]
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
@@ -461,7 +472,7 @@ private struct TGWallpaperChoices: View {
             NavigationStack {
                 List {
                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                        Button(item.0) { wallpapers.then(item.1) }.foregroundStyle(theme.text)
+                        Button(item.text) { wallpapers.then(item.work) }.foregroundStyle(theme.text)
                     }
                     .listRowBackground(Rectangle().fill(theme.fill(theme.panel)))
                 }
@@ -483,7 +494,7 @@ private struct TGWallpaperChoices: View {
             TGSheet(title: title) {
                 TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.55) {
                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                        TGSheetItem(item.0) { wallpapers.then(item.1) }
+                        TGSheetItem(item.text) { wallpapers.then(item.work) }
                     }
                 }
                 TGSheetItem(store.t("Cancelar")) { wallpapers.sheet = nil }
@@ -696,18 +707,29 @@ private struct TGWallpaperEditorSheet: View {
                 }
                 .listRowBackground(theme.text.opacity(0.06))
                 Section {
-                    ForEach(editor.syncChoices, id: \.self) { choice in
-                        Button { wallpapers.change { $0.sync = choice } } label: {
-                            HStack {
-                                Text(tgSyncLabel(store, choice, editor.chat)).foregroundStyle(theme.text)
-                                Spacer()
-                                if editor.sync == choice { Image(systemName: "checkmark").foregroundStyle(theme.controlStrong) }
+                    if theme.systemMenus {
+                        Picker(store.t("Apply to"), selection: Binding(get: { editor.sync }, set: { choice in
+                            wallpapers.change { $0.sync = choice }
+                        })) {
+                            ForEach(editor.syncChoices, id: \.self) { choice in
+                                Text(tgSyncLabel(store, choice, editor.chat)).tag(choice)
                             }
                         }
-                        .accessibilityAddTraits(editor.sync == choice ? .isSelected : [])
+                        .pickerStyle(.menu)
+                    } else {
+                        ForEach(editor.syncChoices, id: \.self) { choice in
+                            Button { wallpapers.change { $0.sync = choice } } label: {
+                                HStack {
+                                    Text(tgSyncLabel(store, choice, editor.chat)).foregroundStyle(theme.text)
+                                    Spacer()
+                                    if editor.sync == choice { Image(systemName: "checkmark").foregroundStyle(theme.controlStrong) }
+                                }
+                            }
+                            .accessibilityAddTraits(editor.sync == choice ? .isSelected : [])
+                        }
                     }
                 } header: {
-                    Text(store.t("Apply to")).foregroundStyle(theme.secondary)
+                    if !theme.systemMenus { Text(store.t("Apply to")).foregroundStyle(theme.secondary) }
                 } footer: {
                     problem(editor)
                 }

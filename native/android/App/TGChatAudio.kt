@@ -2,8 +2,18 @@ package org.tgas.nativeui
 
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
@@ -32,14 +42,18 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** A conversation owns one player. Scrolling its rows does not discard it. */
 @Stable
@@ -213,6 +227,7 @@ internal fun TGChatAudioControls(store: TGStore, peer: Long, message: TGMessage,
             audio.toggle(track, url, message)
         }
     }
+    Column {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (modern) {
             IconButton(toggle) { Icon(if (playing) pauseIcon else Icons.Filled.PlayArrow, label, tint = ink) }
@@ -233,6 +248,47 @@ internal fun TGChatAudioControls(store: TGStore, peer: Long, message: TGMessage,
         val text = if (failed) store.t("Media unavailable.")
             else audioTime(elapsed) + if (duration > 0) " / " + audioTime(duration) else ""
         Text(text, style = theme.small(0.85f, ink).copy(fontFamily = FontFamily.Monospace))
+        if (message.voice || message.round) {
+            if (!(active && !failed && duration > 0)) Spacer(Modifier.weight(1f))
+            TGTranscribeButton(store, message, ink, modern)
+        }
+    }
+    AnimatedVisibility(message.transcriptOpen) { TGTranscript(store, message, ink) }
+    }
+}
+
+/** 4.3: Telegram's «→A»: the transcription opens under the player, and a second tap closes it. */
+@Composable
+internal fun TGTranscribeButton(store: TGStore, message: TGMessage, ink: Color, modern: Boolean) {
+    val theme = LocalTGTheme.current
+    val label = store.t("Transcribe audio")
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    Box(Modifier.defaultMinSize(48.dp, 48.dp)
+        .clickable(role = Role.Button) { scope.launch { store.conversation.transcribe(message) } }
+        .semantics { contentDescription = label; selected = message.transcriptOpen },
+        contentAlignment = Alignment.Center) {
+        Text("→A", style = theme.small(0.9f, ink).copy(fontWeight = FontWeight.Bold),
+            modifier = Modifier
+                .background(ink.copy(alpha = if (message.transcriptOpen) 0.24f else 0.12f),
+                    RoundedCornerShape(if (modern) 16.dp else 4.dp))
+                .padding(horizontal = 10.dp, vertical = 5.dp))
+    }
+}
+
+/** 4.3: the transcription of a voice or round video message, under its player. */
+@Composable
+internal fun TGTranscript(store: TGStore, message: TGMessage, ink: Color) {
+    val theme = LocalTGTheme.current
+    val text = message.transcript.orEmpty()
+    if (text.isEmpty()) {
+        val loading = store.t("Cargando...")
+        CircularProgressIndicator(Modifier.padding(top = 4.dp).size(16.dp).semantics { contentDescription = loading },
+            strokeWidth = 2.dp, color = ink)
+    } else {
+        SelectionContainer {
+            Text(text + if (message.transcriptPending) " …" else "", style = theme.small(1f, ink),
+                modifier = Modifier.padding(top = 2.dp))
+        }
     }
 }
 

@@ -652,12 +652,19 @@ struct TGProfileScreen: View {
         return layout {
             TGProfileHeaderAvatar(model: model, chat: chat, band: band)
             VStack(alignment: card.centered ? .center : .leading, spacing: theme.emLength(0.15)) {
-                Button { tgCopy(store, name) } label: {
-                    TGInlineLabel(store: store, text: name, emoji: model.profile?.nameEmoji ?? chat.nameEmoji, status: model.profile?.emojiStatus ?? chat.emojiStatus).font(theme.ems(1.15, bold: true)).foregroundStyle(ink ?? theme.strong)
-                        .multilineTextAlignment(.leading)
+                // 4.3 (point 17): the emoji status apart from the name, so a tap on it opens its pack.
+                let badge = model.profile?.emojiStatus ?? chat.emojiStatus
+                HStack(spacing: theme.emLength(0.3)) {
+                    Button { tgCopy(store, name) } label: {
+                        TGInlineLabel(store: store, text: name, emoji: model.profile?.nameEmoji ?? chat.nameEmoji,
+                                      status: TGStatusPackButton.live(badge, store) == nil ? badge : nil)
+                            .font(theme.ems(1.15, bold: true)).foregroundStyle(ink ?? theme.strong)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(store.t("Copy") + " · " + name)
+                    TGStatusPackButton(store: store, status: badge, font: theme.ems(1.15), side: theme.emLength(1.3), modern: false)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(store.t("Copy") + " · " + name)
                 if !status.isEmpty {
                     Text(status).font(theme.ems(0.9)).foregroundStyle(ink?.opacity(0.8) ?? theme.muted)
                 }

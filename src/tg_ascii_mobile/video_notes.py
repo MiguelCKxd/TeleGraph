@@ -90,9 +90,18 @@ async def queue_video_note(core, peer, key, duration, reply_to, silent, thread_r
 
 
 class MobileOutbox(Outbox):
+    async def prepare_delivery(self, item, backend):
+        from .ai_writer import prepare_delivery
+        await prepare_delivery(self, item, backend)
+
     def start(self, item, backend):
         if item.photo_quality == VIDEO_NOTE:
             backend = _VideoDelivery(backend, item)
+        else:
+            # 4.3: an album's photos keep the captions set on them in the photo editor.
+            from .album_captions import album_delivery
+            core = getattr(self.app, 'core', None)
+            backend = album_delivery(backend, item, getattr(core, 'album_captions', None))
         super().start(item, backend)
 
 

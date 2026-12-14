@@ -1,0 +1,90 @@
+/* The upper corner is empty once the field has four lines. The input and
+   the existing row of controls retain their original sizes and positions. */
+#composer-line.has-ai-writer { position: relative; }
+.ai-writer-trigger {
+  position: absolute; inset-block-start: 0; inset-inline-start: 0;
+  display: grid; place-items: center; padding: 0; width: var(--control);
+  height: min(var(--control), 100% - var(--control)); border: 0;
+  background: none; color: var(--ui-control, var(--strong)); cursor: pointer;
+  border-radius: var(--button-radius, 0);
+}
+.ai-writer-trigger:active { background: var(--selected); }
+.ai-writer-trigger svg { display: block; width: 1.55em; height: 1.55em; }
+
+.ai-writer { overflow-wrap: anywhere; }
+.ai-writer > h3, .ai-writer > .actions, .ai-writer > [role=status] { flex: none; }
+.ai-writer-body { min-height: 4em; overflow-y: auto; overscroll-behavior: contain; }
+.ai-writer fieldset {
+  display: flex; flex-direction: column; border: 0; margin: 0; padding: 0; gap: .42em;
+  min-inline-size: 0;
+}
+.ai-writer .ai-writer-row, .ai-writer .actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .4em .65em;
+}
+.ai-writer .btn { white-space: normal; max-inline-size: 100%; }
+.ai-writer .btn .custom-emoji { margin-inline-end: .55em; }
+.ai-writer .check { min-block-size: var(--control); flex: 1 1 auto; }
+.ai-writer .ai-writer-row > select { flex: 1; min-inline-size: 7em; max-inline-size: 100%; }
+.ai-writer .ai-writer-row > .small { margin-inline-start: auto; }
+.ai-writer .result-text {
+  max-height: min(22vh, 12em); margin-block-start: .25em; padding: .5em .7em;
+  border-inline-start: 3px solid var(--line); background: var(--bg);
+  border-radius: var(--button-radius, 0);
+}
+.ai-writer .result-text :is(ins,del) { text-decoration: underline; text-underline-offset: .15em; }
+.ai-writer .result-text del { color: var(--danger); text-decoration-style: double; }
+.ai-writer .result-text ins { color: #58de8b; }
+.ai-writer .result-text del + ins { margin-inline-start: .25em; }
+html[data-theme=light] .ai-writer .result-text ins { color: #087c3b; }
+.ai-writer-tones {
+  display: flex; gap: .4em; overflow-x: auto; padding-block-end: .25em;
+  scroll-snap-type: x proximity; overscroll-behavior-x: contain;
+}
+.ai-writer-tones button {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  flex: none; min-inline-size: 4.65em; max-inline-size: 11em; min-block-size: 4.5em; gap: .3em; padding: .4em .45em;
+  font-size: .8em; line-height: 1.2; background: none; color: var(--text);
+  border: 1px solid var(--line); border-radius: var(--button-radius, .6em);
+  scroll-snap-align: start; cursor: pointer;
+}
+.ai-writer-tones [aria-pressed=true] {
+  background: var(--selected); color: var(--strong); border-color: var(--strong);
+}
+.ai-writer-tones button > span { display: grid; place-items: center; font-size: 1.45em; height: 1.25em; }
+.ai-writer-tones bdi { max-inline-size: 100%; }
+
+.ai-writer-tabs {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .25em;
+  padding: .2em; background: var(--bg); border-radius: var(--button-radius, 0);
+}
+.ai-writer-tabs button {
+  min-height: var(--control); background: transparent; padding: .3em;
+  border: 0; color: var(--text); font-size: .9em; cursor: pointer;
+  border-radius: var(--button-radius, 0); overflow-wrap: anywhere;
+}
+.ai-writer-tabs button[aria-pressed=true] {
+  background: var(--selected); color: var(--strong); font-weight: bold;
+}
+.ai-writer .ai-writer-result { display: grid; min-width: 0; gap: .25em; }
+.ai-writer .ai-writer-always { border-block-start: 1px solid var(--line); }
+.ai-writer .ai-writer-always bdi { display: block; }
+.ai-writer .ai-writer-always .check { flex-direction: row-reverse; justify-content: space-between; }
+.ai-writer .ai-writer-always input {
+  appearance: none; flex: none; width: 2.5em; height: 1.45em; padding: .15em;
+  border: 1px solid var(--muted); border-radius: 2em; background: var(--bg); cursor: pointer;
+}
+.ai-writer .ai-writer-always input::before {
+  content: ""; display: block; width: 1em; height: 1em; background: var(--muted); border-radius: 50%;
+}
+.ai-writer .ai-writer-always input:checked { background: var(--selected); border-color: var(--strong); }
+.ai-writer .ai-writer-always input:checked::before { margin-inline-start: auto; background: var(--strong); }
+.ai-writer .ai-writer-always input:disabled { opacity: .5; cursor: default; }
+.ai-writer .ai-writer-tool {
+  display: grid; place-items: center; padding: 0; width: var(--control);
+  height: var(--control); flex: none; border-radius: var(--button-radius, 0);
+}
+.ai-writer-tool svg { display: block; width: 1.35rem; height: 1.35rem; }
+.ai-writer .ai-writer-text > .muted { display: flex; align-items: center; }
+.ai-writer .ai-writer-text .ai-writer-tool:first-child { margin-inline-start: auto; }
+.ai-writer .ai-writer-text .ai-writer-tool { margin-block: -.46rem; }
+.ai-writer .ai-writer-text .ai-writer-tool svg { width: 1.15rem; height: 1.15rem; }
