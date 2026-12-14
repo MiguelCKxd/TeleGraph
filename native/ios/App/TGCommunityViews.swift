@@ -25,7 +25,8 @@ private struct TGCommunitySheets: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(item: $community.sheet, onDismiss: { community.sheetGone() }) { sheet in
+            .tgChoiceSheet(store, item: $community.sheet, modern: modern, onDismiss: community.sheetGone,
+                           choices: { $0.choices(store, community) }) { sheet in
                 TGCommunitySheetView(store: store, community: community, modern: modern, sheet: sheet)
             }
             // «Clásico» asks in TeleGraph's sheet, «Moderno» in the system's dialog.
@@ -77,26 +78,10 @@ private struct TGCommunitySheetView: View {
     var body: some View {
         let t = store.t
         switch sheet.kind {
-        case .manage(let actions):
-            choices(community.info?.name ?? "", actions.map { action in
-                TGCommunityItem(text: t(action.rawValue), danger: action == .removePhoto) { await community.choose(action) }
-            })
-        case .choose(let field, let title, let options):
-            choices(title, options.map { option in
-                TGCommunityItem(text: (option.chosen ? "✓ " : "") + option.label) { await community.set(field, option.value) }
-            })
-        case .link(let link):
-            choices(link, [TGCommunityItem(text: t("Copy link")) { tgCopy(store, link) }])
-        case .discussion(let data):
-            choices(t("Link discussion group"),
-                    (data.existing == nil ? [] : [
-                        TGCommunityItem(text: t("Open linked group")) { community.openLinked(data) },
-                        TGCommunityItem(text: t("Unlink discussion group"), danger: true) { community.askLink(data, nil) },
-                    ]) + data.others.map { group in TGCommunityItem(text: group.name) { community.askLink(data, group) } })
-        case .member(let member, let details, let actions):
-            choices(member.name + " · " + t(details.role), actions.map { action in
-                TGCommunityItem(text: t(action.rawValue), danger: action.danger) { community.act(member, details, action) }
-            })
+        case .manage, .choose, .link, .discussion, .member:
+            if let menu = sheet.choices(store, community) {
+                TGCommunityChoices(store: store, community: community, title: menu.title, modern: modern, items: menu.items)
+            }
         case .text(let field, let title, let value, let limit):
             TGCommunityTextForm(store: store, community: community, modern: modern, field: field, title: title, value: value, limit: limit)
         case .permissions(let rows):
@@ -117,18 +102,38 @@ private struct TGCommunitySheetView: View {
             TGCommunityInviteForm(store: store, community: community, modern: modern, contacts: contacts, limit: limit)
         }
     }
-
-    private func choices(_ title: String, _ items: [TGCommunityItem]) -> some View {
-        TGCommunityChoices(store: store, community: community, title: title, modern: modern, items: items)
-    }
 }
 
-/// One choice of a sheet of choices: its text, red when it cannot be undone, and its work once the sheet has gone.
 @available(iOS 17.0, *)
-private struct TGCommunityItem {
-    let text: String
-    var danger = false
-    let work: @MainActor () async -> Void
+@MainActor
+private extension TGCommunitySheet {
+    func choices(_ store: TGStore, _ community: TGCommunity) -> TGSystemChoices? {
+        let t = store.t
+        switch kind {
+        case .manage(let actions):
+            return TGSystemChoices(title: community.info?.name ?? "", items: actions.map { action in
+                TGSettingItem(text: t(action.rawValue), danger: action == .removePhoto) { await community.choose(action) }
+            })
+        case .choose(let field, let title, let options):
+            return TGSystemChoices(title: title, items: options.map { option in
+                TGSettingItem(text: option.label, chosen: option.chosen) { await community.set(field, option.value) }
+            })
+        case .link(let link):
+            return TGSystemChoices(title: link, items: [TGSettingItem(text: t("Copy link")) { tgCopy(store, link) }])
+        case .discussion(let data):
+            return TGSystemChoices(title: t("Link discussion group"), items:
+                    (data.existing == nil ? [] : [
+                        TGSettingItem(text: t("Open linked group")) { community.openLinked(data) },
+                        TGSettingItem(text: t("Unlink discussion group"), danger: true) { community.askLink(data, nil) },
+                    ]) + data.others.map { group in TGSettingItem(text: group.name) { community.askLink(data, group) } })
+        case .member(let member, let details, let actions):
+            return TGSystemChoices(title: member.name + " · " + t(details.role), items: actions.map { action in
+                TGSettingItem(text: t(action.rawValue), danger: action.danger) { community.act(member, details, action) }
+            })
+        case .text, .permissions, .invite, .admin, .restrict:
+            return nil
+        }
+    }
 }
 
 /// A list of choices in a sheet; a choice closes it, then starts its work.
@@ -138,7 +143,7 @@ private struct TGCommunityChoices: View {
     @ObservedObject var community: TGCommunity
     let title: String
     let modern: Bool
-    let items: [TGCommunityItem]
+    let items: [TGSettingItem]
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
@@ -146,8 +151,9 @@ private struct TGCommunityChoices: View {
             NavigationStack {
                 List {
                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                        Button(item.text, role: item.danger ? .destructive : nil) { community.then(item.work) }
+                        Button((item.chosen ? "✓ " : "") + item.text, role: item.danger ? .destructive : nil) { community.then(item.work) }
                             .foregroundStyle(item.danger ? theme.danger : theme.text)
+                            .accessibilityAddTraits(item.chosen ? .isSelected : [])
                     }
                     .listRowBackground(Rectangle().fill(theme.fill(theme.panel)))
                 }
@@ -170,7 +176,7 @@ private struct TGCommunityChoices: View {
             TGSheet(title: title) {
                 TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.55) {
                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                        TGSheetItem(item.text, danger: item.danger) { community.then(item.work) }
+                        TGSheetItem((item.chosen ? "✓ " : "") + item.text, danger: item.danger) { community.then(item.work) }
                     }
                 }
                 TGSheetItem(store.t("Cancelar")) { community.sheet = nil }
@@ -270,11 +276,20 @@ private struct TGCommunityRightsForm: View {
                     .onChange(of: title2) { _, value in if value.count > 16 { title2 = String(value.prefix(16)) } }
             }
             if !durations.isEmpty {
-                Text(store.t("Duration")).font(modern ? theme.font(.footnote) : theme.ems(0.9))
-                    .foregroundStyle(modern ? theme.secondary : theme.muted)
-                TGFlow(spacing: modern ? 8 : theme.emLength(0.3)) {
-                    ForEach(durations, id: \.self) { choice in
-                        TGCommunityChip(text: choice.label, selected: duration == choice.value, modern: modern) { duration = choice.value }
+                if modern && theme.systemMenus {
+                    Picker(store.t("Duration"), selection: $duration) {
+                        ForEach(durations, id: \.self) { choice in
+                            Text(choice.label).tag(Optional(choice.value))
+                        }
+                    }
+                    .pickerStyle(.menu)
+                } else {
+                    Text(store.t("Duration")).font(modern ? theme.font(.footnote) : theme.ems(0.9))
+                        .foregroundStyle(modern ? theme.secondary : theme.muted)
+                    TGFlow(spacing: modern ? 8 : theme.emLength(0.3)) {
+                        ForEach(durations, id: \.self) { choice in
+                            TGCommunityChip(text: choice.label, selected: duration == choice.value, modern: modern) { duration = choice.value }
+                        }
                     }
                 }
             }

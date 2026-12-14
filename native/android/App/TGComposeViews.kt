@@ -554,17 +554,19 @@ private fun TGContactCardSheet(store: TGStore, modern: Boolean, onGone: () -> Un
 // ---- holding «Enviar»
 
 /** What holding «Enviar» leads to: its choices, the time for later and the chat's messages for later. */
-enum class TGSendSheet { OPTIONS, SCHEDULE, SCHEDULED, AI }
+enum class TGSendSheet { OPTIONS, SCHEDULE, AI, ONLINE }
 
 /**
  * app.js sendOptions: «Send without sound» ([TGSendSheet.OPTIONS]) and «Schedule message» when there is
- * something to send, «Scheduled messages» outside secret chats.
+ * something to send. 4.3: «Scheduled messages» is in the chat's menus instead ([TGMessageTool.Scheduled]).
  */
 internal fun TGConversationState.sendChoices(chat: TGChat): List<TGSendSheet> {
     val secret = chat.kind == "secret"
     val sending = canSubmit && editing == null
+    // 4.3: «Send when online» (Telegram's): a person offline whose last seen shows, not in a topic or a thread.
+    val online = sending && chat.kind == "user" && chat.sendWhenOnline && topic == null && threadRoot == null
     return listOfNotNull(TGSendSheet.AI.takeIf { !secret }, TGSendSheet.OPTIONS.takeIf { sending },
-        TGSendSheet.SCHEDULE.takeIf { sending && !secret }, TGSendSheet.SCHEDULED.takeIf { !secret })
+        TGSendSheet.SCHEDULE.takeIf { sending && !secret }, TGSendSheet.ONLINE.takeIf { online })
 }
 
 /** The label and icon of a choice of holding «Enviar». */
@@ -572,14 +574,22 @@ internal fun TGSendSheet.label(store: TGStore): String = store.t(when (this) {
     TGSendSheet.OPTIONS -> "Send without sound"
     TGSendSheet.SCHEDULE -> "Schedule message"
     TGSendSheet.AI -> "Telegram AI"
-    TGSendSheet.SCHEDULED -> "Scheduled messages"
+    TGSendSheet.ONLINE -> "Send when online"
 })
 
 internal val TGSendSheet.icon get() = when (this) {
     TGSendSheet.OPTIONS -> TGModernIcons.Muted
     TGSendSheet.SCHEDULE -> TGModernIcons.Clock
     TGSendSheet.AI -> Icons.Filled.Edit
-    TGSendSheet.SCHEDULED -> TGModernIcons.Calendar
+    TGSendSheet.ONLINE -> TGModernIcons.Person
+}
+
+/** 4.3: what a choice that sends at once does: without sound, or to wait for the other person to come online.
+ *  False for a choice that raises a sheet of its own. */
+internal fun TGSendSheet.sendsAtOnce(store: TGStore, scope: kotlinx.coroutines.CoroutineScope): Boolean = when (this) {
+    TGSendSheet.OPTIONS -> true.also { scope.launch { store.conversation.submit(silent = true) } }
+    TGSendSheet.ONLINE -> true.also { scope.launch { store.conversation.submit(schedule = SCHEDULE_WHEN_ONLINE) } }
+    else -> false
 }
 
 /**
@@ -594,7 +604,7 @@ internal fun TGSendSheets(store: TGStore, chat: TGChat, conversation: TGConversa
         TGSendSheet.OPTIONS -> if (!modern) {
             TGChoices(store.t("Enviar"), { set(null) }, conversation.sendChoices(chat).map { choice ->
                 TGChoice(choice.label(store)) {
-                    if (choice == TGSendSheet.OPTIONS) scope.launch { store.conversation.submit(silent = true) } else set(choice)
+                    if (!choice.sendsAtOnce(store, scope)) set(choice)
                 }
             } + TGChoice(store.t("Cancelar")) {})
         }
@@ -603,8 +613,7 @@ internal fun TGSendSheets(store: TGStore, chat: TGChat, conversation: TGConversa
             scope.launch { store.conversation.submit(schedule = stamp) }
         }, onGone = { set(null) })
         TGSendSheet.AI -> TGComposeAISheet(store, chat, modern) { set(null) }
-        TGSendSheet.SCHEDULED -> TGScheduledSheet(store, modern) { set(null) }
-        null -> {}
+        TGSendSheet.ONLINE, null -> {}
     }
 }
 
@@ -624,6 +633,11 @@ private fun TGComposeAISheet(store: TGStore, chat: TGChat, modern: Boolean, clos
         return
     }
 
+    var writing by remember { mutableStateOf<TGAIOptions?>(null) }
+    writing?.let { options ->
+        TGAIWriterSheet(store, chat, modern, input, options, close)
+        return
+    }
     var languages by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var answer by remember { mutableStateOf<TGComposeResult?>(null) }
@@ -633,7 +647,10 @@ private fun TGComposeAISheet(store: TGStore, chat: TGChat, modern: Boolean, clos
     val theme = LocalTGTheme.current
     val clipboard = LocalClipboardManager.current
     val run: (String, String) -> Unit = { mode, language ->
-        if (!busy) {
+        if (input.editing == null && (input.formats.isNotEmpty() || input.emoji.isNotEmpty())) {
+            writing = TGAIOptions(proofread = mode == "proofread", emojify = mode == "emojify",
+                language = if (mode == "translate") language else "")
+        } else if (!busy) {
             busy = true
             languages = false
             scope.launch {
@@ -657,7 +674,14 @@ private fun TGComposeAISheet(store: TGStore, chat: TGChat, modern: Boolean, clos
         } else listOf(store.t("Proofread") to { run("proofread", model.interfaceLanguage) },
             store.t("Add emojis") to { run("emojify", model.interfaceLanguage) },
             store.t("Translation") to { languages = true })
-        TGToolChoices(store, sheet, modern, title, choices, close, close)
+            .plus(if (input.editing == null) listOf(store.t("Writing style") to { writing = TGAIOptions() }) else emptyList())
+        if (modern && theme.systemMenus) {
+            // Translation opens a second list, so choosing a row must not dispose the draft.
+            TGSystemDialog(title, close, cancel = store.t("Cancelar")) {
+                TGSystemList(choices.map { (text, work) -> TGSystemItem(text, action = work) },
+                    Modifier.fillMaxWidth().tgSheetCap(0.7f))
+            }
+        } else TGToolChoices(store, sheet, modern, title, choices, close, close)
         return
     }
     val body: @Composable ColumnScope.() -> Unit = {
@@ -677,7 +701,10 @@ private fun TGComposeAISheet(store: TGStore, chat: TGChat, modern: Boolean, clos
                     store.showToast(store.t("Copiado."))
                 }
             }
-            if (modern) {
+            if (modern && theme.systemMenus) {
+                TGSystemList(listOf(TGSystemItem(store.t("Use in draft"), action = apply),
+                    TGSystemItem(store.t("Copy"), action = copy)), Modifier.fillMaxWidth())
+            } else if (modern) {
                 // The same rows as the sheet's choices (TGToolChoices), in the theme's font.
                 Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
                     listOf(store.t("Use in draft") to apply, store.t("Copy") to copy).forEach { (text, action) ->
@@ -693,7 +720,11 @@ private fun TGComposeAISheet(store: TGStore, chat: TGChat, modern: Boolean, clos
         }
         if (!modern) TGSheetItem(store.t("Cancelar"), onClick = close)
     }
-    if (modern) TGToolModernSheet(sheet, title, store.t("Cancelar"), close, close, content = body)
+    if (modern && theme.systemMenus) {
+        TGSystemDialog(title, close, cancel = store.t("Cancelar")) {
+            Column(Modifier.fillMaxWidth().tgSheetCap(0.8f), content = body)
+        }
+    } else if (modern) TGToolModernSheet(sheet, title, store.t("Cancelar"), close, close, content = body)
     else TGSheet(close, sheet, title, content = body)
 }
 
@@ -704,8 +735,6 @@ private fun utcDay(calendar: Calendar): Long = Calendar.getInstance(TimeZone.get
     timeInMillis
 }
 
-/** The core's format: local time, «YYYY-MM-DDTHH:MM» (core.py scheduled_at). */
-internal fun tgScheduleStamp(date: Date): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US).format(date)
 
 /**
  * «Schedule message» (app.js scheduleSheet): a day and a time, an hour from now to begin with. «Clásico»
@@ -713,13 +742,20 @@ internal fun tgScheduleStamp(date: Date): String = SimpleDateFormat("yyyy-MM-dd'
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TGScheduleSheet(store: TGStore, modern: Boolean, send: (String) -> Unit, onGone: () -> Unit) {
+private fun TGScheduleSheet(
+    store: TGStore, modern: Boolean, send: (String) -> Unit, onGone: () -> Unit,
+    /** 4.3: editing a message for later: its title, its time (epoch seconds), the button, the words above. */
+    title: String = store.t("Schedule message"), initial: Long? = null, action: String = store.t("Enviar"),
+    allowed: Boolean = true, header: (@Composable ColumnScope.() -> Unit)? = null,
+) {
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     val shell by store.state.collectAsState()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val leave: () -> Unit = { scope.launch { sheet.hide() }.invokeOnCompletion { onGone() } }
-    val start = remember { Calendar.getInstance().apply { add(Calendar.HOUR_OF_DAY, 1) } }
+    val start = remember {
+        Calendar.getInstance().apply { if (initial != null) timeInMillis = initial * 1000 else add(Calendar.HOUR_OF_DAY, 1) }
+    }
     val today = remember { utcDay(Calendar.getInstance()) }
     val locale = TGJoined.locale(shell.language)
     // «Clásico»: days from today, the hour and the minute.
@@ -755,14 +791,15 @@ private fun TGScheduleSheet(store: TGStore, modern: Boolean, send: (String) -> U
             set(picked.get(Calendar.YEAR), picked.get(Calendar.MONTH), picked.get(Calendar.DAY_OF_MONTH), time.hour, time.minute)
         }.time
     }
-    val ready = chosen != null && chosen.time > System.currentTimeMillis() + 60_000
+    val ready = allowed && chosen != null && chosen.time > System.currentTimeMillis() + 60_000
     val go: () -> Unit = { if (ready) send(tgScheduleStamp(chosen!!)) }
     if (!modern) {
         val dayLabel = remember(day, locale) {
             SimpleDateFormat("EEE d MMM yyyy", locale).format(Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, day) }.time)
         }
         val two: (Int) -> String = { "%02d".format(it) }
-        TGSheet(onGone, sheet, store.t("Schedule message")) {
+        TGSheet(onGone, sheet, title) {
+            header?.let { Column(Modifier.fillMaxWidth().padding(horizontal = theme.emDp(0.4f)), content = it) }
             Column(Modifier.fillMaxWidth().padding(vertical = theme.emDp(0.4f)), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(theme.emDp(0.4f))) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.5f))) {
@@ -782,7 +819,7 @@ private fun TGScheduleSheet(store: TGStore, modern: Boolean, send: (String) -> U
                     TGSymbolButton("›", ":" + two(minute) + " +5", { minute = (minute / 5 * 5 + 5) % 60 })
                 }
             }
-            TGSheetItem(store.t("Enviar") + (chosen?.let { " · " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, locale).format(it) }
+            TGSheetItem(action + (chosen?.let { " · " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, locale).format(it) }
                 ?: "")) { go() }
             TGSheetItem(store.t("Cancelar"), onClick = leave)
         }
@@ -796,12 +833,13 @@ private fun TGScheduleSheet(store: TGStore, modern: Boolean, send: (String) -> U
                 TGSheetRoom(56.dp) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         TextButton(leave) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
-                        Text(store.t("Schedule message"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong),
+                        Text(title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong),
                             maxLines = tgReadableLines(), textAlign = TextAlign.Center, modifier = Modifier.tgHeading().weight(1f))
                         Spacer(Modifier.width(72.dp))
                     }
                     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                         horizontalAlignment = Alignment.CenterHorizontally) {
+                        header?.let { Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), content = it) }
                         CompositionLocalProvider(LocalConfiguration provides localized) {
                             DatePicker(dates, title = null, headline = null, showModeToggle = false,
                                 colors = DatePickerDefaults.colors(containerColor = Color.Transparent))
@@ -817,7 +855,7 @@ private fun TGScheduleSheet(store: TGStore, modern: Boolean, send: (String) -> U
                     }
                     TGModernPrimaryButton(go, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp).heightIn(min = 48.dp),
                         enabled = ready) {
-                        Text(store.t("Enviar"), style = theme.style(TGTextStyle.HEADLINE, color = theme.background))
+                        Text(action, style = theme.style(TGTextStyle.HEADLINE, color = theme.background))
                     }
                 }
             }
@@ -825,19 +863,24 @@ private fun TGScheduleSheet(store: TGStore, modern: Boolean, send: (String) -> U
     }
 }
 
+/** 4.3: whether a message for later's words can change: a text, or a caption (not a sticker's nor a poll's). */
+internal fun tgScheduledWordsEditable(message: TGMessage): Boolean = message.words != null
+
 /**
  * «Scheduled messages» (app.js scheduledList): the chat's messages for later, soonest first; each one can
  * go now or be deleted. With none, «No scheduled messages.» and nothing rises.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Unit) {
+internal fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Unit) {
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     val shell by store.state.collectAsState()
     var items by remember { mutableStateOf<List<TGMessage>?>(null) }
     var chosen by remember { mutableStateOf<TGMessage?>(null) }
     var deleting by remember { mutableStateOf<TGMessage?>(null) }
+    // 4.3: the message for later whose time changes («Schedule message»); its words change in the composer.
+    var rescheduling by remember { mutableStateOf<TGMessage?>(null) }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = !modern)
     val leave: () -> Unit = { scope.launch { sheet.hide() }.invokeOnCompletion { onGone() } }
     LaunchedEffect(Unit) {
@@ -852,7 +895,9 @@ private fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Unit
         }
     }
     val format = remember(shell.language) { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, TGJoined.locale(shell.language)) }
-    val whenSent: (TGMessage) -> String = { message -> message.scheduled?.let { format.format(Date(it * 1000)) }.orEmpty() }
+    val whenSent: (TGMessage) -> String = { message ->
+        if (message.whenOnline) store.t("Send when online") else message.scheduled?.let { format.format(Date(it * 1000)) }.orEmpty()
+    }
     val act: (TGMessage, Boolean) -> Unit = { message, now ->
         chosen = null
         deleting = null
@@ -863,6 +908,31 @@ private fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Unit
             }
         }
     }
+    // A message for later is written again in the composer, as a new one (Telegram's); one without words (a
+    // sticker, a poll) only changes its time.
+    val edit: (TGMessage) -> Unit = { message ->
+        chosen = null
+        if (tgScheduledWordsEditable(message)) {
+            store.conversation.startEditingScheduled(message)
+            leave()
+        } else rescheduling = message
+    }
+    val reschedule: (TGMessage) -> Unit = { message ->
+        chosen = null
+        rescheduling = message
+    }
+    rescheduling?.let { message ->
+        // One that waits for the other person starts an hour from now; a time already past, a little ahead.
+        val start = if (message.whenOnline) null else message.scheduled?.coerceAtLeast(System.currentTimeMillis() / 1000 + 120)
+        TGScheduleSheet(store, modern, send = { stamp ->
+            scope.launch {
+                store.conversation.scheduledEdit(message.id, null, stamp)?.let { left ->
+                    items = left
+                    rescheduling = null
+                }
+            }
+        }, onGone = { rescheduling = null }, initial = start, action = store.t("Guardar"))
+    }
     // Nothing shows until the list has come (an empty one only says so).
     val list = items ?: return
     if (!modern) {
@@ -871,6 +941,8 @@ private fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Unit
             if (picked != null) {
                 TGInlineLabel(store, picked.quote().take(200), picked.emoji, style = theme.small(0.9f, theme.muted),
                     modifier = Modifier.padding(horizontal = theme.emDp(0.6f)).padding(bottom = theme.emDp(0.4f)))
+                if (tgScheduledWordsEditable(picked)) TGSheetItem(store.t("Editar")) { edit(picked) }
+                TGSheetItem(store.t("Schedule message")) { reschedule(picked) }
                 TGSheetItem(store.t("Send now")) { act(picked, true) }
                 TGSheetItem(store.t("Delete"), danger = true) { deleting = picked }
                 TGSheetItem(store.t("Volver")) { chosen = null }
@@ -898,7 +970,10 @@ private fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Unit
                 }
                 Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
                     list.forEach { message ->
-                        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 20.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        // 4.3: a tap edits it in the composer, as in Telegram; the clock changes when it goes.
+                        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp)
+                            .clickable(role = Role.Button, onClickLabel = store.t("Editar")) { edit(message) }
+                            .padding(start = 20.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 TGInlineLabel(store, message.quote(), message.emoji, style = theme.style(TGTextStyle.BODY), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -907,6 +982,9 @@ private fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Unit
                                     Spacer(Modifier.width(4.dp))
                                     Text(whenSent(message), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
                                 }
+                            }
+                            IconButton({ reschedule(message) }) {
+                                Icon(TGModernIcons.Calendar, store.t("Schedule message"), tint = theme.controlStrong)
                             }
                             IconButton({ act(message, true) }) {
                                 Icon(Icons.AutoMirrored.Filled.Send, store.t("Send now"), tint = theme.controlStrong)
@@ -919,7 +997,11 @@ private fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Unit
                 }
             }
             deleting?.let { message ->
-                AlertDialog(onDismissRequest = { deleting = null }, containerColor = theme.fill(theme.panel),
+                if (theme.systemMenus) {
+                    TGSystemActions(store.t("Delete") + "?", { deleting = null },
+                        listOf(TGSystemItem(store.t("Delete"), danger = true) { act(message, false) }),
+                        cancel = store.t("Cancelar"), note = message.quote().take(120))
+                } else AlertDialog(onDismissRequest = { deleting = null }, containerColor = theme.fill(theme.panel),
                     title = { Text(store.t("Delete") + "?", style = theme.style(TGTextStyle.BODY, bold = true, color = theme.strong)) },
                     text = { TGInlineLabel(store, message.quote().take(120), message.emoji, style = theme.style(TGTextStyle.BODY)) },
                     confirmButton = { TextButton({ act(message, false) }) { Text(store.t("Delete"), color = theme.danger) } },
@@ -1060,6 +1142,9 @@ internal fun TGPollBox(store: TGStore, peer: Long, message: TGMessage, poll: TGP
                 TGChoice(store.t("Close poll"), danger = true, action = shut),
                 TGChoice(store.t("Cancelar")) {},
             ))
+        } else if (theme.systemMenus) {
+            TGSystemActions(store.t("Close poll") + "?", { closing = false },
+                listOf(TGSystemItem(store.t("Close poll"), danger = true, action = shut)), cancel = store.t("Cancelar"))
         } else TGModernMaterial {
             AlertDialog(onDismissRequest = { closing = false }, containerColor = theme.fill(theme.panel),
                 title = { Text(store.t("Close poll") + "?", style = theme.style(TGTextStyle.BODY, bold = true, color = theme.strong)) },

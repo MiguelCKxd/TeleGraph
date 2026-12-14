@@ -129,8 +129,13 @@ struct TGStoriesScreen: View {
                         TGChatAvatar(store: store, chat: stories.avatar(group), size: theme.emLength(2.4))
                     }
                     VStack(alignment: .leading, spacing: theme.emLength(0.1)) {
-                        Text(stories.name(group) + (group.reacted.map { " " + $0 } ?? ""))
-                            .font(theme.ems(1, bold: group.unread)).foregroundStyle(group.unread ? theme.strong : theme.text).lineLimit(1)
+                        HStack(spacing: theme.emLength(0.3)) {
+                            Text(stories.name(group)).font(theme.ems(1, bold: group.unread))
+                                .foregroundStyle(group.unread ? theme.strong : theme.text).lineLimit(1)
+                            if let reacted = group.reacted {
+                                TGReactionEmoji(store: store, value: reacted, font: theme.ems(1), side: theme.emLength(1.1))
+                            }
+                        }
                         Text(stories.subtitle(group)).font(theme.ems(0.82)).foregroundStyle(theme.muted).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -220,7 +225,9 @@ struct TGStoriesScreen: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
                         Text(stories.name(group)).font(theme.font(.body, bold: true)).foregroundStyle(theme.text).lineLimit(1)
-                        if let reacted = group.reacted { Text(reacted).font(theme.font(.footnote)) }
+                        if let reacted = group.reacted {
+                            TGReactionEmoji(store: store, value: reacted, font: theme.font(.footnote), side: 16)
+                        }
                     }
                     Text(stories.subtitle(group)).font(theme.font(.footnote)).foregroundStyle(theme.secondary).lineLimit(1)
                 }
@@ -286,6 +293,17 @@ extension View {
 }
 
 @available(iOS 17.0, *)
+@MainActor
+private extension TGStorySheet {
+    func reportChoices(_ store: TGStore, _ stories: TGStories) -> TGSystemChoices? {
+        guard case let .reportReasons(peer, id, title, reasons) = self else { return nil }
+        return TGSystemChoices(title: title.isEmpty ? store.t("Report") : title, items: reasons.map { reason in
+            TGSettingItem(text: reason.text) { _ = await stories.report(peer: peer, id: id, option: reason.option) }
+        })
+    }
+}
+
+@available(iOS 17.0, *)
 private struct TGStorySheetsModifier: ViewModifier {
     @ObservedObject var store: TGStore
     @ObservedObject var stories: TGStories
@@ -297,12 +315,13 @@ private struct TGStorySheetsModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(item: Binding(get: { stories.viewing == inViewer ? stories.sheet : nil }, set: { stories.sheet = $0 }), onDismiss: {
+            .tgChoiceSheet(store, item: Binding(get: { stories.viewing == inViewer ? stories.sheet : nil },
+                                                set: { stories.sheet = $0 }), modern: modern, onDismiss: {
                 stories.sheetClosed()
                 let work = next
                 next = nil
                 work?()
-            }) { sheet in
+            }, choices: { $0.reportChoices(store, stories) }) { sheet in
                 TGStorySheetView(store: store, stories: stories, sheet: sheet, modern: modern, openChat: openChat ?? { navigate(.chat($0)) }) { work in
                     next = work
                     stories.sheet = nil
@@ -349,10 +368,10 @@ private struct TGStorySheetView: View {
             }
         case .seers(let views, let reactions, let forwards, let rows):
             seers(stories.seersLine(views: views, reactions: reactions, forwards: forwards), rows)
-        case .reportReasons(let peer, let id, let title, let reasons):
-            choices(title.isEmpty ? store.t("Report") : title, reasons.map { reason in
-                (reason.text, false, go { _ = await stories.report(peer: peer, id: id, option: reason.option) })
-            })
+        case .reportReasons:
+            if let menu = sheet.reportChoices(store, stories) {
+                choices(menu.title, menu.items.map { ($0.text, $0.danger, go($0.work)) })
+            }
         case .reportComment(let peer, let id, let option, let optional):
             TGComposeForm(store: store, title: store.t("Report"), action: store.t("Send"), modern: modern,
                           ready: optional || !written.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -453,7 +472,9 @@ private struct TGStorySheetView: View {
                                     Text(stories.ago(row.date)).font(theme.font(.footnote)).foregroundStyle(theme.secondary)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                if let reaction = row.reaction { Text(reaction) }
+                                if let reaction = row.reaction {
+                                    TGReactionEmoji(store: store, value: reaction, font: theme.font(.body), side: 20)
+                                }
                             }
                             .accessibilityElement(children: .combine)
                         }
@@ -492,7 +513,9 @@ private struct TGStorySheetView: View {
                                 Text(stories.ago(row.date)).font(theme.ems(0.82)).foregroundStyle(theme.muted)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            if let reaction = row.reaction { Text(reaction) }
+                            if let reaction = row.reaction {
+                                TGReactionEmoji(store: store, value: reaction, font: theme.ems(1), side: theme.emLength(1.1))
+                            }
                         }
                         .padding(.horizontal, theme.emLength(0.6)).padding(.vertical, theme.emLength(0.3))
                         .tgSeparator(theme, style: "dashed", color: theme.line)
@@ -891,7 +914,7 @@ struct TGStoryViewer: View {
             ForEach(tgStoryReactions, id: \.self) { emoji in
                 let chosen = story.reaction == emoji
                 Button { Task { await stories.react(emoji) } } label: {
-                    Text(emoji).font(.system(size: modern ? 24 : 22))
+                    TGReactionEmoji(store: store, value: emoji, font: .system(size: modern ? 24 : 22), side: modern ? 26 : 24)
                         .frame(minWidth: 40, minHeight: 40)
                         .background(chosen ? .white.opacity(0.3) : .clear, in: modern ? AnyShape(Circle()) : AnyShape(Rectangle()))
                         .overlay { if chosen && !modern { Rectangle().stroke(.white, lineWidth: 1) } }

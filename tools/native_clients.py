@@ -42,8 +42,11 @@ def kotlin_toolchain():
     compiler = [_newest('org.jetbrains.kotlin', name) for name in (
         'kotlin-compiler-embeddable', 'kotlin-stdlib', 'kotlin-reflect', 'kotlin-script-runtime',
         'kotlin-daemon-embeddable')]
-    compiler += [_newest('org.jetbrains.kotlinx', 'kotlinx-coroutines-core-jvm'),
-                 _newest('org.jetbrains', 'annotations'), _newest('org.jetbrains.intellij.deps', 'trove4j')]
+    compiler += [_newest('org.jetbrains.kotlinx', 'kotlinx-coroutines-core-jvm'), _newest('org.jetbrains', 'annotations')]
+    # Kotlin 2's compiler no longer needs trove4j (Gradle stopped fetching it): it is added only when present.
+    trove = _newest('org.jetbrains.intellij.deps', 'trove4j')
+    if trove is not None:
+        compiler.append(trove)
     libraries = [_newest('org.jetbrains.kotlin', 'kotlin-stdlib'), _newest('org.jetbrains.kotlinx', 'kotlinx-coroutines-core-jvm'),
                  _newest('org.json', 'json')]
     if not java or None in compiler or None in libraries:

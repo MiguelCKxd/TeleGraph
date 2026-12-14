@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +29,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
@@ -44,8 +48,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -292,12 +294,12 @@ internal fun TGAccountEditScreen(store: TGStore, modern: Boolean, addAccount: ()
                     TGAccountPortrait(store, model.accountKey, model.photoVersion, 96)
                     Box {
                         TextButton({ photoMenu = true }) { Text(t("Change photo"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
-                        DropdownMenu(photoMenu, { photoMenu = false }) {
-                            DropdownMenuItem({ Text(t("Choose photo")) }, { photoMenu = false; scope.launch { model.pickPhoto("gallery") } })
-                            DropdownMenuItem({ Text(t("Take photo")) }, { photoMenu = false; scope.launch { model.pickPhoto("camera") } })
-                            DropdownMenuItem({ Text(t("Use an emoji")) }, { photoMenu = false; emoji = true })
+                        TGPlainDropdown(photoMenu, { photoMenu = false }) {
+                            item(t("Choose photo")) { scope.launch { model.pickPhoto("gallery") } }
+                            item(t("Take photo")) { scope.launch { model.pickPhoto("camera") } }
+                            item(t("Use an emoji")) { emoji = true }
                             if (model.details?.optBoolean("photo") == true) {
-                                DropdownMenuItem({ Text(t("Remove photo"), color = theme.danger) }, { photoMenu = false; removing = true })
+                                item(t("Remove photo"), danger = true) { removing = true }
                             }
                         }
                     }
@@ -356,7 +358,10 @@ internal fun TGAccountEditScreen(store: TGStore, modern: Boolean, addAccount: ()
         Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) { TGProfileStyleScreen(store, modern, "profile_color", close) }
     }
     if (removing) {
-        AlertDialog({ removing = false }, confirmButton = {
+        if (theme.systemMenus) TGSystemActions(t("Remove photo"), { removing = false }, listOf(
+            TGSystemItem(t("Remove photo"), danger = true) { scope.launch { model.deletePhoto() } }
+        ), t("Cancelar"))
+        else AlertDialog({ removing = false }, confirmButton = {
             TextButton({ removing = false; scope.launch { model.deletePhoto() } }) { Text(t("Remove photo"), color = theme.danger) }
         }, dismissButton = { TextButton({ removing = false }) { Text(t("Cancelar")) } }, text = { Text(t("Remove photo")) })
     }
@@ -437,10 +442,9 @@ private fun TGPrivacyNote(store: TGStore, model: TGAccountEditModel, field: Stri
         Box {
             Text(" " + store.t("Change") + " ›", style = theme.style(TGTextStyle.FOOTNOTE, color = if (modern) theme.controlStrong else theme.strong),
                 modifier = Modifier.clickable(enabled = current != null, role = Role.Button) { open = true })
-            DropdownMenu(open, { open = false }) {
+            TGPlainDropdown(open, { open = false }) {
                 TG_PROFILE_PRIVACY_BASES.forEach { base ->
-                    DropdownMenuItem({ Text(store.t(base)) }, { open = false; scope.launch { model.privacy(field, base) } },
-                        trailingIcon = if (current?.first == base) ({ Icon(Icons.Filled.Check, null) }) else null)
+                    item(store.t(base), checked = current?.first == base) { scope.launch { model.privacy(field, base) } }
                 }
             }
         }
@@ -458,23 +462,19 @@ private fun TGChannelRow(store: TGStore, model: TGAccountEditModel, modern: Bool
             open = true
             scope.launch { model.loadChannels() }
         })
-        DropdownMenu(open, { open = false }) {
+        TGPlainDropdown(open, { open = false }) {
             val list = model.channels
             when {
-                list == null -> DropdownMenuItem({ Text(store.t("Cargando...")) }, {}, enabled = false)
-                list.isEmpty() -> DropdownMenuItem({ Text(store.t("You have no public channels")) }, {}, enabled = false)
-                else -> list.forEach { item ->
-                    DropdownMenuItem({ Text(item.name()) }, {
-                        open = false
-                        scope.launch { model.setChannel(if (item.isNull("id")) null else item.optString("id")) }
-                    })
+                list == null -> item(store.t("Cargando..."), enabled = false) {}
+                list.isEmpty() -> item(store.t("You have no public channels"), enabled = false) {}
+                else -> list.forEach { entry ->
+                    item(entry.name()) {
+                        scope.launch { model.setChannel(if (entry.isNull("id")) null else entry.optString("id")) }
+                    }
                 }
             }
             if (channel.isNotEmpty()) {
-                DropdownMenuItem({ Text(store.t("Remove"), color = LocalTGTheme.current.danger) }, {
-                    open = false
-                    scope.launch { model.setChannel(null) }
-                })
+                item(store.t("Remove"), danger = true) { scope.launch { model.setChannel(null) } }
             }
         }
     }
@@ -619,53 +619,63 @@ private fun TGEmojiPhotoBuilder(store: TGStore, model: TGAccountEditModel, moder
                     scope.launch { if (model.setEmojiPhoto(id, colours, sticker)) onGone() }
                 }, enabled = chosen != null && !model.busy) { Text(store.t("Set"), color = theme.controlStrong) }
             }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                Box(Modifier.padding(top = 12.dp).size(150.dp).clip(CircleShape).background(gradient(backgrounds.getOrNull(background).orEmpty())),
-                    contentAlignment = Alignment.Center) {
-                    val doc = (emoji + stickers).firstOrNull { it.docId == chosen }
-                    chosen?.let { TGStickerImage(store, it, doc?.emoji.orEmpty(), 100.dp) }
-                }
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    backgrounds.forEachIndexed { index, colours ->
-                        Box(Modifier.size(48.dp).clip(CircleShape)
-                            .then(if (index == background) Modifier.border(3.dp, theme.strong, CircleShape) else Modifier)
-                            .clickable(role = Role.Button) { background = index }
-                            .semantics { contentDescription = store.t("Background") + " ${index + 1}"; selected = index == background }
-                            .padding(5.dp).clip(CircleShape).background(gradient(colours)))
-                    }
-                }
-                // «Custom emoji» | «Stickers», as the segmented control of the stickers sheet.
-                Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                    .background(theme.text.copy(alpha = 0.08f)).padding(2.dp)) {
-                    listOf(false to "Custom emoji", true to "Stickers").forEach { (tab, label) ->
-                        val on = stickersTab == tab
-                        Box(Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
-                            .background(if (on) theme.background else Color.Transparent)
-                            .clickable(role = Role.Tab) { stickersTab = tab }.semantics { selected = on }
-                            .padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
-                            Text(store.t(label), style = theme.style(TGTextStyle.FOOTNOTE, bold = on, color = theme.text))
+            val side = if (stickersTab) 64.dp else 52.dp
+            val shown = (if (stickersTab) stickers else emoji).filter { it.docId != null }
+            // 4.3: a lazy grid, as the list now holds every custom emoji pack of the account (point 6), with the
+            // preview, backgrounds and tabs as full-width rows above it.
+            LazyVerticalGrid(GridCells.Adaptive(side + 8.dp), Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp),
+                        modifier = Modifier.padding(bottom = 6.dp)) {
+                        Box(Modifier.size(150.dp).clip(CircleShape).background(gradient(backgrounds.getOrNull(background).orEmpty())),
+                            contentAlignment = Alignment.Center) {
+                            val doc = (emoji + stickers).firstOrNull { it.docId == chosen }
+                            chosen?.let { TGStickerImage(store, it, doc?.emoji.orEmpty(), 100.dp) }
+                        }
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            backgrounds.forEachIndexed { index, colours ->
+                                Box(Modifier.size(48.dp).clip(CircleShape)
+                                    .then(if (index == background) Modifier.border(3.dp, theme.strong, CircleShape) else Modifier)
+                                    .clickable(role = Role.Button) { background = index }
+                                    .semantics { contentDescription = store.t("Background") + " ${index + 1}"; selected = index == background }
+                                    .padding(5.dp).clip(CircleShape).background(gradient(colours)))
+                            }
+                        }
+                        // «Custom emoji» | «Stickers», as the segmented control of the stickers sheet.
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .background(theme.text.copy(alpha = 0.08f)).padding(2.dp)) {
+                            listOf(false to "Custom emoji", true to "Stickers").forEach { (tab, label) ->
+                                val on = stickersTab == tab
+                                Box(Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
+                                    .background(if (on) theme.background else Color.Transparent)
+                                    .clickable(role = Role.Tab) { stickersTab = tab }.semantics { selected = on }
+                                    .padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
+                                    Text(store.t(label), style = theme.style(TGTextStyle.FOOTNOTE, bold = on, color = theme.text))
+                                }
+                            }
                         }
                     }
                 }
-                val side = if (stickersTab) 64.dp else 52.dp
-                FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    (if (stickersTab) stickers else emoji).forEach { doc ->
-                        val id = doc.docId ?: return@forEach
-                        Box(Modifier.size(side).clip(RoundedCornerShape(10.dp))
-                            .background(if (chosen == id) theme.strong.copy(alpha = 0.25f) else Color.Transparent)
-                            .clickable(role = Role.Button) { chosen = id; chosenSticker = stickersTab }
-                            .semantics { selected = chosen == id; contentDescription = doc.emoji },
-                            contentAlignment = Alignment.Center) { TGStickerImage(store, id, doc.emoji, side - 8.dp) }
+                items(shown, key = { (if (stickersTab) "s" else "e") + it.docId }) { doc ->
+                    val id = doc.docId!!
+                    Box(Modifier.size(side).clip(RoundedCornerShape(10.dp))
+                        .background(if (chosen == id) theme.strong.copy(alpha = 0.25f) else Color.Transparent)
+                        .clickable(role = Role.Button) { chosen = id; chosenSticker = stickersTab }
+                        .semantics { selected = chosen == id; contentDescription = doc.emoji },
+                        contentAlignment = Alignment.Center) { TGStickerImage(store, id, doc.emoji, side - 8.dp) }
+                }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        TextButton({ more = true }) {
+                            Text(store.t(if (stickersTab) "More" else "More emoji"), color = theme.controlStrong)
+                        }
+                        if (if (stickersTab) !stickersLoaded else emoji.isEmpty()) CircularProgressIndicator(color = theme.strong)
+                        Spacer(Modifier.size(24.dp))
                     }
                 }
-                TextButton({ more = true }) {
-                    Text(store.t(if (stickersTab) "More" else "More emoji"), color = theme.controlStrong)
-                }
-                if (if (stickersTab) !stickersLoaded else emoji.isEmpty()) CircularProgressIndicator(color = theme.strong)
-                Spacer(Modifier.width(1.dp).size(24.dp))
             }
         }
         if (more) {

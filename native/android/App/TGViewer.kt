@@ -203,6 +203,8 @@ class TGViewerRequest(
     /** Loads the page before the oldest; false when there is nothing more. */
     val more: (suspend () -> Boolean)? = null,
     val profilePhotos: TGProfileGallery? = null,
+    /** 4.3: answers the picture shown (one photo of an album, say), as Telegram's viewer does; null where one cannot write. */
+    val reply: ((TGMessage) -> Unit)? = null,
 )
 
 /** A picture or a video the viewer can show (stickers and round videos stay in the chat). */
@@ -493,7 +495,12 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
                             TGViewerControl("✎", Icons.Filled.Edit, store.t("Editar"), modern) {
                                 if (own) asking = true else { replacing = false; editing = photo }
                             }
-                            TGModernMaterial {
+                            if (modern && theme.systemMenus) {
+                                TGSystemPopup(asking, { asking = false }, listOf(
+                                    TGSystemItem(store.t("Replace it in the message")) { replacing = true; editing = photo },
+                                    TGSystemItem(store.t("Send it as a new photo")) { replacing = false; editing = photo },
+                                ), Modifier.matchParentSize())
+                            } else TGModernMaterial {
                                 DropdownMenu(asking, { asking = false }, containerColor = theme.fill(theme.panel)) {
                                     listOf("Replace it in the message" to true, "Send it as a new photo" to false).forEach { (label, inPlace) ->
                                         DropdownMenuItem({ Text(store.t(label), style = theme.style(TGTextStyle.BODY, color = theme.control)) },
@@ -506,7 +513,12 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
                     if (canExport) {
                         Box {
                             TGViewerControl("↓", TGModernIcons.Download, store.t("Save"), modern) { saving = true }
-                            TGModernMaterial {
+                            if (modern && theme.systemMenus) {
+                                TGSystemPopup(saving, { saving = false }, listOf(
+                                    TGSystemItem(store.t("Guardar en archivos")) { export("save") },
+                                    TGSystemItem(store.t("Guardar en galería")) { export("save_gallery") },
+                                ), Modifier.matchParentSize())
+                            } else TGModernMaterial {
                                 DropdownMenu(saving, { saving = false }, containerColor = theme.fill(theme.panel)) {
                                     listOf("Guardar en archivos" to "save", "Guardar en galería" to "save_gallery").forEach { (label, action) ->
                                         DropdownMenuItem({ Text(store.t(label), style = theme.style(TGTextStyle.BODY, color = theme.control)) },
@@ -536,10 +548,18 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
                         Text(it, style = theme.small(1f, Color.White), maxLines = 6, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp))
                     }
-                    if (item != null && request.profilePhotos == null && (jumpInChat != null || navigate != null)) {
-                        TextButton(onClick = ::reveal, enabled = !leaving && resolving == null) {
-                            val label = if (resolving == null) store.t("Go to message") else store.t("Cargando...")
-                            Text(label, style = theme.small(0.9f, Color.White, bold = true))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val answer = request.reply
+                        if (item != null && answer != null && !item.service) {
+                            TextButton(onClick = { answer(item); leave() }, enabled = !leaving) {
+                                Text(store.t("Responder"), style = theme.small(0.9f, Color.White, bold = true))
+                            }
+                        }
+                        if (item != null && request.profilePhotos == null && (jumpInChat != null || navigate != null)) {
+                            TextButton(onClick = ::reveal, enabled = !leaving && resolving == null) {
+                                val label = if (resolving == null) store.t("Go to message") else store.t("Cargando...")
+                                Text(label, style = theme.small(0.9f, Color.White, bold = true))
+                            }
                         }
                     }
                     if (shell.inlineMedia && entries.size > 1) {

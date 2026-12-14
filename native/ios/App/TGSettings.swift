@@ -203,6 +203,13 @@ public enum TGSettingsSheet: Identifiable {
     case profileStyle(String)
     /// 4.2 (point 3): Telegram's «Chat folders».
     case folders
+    case newsSettings
+    /// 4.3 (punto 21): a chat or person to add as an exception, with a search field.
+    case pick(name: String, title: String, items: [TGSettingItem])
+    /// 4.3 (punto 21): a privacy setting with its exceptions.
+    case privacy(TGPrivacyRule)
+    /// 4.3 (punto 21): a chat's own «Guardar en Fotos».
+    case autoSaveException(TGAutoSaveException)
 
     /// The same sheet while its contents change (a history selecting, a check that answered).
     public var id: String {
@@ -222,6 +229,10 @@ public enum TGSettingsSheet: Identifiable {
         case .accountEditor: "account-editor"
         case .profileStyle(let field): "profile-style-" + field
         case .folders: "folders"
+        case .newsSettings: "news-settings"
+        case .pick(let name, _, _): "pick-" + name
+        case .privacy(let rule): "privacy-" + rule.key
+        case .autoSaveException(let exception): "auto-save-\(exception.peer)"
         }
     }
 }
@@ -316,6 +327,13 @@ public final class TGSettings: ObservableObject {
     @Published public private(set) var busy = false
     /// Phase 3o: «My profile» (api_my_profile), once asked.
     @Published var me: JSONValue?
+    /// 4.3 (punto 23): every signed-in account with its own notification settings (Core.api_account_notifications).
+    @Published var accountNotify: [JSONValue] = []
+    /// 4.3 (punto 22): the account's «Guardar en Fotos», as Telegram's server has it.
+    @Published var autoSave: JSONValue = .null
+    /// 4.3 (punto 21): the account's privacy settings and its «Automatic media download».
+    @Published var privacyRules: JSONValue = .null
+    @Published var autoDownload: JSONValue = .null
     /// Phase 3o: «Telegram Premium» (api_premium_settings), once asked.
     @Published var premium: JSONValue?
     /// Phase 3o: a screen Settings opens (Devices); the screen goes there and clears it.
@@ -453,7 +471,7 @@ public final class TGSettings: ObservableObject {
         case .appearance: appearance()
         case .customization: customizationSections()
         case .chats: [TGSettingSection(title: "", rows: chats())]
-        case .notifications: [TGSettingSection(title: "", rows: notifications())]
+        case .notifications: [TGSettingSection(title: "", rows: notifications())] + accountNotifications()
         case .account: accountSections()
         case .premium: premiumSections(searching: searching)
         case .logos: logoSections()
@@ -589,6 +607,7 @@ public final class TGSettings: ObservableObject {
         return [
             // 4.2: Telegram's folder editor, first, as Telegram's «Chat folders».
             .button(key: "a:chat_folders", label: t("Folders"), value: ""),
+            .button(key: "a:news_settings", label: t("News settings")),
             .button(key: "a:default_reaction", label: t("Default reaction"), value: reaction.isEmpty ? "👍" : reaction),
             toggle("bubbles", "Burbujas"),
             toggle("ascii_text", "Mostrar el texto solo en ASCII"),
@@ -622,6 +641,30 @@ public final class TGSettings: ObservableObject {
         ]
     }
 
+    /// 4.3 (punto 23): with several accounts, each one's own switches under the app-wide ones, so one account can
+    /// stay silent, or quieter, while another notifies. The app-wide switches stay the master ones.
+    private func accountNotifications() -> [TGSettingSection] {
+        guard accountNotify.count > 1 else { return [] }
+        return accountNotify.compactMap { item in
+            guard let key = item["key"]?.string else { return nil }
+            let names = [("notifications", "Notificaciones"), ("notify_preview", "Preview"),
+                         ("notify_sound", "Play a sound"), ("notify_active", "Notify for the open chat")]
+            return TGSettingSection(title: item["label"]?.string ?? key, rows: names.map { name, label in
+                .toggle(key: "an:\(key)|\(name)", label: t(label), on: item[name]?.bool ?? (name != "notify_active"))
+            })
+        }
+    }
+
+    /// Saves one account's own notification setting and shows every account's again.
+    private func accountNotify(_ target: String, _ value: Bool) async -> Bool {
+        guard let split = target.lastIndex(of: "|") else { return false }
+        let account = String(target[..<split]), name = String(target[target.index(after: split)...])
+        guard let list = await call({ try await api.setAccountNotifications(account: .string(account), name: .string(name),
+                                                                             value: .bool(value)) })?.array else { return false }
+        accountNotify = list
+        return true
+    }
+
     private func advanced() -> [TGSettingRow] {
         let enabled = values["advanced_features"]?.object ?? [:]
         func on(_ key: String) -> Bool { tgFeaturesOff.contains(key) ? enabled[key]?.bool == true : enabled[key]?.bool != false }
@@ -644,7 +687,7 @@ public final class TGSettings: ObservableObject {
             .button(key: "a:reset:all", label: t("Restablecer todos los ajustes")),
             .button(key: "a:delete_all", label: t("Borrar todos los datos"), danger: true),
         ]
-        return [
+        return autoSaveSections() + autoDownloadSections() + [
             TGSettingSection(title: "", rows: rows),
             TGSettingSection(title: t("Acerca de"), rows: [
                 .info(key: "a:version", label: "TeleGraph", value: store.version + " · " + platform),
@@ -690,6 +733,9 @@ public final class TGSettings: ObservableObject {
         case "m": return await saveProfile(name, value.string ?? "")
         case "k": return await lockOption(name, value)
         case "g": return await privacy(name, value.bool ?? false)
+        case "an": return await accountNotify(name, value.bool ?? false)
+        case "as", "ax": return await setAutoSave(parts[0], name, value)
+        case "ad": return await setAutoDownload(name, value)
         case "alias": return await alias(name, value.string ?? "")
         default: return await lookSet(parts[0], name, value)
         }
@@ -813,9 +859,11 @@ public final class TGSettings: ObservableObject {
         case "a:reset:all": reset("all")
         case "a:default_reaction": await reactions()
         case "a:chat_folders": show(.folders)
+        case "a:news_settings": show(.newsSettings)
         case "a:check_notifications": await checkNotifications()
         case "a:notification_history": await history("notifications")
         case "a:download_history": await history("downloads")
+        case "a:auto_save_clear": clearAutoSaveExceptions()
         case "a:telegram_notifications": store.notifications.telegram()
         case "a:clear_cache":
             guard let freed = await call({ try await api.clearCache() })?.string else { return }
@@ -832,6 +880,7 @@ public final class TGSettings: ObservableObject {
                 _ = await call { try await self.api.deleteAll() }
             })
         default:
+            if await exceptionAct(key) { return }
             if await !lookAct(key) { await accountAct(key) }
         }
     }
@@ -1264,6 +1313,9 @@ public enum TGNotifyTarget: Hashable, Sendable {
 public struct TGNotifyChat: Identifiable, Hashable, Sendable {
     public let id: Int64
     let name: String
+    /// 4.3 (punto 21): private, groups or channels, and whether it is muted now.
+    var kind = ""
+    var muted = false
 }
 
 /// The form of a kind of chat or of one chat.
@@ -1288,10 +1340,13 @@ public enum TGNotifySheet: Identifiable {
     case exceptions([TGNotifyChat])
     case form(TGNotifyForm)
     case reactions(TGNotifyReactions)
+    /// 4.3 (punto 21): «Add exception», a chat to give its own settings.
+    case pick([TGNotifyChat])
 
     public var id: String {
         switch self {
         case .menu: "menu"
+        case .pick: "pick"
         case .exceptions: "exceptions"
         case .form(let form): "form-" + String(describing: form.target)
         case .reactions: "reactions"
@@ -1402,15 +1457,54 @@ public final class TGNotifications: ObservableObject {
         }
     }
 
-    /// «Exceptions»: the chats with their own settings.
+    /// «Exceptions»: the chats with their own settings, «Add exception» and «Delete all exceptions» (4.3, punto 21).
     func exceptions() async {
         let owner = store.account
         guard let items = await call(owner, { try await api.notifyExceptions() })?.array else { return }
         let chats = items.compactMap { item -> TGNotifyChat? in
             guard item.object != nil, let id = item["id"]?.int else { return nil }
-            return TGNotifyChat(id: id, name: item["name"]?.string ?? "")
+            return TGNotifyChat(id: id, name: item["name"]?.string ?? "", kind: item["kind"]?.string ?? "",
+                                muted: item["muted"]?.bool ?? false)
         }
-        if chats.isEmpty { store.toast = t("Sin resultados.") } else { show(.exceptions(chats), owner) }
+        if current(owner) { show(.exceptions(chats), owner) }
+    }
+
+    /// «Add exception»: a chat without its own settings yet; its form saves them on Telegram's server.
+    func addException(_ taken: [TGNotifyChat]) {
+        let owner = store.account
+        let skip = Set(taken.map(\.id))
+        let chats = store.chats.chats.filter { !skip.contains($0.id) }
+        show(.pick(chats.map { TGNotifyChat(id: $0.id, name: $0.name) }), owner)
+    }
+
+    /// «Remove» of a chat's form: Telegram's defaults for it again.
+    func removeException(_ peer: Int64) {
+        let owner = account
+        then { [weak self] in
+            guard let self else { return }
+            if await call(owner, { try await self.api.removeNotifyException(peer: .number(Double(peer)), account: owner.map { .string($0) } ?? .null) }) != nil {
+                store.toast = t("Saved.")
+                TGHaptics.success()
+            }
+        }
+    }
+
+    /// «Delete all exceptions», after its question.
+    func askClearExceptions() {
+        let owner = account
+        let question = TGSettingQuestion(text: t("Delete all exceptions?"), danger: true) { [weak self] in
+            guard let self else { return }
+            if await call(owner, { try await self.api.clearNotifyExceptions(account: owner.map { .string($0) } ?? .null) }) != nil {
+                store.toast = t("Saved.")
+                TGHaptics.success()
+            }
+        }
+        if sheet != nil {
+            next = { [weak self] in self?.question = question }
+            sheet = nil
+        } else {
+            self.question = question
+        }
     }
 
     /// «Reactions» and «Contact joined Telegram».

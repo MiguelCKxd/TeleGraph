@@ -4,6 +4,7 @@ import SwiftUI
 struct TGPhotoColors: View {
     let store: TGStore
     @Binding var color: Color
+    var opacity = false
     static let colors = [0xffffff, 0x121212, 0xff4040, 0xff9f0a, 0xffde33, 0x35cc65, 0x2698ff, 0xad69ff]
     static func color(_ rgb: Int) -> Color {
         Color(red: Double(rgb >> 16 & 255) / 255, green: Double(rgb >> 8 & 255) / 255, blue: Double(rgb & 255) / 255)
@@ -27,7 +28,7 @@ struct TGPhotoColors: View {
                 .accessibilityLabel(String(format: "#%06X", rgb))
                 .accessibilityAddTraits(chosen == rgb ? .isSelected : [])
             }
-            ColorPicker(store.t("Color"), selection: $color, supportsOpacity: false).labelsHidden()
+            ColorPicker(store.t("Color"), selection: $color, supportsOpacity: opacity).labelsHidden()
                 .frame(maxWidth: .infinity, minHeight: 40)
         }
     }
@@ -195,67 +196,210 @@ struct TGPhotoObject: View {
     let selected: Bool
     let select: () -> Void
     let update: (TGPhotoDecal) -> Void
+    let edit: () -> Void
     @GestureState private var offset = CGSize.zero
     @GestureState private var zoom: CGFloat = 1
     @GestureState private var angle = Angle.zero
+    @GestureState private var handleDrag: TGPhotoDecal?
 
     private var transform: some Gesture {
-        let move = DragGesture(minimumDistance: 2, coordinateSpace: .named("photo"))
+        let move = DragGesture(minimumDistance: 6, coordinateSpace: .named("photo"))
             .updating($offset) { drag, state, _ in state = drag.translation }
         let pinch = MagnifyGesture().updating($zoom) { value, state, _ in state = value.magnification }
         let turn = RotateGesture().updating($angle) { value, state, _ in state = value.rotation }
         return move.simultaneously(with: pinch.simultaneously(with: turn)).onEnded { value in
-            var result = decal
-            let delta = value.first?.translation ?? .zero
-            result.center.x = min(1, max(0, decal.center.x + delta.width / max(size.width, 1)))
-            result.center.y = min(1, max(0, decal.center.y + delta.height / max(size.height, 1)))
+            var result = decal.moved(in: size, by: value.first?.translation ?? .zero)
             result.angle += value.second?.second?.rotation.radians ?? 0
             result.scale = min(5, max(0.15, decal.scale * (value.second?.first?.magnification ?? 1)))
             update(result)
         }
     }
 
+    private var transformed: TGPhotoDecal {
+        if let handleDrag { return handleDrag }
+        var result = decal.moved(in: size, by: offset)
+        result.angle += angle.radians
+        result.scale = min(5, max(0.15, decal.scale * zoom))
+        return result
+    }
+
+    private var handle: some View {
+        Circle().fill(.blue).frame(width: 10, height: 10)
+            .overlay(Circle().stroke(.white, lineWidth: 1.5))
+            .shadow(radius: 1)
+            .frame(width: 44, height: 44).contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("photo"))
+                .updating($handleDrag) { drag, state, _ in
+                    state = decal.dragged(in: size, from: drag.startLocation, to: drag.location)
+                }
+                .onEnded { drag in
+                    update(decal.dragged(in: size, from: drag.startLocation, to: drag.location))
+                })
+            .accessibilityHidden(true)
+    }
+
     var body: some View {
-        let extent = decal.size(in: size)
-        Image(uiImage: decal.image).resizable()
-            .frame(width: extent.width, height: extent.height)
-            .overlay(Rectangle().stroke(.white, style: StrokeStyle(lineWidth: selected ? 1 : 0, dash: [4, 3])))
-            .scaleEffect(min(5, max(0.15, decal.scale * zoom)) / decal.scale)
-            .rotationEffect(.radians(decal.angle) + angle)
-            .contentShape(Rectangle())
-            .gesture(transform)
-            .onTapGesture(perform: select)
-            .position(x: decal.center.x * size.width + offset.width, y: decal.center.y * size.height + offset.height)
+        let current = transformed
+        let extent = current.size(in: size)
+        let frame = CGSize(width: max(76, extent.width + 20), height: max(40, extent.height + 12))
+        ZStack {
+            if offset != .zero {
+                if current.center.x == 0.5 {
+                    Rectangle().fill(.cyan).frame(width: 1, height: size.height).allowsHitTesting(false)
+                }
+                if current.center.y == 0.5 {
+                    Rectangle().fill(.cyan).frame(width: size.width, height: 1).allowsHitTesting(false)
+                }
+            }
+            ZStack {
+                Image(uiImage: decal.image).resizable()
+                    .frame(width: extent.width, height: extent.height)
+                    .frame(minWidth: 32, minHeight: 32)
+                    .contentShape(Rectangle())
+                    // The same simultaneous hold as chat photos. A normal long press
+                    // queued behind tap and drag never opened the text on a real touch.
+                    .simultaneousGesture(transform)
+                    .tgTapHold(0.4, tap: select, hold: decal.caption == nil ? nil : edit)
+                    .accessibilityLabel(decal.caption?.string ?? "")
+                    .accessibilityAction { if decal.caption != nil { edit() } else { select() } }
+                if selected {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(.white, style: StrokeStyle(lineWidth: 1.3, dash: [7, 5]))
+                        .shadow(radius: 1).allowsHitTesting(false)
+                    handle.offset(x: -frame.width / 2)
+                    handle.offset(x: frame.width / 2)
+                }
+            }
+            .frame(width: frame.width, height: frame.height)
+            .rotationEffect(.radians(current.angle))
+            .position(x: current.center.x * size.width, y: current.center.y * size.height)
+        }
+        .frame(width: size.width, height: size.height)
+    }
+}
+
+/// This sits outside the rotation and the exported marks. Keep the commands
+/// upright at either edge of a rotated caption, even on a narrow portrait.
+@available(iOS 17.0, *)
+struct TGPhotoObjectMenu: View {
+    let store: TGStore
+    let item: TGPhotoDecal
+    let size: CGSize
+    let dismiss: () -> Void
+    let remove: () -> Void
+    let edit: () -> Void
+    let duplicate: () -> Void
+    @Environment(\.tgTheme) private var theme
+
+    private func command(_ key: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(store.t(key)).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+        }
+    }
+
+    var body: some View {
+        let extent = item.size(in: size)
+        let reach = (abs(sin(item.angle)) * max(76, extent.width + 20)
+                   + abs(cos(item.angle)) * max(40, extent.height + 12)) / 2
+        let width = min(max(180, size.width - 6), 300)
+        let x = min(max(width / 2, item.center.x * size.width), max(size.width - width / 2, size.width / 2))
+        let y = item.center.y * size.height
+        let above = y - reach - 30
+        let below = y + reach + 30
+        ZStack {
+            Color.clear.contentShape(Rectangle()).onTapGesture(perform: dismiss)
+            HStack(spacing: 0) {
+                command("Delete", remove)
+                Divider()
+                command("Editar", edit)
+                Divider()
+                command("Duplicate", duplicate)
+            }
+            .font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
+            .frame(width: width, height: 44)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: theme.modern ? 13 : 4))
+            .shadow(radius: 3)
+            .position(x: x, y: min(max(24, above > 24 ? above : below), max(24, size.height - 24)))
+            .accessibilityAction(.escape, dismiss)
+        }
+    }
+}
+
+/// Only the text field follows the animation clock. Preview and export share
+/// the same still artwork and are independent of the current playback frame.
+@available(iOS 17.0, *)
+private struct TGPhotoCaptionField: View {
+    let store: TGStore
+    @Binding var caption: TGPhotoText
+    @Binding var choice: TGComposerChoice?
+    @Binding var caret: Int?
+    @Binding var typing: Bool
+    @Environment(\.tgTheme) private var theme
+    @State private var frames: [String: UIImage] = [:]
+
+    var body: some View {
+        TGEmojiField(text: Binding(get: { caption.string }, set: { caption.change($0) }),
+                     choice: $choice, caret: $caret, focus: $typing, theme: theme,
+                     emoji: caption.emoji, pictures: frames.isEmpty ? caption.pictures : frames)
+            .tgEmojiImages(store, caption.emoji, $frames)
+            .accessibilityLabel(store.t("Text"))
+            .padding(10).background(theme.panel, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
 @available(iOS 17.0, *)
 struct TGPhotoTextSheet: View {
     let store: TGStore
+    let photo: UIImage?
     @State var caption: TGPhotoText
     let accept: (TGPhotoText) -> Void
     @Environment(\.dismiss) private var dismiss
-    @FocusState private var typing: Bool
+    @State private var typing = false
+    @State private var picking = false
+    @State private var choice: TGComposerChoice?
+    @State private var caret: Int?
     private var ink: Binding<Color> {
         Binding(get: { Color(uiColor: caption.color) }, set: { caption.color = UIColor($0) })
+    }
+
+    private var sample: some View {
+        ZStack {
+            Color.black
+            if let photo {
+                Image(uiImage: photo).resizable().scaledToFit().opacity(0.5)
+            }
+            if !caption.string.isEmpty {
+                Image(uiImage: caption.image()).resizable().scaledToFit()
+                    .frame(maxHeight: 96).padding(.horizontal, 12)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityHidden(true)
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 14) {
-                    if !caption.string.isEmpty {
-                        Image(uiImage: caption.image()).resizable().scaledToFit().frame(height: 96)
+                VStack(spacing: 10) {
+                    sample.containerRelativeFrame(.vertical) { height, _ in
+                        min(450, max(90, height - 250))
                     }
-                    TextField(store.t("Text"), text: $caption.string, axis: .vertical)
-                        .focused($typing).lineLimit(1...5).textFieldStyle(.roundedBorder)
-                    TGPhotoColors(store: store, color: ink)
+                    HStack {
+                        TGPhotoCaptionField(store: store, caption: $caption, choice: $choice, caret: $caret, typing: $typing)
+                        Button { typing = false; picking = true } label: {
+                            Image(systemName: "face.smiling").font(.title2).frame(width: 44, height: 44)
+                        }.accessibilityLabel(store.t("Custom emoji"))
+                    }
+                    TGPhotoColors(store: store, color: ink, opacity: true)
                     Picker(store.t("Text"), selection: $caption.style) {
                         ForEach(TGPhotoText.styles.indices, id: \.self) { i in Text(store.t(TGPhotoText.styles[i])).tag(i) }
                     }.pickerStyle(.segmented)
                     HStack {
                         Picker(store.t("Font"), selection: $caption.font) {
-                            ForEach(TGPhotoText.fonts.indices, id: \.self) { i in Text(TGPhotoText.fonts[i]).tag(i) }
+                            ForEach(TGPhotoText.fonts.indices, id: \.self) { i in
+                                Text(TGPhotoText.fonts[i])
+                                    .font(i == 0 ? .body.bold() : .custom(TGPhotoText.names[i], size: 17)).tag(i)
+                            }
                         }.pickerStyle(.menu)
                         Picker(store.t("Alignment"), selection: $caption.alignment) {
                             ForEach(0..<3, id: \.self) { i in
@@ -275,6 +419,13 @@ struct TGPhotoTextSheet: View {
                 }
             }
             .onAppear { typing = true }
+            .sheet(isPresented: $picking, onDismiss: { typing = true }) {
+                TGPhotoStickers(store: store, emojiOnly: true) { doc, image in
+                    let end = caption.insert(doc, image: image, selection: choice)
+                    choice = TGComposerChoice(start: end, end: end)
+                    caret = end
+                }
+            }
         }
     }
 }
@@ -282,29 +433,43 @@ struct TGPhotoTextSheet: View {
 @available(iOS 17.0, *)
 struct TGPhotoStickers: View {
     let store: TGStore
-    let accept: (UIImage) -> Void
+    let emojiOnly: Bool
+    let accept: (TGStickerDoc, UIImage) -> Void
     @StateObject private var picker: TGStickerPicker
     @Environment(\.dismiss) private var dismiss
     @State private var loading = false
     @State private var failed = false
 
-    init(store: TGStore, accept: @escaping (UIImage) -> Void) {
+    init(store: TGStore, emojiOnly: Bool = false, accept: @escaping (TGStickerDoc, UIImage) -> Void) {
+        self.emojiOnly = emojiOnly
         self.store = store
         self.accept = accept
-        _picker = StateObject(wrappedValue: TGStickerPicker(store: store, custom: false))
+        _picker = StateObject(wrappedValue: TGStickerPicker(store: store, custom: emojiOnly))
     }
 
     private func choose(_ doc: TGStickerDoc) {
         if doc.standard || doc.docID == nil {
-            accept(TGPhotoText(string: doc.emoji).image())
+            accept(doc, TGPhotoText(string: doc.emoji).image())
             dismiss()
         } else if let id = doc.docID {
             loading = true
             Task {
-                let image = await TGEmojiArt.source(store.client.resource("/sticker", ["id": id]))
-                guard loading else { return }
+                let account = store.account
+                let api = account.map { store.client.bound(to: $0) } ?? store.client
+                let url = api.resource("/sticker", ["id": id])
+                // Some animated documents have only an outline as a thumbnail.
+                // Keep one independent bitmap, not the entire decoded sheet, in undo history.
+                let image: UIImage?
+                if let frame = await TGStickerMotion.load(url, size: 128)?.images.first {
+                    let format = UIGraphicsImageRendererFormat()
+                    format.scale = 1
+                    image = UIGraphicsImageRenderer(size: frame.size, format: format).image { _ in frame.draw(at: .zero) }
+                } else {
+                    image = await TGEmojiArt.source(url)
+                }
+                guard loading, !store.locked, store.account == account else { return }
                 loading = false
-                if let image { accept(image); dismiss() } else { failed = true }
+                if let image { accept(doc, image); dismiss() } else { failed = true }
             }
         }
     }
@@ -319,7 +484,8 @@ struct TGPhotoStickers: View {
                         if !doc.standard, let id = doc.docID {
                             TGStickerImage(store: store, id: id, emoji: doc.emoji, side: side)
                         } else {
-                            Text(doc.emoji).font(.system(size: side * 0.72)).frame(width: side, height: side)
+                            TGReactionEmoji(store: store, value: doc.emoji, font: .system(size: side * 0.72), side: side * 0.8)
+                                .frame(width: side, height: side)
                         }
                     }.buttonStyle(.plain).accessibilityLabel(doc.emoji)
                 }
@@ -331,10 +497,12 @@ struct TGPhotoStickers: View {
     var body: some View {
         NavigationStack {
             VStack {
-                Picker("", selection: Binding(get: { picker.custom }, set: { value in Task { await picker.show(custom: value) } })) {
-                    Text(store.t("Stickers")).tag(false)
-                    Text(store.t("Emoji")).tag(true)
-                }.pickerStyle(.segmented)
+                if !emojiOnly {
+                    Picker("", selection: Binding(get: { picker.custom }, set: { value in Task { await picker.show(custom: value) } })) {
+                        Text(store.t("Stickers")).tag(false)
+                        Text(store.t("Emoji")).tag(true)
+                    }.pickerStyle(.segmented)
+                }
                 HStack {
                     Menu {
                         ForEach(picker.choices.indices, id: \.self) { i in
@@ -351,7 +519,7 @@ struct TGPhotoStickers: View {
             }
             .padding(.horizontal)
             .searchable(text: Binding(get: { picker.query }, set: { picker.search($0) }), placement: .navigationBarDrawer(displayMode: .always))
-            .navigationTitle(store.t("Stickers")).navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(store.t(emojiOnly ? "Custom emoji" : "Stickers")).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button(store.t("Cancelar")) { dismiss() } } }
             .disabled(loading).overlay { if loading { ProgressView() } }
         }

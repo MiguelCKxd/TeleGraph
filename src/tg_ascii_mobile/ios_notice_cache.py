@@ -10,6 +10,13 @@ MAX_PHOTO_BYTES = 512 * 1024
 PHOTO_LIFETIME = 3 * 86400
 
 
+
+def account_allows(core, name, key):
+    """4.3 (punto 23): `name` (notifications, notify_preview) as it applies to `key`'s account; a core without
+    per-account settings follows the app-wide switch."""
+    own = getattr(core, 'notify_pref', None)
+    return own(name, key) if own else core.prefs.values.get(name, True) is not False
+
 class NoticeCache:
     def __init__(self, container):
         self.root = Path(container) / 'NoticePreviews'
@@ -26,7 +33,8 @@ class NoticeCache:
         allowed = set()
         if accounts and core.prefs and values.get('notifications', True) and values.get('notify_preview', True) and not core.lock_record():
             allowed = {uid for key, uid in getattr(accounts, 'identities', {}).items()
-                       if key in accounts.entries and key not in core._push_logging_out and type(uid) is int and uid > 0}
+                       if key in accounts.entries and key not in core._push_logging_out and type(uid) is int and uid > 0
+                       and account_allows(core, 'notifications', key) and account_allows(core, 'notify_preview', key)}
         policy = {'accounts': sorted(allowed), 'generic': tr('New message')}
         destination = self.root / 'policy.plist'
         if self.allowed != allowed or getattr(self, '_policy', None) != policy:
@@ -121,6 +129,7 @@ class NoticeCache:
                     and account in self.allowed and key not in core._push_logging_out
                     and core.prefs and core.prefs.values.get('notifications', True)
                     and core.prefs.values.get('notify_preview', True) and not core.lock_record()
+                    and account_allows(core, 'notifications', key) and account_allows(core, 'notify_preview', key)
                     and getattr(service, 'backend', None) is backend
                     and accounts.identities.get(key) == account)
 

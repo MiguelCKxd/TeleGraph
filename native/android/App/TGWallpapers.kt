@@ -144,7 +144,7 @@ private fun JSONObject.themeLink() = optString("link").takeIf(TG_THEME_LINK::mat
 
 data class TGChatTheme(
     val id: String, val name: String, val emoticon: String, val light: TGChatPalette?, val dark: TGChatPalette?,
-    val creator: Boolean, val link: String,
+    val creator: Boolean, val link: String, val saved: Boolean, val document: Boolean,
 ) {
     fun palette(night: Boolean) = if (night) dark else light
 
@@ -154,9 +154,11 @@ data class TGChatTheme(
             val id = (item.opt("id") as? String).orEmpty()
             val light = TGChatPalette.from(item.optJSONObject("light"), id)
             val dark = TGChatPalette.from(item.optJSONObject("dark"), id)
-            if (light == null && dark == null) return null
+            val saved = item.optBoolean("saved", item.optBoolean("creator"))
+            val document = item.optBoolean("document")
+            if (light == null && dark == null && !(saved && document && id.isNotBlank())) return null
             return TGChatTheme(id, (item.opt("name") as? String).orEmpty(), (item.opt("emoticon") as? String).orEmpty(),
-                light, dark, item.optBoolean("creator"), item.themeLink())
+                light, dark, item.optBoolean("creator"), item.themeLink(), saved, document)
         }
 
         fun list(value: Any?): List<TGChatTheme> {
@@ -281,11 +283,18 @@ data class TGWallpaperEditor(
 data class TGThemeDraft(
     val id: String, val name: String, val dark: Boolean, val colors: List<String>, val rotation: Int,
     val pattern: String, val intensity: Int, val accent: String, val outbox: String,
-    val incoming: String, val outgoing: List<String>, val animated: Boolean,
+    val incoming: String, val outgoing: List<String>, val animated: Boolean, val sourceId: String,
 ) {
     fun settings() = JSONObject().put("colors", JSONArray(colors)).put("rotation", rotation)
         .put("pattern", pattern).put("intensity", intensity).put("accent", accent).put("outbox", outbox)
-        .put("outgoing", JSONArray(outgoing)).put("animated", animated && outgoing.size > 1)
+        .put("outgoing", JSONArray(outgoing)).put("animated", animated && outgoing.size > 1).put("source_id", sourceId)
+
+    fun keepsBackground(source: TGChatTheme?): Boolean {
+        if (source?.palette(dark) == null) return false
+        val original = start(source, dark, edit = true)
+        return colors == original.colors && rotation == original.rotation &&
+            pattern.substringBefore("-d") == original.pattern && intensity == original.intensity
+    }
 
     /** The gallery may use a "-dN" suffix to disambiguate night versions of the same wallpaper. */
     fun matchingPattern(patterns: List<TGGalleryWallpaper>): TGGalleryWallpaper? {
@@ -300,12 +309,12 @@ data class TGThemeDraft(
             // when adding the other variant, with the correct incoming bubble for the new base theme.
             val palette = source?.palette(dark) ?: source?.palette(!dark)
             val accent = palette?.accent ?: if (dark) "#64b5ef" else "#168acd"
-            return TGThemeDraft(own?.id.orEmpty(), own?.name.orEmpty(), dark,
+            return TGThemeDraft(own?.id.orEmpty(), source?.name.orEmpty(), dark,
                 palette?.colors.orEmpty().ifEmpty { if (dark) listOf("#122338", "#193348") else listOf("#d6e2d1", "#9cc3a0") },
                 palette?.rotation ?: 0, palette?.pattern.orEmpty(), palette?.intensity ?: 50, accent, palette?.outbox ?: accent,
                 source?.palette(dark)?.incoming ?: if (dark) "#182533" else "#ffffff",
-                palette?.outgoing.orEmpty().take(3).ifEmpty { listOf(if (dark) "#2b5278" else "#effdde") },
-                palette?.animated == true)
+                palette?.outgoing.orEmpty().ifEmpty { listOf(if (dark) "#2b5278" else "#effdde") },
+                palette?.animated == true, if (own == null) source?.id.orEmpty() else "")
         }
     }
 }
@@ -655,6 +664,26 @@ class TGWallpapers(private val store: TGStore) {
         }
     }
 
+    suspend fun loadThemeDocument(themeId: String): TGChatTheme? {
+        val owner = account ?: return null
+        val picker = mutable.value.picker ?: return null
+        val records = picker.records ?: return null
+        if (!current(owner) || !picker.chat.isAll || picker.saving || records.none { it.id == themeId && it.document }) return null
+        val request = picker.copy(saving = true, error = null)
+        mutable.update { it.copy(picker = request) }
+        try {
+            val result = api.chatThemes(account = owner, target = picker.chat.target, themeId = themeId)
+            if (!current(owner) || mutable.value.picker !== request) return null
+            val resolved = TGChatTheme.list(result).first { it.id == themeId && !it.document }
+            val updated = records.map { if (it.id == themeId) resolved else it }
+            mutable.update { it.copy(picker = request.copy(records = updated, saving = false)) }
+            return resolved
+        } catch (error: Exception) {
+            themeFailed(error, owner, request)
+            return null
+        }
+    }
+
     /** A shared chat theme changes both variants. A global theme changes only the previewed variant. */
     suspend fun applyTheme(themeId: String, dark: Boolean) {
         val picker = mutable.value.picker ?: return
@@ -668,14 +697,10 @@ class TGWallpapers(private val store: TGStore) {
         val picker = mutable.value.picker ?: return
         if (!picker.chat.isAll || draft.name.isBlank()) return
         if (draft.id.isNotEmpty() && picker.records?.any { it.id == draft.id && it.creator } != true) return
-        val source = picker.records?.firstOrNull { it.id == draft.id }
-        val original = TGThemeDraft.start(source, draft.dark, edit = true)
-        val keep = source?.palette(draft.dark) != null && draft.colors == original.colors &&
-            draft.rotation == original.rotation && draft.pattern.substringBefore("-d") == original.pattern &&
-            draft.intensity == original.intensity
+        val source = picker.records?.firstOrNull { it.id == draft.id.ifEmpty { draft.sourceId } }
         submitTheme(picker) { owner ->
             api.saveChatTheme(account = owner, themeId = draft.id, name = draft.name.trim(), dark = draft.dark,
-                settings = draft.settings().put("keep_background", keep))
+                settings = draft.settings().put("keep_background", draft.keepsBackground(source)))
         }
     }
 

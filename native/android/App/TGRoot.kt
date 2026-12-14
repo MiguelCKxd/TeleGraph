@@ -152,11 +152,13 @@ fun TGRoot(store: TGStore) {
     val systemHaptics = LocalHapticFeedback.current
     // Phase 3w: a link that leaves for another app does not lock TeleGraph meanwhile.
     val systemLinks = LocalUriHandler.current
-    val links = remember(store, systemLinks) {
+    val miniApps = remember(store, state.revision) { TGMiniApps(store, state.account, state.revision) }
+    val links = remember(store, systemLinks, miniApps) {
         object : UriHandler {
             override fun openUri(uri: String) {
                 // 4.2: a chat folder link opens «Add folder» here instead of leaving for Telegram.
                 if (tgIsFolderLink(uri)) { store.folderLink.value = uri; return }
+                if (miniApps.openLink(uri)) return
                 store.expectExternal()
                 systemLinks.openUri(uri)
             }
@@ -164,6 +166,7 @@ fun TGRoot(store: TGStore) {
     }
     CompositionLocalProvider(
         LocalUriHandler provides links,
+        LocalTGMiniApps provides miniApps,
         LocalTGTheme provides theme,
         // «Vibración» off: the screens' haptic taps go nowhere.
         LocalHapticFeedback provides if (theme.haptics) systemHaptics else TGQuietHaptics,
@@ -213,6 +216,7 @@ fun TGRoot(store: TGStore) {
             // 4.2: the QR code screen (Settings › Account, a contact card), over everything.
             val qrCode by store.qrCode.collectAsState()
             qrCode?.let { request -> key(request.id) { TGQRScreen(store, request, theme.modern) { store.qrCode.value = null } } }
+            if (screenOf(state) == Screen.READY) TGMiniAppHost(miniApps)
         }
     }
 }

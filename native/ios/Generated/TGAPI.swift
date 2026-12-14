@@ -8,9 +8,13 @@ public let TGAPIVersion = 1
 public enum TGMethod: String, CaseIterable, Sendable {
     case accountAdd = "account_add"
     case accountDetails = "account_details"
+    case accountNotifications = "account_notifications"
     case accountReorder = "account_reorder"
     case accountSelect = "account_select"
     case addContact = "add_contact"
+    case aiTone = "ai_tone"
+    case aiTones = "ai_tones"
+    case aiWrite = "ai_write"
     case alias = "alias"
     case answerFolderUpdates = "answer_folder_updates"
     case appHidden = "app_hidden"
@@ -22,6 +26,8 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case archiveChat = "archive_chat"
     case archived = "archived"
     case article = "article"
+    case autoDownload = "auto_download"
+    case autoSave = "auto_save"
     case block = "block"
     case botButton = "bot_button"
     case cacheSize = "cache_size"
@@ -34,9 +40,11 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case chats = "chats"
     case chatsBatch = "chats_batch"
     case chooseAccount = "choose_account"
+    case clearAutoSaveExceptions = "clear_auto_save_exceptions"
     case clearBackground = "clear_background"
     case clearCache = "clear_cache"
     case clearChat = "clear_chat"
+    case clearNotifyExceptions = "clear_notify_exceptions"
     case close = "close"
     case comments = "comments"
     case commentsOlder = "comments_older"
@@ -104,6 +112,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case folderMembership = "folder_membership"
     case folderOverview = "folder_overview"
     case folderPin = "folder_pin"
+    case folderUnjoined = "folder_unjoined"
     case folderUpdates = "folder_updates"
     case folders = "folders"
     case followChatWallpapers = "follow_chat_wallpapers"
@@ -154,6 +163,9 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case members = "members"
     case membersAdd = "members_add"
     case messageReadDetails = "message_read_details"
+    case miniAppMenu = "mini_app_menu"
+    case miniAppOpen = "mini_app_open"
+    case miniAppSession = "mini_app_session"
     case movePin = "move_pin"
     case muteChat = "mute_chat"
     case myChannels = "my_channels"
@@ -161,9 +173,14 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case nativeDialog = "native_dialog"
     case nativeDialogCancel = "native_dialog_cancel"
     case nativeLook = "native_look"
+    case newsAction = "news_action"
     case newsAdEvent = "news_ad_event"
+    case newsHidden = "news_hidden"
     case newsKept = "news_kept"
     case newsPage = "news_page"
+    case newsPreview = "news_preview"
+    case newsSettings = "news_settings"
+    case newsUpdate = "news_update"
     case notificationHistory = "notification_history"
     case notificationHistoryClear = "notification_history_clear"
     case notificationHistoryDelete = "notification_history_delete"
@@ -190,6 +207,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case pollClose = "poll_close"
     case premium = "premium"
     case premiumSettings = "premium_settings"
+    case privacyRules = "privacy_rules"
     case profile = "profile"
     case profilePhotos = "profile_photos"
     case profileTab = "profile_tab"
@@ -200,15 +218,19 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case qrPerson = "qr_person"
     case quit = "quit"
     case react = "react"
+    case reactionList = "reaction_list"
     case reactions = "reactions"
     case read = "read"
     case readTime = "read_time"
     case recentSearches = "recent_searches"
     case reconnect = "reconnect"
     case remoteChatWallpaper = "remote_chat_wallpaper"
+    case removeAutoSaveException = "remove_auto_save_exception"
+    case removeNotifyException = "remove_notify_exception"
     case reorderFolders = "reorder_folders"
     case replyToNotice = "reply_to_notice"
     case reportMessage = "report_message"
+    case resetAutoDownload = "reset_auto_download"
     case resetSettings = "reset_settings"
     case resolve = "resolve"
     case restart = "restart"
@@ -228,6 +250,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case scanQrPhoto = "scan_qr_photo"
     case scheduled = "scheduled"
     case scheduledAction = "scheduled_action"
+    case scheduledEdit = "scheduled_edit"
     case searchGlobal = "search_global"
     case searchMessages = "search_messages"
     case secretDiscard = "secret_discard"
@@ -245,6 +268,10 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case sendSticker = "send_sticker"
     case sendVideoNote = "send_video_note"
     case sendVoice = "send_voice"
+    case setAccountNotifications = "set_account_notifications"
+    case setAutoDownload = "set_auto_download"
+    case setAutoSave = "set_auto_save"
+    case setAutoSaveException = "set_auto_save_exception"
     case setAutomation = "set_automation"
     case setBackground = "set_background"
     case setBirthday = "set_birthday"
@@ -258,6 +285,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case setLogoPhoto = "set_logo_photo"
     case setMyPhoto = "set_my_photo"
     case setPersonalChannel = "set_personal_channel"
+    case setPrivacyRule = "set_privacy_rule"
     case setProfilePrivacy = "set_profile_privacy"
     case setQrStyle = "set_qr_style"
     case setStyle = "set_style"
@@ -266,7 +294,10 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case sharedMedia = "shared_media"
     case siriChats = "siri_chats"
     case state = "state"
+    case stickerCreate = "sticker_create"
+    case stickerCutout = "sticker_cutout"
     case stickerDocuments = "sticker_documents"
+    case stickerOwned = "sticker_owned"
     case stickerPackOf = "sticker_pack_of"
     case stickerPacks = "sticker_packs"
     case stickerSearch = "sticker_search"
@@ -337,7 +368,9 @@ public enum TGEventType: String, CaseIterable, Sendable {
     case lock = "lock"
     case message = "message"
     case messageNotice = "message_notice"
+    case miniAppClosed = "mini_app_closed"
     case nativeCall = "native_call"
+    case newsSettings = "news_settings"
     case noticeRevoked = "notice_revoked"
     case otherAccount = "other_account"
     case outbox = "outbox"
@@ -349,6 +382,7 @@ public enum TGEventType: String, CaseIterable, Sendable {
     case stage = "stage"
     case status = "status"
     case toast = "toast"
+    case transcript = "transcript"
     case typing = "typing"
 }
 
@@ -363,6 +397,11 @@ public extension TGClient {
         var params: [String: JSONValue] = [:]
         if let account { params["account"] = account }
         return try await call("account_details", params)
+    }
+    /// Every signed-in account with its own notification settings, for Ajustes › Notificaciones.
+    @discardableResult
+    func accountNotifications() async throws -> JSONValue {
+        try await call("account_notifications", [:])
     }
     @discardableResult
     func accountReorder(keys: JSONValue) async throws -> JSONValue {
@@ -385,6 +424,38 @@ public extension TGClient {
         params["phone"] = phone
         if let peer { params["peer"] = peer }
         return try await call("add_contact", params)
+    }
+    /// Preview, resolve, install or manage one writing tone.
+    @discardableResult
+    func aiTone(account: JSONValue, action: JSONValue, tone: JSONValue? = nil, values: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["action"] = action
+        if let tone { params["tone"] = tone }
+        if let values { params["values"] = values }
+        return try await call("ai_tone", params)
+    }
+    /// Refresh this account's built-in and saved writing tones using the previous Telegram hash.
+    @discardableResult
+    func aiTones(account: JSONValue) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        return try await call("ai_tones", params)
+    }
+    /// Preview a rewrite. Never change the draft or send a message.
+    @discardableResult
+    func aiWrite(account: JSONValue, text: JSONValue, tone: JSONValue? = nil, proofread: JSONValue? = nil, emojify: JSONValue? = nil, language: JSONValue? = nil, formats: JSONValue? = nil, custom: JSONValue? = nil, prompt: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["text"] = text
+        if let tone { params["tone"] = tone }
+        if let proofread { params["proofread"] = proofread }
+        if let emojify { params["emojify"] = emojify }
+        if let language { params["language"] = language }
+        if let formats { params["formats"] = formats }
+        if let custom { params["custom"] = custom }
+        if let prompt { params["prompt"] = prompt }
+        return try await call("ai_write", params)
     }
     @discardableResult
     func alias(key: JSONValue, alias: JSONValue) async throws -> JSONValue {
@@ -473,6 +544,18 @@ public extension TGClient {
         return try await call("article", params)
     }
     @discardableResult
+    func autoDownload(account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        if let account { params["account"] = account }
+        return try await call("auto_download", params)
+    }
+    @discardableResult
+    func autoSave(account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        if let account { params["account"] = account }
+        return try await call("auto_save", params)
+    }
+    @discardableResult
     func block(peer: JSONValue, blocked: JSONValue) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
         params["peer"] = peer
@@ -529,10 +612,11 @@ public extension TGClient {
     }
     /// List Telegram colour themes. Only shared emoji themes can be applied to a conversation.
     @discardableResult
-    func chatThemes(account: JSONValue, target: JSONValue? = nil) async throws -> JSONValue {
+    func chatThemes(account: JSONValue, target: JSONValue? = nil, themeId: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
         params["account"] = account
         if let target { params["target"] = target }
+        if let themeId { params["theme_id"] = themeId }
         return try await call("chat_themes", params)
     }
     @discardableResult
@@ -557,6 +641,12 @@ public extension TGClient {
         return try await call("choose_account", params)
     }
     @discardableResult
+    func clearAutoSaveExceptions(account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        if let account { params["account"] = account }
+        return try await call("clear_auto_save_exceptions", params)
+    }
+    @discardableResult
     func clearBackground() async throws -> JSONValue {
         try await call("clear_background", [:])
     }
@@ -570,6 +660,13 @@ public extension TGClient {
         params["peer"] = peer
         if let everyone { params["everyone"] = everyone }
         return try await call("clear_chat", params)
+    }
+    @discardableResult
+    func clearNotifyExceptions(account: JSONValue, kind: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        if let kind { params["kind"] = kind }
+        return try await call("clear_notify_exceptions", params)
     }
     @discardableResult
     func close(peer: JSONValue? = nil, window: JSONValue? = nil) async throws -> JSONValue {
@@ -1096,6 +1193,15 @@ public extension TGClient {
         if let direction { params["direction"] = direction }
         return try await call("folder_pin", params)
     }
+    /// 4.3: a shared folder's groups and channels you are not in, as Telegram shows them at the foot of the
+    /// folder with «Join»: the folder's own chats missing from your list and those its owner added since.
+    @discardableResult
+    func folderUnjoined(folder: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["folder"] = folder
+        if let account { params["account"] = account }
+        return try await call("folder_unjoined", params)
+    }
     /// Chats the owner of a shared folder added since you joined it (Telegram's «New chats» banner).
     @discardableResult
     func folderUpdates(folder: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
@@ -1469,6 +1575,39 @@ public extension TGClient {
         if let group { params["group"] = group }
         return try await call("message_read_details", params)
     }
+    /// Show the current bot's menu button, or an Open App shortcut to its main app.
+    @discardableResult
+    func miniAppMenu(peer: JSONValue, account: JSONValue) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["peer"] = peer
+        params["account"] = account
+        return try await call("mini_app_menu", params)
+    }
+    /// Launch from a Telegram link, the current bot menu or an exact, revalidated message button.
+    @discardableResult
+    func miniAppOpen(account: JSONValue, platform: JSONValue, theme: JSONValue, peer: JSONValue? = nil, link: JSONValue? = nil, id: JSONValue? = nil, row: JSONValue? = nil, column: JSONValue? = nil, signature: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["platform"] = platform
+        params["theme"] = theme
+        if let peer { params["peer"] = peer }
+        if let link { params["link"] = link }
+        if let id { params["id"] = id }
+        if let row { params["row"] = row }
+        if let column { params["column"] = column }
+        if let signature { params["signature"] = signature }
+        return try await call("mini_app_open", params)
+    }
+    /// Refresh a WebView query, end its session or deliver a simple keyboard's single response.
+    @discardableResult
+    func miniAppSession(account: JSONValue, session: JSONValue, action: JSONValue, data: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["session"] = session
+        params["action"] = action
+        if let data { params["data"] = data }
+        return try await call("mini_app_session", params)
+    }
     @discardableResult
     func movePin(peer: JSONValue, direction: JSONValue, account: JSONValue) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
@@ -1518,6 +1657,17 @@ public extension TGClient {
     func nativeLook() async throws -> JSONValue {
         try await call("native_look", [:])
     }
+    /// Handle a rating, channel visibility change, mark-all-read or explicit post action.
+    @discardableResult
+    func newsAction(account: JSONValue, section: JSONValue, action: JSONValue, peer: JSONValue? = nil, id: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["section"] = section
+        params["action"] = action
+        if let peer { params["peer"] = peer }
+        if let id { params["id"] = id }
+        return try await call("news_action", params)
+    }
     @discardableResult
     func newsAdEvent(account: JSONValue, section: JSONValue, adId: JSONValue, clicked: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
@@ -1526,6 +1676,15 @@ public extension TGClient {
         params["ad_id"] = adId
         if let clicked { params["clicked"] = clicked }
         return try await call("news_ad_event", params)
+    }
+    /// One searchable page of channels hidden from recommendations.
+    @discardableResult
+    func newsHidden(account: JSONValue, offset: JSONValue? = nil, query: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        if let offset { params["offset"] = offset }
+        if let query { params["query"] = query }
+        return try await call("news_hidden", params)
     }
     /// The posts kept from the last first page of a section, or none.
     @discardableResult
@@ -1536,14 +1695,41 @@ public extension TGClient {
         return try await call("news_kept", params)
     }
     @discardableResult
-    func newsPage(account: JSONValue, section: JSONValue, cursor: JSONValue? = nil, limit: JSONValue? = nil, first: JSONValue? = nil) async throws -> JSONValue {
+    func newsPage(account: JSONValue, section: JSONValue, cursor: JSONValue? = nil, limit: JSONValue? = nil, first: JSONValue? = nil, refresh: JSONValue? = nil, query: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
         params["account"] = account
         params["section"] = section
         if let cursor { params["cursor"] = cursor }
         if let limit { params["limit"] = limit }
         if let first { params["first"] = first }
+        if let refresh { params["refresh"] = refresh }
+        if let query { params["query"] = query }
         return try await call("news_page", params)
+    }
+    /// Show a short channel preview around this post without opening a conversation.
+    @discardableResult
+    func newsPreview(account: JSONValue, peer: JSONValue, id: JSONValue) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["peer"] = peer
+        params["id"] = id
+        return try await call("news_preview", params)
+    }
+    /// Read the account's news settings and optionally its interests and chat folders.
+    @discardableResult
+    func newsSettings(account: JSONValue, details: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        if let details { params["details"] = details }
+        return try await call("news_settings", params)
+    }
+    /// Change only the specified Telegram feed settings for the active account.
+    @discardableResult
+    func newsUpdate(account: JSONValue, changes: JSONValue) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["changes"] = changes
+        return try await call("news_update", params)
     }
     @discardableResult
     func notificationHistory(account: JSONValue? = nil) async throws -> JSONValue {
@@ -1579,6 +1765,7 @@ public extension TGClient {
     func notificationStatus() async throws -> JSONValue {
         try await call("notification_status", [:])
     }
+    /// 4.3 (punto 21): the chats with their own settings, with their kind and whether they are muted.
     @discardableResult
     func notifyExceptions() async throws -> JSONValue {
         try await call("notify_exceptions", [:])
@@ -1734,6 +1921,12 @@ public extension TGClient {
         try await call("premium_settings", [:])
     }
     @discardableResult
+    func privacyRules(account: JSONValue) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        return try await call("privacy_rules", params)
+    }
+    @discardableResult
     func profile(peer: JSONValue) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
         params["peer"] = peer
@@ -1812,6 +2005,17 @@ public extension TGClient {
         params["value"] = value
         return try await call("react", params)
     }
+    /// 4.3: who reacted to a message (with [value] or with anything), a page at a time.
+    @discardableResult
+    func reactionList(account: JSONValue, peer: JSONValue, id: JSONValue, value: JSONValue? = nil, offset: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["peer"] = peer
+        params["id"] = id
+        if let value { params["value"] = value }
+        if let offset { params["offset"] = offset }
+        return try await call("reaction_list", params)
+    }
     @discardableResult
     func reactions(peer: JSONValue, id: JSONValue) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
@@ -1855,6 +2059,20 @@ public extension TGClient {
         if let themes { params["themes"] = themes }
         return try await call("remote_chat_wallpaper", params)
     }
+    @discardableResult
+    func removeAutoSaveException(peer: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["peer"] = peer
+        if let account { params["account"] = account }
+        return try await call("remove_auto_save_exception", params)
+    }
+    @discardableResult
+    func removeNotifyException(peer: JSONValue, account: JSONValue) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["peer"] = peer
+        params["account"] = account
+        return try await call("remove_notify_exception", params)
+    }
     /// Put the folders in ``order`` (their ids) in Telegram; «All chats» keeps its place.
     @discardableResult
     func reorderFolders(order: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
@@ -1879,6 +2097,12 @@ public extension TGClient {
         if let option { params["option"] = option }
         if let comment { params["comment"] = comment }
         return try await call("report_message", params)
+    }
+    @discardableResult
+    func resetAutoDownload(account: JSONValue) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        return try await call("reset_auto_download", params)
     }
     @discardableResult
     func resetSettings(scope: JSONValue, account: JSONValue) async throws -> JSONValue {
@@ -2032,6 +2256,22 @@ public extension TGClient {
         if let sendNow { params["send_now"] = sendNow }
         return try await call("scheduled_action", params)
     }
+    /// 4.3: a message for later with new words (``text``; None keeps them), a new time (``schedule``, the
+    /// page's local time as in ``api_send``) or both; the list that is left. The time always goes: Telegram
+    /// tells a scheduled message from a sent one with the same number only by it.
+    @discardableResult
+    func scheduledEdit(peer: JSONValue, id: JSONValue, schedule: JSONValue, text: JSONValue? = nil, spans: JSONValue? = nil, emojis: JSONValue? = nil, custom: JSONValue? = nil, media: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["peer"] = peer
+        params["id"] = id
+        params["schedule"] = schedule
+        if let text { params["text"] = text }
+        if let spans { params["spans"] = spans }
+        if let emojis { params["emojis"] = emojis }
+        if let custom { params["custom"] = custom }
+        if let media { params["media"] = media }
+        return try await call("scheduled_edit", params)
+    }
     /// Public chats and people (contacts.search) and messages from every chat.
     @discardableResult
     func searchGlobal(query: JSONValue) async throws -> JSONValue {
@@ -2144,8 +2384,11 @@ public extension TGClient {
         if let topicId { params["topic_id"] = topicId }
         return try await call("send_contact", params)
     }
+    /// Send the staged files: up to 10 in one album, more as consecutive albums of up to 10 (4.3).
+    /// `caption` (with its formatting) goes on the first file; `captions`, aligned with `keys`, is each
+    /// other file's own text from the photo editor.
     @discardableResult
-    func sendFiles(peer: JSONValue, keys: JSONValue, caption: JSONValue? = nil, replyTo: JSONValue? = nil, silent: JSONValue? = nil, schedule: JSONValue? = nil, account: JSONValue? = nil, threadRoot: JSONValue? = nil, spans: JSONValue? = nil, custom: JSONValue? = nil, topicId: JSONValue? = nil, photoQuality: JSONValue? = nil) async throws -> JSONValue {
+    func sendFiles(peer: JSONValue, keys: JSONValue, caption: JSONValue? = nil, replyTo: JSONValue? = nil, silent: JSONValue? = nil, schedule: JSONValue? = nil, account: JSONValue? = nil, threadRoot: JSONValue? = nil, spans: JSONValue? = nil, custom: JSONValue? = nil, topicId: JSONValue? = nil, photoQuality: JSONValue? = nil, captions: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
         params["peer"] = peer
         params["keys"] = keys
@@ -2159,6 +2402,7 @@ public extension TGClient {
         if let custom { params["custom"] = custom }
         if let topicId { params["topic_id"] = topicId }
         if let photoQuality { params["photo_quality"] = photoQuality }
+        if let captions { params["captions"] = captions }
         return try await call("send_files", params)
     }
     @discardableResult
@@ -2224,6 +2468,43 @@ public extension TGClient {
         if let account { params["account"] = account }
         if let topicId { params["topic_id"] = topicId }
         return try await call("send_voice", params)
+    }
+    @discardableResult
+    func setAccountNotifications(account: JSONValue, name: JSONValue, value: JSONValue) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["name"] = name
+        params["value"] = value
+        return try await call("set_account_notifications", params)
+    }
+    @discardableResult
+    func setAutoDownload(name: JSONValue, value: JSONValue, account: JSONValue, media: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["name"] = name
+        params["value"] = value
+        params["account"] = account
+        if let media { params["media"] = media }
+        return try await call("set_auto_download", params)
+    }
+    @discardableResult
+    func setAutoSave(kind: JSONValue, photos: JSONValue, videos: JSONValue, videoMaxSize: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["kind"] = kind
+        params["photos"] = photos
+        params["videos"] = videos
+        params["video_max_size"] = videoMaxSize
+        if let account { params["account"] = account }
+        return try await call("set_auto_save", params)
+    }
+    @discardableResult
+    func setAutoSaveException(peer: JSONValue, photos: JSONValue, videos: JSONValue, videoMaxSize: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["peer"] = peer
+        params["photos"] = photos
+        params["videos"] = videos
+        params["video_max_size"] = videoMaxSize
+        if let account { params["account"] = account }
+        return try await call("set_auto_save_exception", params)
     }
     /// «Chat automation»: a bot that replies on your behalf (Telegram Business), or none.
     @discardableResult
@@ -2337,6 +2618,16 @@ public extension TGClient {
         if let account { params["account"] = account }
         return try await call("set_personal_channel", params)
     }
+    @discardableResult
+    func setPrivacyRule(key: JSONValue, base: JSONValue, allow: JSONValue, deny: JSONValue, account: JSONValue) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["key"] = key
+        params["base"] = base
+        params["allow"] = allow
+        params["deny"] = deny
+        params["account"] = account
+        return try await call("set_privacy_rule", params)
+    }
     /// Who sees the bio or the birthday; its exceptions stay.
     @discardableResult
     func setProfilePrivacy(field: JSONValue, base: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
@@ -2404,12 +2695,40 @@ public extension TGClient {
         if let windowAccount { params["window_account"] = windowAccount }
         return try await call("state", params)
     }
+    /// Upload a finished sticker and perform exactly one of send, favorite, create or add.
+    @discardableResult
+    func stickerCreate(peer: JSONValue, png: JSONValue, emoji: JSONValue, action: JSONValue, pack: JSONValue? = nil, title: JSONValue? = nil, account: JSONValue? = nil, threadRoot: JSONValue? = nil, topicId: JSONValue? = nil, replyTo: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["peer"] = peer
+        params["png"] = png
+        params["emoji"] = emoji
+        params["action"] = action
+        if let pack { params["pack"] = pack }
+        if let title { params["title"] = title }
+        if let account { params["account"] = account }
+        if let threadRoot { params["thread_root"] = threadRoot }
+        if let topicId { params["topic_id"] = topicId }
+        if let replyTo { params["reply_to"] = replyTo }
+        return try await call("sticker_create", params)
+    }
+    /// Remove the background locally from a base64 PNG of at most 1280 × 1280.
+    @discardableResult
+    func stickerCutout(png: JSONValue) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["png"] = png
+        return try await call("sticker_cutout", params)
+    }
     /// A pack's stickers / emoji, or the recent stickers (pack None).
     @discardableResult
     func stickerDocuments(pack: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
         if let pack { params["pack"] = pack }
         return try await call("sticker_documents", params)
+    }
+    /// Only normal sticker sets created by the active account, including uninstalled sets.
+    @discardableResult
+    func stickerOwned() async throws -> JSONValue {
+        try await call("sticker_owned", [:])
     }
     /// The pack a sticker / custom emoji belongs to (View pack).
     @discardableResult
@@ -2587,6 +2906,7 @@ public extension TGClient {
     func takeNotificationChat() async throws -> JSONValue {
         try await call("take_notification_chat", [:])
     }
+    /// Transcribe a voice or round video message; the text also stays for next time.
     @discardableResult
     func transcribe(peer: JSONValue, id: JSONValue) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]

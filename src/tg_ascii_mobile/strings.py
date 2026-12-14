@@ -104,6 +104,33 @@ NATIVE_CHAT_KEYS += (
     'Unmute',
 )
 
+# 4.3: sticker and photo editors, tab shortcuts and album selection.
+NATIVE_CHAT_KEYS += (
+    'Create sticker', 'Cut out object', 'Erase', 'Restore', 'Add outline', 'Choose emoji for your sticker',
+    'Send sticker', 'Add to Favorites', 'Add to pack', 'New pack', 'Pack name',
+    'Duplicate', 'Opacity', 'Edit folders', 'Select {count} items',
+    'Open app', 'Open mini app?', 'Expand', 'Close mini app?', 'Mini app unavailable.',
+    'My themes', 'Edit a copy', 'Save to Telegram', 'Update Android System WebView to open mini apps.', 'Open link?',
+)
+
+# 4.3: replying to one photo of an album, and the button that puts the keyboard away.
+NATIVE_CHAT_KEYS += ('Reply to photo', 'Hide keyboard', 'This reaction is from the pack', "Chats you haven't joined",
+                     'Save to Photos', 'Maximum video size', 'Never', 'Delete all exceptions', 'Delete all exceptions?')
+# 4.3 (punto 21): exceptions in notifications, privacy and automatic media download.
+NATIVE_CHAT_KEYS += ('Add exception', 'Last seen and online', 'Forwarded messages', 'Peer-to-peer calls', 'Groups and channels',
+                     'Find me by phone', 'Always allow', 'Never allow', 'Automatic media download', 'Other private chats',
+                     'Maximum file size')
+# 4.3: per-chat AI editor, including tone library actions that remain in native menus.
+NATIVE_CHAT_KEYS += (
+    'New tone', 'No tone', 'Show my name', 'Tone name', 'Try once', 'Writing style',
+    'Translate', 'Style', 'Prompt', 'Emojify', 'Always use in this chat',
+    'Every message you send in this chat will be rewritten with these settings.', 'Generate', 'Regenerate',
+    'New style', 'Add a link to my account', 'Style name', 'Enter a prompt', 'Neutral', 'AI editor',
+)
+# 4.3: «Vista previa» of a chat from the list, as in Web (opened without marking it as read).
+NATIVE_CHAT_KEYS += ('Preview: not marked as read', 'Mark as read')
+NATIVE_CHAT_KEYS += ('Send when online',)
+
 NATIVE_ACCESSIBILITY_KEYS = ("Move to next corner",)
 
 # 4.0.1: what a chat is doing in the chat list, and the options of points 4–6.
@@ -549,4 +576,17 @@ def install():
     translations_mobile_42b.install(CATALOGUES)
     from . import translations_mobile_42c
     translations_mobile_42c.install(CATALOGUES)
+    # 4.3: replying to photos, keyboard controls and sticker editor.
+    from . import translations_mobile_43a, translations_mobile_43b, translations_mobile_43c
+    translations_mobile_43a.install(CATALOGUES)
+    translations_mobile_43b.install(CATALOGUES)
+    translations_mobile_43c.install(CATALOGUES)
+    from . import translations_mobile_43d, translations_mobile_43e
+    translations_mobile_43e.install(CATALOGUES)
+    translations_mobile_43d.install(CATALOGUES)
+    from . import translations_mobile_43f
+    translations_mobile_43f.install(CATALOGUES)
+    # 4.3: «Send when online» among the choices of holding «Enviar».
+    from . import translations_mobile_43s
+    translations_mobile_43s.install(CATALOGUES)
     _installed = True

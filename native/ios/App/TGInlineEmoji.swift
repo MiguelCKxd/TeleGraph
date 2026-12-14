@@ -1,4 +1,4 @@
-// Emoji use the same local, account-bound still images as the sticker picker.
+// Emoji share the local, account-bound artwork and animation loops of the sticker picker.
 import SwiftUI
 
 @available(iOS 17.0, *)
@@ -59,25 +59,70 @@ import SwiftUI
 
 private struct TGEmojiRequest: Equatable {
     let urls: [String: URL]
+    let stillIDs: Set<String>
     let side: CGFloat
 }
 
 @available(iOS 17.0, *)
 extension View {
-    @MainActor func tgEmojiImages(_ store: TGStore, _ emoji: [TGDraftEmoji], _ pictures: Binding<[String: UIImage]>, account: String? = nil) -> some View {
+    @MainActor func tgEmojiImages(_ store: TGStore, _ emoji: [TGDraftEmoji], _ pictures: Binding<[String: UIImage]>,
+                                  account: String? = nil, standard: [String: String] = [:], loadStills: Bool = true) -> some View {
         let client = (account ?? store.account).map { store.client.bound(to: $0) } ?? store.client
         let side = store.theme.em * 1.12
         var urls: [String: URL] = [:]
         for item in emoji where urls[item.id] == nil { urls[item.id] = client.resource("/sticker", ["id": item.id]) }
-        let request = TGEmojiRequest(urls: urls, side: side)
-        return task(id: request) {
-            if request.urls.isEmpty && pictures.wrappedValue.isEmpty { return }
+        // Standard emoji have a Unicode fallback, not a document thumbnail.
+        // QR owns its full-resolution still artwork for the exported poster.
+        let stillIDs: Set<String> = loadStills ? Set(urls.keys) : []
+        for (key, value) in standard where urls[key] == nil { urls[key] = client.resource("/sticker", ["emoji": value]) }
+        return modifier(TGEmojiPictures(request: TGEmojiRequest(urls: urls, stillIDs: stillIDs, side: side),
+                                        enabled: store.settings["animated_emoji"]?.bool != false && !store.locked,
+                                        pictures: pictures))
+    }
+}
+
+/// A single clock for all the glyphs in this label. Keep the UTF-16 text and
+/// selections untouched and let the view's task stop when it leaves the screen.
+@available(iOS 17.0, *)
+private struct TGEmojiPictures: ViewModifier {
+    let request: TGEmojiRequest
+    let enabled: Bool
+    @Binding var pictures: [String: UIImage]
+    @Environment(\.tgTheme) private var theme
+    @Environment(\.scenePhase) private var phase
+
+    private struct Key: Equatable {
+        let request: TGEmojiRequest
+        let play: Bool
+    }
+
+    func body(content: Content) -> some View {
+        let key = Key(request: request, play: enabled && !theme.reduceMotion && phase == .active)
+        return content.task(id: key) {
+            if request.urls.isEmpty && pictures.isEmpty { return }
             var ready: [String: UIImage] = [:]
-            for (id, url) in request.urls {
-                ready[id] = await TGEmojiArt.image(url, side: side)
+            for (id, url) in request.urls where request.stillIDs.contains(id) {
+                ready[id] = await TGEmojiArt.image(url, side: request.side)
                 guard !Task.isCancelled else { return }
             }
-            if ready != pictures.wrappedValue { pictures.wrappedValue = ready }
+            if ready != pictures { pictures = ready }
+            guard key.play else { return }
+            var loops: [String: TGStickerMotion.Loop] = [:]
+            for (id, url) in request.urls {
+                loops[id] = await TGStickerMotion.load(url, size: 64)
+                guard !Task.isCancelled else { return }
+            }
+            while !loops.isEmpty && !Task.isCancelled {
+                let now = Date.timeIntervalSinceReferenceDate
+                var changed = false
+                for (id, loop) in loops {
+                    guard let image = loop.frame(at: now).cgImage, ready[id]?.cgImage !== image else { continue }
+                    changed = true
+                    ready[id] = UIImage(cgImage: image, scale: CGFloat(image.width) / max(1, request.side), orientation: .up)
+                }
+                if changed { pictures = ready }
+                do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
+            }
         }
     }
 }
@@ -95,14 +140,15 @@ struct TGEmojiField: UIViewRepresentable {
     let pictures: [String: UIImage]
 
     final class Editor: UITextView {
-        var images: [(NSRange, UIImageView)] = []
+        var images: [(range: NSRange, icon: UIImageView, id: String)] = []
         var decoratedText: String?
         var decoratedEmoji: [TGDraftEmoji] = []
-        var decoratedPictures: [String: UIImage] = [:]
+        var decoratedIDs: Set<String> = []
+        var decoratedSize: CGFloat?
         var ink: UIColor?
         override func layoutSubviews() {
             super.layoutSubviews()
-            for (range, image) in images {
+            for (range, image, _) in images {
                 guard NSMaxRange(range) <= textStorage.length else { image.isHidden = true; continue }
                 image.isHidden = false
                 let glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
@@ -150,7 +196,8 @@ struct TGEmojiField: UIViewRepresentable {
         let color = UIColor(theme.text)
         let font = UIFont.systemFont(ofSize: theme.em)
         view.tintColor = UIColor(theme.strong)
-        if view.text != text {
+        let replacing = view.text != text
+        if replacing {
             view.text = text
             view.selectedRange = NSRange(location: text.utf16.count, length: 0)
         }
@@ -163,13 +210,20 @@ struct TGEmojiField: UIViewRepresentable {
             // storage for each keystroke also resets the IME's typing context.
             if view.font != font { view.font = font }
             if view.textColor != color { view.textColor = color }
-        } else if view.decoratedText != text || view.decoratedEmoji != emoji || view.decoratedPictures != pictures
-            || view.ink != color || view.font?.pointSize != font.pointSize {
+        } else if replacing || view.decoratedText != text || view.decoratedEmoji != emoji
+            || view.decoratedIDs != Set(pictures.keys) || view.ink != color || view.decoratedSize != font.pointSize {
             view.decoratedText = text
             view.decoratedEmoji = emoji
-            view.decoratedPictures = pictures
+            view.decoratedIDs = Set(pictures.keys)
+            view.decoratedSize = font.pointSize
             view.ink = color
             decorate(view, font: font, color: color)
+        } else {
+            // A new frame changes only the overlaid pixels. Rewriting the
+            // attributed string here would invalidate TextKit while typing.
+            for (_, icon, id) in view.images {
+                if let image = pictures[id], icon.image !== image { icon.image = image }
+            }
         }
         if focus.wrappedValue && !view.isFirstResponder {
             DispatchQueue.main.async { if self.focus.wrappedValue { view.becomeFirstResponder() } }
@@ -187,16 +241,17 @@ struct TGEmojiField: UIViewRepresentable {
                   (text as NSString).substring(with: range) == item.alt else { continue }
             view.textStorage.addAttribute(.foregroundColor, value: UIColor.clear, range: range)
             if used < view.images.count {
-                view.images[used].0 = range
-                view.images[used].1.image = image
+                view.images[used].range = range
+                view.images[used].id = item.id
+                view.images[used].icon.image = image
             } else {
                 let icon = UIImageView(image: image)
                 view.addSubview(icon)
-                view.images.append((range, icon))
+                view.images.append((range, icon, item.id))
             }
             used += 1
         }
-        while view.images.count > used { view.images.removeLast().1.removeFromSuperview() }
+        while view.images.count > used { view.images.removeLast().icon.removeFromSuperview() }
         view.textStorage.endEditing()
         view.typingAttributes = attributes
         view.setNeedsLayout()

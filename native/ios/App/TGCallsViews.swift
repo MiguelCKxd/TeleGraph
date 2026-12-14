@@ -540,20 +540,31 @@ private struct TGCallSheets: ViewModifier {
     let modern: Bool
     let profile: (TGChat) -> Void
 
+    private func choices(_ sheet: TGCallSheet) -> TGSystemChoices? {
+        switch sheet {
+        case .group(let chat, let info):
+            return TGSystemChoices(title: calls.groupTitle(chat, info), note: calls.groupNote(info),
+                                   items: calls.groupChoices(chat, info))
+        case .person(let person):
+            return TGSystemChoices(title: person.name.isEmpty ? String(person.id) : person.name,
+                                   items: calls.personChoices(person, profile: profile))
+        case .conference(let peer, let message, let info):
+            return TGSystemChoices(title: calls.conferenceTitle(info), note: calls.conferenceNote(info),
+                                   items: calls.conferenceChoices(peer: peer, message: message, info))
+        case .volume, .invite:
+            return nil
+        }
+    }
+
     func body(content: Content) -> some View {
         content
-            .sheet(item: $calls.sheet, onDismiss: { calls.sheetGone() }) { sheet in
+            .tgChoiceSheet(store, item: $calls.sheet, modern: modern, onDismiss: calls.sheetGone, choices: choices) { sheet in
                 switch sheet {
-                case .group(let chat, let info):
-                    TGSettingChoices(store: store, title: calls.groupTitle(chat, info), note: calls.groupNote(info), modern: modern,
-                                     items: calls.groupChoices(chat, info), then: calls.then, cancel: calls.dismiss)
-                case .person(let person):
-                    TGSettingChoices(store: store, title: person.name.isEmpty ? String(person.id) : person.name, modern: modern,
-                                     items: calls.personChoices(person, profile: profile), then: calls.then, cancel: calls.dismiss)
-                case .conference(let peer, let message, let info):
-                    TGSettingChoices(store: store, title: calls.conferenceTitle(info), note: calls.conferenceNote(info), modern: modern,
-                                     items: calls.conferenceChoices(peer: peer, message: message, info), then: calls.then,
-                                     cancel: calls.dismiss)
+                case .group, .person, .conference:
+                    if let menu = choices(sheet) {
+                        TGSettingChoices(store: store, title: menu.title, note: menu.note, modern: modern,
+                                         items: menu.items, then: calls.then, cancel: calls.dismiss)
+                    }
                 case .volume(let person):
                     TGCallVolumeSheet(store: store, calls: calls, person: person, modern: modern)
                 case .invite(let people):

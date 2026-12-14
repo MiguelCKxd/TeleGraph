@@ -1,10 +1,10 @@
-"""4.2 chat themes. Run the real catalogue, TL requests, renderer and account files offline."""
+"""4.2–4.3 chat themes. Run the real catalogue, TL requests, renderer and account files offline."""
 import gzip
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 from telethon import functions, types
 from tg_ascii.customization_sync import SyncedCustomization
@@ -53,10 +53,11 @@ class ChatThemeTests(IsolatedAsyncioTestCase):
         if isinstance(request, functions.account.GetChatThemesRequest):
             return SimpleNamespace(themes=[self.shared])
         if isinstance(request, functions.account.GetThemesRequest):
-            return SimpleNamespace(themes=[self.own])
+            return SimpleNamespace(themes=[self.own, *getattr(self, "library", [])])
         if isinstance(request, functions.account.GetWallPapersRequest):
             return SimpleNamespace(wallpapers=[self.pattern])
-        if isinstance(request, (functions.account.InstallThemeRequest, functions.messages.SetChatThemeRequest)):
+        if isinstance(request, (functions.account.SaveThemeRequest, functions.account.InstallThemeRequest,
+                                functions.messages.SetChatThemeRequest)):
             self.assertTrue(bytes(request))
             return True
         if isinstance(request, (functions.account.CreateThemeRequest, functions.account.UpdateThemeRequest)):
@@ -326,3 +327,193 @@ class ChatThemeTests(IsolatedAsyncioTestCase):
         self.core.accounts.current = 'second'
         await handler(types.UpdateTheme(self.own))
         self.assertEqual(len(tasks), 1)
+
+    # 4.3 · account library, safe copies and file-only themes.
+    def file_theme(self, chunks, title='Apricot', ident=94):
+        document = types.Document(ident + 100, 36, b'', None, 'application/x-tgtheme-android', 5_000_000, 2, [])
+        theme = types.Theme(ident, 23, 'apricot', title, document=document)
+        self.library = [theme]
+        stream = MagicMock()
+        stream.__aenter__.return_value.__aiter__.return_value = chunks
+        self.client.iter_download = Mock(return_value=stream)
+        return theme
+
+    async def test_library_includes_non_owned_themes_and_reloads_when_opened(self):
+        other = types.Theme(90, 9, 'tundra', 'Tundra', settings=[self.night])
+        self.library = [other]
+        rows = await self.core.api_chat_themes('first')
+        self.assertEqual([(r['name'], r['saved'], r['creator']) for r in rows],
+                         [('Ocean', False, False), ('Moss', True, True), ('Tundra', True, False)])
+        self.assertNotIn('light', rows[-1])
+        self.library = [types.Theme(91, 10, 'forest', '  ', settings=[self.day])]
+        self.assertEqual([r['name'] for r in await self.core.api_chat_themes('first')], ['Ocean', 'Moss', 'forest'])
+        self.assertEqual(len(self.requests(functions.account.GetThemesRequest)), 2)
+        self.assertEqual([r['name'] for r in await self.core.api_chat_themes('first', 42)], ['Ocean'])
+        self.assertFalse(self.requests(functions.account.SaveThemeRequest))
+
+    async def test_copy_keeps_patterns_and_other_modes_without_claiming_another_author(self):
+        self.own.creator = False
+        with self.assertRaisesRegex(ValueError, 'creator'):
+            await self.save('88')
+        self.saved = types.Theme(99, 78, 'copy', 'Garden', creator=True, settings=[self.day, self.night])
+        await self.save(source_id='88', dark=True, pattern='83', keep_background=True,
+                        outgoing=['#010203', '#405060', '#708090', '#a0b0c0'])
+        self.assertFalse(self.requests(functions.account.UpdateThemeRequest))
+        create, = self.requests(functions.account.CreateThemeRequest)
+        night, day = create.settings
+        self.assertIsInstance(night.base_theme, types.BaseThemeTinted)
+        self.assertEqual(night.message_colors, [0x010203, 0x405060, 0x708090, 0xa0b0c0])
+        self.assertEqual((night.wallpaper.id, night.wallpaper.access_hash), (83, 84))
+        self.assertEqual(bytes(night.wallpaper_settings), bytes(self.pattern.settings))
+        self.assertEqual(day.wallpaper_settings.background_color, 0xccffaa)
+        self.assertFalse(self.requests(functions.account.GetWallPapersRequest))
+        add, = self.requests(functions.account.SaveThemeRequest)
+        self.assertEqual((add.theme.id, add.theme.access_hash, add.unsave), (99, 78, False))
+        self.assertEqual([type(call.args[0]) for call in self.client.await_args_list[-3:]], [
+            functions.account.CreateThemeRequest, functions.account.SaveThemeRequest, functions.account.InstallThemeRequest])
+        with self.assertRaises(ValueError):
+            await self.save('88', source_id='88')
+        self.assertEqual(len(self.requests(functions.account.CreateThemeRequest)), 1)
+
+    async def test_update_keeps_default_colours_and_the_server_argb_value(self):
+        self.day.message_colors = None
+        self.day.accent_color = -16711165  # ff010203
+        self.day.wallpaper = None
+        self.saved = self.own
+        await self.save('88', accent='#010203', outbox='#010203', outgoing=['#effdde'], keep_background=True)
+        edit, = self.requests(functions.account.UpdateThemeRequest)
+        item = edit.settings[0]
+        self.assertEqual(item.accent_color, self.day.accent_color)
+        self.assertIsNone(item.outbox_accent_color)
+        self.assertIsNone(item.message_colors)
+        self.assertIsNone(item.wallpaper)
+        add, = self.requests(functions.account.SaveThemeRequest)
+        self.assertEqual((add.theme.id, add.unsave), (88, False))
+
+    async def test_edit_renames_both_installed_variants_without_reinstalling_the_other(self):
+        night = (await self.apply(self.own, dark=True))['chat_themes']['all']['dark']
+        self.saved = types.Theme(88, 89, 'garden', 'Garden', creator=True, settings=[self.day, self.night])
+        slots = (await self.save('88'))['chat_themes']['all']
+        self.assertEqual(slots['dark'], dict(night, name='Garden', link='https://t.me/addtheme/garden'))
+        self.assertEqual(slots['light']['name'], slots['dark']['name'])
+        self.assertEqual(len(self.requests(functions.account.InstallThemeRequest)), 2)
+
+    async def test_interrupted_save_does_not_install_or_create_duplicate_on_retry(self):
+        previous = (await self.apply(self.own))['chat_themes']
+        self.saved = types.Theme(98, 97, 'new', 'Garden', creator=True, settings=[self.day])
+
+        async def fail_library(request):
+            if isinstance(request, functions.account.SaveThemeRequest):
+                return False
+            return await self.telegram(request)
+
+        self.client.side_effect = fail_library
+        with self.assertRaisesRegex(ValueError, 'could not save'):
+            await self.save()
+        self.assertEqual(self.core.appearance()['chat_themes'], previous)
+        self.assertEqual(len(self.requests(functions.account.InstallThemeRequest)), 1)
+        self.client.side_effect = self.telegram
+        appearance = await self.save()
+        self.assertEqual(appearance['chat_themes']['all']['light']['id'], '98')
+        self.assertEqual(len(self.requests(functions.account.CreateThemeRequest)), 1)
+        self.assertEqual(len(self.requests(functions.account.SaveThemeRequest)), 2)
+
+    async def test_switch_during_save_never_installs_or_leaks_a_theme_into_new_account(self):
+        self.saved = self.own
+        self.core.accounts.services['second'] = SimpleNamespace(backend=SyncedCustomization())
+
+        async def switch(request):
+            if isinstance(request, functions.account.SaveThemeRequest):
+                self.core.accounts.current = 'second'
+            return await self.telegram(request)
+
+        self.client.side_effect = switch
+        with self.assertRaisesRegex(ValueError, 'account changed'):
+            await self.save('88')
+        self.assertFalse(self.requests(functions.account.InstallThemeRequest))
+        self.assertEqual(self.core.appearance()['chat_themes'], {})
+        self.assertEqual(self.core.saved_chat_themes('first'), {})
+
+    async def test_android_file_theme_is_resolved_on_demand_and_installed_by_id(self):
+        self.core.system = 'Android'
+        data = (b'windowBackgroundWhite=-1\nwindowBackgroundWhiteBlueText=-16711165\n'
+                b'chat_inBubble=#feeedd\nchat_outBubble=#440022\nchat_outBubbleGradient=-1\n'
+                b'chat_outBubbleGradient2=#554433\nchat_outBubbleGradient3=#000000\n'
+                b'chat_outBubbleGradientAnimated=1\nchat_wallpaper=#225588\nchat_wallpaper_gradient_to=#ffeedd\n'
+                b'key_chat_wallpaper_gradient_to2=#442211\nchat_wallpaper_gradient_rotation=135\n'
+                b'WLS=https://invalid.example/ignored\nWPS\n\xff\x00')
+        entry = self.file_theme([data, b'\x00' * 8])
+        rows = await self.core.api_chat_themes('first')
+        self.assertEqual((rows[-1]['name'], rows[-1]['document'], rows[-1]['saved']), ('Apricot', True, True))
+        self.client.iter_download.assert_not_called()
+        with self.assertRaises(ValueError):
+            await self.core.api_chat_themes('first', 42, str(entry.id))
+        self.client.iter_download.assert_not_called()
+        row, = await self.core.call('chat_themes', {'account': 'first', 'theme_id': str(entry.id)})
+        self.assertFalse(row['document'])
+        day = row['light']
+        self.assertEqual((day['accent'], day['incoming']), ('#010203', '#feeedd'))
+        self.assertEqual(day['outgoing'], ['#440022', '#ffffff', '#554433', '#000000'])
+        self.assertEqual(day['colors'], ['#225588', '#ffeedd', '#442211'])
+        self.assertTrue(day['animated'])
+        self.assertEqual(day['rotation'], 135)
+        choice = (await self.apply(entry))['chat_themes']['all']['light']
+        self.assertEqual(choice['incoming'], day['incoming'])
+        self.assertTrue(self.core.chat_wallpaper_file('first', choice['file']).is_file())
+        self.client.iter_download.assert_called_once_with(entry.document, request_size=65536, limit=4)
+        self.client.iter_download.return_value.__aexit__.assert_awaited_once()
+        self.backend.download_media.assert_not_awaited()
+        self.assertIsNone(entry.settings)
+        install, = self.requests(functions.account.InstallThemeRequest)
+        self.assertEqual((install.theme.id, install.format, install.base_theme), (94, 'android', None))
+
+    async def test_ios_document_and_remote_update_change_only_installed_slot(self):
+        data = b'''basedOn: nighttinted
+dark: true
+root:
+  navBar:
+    button: 87abcf
+chat:
+  defaultWallpaper: 112233 445566 90 motion
+  animateMessageColors: true
+  message:
+    incoming:
+      bubble:
+        withWp:
+          bg: 142536
+    outgoing:
+      accentText: ccffcc
+      bubble:
+        withoutWp:
+          bgList:
+            0: aabbcc
+            1: ddeeaa
+            2: 998877
+'''
+        light = (await self.apply(self.own))['chat_themes']['all']['light']
+        entry = self.file_theme([data])
+        rows = await self.core.api_chat_themes('first')
+        self.assertTrue(rows[-1]['document'])
+        dark = (await self.apply(entry, dark=True))['chat_themes']['all']['dark']
+        self.assertEqual((dark['accent'], dark['outbox'], dark['incoming']), ('#87abcf', '#ccffcc', '#142536'))
+        self.assertEqual(dark['outgoing'], ['#aabbcc', '#ddeeaa', '#998877'])
+        self.assertTrue(dark['motion'] and dark['animated'])
+        self.assertEqual(dark['rotation'], 90)
+        change = self.file_theme([data.replace(b'87abcf', b'1122dd')], title='Another device')
+        change.document.id += 1
+        await self.core._receive_account_theme('first', self.backend, change)
+        refreshed = self.core.appearance()['chat_themes']['all']
+        self.assertEqual(refreshed['light'], light)
+        self.assertEqual((refreshed['dark']['accent'], refreshed['dark']['name']), ('#1122dd', 'Another device'))
+        self.assertEqual(len(self.requests(functions.account.InstallThemeRequest)), 2)
+        self.assertFalse(self.requests(functions.account.SaveThemeRequest))
+
+    async def test_unusable_document_never_replaces_a_working_theme(self):
+        previous = (await self.apply(self.own))['chat_themes']
+        entry = self.file_theme([b'#' * (256 * 1024), b'\nchat_inBubble=#ffffff'])
+        await self.core.api_chat_themes('first')
+        with self.assertRaises(ValueError):
+            await self.apply(entry)
+        self.assertEqual(self.core.appearance()['chat_themes'], previous)
+        self.assertEqual(len(self.requests(functions.account.InstallThemeRequest)), 1)
+        self.assertFalse(self.requests(functions.account.SaveThemeRequest))

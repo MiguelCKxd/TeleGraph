@@ -537,6 +537,10 @@ class NativeTexts(TestCase):
             'Grain': 'fr',
             'Saturation': 'fr fil',
             'Font': 'et hr',
+            'Prompt': 'es',
+            'Emojify': 'es',
+            'Style': 'fr',
+            'Neutral': 'sq ms sv fil cbk da',
         }.items():
             for language in locales.split():
                 identical[language] = identical.get(language, '') + '|' + term

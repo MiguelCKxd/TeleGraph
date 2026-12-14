@@ -490,8 +490,22 @@ internal fun TGCardHead(store: TGStore, chat: TGChat, profile: TGProfile?, name:
     }
     val labels: @Composable () -> Unit = {
         Column(horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start) {
-            TGInlineLabel(store, name, profile?.nameEmoji ?: chat.nameEmoji, profile?.emojiStatus ?: chat.emojiStatus, style = theme.style(if (modern) TGTextStyle.TITLE2 else TGTextStyle.HEADLINE, bold = true, color = ink),
-                modifier = Modifier.clickable(role = Role.Button, onClickLabel = store.t("Copy")) { copy(name) })
+            // 4.3 (point 17): the emoji status apart from the name; a tap on it opens the pack it comes from.
+            val badge = profile?.emojiStatus ?: chat.emojiStatus
+            val live = badge?.active()?.takeIf { !store.state.value.asciiText }
+            var pack by remember { mutableStateOf<String?>(null) }
+            val nameStyle = theme.style(if (modern) TGTextStyle.TITLE2 else TGTextStyle.HEADLINE, bold = true, color = ink)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TGInlineLabel(store, name, profile?.nameEmoji ?: chat.nameEmoji, if (live == null) badge else null, style = nameStyle,
+                    modifier = Modifier.weight(1f, fill = false).clickable(role = Role.Button, onClickLabel = store.t("Copy")) { copy(name) })
+                if (live != null) {
+                    Spacer(Modifier.width(6.dp))
+                    Box(Modifier.clickable(role = Role.Button, onClickLabel = store.t("View pack")) { pack = live.id }) {
+                        TGReactionEmoji(store, live.id, nameStyle, if (modern) 26.dp else 22.dp)
+                    }
+                }
+            }
+            pack?.let { id -> TGPackSheetHost(store, id, modern) { pack = null } }
             val status = when { profile == null -> store.t("Cargando..."); profile.deleted -> store.t("Deleted account"); else -> profile.status }
             if (status.isNotBlank()) Text(status, style = theme.small(0.9f, ink.copy(alpha = 0.8f)))
             if (modern && !profile?.badges.isNullOrEmpty()) Text(profile!!.badges.joinToString(" · ") { store.t(it) }, style = theme.small(0.85f, ink))

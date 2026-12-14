@@ -85,3 +85,41 @@ class NativeStyleScreens(TestCase):
                 for key in KEYS:
                     self.assertIn(f'"{key}"', screen)
                     self.assertIn(f'"{key}"', store)
+
+
+class EmojiChoices43(IsolatedAsyncioTestCase):
+    """4.3, point 6: the pickers offer Telegram's set and then every custom emoji pack of the account."""
+    def setUp(self):
+        self.editor = AccountEditor()
+        self.editor.check_active_account = lambda owner: Core.check_active_account(self.editor, owner)
+        self.editor.account = 'owner'
+        self.editor.text = str
+        self.editor.remember_documents = lambda documents: Core.remember_documents(self.editor, documents)
+        self.client = AsyncMock(return_value=SimpleNamespace(document_id=[DOCUMENT]))
+
+    def document(self, ident):
+        return SimpleNamespace(id=ident, mime_type='image/webp', attributes=[])
+
+    async def test_packs_follow_the_suggested_emoji_without_repeats(self):
+        packs = [SimpleNamespace(id=1), SimpleNamespace(id=2)]
+        contents = {1: [self.document(DOCUMENT), self.document(DOCUMENT + 1)], 2: [self.document(DOCUMENT + 2)]}
+        self.editor.backend = SimpleNamespace(
+            client=self.client, custom_emoji_documents=AsyncMock(return_value=[self.document(DOCUMENT)]),
+            sticker_packs=AsyncMock(return_value=packs), sticker_documents=AsyncMock(side_effect=lambda pack: contents[pack.id]))
+        for call in (self.editor.api_style_icons, self.editor.api_emoji_photo_emoji):
+            ids = [item['id'] for item in await call('owner')]
+            self.assertEqual(ids, [str(DOCUMENT), str(DOCUMENT + 1), str(DOCUMENT + 2)])
+        self.editor.backend.sticker_packs.assert_awaited_with(True)
+
+    async def test_a_pack_that_fails_is_left_out(self):
+        packs = [SimpleNamespace(id=1), SimpleNamespace(id=2)]
+
+        async def documents(pack):
+            if pack.id == 1:
+                raise ConnectionError('offline')
+            return [self.document(DOCUMENT + 2)]
+        self.editor.backend = SimpleNamespace(
+            client=self.client, custom_emoji_documents=AsyncMock(return_value=[self.document(DOCUMENT)]),
+            sticker_packs=AsyncMock(return_value=packs), sticker_documents=documents)
+        ids = [item['id'] for item in await self.editor.api_style_icons('owner')]
+        self.assertEqual(ids, [str(DOCUMENT), str(DOCUMENT + 2)])

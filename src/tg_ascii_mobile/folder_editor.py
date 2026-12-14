@@ -24,6 +24,8 @@ PEER_LIMIT = 100
 # The folder Telegram shows first and that cannot be moved or deleted without Premium: «All chats».
 ALL_CHATS = 0
 TIMEOUT = 30
+# 4.3: how many of a shared folder's chats you are not in are looked up at once.
+UNJOINED_LIMIT = 50
 # Seconds a burst of Telegram's chat list updates is waited out before the folders are read again.
 FOLDER_SYNC_DELAY = 1.0
 
@@ -307,6 +309,45 @@ class FolderEditor:
         result = await asyncio.wait_for(backend.folder_updates(record), TIMEOUT)
         self.check_backend_context(owner, backend)
         return self._named_peers(result, getattr(result, 'missing_peers', ()))
+
+    async def api_folder_unjoined(self, folder, account=None):
+        """4.3: a shared folder's groups and channels you are not in, as Telegram shows them at the foot of the
+        folder with «Join»: the folder's own chats missing from your list and those its owner added since."""
+        owner, backend = self._folder_backend(account)
+        record = await self._folder_record(owner, backend, folder)
+        if not isinstance(record, types.DialogFilterChatlist):
+            return []
+        mine = {chat.id for chat in self.chats}
+        rows, seen = [], set(mine)
+        try:
+            updates = await asyncio.wait_for(backend.folder_updates(record), TIMEOUT)
+        except Exception:
+            updates = None
+        self.check_backend_context(owner, backend)
+        if updates is not None:
+            for row in self._named_peers(updates, getattr(updates, 'missing_peers', ())):
+                if row['id'] not in seen and row['kind'] != 'user':
+                    seen.add(row['id'])
+                    rows.append(row)
+        chosen = list(getattr(record, 'pinned_peers', ())) + list(getattr(record, 'include_peers', ()))
+        missing = [peer for peer in chosen
+                   if not isinstance(peer, (types.InputPeerUser, types.InputPeerSelf))
+                   and utils.get_peer_id(peer) not in seen][:UNJOINED_LIMIT]
+        for peer in missing:
+            ident = utils.get_peer_id(peer)
+            try:
+                entity = await asyncio.wait_for(backend.client.get_entity(peer), TIMEOUT)
+            except Exception:
+                continue
+            self.check_backend_context(owner, backend)
+            # A chat you were banned from, or one that is gone, is left out.
+            if isinstance(entity, (types.ChannelForbidden, types.ChatForbidden)):
+                continue
+            seen.add(ident)
+            kind = 'channel' if getattr(entity, 'broadcast', False) else 'group'
+            rows.append({'id': ident, 'name': self.text(getattr(entity, 'title', '') or str(ident)), 'kind': kind,
+                         'photo': None, 'members': getattr(entity, 'participants_count', None)})
+        return rows
 
     async def api_answer_folder_updates(self, folder, peers=(), account=None):
         """Join the shared folder's new chats in ``peers``; none: hide the banner. The folders."""

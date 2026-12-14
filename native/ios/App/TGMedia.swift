@@ -16,8 +16,13 @@ struct TGMediaPreview: View {
     var fill: Color
     var ink: Color
     var modern = false
+    /// 4.3: a tile of an album, cropped to this size instead of keeping the picture's proportions.
+    var tile: CGSize?
     @Environment(\.tgTheme) private var theme
     @State private var loaded: (url: URL, image: UIImage?)?
+    // Reuse a visible thumbnail when its message is lifted. A weak value keeps neither
+    // old media nor a second copy of a large album after the row has gone away.
+    private static let visible = NSMapTable<NSURL, UIImage>.strongToWeakObjects()
 
     private var sticker: Bool { message.kind == "sticker" }
     private var video: Bool { message.kind == "video" || message.kind == "round" }
@@ -35,17 +40,25 @@ struct TGMediaPreview: View {
             let _ = message.editedAt.map { query["v"] = String(Int64($0)) }
             let client = store.account.map { store.client.bound(to: $0) } ?? store.client
             let url = client.resource("/media", query)
+            let thumbnail = loaded?.url == url ? loaded?.image : Self.visible.object(forKey: url as NSURL)
             let failed = loaded?.url == url && loaded?.image == nil
             // The placeholder owns the layout in every state, even on a failed
             // download. A replacement gets a new task and can recover in place.
             (sticker ? Color.clear : fill)
-                .aspectRatio(ratio, contentMode: .fit)
-                .frame(maxWidth: side * min(1, ratio))
+                .modifier(TGMediaFrame(ratio: ratio, side: side, tile: tile))
                 .overlay {
-                    if failed {
+                    if sticker, let id = message.stickerID {
+                        TGStickerFrames(url: store.animationURL(id: id), size: 192) { frame in
+                            if let image = frame ?? thumbnail {
+                                Image(uiImage: image).resizable().scaledToFit()
+                            } else if failed {
+                                Text(store.t("Media unavailable.")).foregroundStyle(ink)
+                            }
+                        }
+                    } else if failed {
                         Text("[" + (message.filename ?? message.kind ?? "") + "]")
                             .font(theme.ems(0.85)).foregroundStyle(ink).lineLimit(3)
-                    } else if loaded?.url == url, let image = loaded?.image {
+                    } else if let image = thumbnail {
                         Image(uiImage: image).resizable().scaledToFill()
                     }
                 }
@@ -61,11 +74,13 @@ struct TGMediaPreview: View {
                     }
                 }
             }
-            .accessibilityLabel(store.t(message.mediaLabel ?? "Foto"))
+            .accessibilityLabel(store.t(sticker ? "Stickers" : (message.mediaLabel ?? "Foto")))
             .task(id: url) {
                 guard loaded?.url != url || loaded?.image == nil else { return }
+                if let thumbnail { loaded = (url, thumbnail); return }
                 let image = await Self.thumbnail(url)
                 guard !Task.isCancelled else { return }
+                if let image { Self.visible.setObject(image, forKey: url as NSURL) }
                 withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.15)) { loaded = (url, image) }
             }
         }
@@ -84,6 +99,22 @@ struct TGMediaPreview: View {
                 .font(theme.font(.footnote)).foregroundStyle(ink)
         } else {
             Text((label == "Vídeo" ? "▶ " : "▣ ") + store.t(label)).font(theme.ems(0.85)).foregroundStyle(ink)
+        }
+    }
+}
+
+
+/// The preview's size: its own proportions up to `side`, or exactly an album tile's.
+private struct TGMediaFrame: ViewModifier {
+    let ratio: CGFloat
+    let side: CGFloat
+    let tile: CGSize?
+
+    func body(content: Content) -> some View {
+        if let tile {
+            content.frame(width: tile.width, height: tile.height).clipped()
+        } else {
+            content.aspectRatio(ratio, contentMode: .fit).frame(maxWidth: side * min(1, ratio))
         }
     }
 }

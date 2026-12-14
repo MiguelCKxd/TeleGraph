@@ -79,9 +79,22 @@ struct TGPeerPattern: View {
             guard let account = store.account, !store.locked, (Int64(id) ?? 0) > 0 else { return nil }
             return store.client.bound(to: account).resource("/sticker", ["id": id])
         }
+        TGStickerFrames(url: store.locked || store.settings["animated_emoji"]?.bool == false ? nil : url) { frame in
+            pattern(frame ?? (art?.url == url ? art?.image : nil))
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task(id: url) {
+            guard let url else { art = nil; return }
+            guard art?.url != url, let image = await TGEmojiArt.image(url, side: 32), !Task.isCancelled else { return }
+            art = (url, image)
+        }
+    }
+
+    private func pattern(_ image: UIImage?) -> some View {
         Canvas { context, size in
-            guard let art, art.url == url else { return }
-            var stamp = context.resolve(Image(uiImage: art.image).renderingMode(.template))
+            guard let image else { return }
+            var stamp = context.resolve(Image(uiImage: image).renderingMode(.template))
             stamp.shading = .color(color)
             func draw(_ x: CGFloat, _ y: CGFloat, _ side: CGFloat, _ alpha: Double) {
                 context.opacity = alpha
@@ -108,13 +121,6 @@ struct TGPeerPattern: View {
                     }
                 }
             }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-        .task(id: url) {
-            guard let url else { art = nil; return }
-            guard art?.url != url, let image = await TGEmojiArt.image(url, side: 32), !Task.isCancelled else { return }
-            art = (url, image)
         }
     }
 }

@@ -56,7 +56,8 @@ class TgAsciiMobile(toga.App):
             companions = prepare_companions()
         # Core.start launches its worker and boot task. Resolve shared ObjC
         # superclass caches before that thread can touch any native bridge.
-        self.core = get_core(data_folder(self.paths.data, system), system, device_locale())
+        # 4.3: never block the launch on the local server; the page opens when it is ready (see `ready` below).
+        self.core = get_core(data_folder(self.paths.data, system), system, device_locale(), wait=False)
         if system == 'iOS':
             # Toga calls startup synchronously inside didFinishLaunchingWithOptions.
             # A background text response may arrive as soon as that method returns.
@@ -66,10 +67,8 @@ class TgAsciiMobile(toga.App):
             except Exception as exc:
                 print('notifications:', type(exc).__name__)
         if companions is not None:
-            self.core.loop.call_soon_threadsafe(companions.attach, self.core)
             from .ios_companions import observe_tv_actions
             self._tv_action_observer = observe_tv_actions(self.core)
-        port = self.core.port
         self.main_window = toga.MainWindow(title=self.formal_name)
         look = launch_appearance(self.core, self.system_dark(system))
         self.launch_background = look['background']
@@ -137,7 +136,19 @@ class TgAsciiMobile(toga.App):
                 pass  # Keep the system font if the device cannot resolve a typeface.
         elif system == 'Android':
             set_android_typeface(title_label, look['font'])
-        self.on_ui_thread(lambda: self.start_web_interface(system, port, show_page))
+        def ready(job):
+            try:
+                port = job.result()
+            except Exception as exc:  # The worker could not open its server: say so on the launch screen.
+                print('startup:', type(exc).__name__, exc)
+                from tg_ascii.i18n import tr
+                self.on_ui_thread(lambda: setattr(title_label, 'text', tr('TeleGraph could not start. Close and open it again.')))
+                return
+            if companions is not None:
+                self.core.loop.call_soon_threadsafe(companions.attach, self.core)
+            self.on_ui_thread(lambda: self.start_web_interface(system, port, show_page))
+
+        self.core.started.add_done_callback(ready)
 
     def start_web_interface(self, system, port, show_page):
         from .native_ui import WindowVisibility
@@ -575,15 +586,16 @@ class TgAsciiMobile(toga.App):
             Google Play services); the document picker otherwise."""
             from android.provider import MediaStore
             try:
-                available = MediaStore.getPickImagesMaxLimit() > 1
+                limit = int(MediaStore.getPickImagesMaxLimit())
             except Exception:
-                available = False
-            if not available:
+                limit = 0
+            if limit <= 1:
                 return document_intent('gallery')
             intent = Intent(MediaStore.ACTION_PICK_IMAGES)
             from java import jint
             # A Python int would pick the long overload, which the picker reads as 0.
-            intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, jint(10))
+            # 4.3: up to 100 (the core sends them as albums of 10), within what the picker allows.
+            intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, jint(min(100, limit)))
             return intent
 
         def camera(kind, done):

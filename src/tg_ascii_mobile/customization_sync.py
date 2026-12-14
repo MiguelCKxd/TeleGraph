@@ -1,5 +1,6 @@
 """Telegram colour themes for native conversations, scoped to the current account."""
 import asyncio
+import copy
 import re
 
 from tg_ascii.preferences import read_json, write_json
@@ -25,6 +26,8 @@ def _palette(item, dark):
     # ThemeSettings specifies outgoing colours. Received messages use the base theme.
     tinted = isinstance(item.base_theme, types.BaseThemeTinted)
     incoming = ('#25354a' if tinted else '#182533') if dark else '#ffffff'
+    if getattr(item, 'file_incoming', None) is not None:
+        incoming = _hex(item.file_incoming)
     default = 0x2b5278 if dark else 0xeffdde
     outbox = item.outbox_accent_color if item.outbox_accent_color is not None else item.accent_color
     settings = getattr(item.wallpaper, 'settings', None)
@@ -39,9 +42,9 @@ def _palette(item, dark):
 def _describe(theme):
     gift = getattr(theme, 'gift', None)
     emoji = getattr(theme, 'emoticon', None) or ''
+    slug = getattr(theme, 'slug', '') or ''
     data = dict(id='gift:' + gift.slug if gift else str(theme.id), emoticon=emoji,
-                name=gift.title if gift else (theme.title or emoji))
-    slug = getattr(theme, 'slug', '')
+                name=gift.title if gift else ((theme.title or '').strip() or emoji or slug or str(theme.id)))
     data.update(creator=bool(getattr(theme, 'creator', False)),
                 link=f'https://t.me/addtheme/{slug}' if re.fullmatch(r'[a-zA-Z0-9_-]+', slug) else '')
     for mode, item in _variants(theme).items():
@@ -69,16 +72,35 @@ class ChatThemes:
     def _theme_format(self):
         return 'ios' if self.system == 'iOS' else 'android'
 
-    async def _theme_catalogue(self, backend, general):
-        from telethon import functions
+    async def _theme_catalogue(self, backend, general, *, refresh=False):
+        from telethon import functions, types
         # The shared backend coalesces GetChatThemes and validates set_chat_theme against the same catalogue.
-        themes = list(await backend.chat_themes())
+        themes = {str(item.id): item for item in await backend.chat_themes() if _variants(item)}
+        library = set()
         if general:
             fmt = self._theme_format()
             saved = await cached(backend, ('mobile-themes', fmt, getattr(backend, '_theme_version', 0)),
-                                 lambda: backend.client(functions.account.GetThemesRequest(fmt, 0)), ttl=300)
-            themes.extend(saved.themes)
-        return {str(item.id): item for item in themes if _variants(item)}
+                                 lambda: backend.client(functions.account.GetThemesRequest(fmt, 0)),
+                                 ttl=0 if refresh else 300)
+            for theme in saved.themes:
+                if _variants(theme) or isinstance(theme.document, types.Document):
+                    key = str(theme.id)
+                    themes[key] = theme
+                    library.add(key)
+        return themes, library
+
+    async def _resolve_theme(self, account, backend, theme):
+        """Only fetch a theme document when selected or already installed."""
+        if _variants(theme):
+            return theme
+        from .theme_files import read_palette
+        doc = theme.document
+        item = await cached(backend, ('mobile-theme-file', doc.id, doc.access_hash),
+                            lambda: read_palette(backend.client, doc), ttl=3600)
+        self.check_backend_context(account, backend)
+        resolved = copy.copy(theme)
+        resolved.settings = [item]
+        return resolved
 
     def watch_chat_themes(self, client):
         """Keep installed cloud themes in sync with edits received during an open session."""
@@ -91,7 +113,7 @@ class ChatThemes:
             if getattr(backend, 'client', None) is not client or self.locked:
                 return
             backend._theme_version = getattr(backend, '_theme_version', 0) + 1
-            if not _variants(update.theme):
+            if not _variants(update.theme) and not isinstance(update.theme.document, types.Document):
                 return
             self.loop.create_task(self._receive_account_theme(self.account, backend, update.theme))
 
@@ -116,19 +138,28 @@ class ChatThemes:
         if not account or not backend or not self.saved_chat_themes(account).get('all'):
             return
         try:
-            catalogue = await self._theme_catalogue(backend, True)
+            catalogue, _ = await self._theme_catalogue(backend, True, refresh=True)
             self.check_backend_context(account, backend)
             await self._refresh_installed(account, backend, catalogue)
         except (errors.RPCError, OSError, ValueError, RuntimeError, asyncio.TimeoutError):
             pass  # The device retains its last working settings when offline.
 
     async def _refresh_installed(self, account, backend, catalogue):
+        from telethon import errors
         before = self.saved_chat_themes(account).get('all', {})
         updated = before.copy()
         for mode, slot in before.items():
             theme = catalogue.get(slot.get('id'))
-            if theme and mode in _variants(theme):
-                updated[mode] = await self._draw_theme(account, backend, theme, mode)
+            if theme:
+                try:
+                    theme = await self._resolve_theme(account, backend, theme)
+                    catalogue[slot['id']] = theme
+                    if mode in _variants(theme):
+                        updated[mode] = await self._draw_theme(account, backend, theme, mode)
+                except (errors.RPCError, OSError, ValueError, asyncio.TimeoutError):
+                    # Keep the working palette. A bad document must not hide the rest of the library.
+                    self.check_backend_context(account, backend)
+        self.check_backend_context(account, backend)
         if updated == before or (account, 'all') in getattr(self, '_writing_wallpapers', ()):
             return
         themes = self.saved_chat_themes(account)
@@ -137,18 +168,25 @@ class ChatThemes:
             write_json(self.wallpaper_dir(account) / 'themes.json', themes)
             self.emit('appearance', self.appearance())
 
-    async def api_chat_themes(self, account, target='all'):
+    async def api_chat_themes(self, account, target='all', theme_id=None):
         """List Telegram colour themes. Only shared emoji themes can be applied to a conversation."""
         self.check_active_account(account)
         from tg_ascii.peer_tools import is_secret_peer
         backend = self.backend
         if target != 'all' and is_secret_peer(int(target)):
             return []
-        catalogue = await self._theme_catalogue(backend, target == 'all')
+        general = target == 'all'
+        catalogue, library = await self._theme_catalogue(backend, general, refresh=theme_id is None)
         self.check_backend_context(account, backend)
-        if target == 'all':
+        if theme_id is not None:
+            key = str(theme_id)
+            if key not in library:
+                raise ValueError('This theme is no longer available.')
+            catalogue = {key: await self._resolve_theme(account, backend, catalogue[key])}
+        elif general:
             await self._refresh_installed(account, backend, catalogue)
-        return [_describe(theme) for theme in catalogue.values()]
+        return [dict(_describe(theme), saved=key in library, document=not _variants(theme))
+                for key, theme in catalogue.items()]
 
     async def _draw_theme(self, account, backend, theme, slot=None):
         data = _describe(theme)
@@ -170,64 +208,90 @@ class ChatThemes:
             raise ValueError('Invalid theme settings')
         return await self._set_theme(account, 'all', theme_id, dark, (name.strip(), settings))
 
-    async def _save_theme(self, account, backend, theme, mode, name, settings):
-        from telethon import functions, types
+    def _theme_wallpaper(self, settings, original):
+        from telethon import types
         from .wallpapers import wallpaper_options
-        if theme and not theme.creator:
-            raise ValueError('Only the creator can edit a theme')
-        def color(value):
-            if not isinstance(value, str) or not re.fullmatch(r'#[0-9A-Fa-f]{6}', value):
-                raise ValueError('Invalid theme color')
-            return int(value[1:], 16)
-        outgoing = settings.get('outgoing')
-        if not isinstance(outgoing, list) or not 1 <= len(outgoing) <= 3:
-            raise ValueError('Invalid message colors')
+        if original and settings.get('keep_background') is True:
+            # Photos and existing patterns need not be in the current gallery.
+            previous = _as_input(original)
+            return previous.wallpaper, previous.wallpaper_settings
         options = dict(colors=settings.get('colors'), rotation=settings.get('rotation', 0))
         pattern = settings.get('pattern')
+        previous = getattr(original, 'wallpaper', None)
         if pattern:
             owner, catalog = getattr(self, '_wallpaper_catalog', (None, {}))
             record = catalog.get(str(pattern))
             if record is None:
                 # The dark gallery can expose a pattern only with its -dN variant suffix.
                 record = next((wall for wall in catalog.values() if str(wall.id) == str(pattern)), None)
-            if owner is not backend or not getattr(record, 'pattern', False):
+            if owner is not self.backend or not getattr(record, 'pattern', False):
                 raise ValueError('Reopen the wallpaper gallery')
             wall = types.InputWallPaper(record.id, record.access_hash)
             options['intensity'] = settings.get('intensity', 50)
         else:
             wall = types.InputWallPaperNoFile(0)
-        base = types.BaseThemeNight() if mode == 'dark' else types.BaseThemeDay()
-        if mode in _variants(theme):
-            base = _variants(theme)[mode].base_theme
+        if previous and previous.id == wall.id:
+            return wall, wallpaper_options(options, previous.settings)
+        return wall, wallpaper_options(options)
+
+    async def _save_theme(self, account, backend, theme, mode, name, settings):
+        from telethon import functions, types
+        duplicate = bool(settings.get('source_id'))
+        if theme and not duplicate and not theme.creator:
+            raise ValueError('Only the creator can edit a theme')
+
+        def color(value):
+            if not isinstance(value, str) or not re.fullmatch(r'#[0-9A-Fa-f]{6}', value):
+                raise ValueError('Invalid theme color')
+            return int(value[1:], 16)
+
+        outgoing = settings.get('outgoing')
+        if not isinstance(outgoing, list) or not 1 <= len(outgoing) <= 4:
+            raise ValueError('Invalid message colors')
+        original = _variants(theme).get(mode)
+        wall, options = self._theme_wallpaper(settings, original)
+        base = original.base_theme if original else (types.BaseThemeNight() if mode == 'dark' else types.BaseThemeDay())
         edited = types.InputThemeSettings(base, color(settings.get('accent')),
             message_colors_animated=bool(settings.get('animated')) and len(outgoing) > 1,
             outbox_accent_color=color(settings.get('outbox', settings.get('accent'))),
-            message_colors=[color(entry) for entry in outgoing],
-            wallpaper=wall, wallpaper_settings=wallpaper_options(options))
-        original = _variants(theme).get(mode)
+            message_colors=[color(entry) for entry in outgoing], wallpaper=wall, wallpaper_settings=options)
         if original:
-            # Keep document photos, motion, blur and any settings outside the editor when
-            # only renaming or changing a different section of the same cloud theme.
-            if settings.get('keep_background') is True:
-                previous = _as_input(original)
-                edited.wallpaper, edited.wallpaper_settings = previous.wallpaper, previous.wallpaper_settings
-            if (original.message_colors and len(original.message_colors) > 3 and
-                    edited.message_colors == [c & 0xffffff for c in original.message_colors[:3]]):
+            # Preserve optional colours and original ARGB values on a rename or a wallpaper edit.
+            before = _palette(original, mode == 'dark')
+            if _hex(edited.accent_color) == before['accent']:
+                edited.accent_color = original.accent_color
+            if _hex(edited.outbox_accent_color) == before['outbox']:
+                edited.outbox_accent_color = original.outbox_accent_color
+            if [_hex(c) for c in edited.message_colors] == before['outgoing']:
                 edited.message_colors = original.message_colors
-        if theme:
-            # updateTheme replaces the entire vector. Preserve the opposite mode and any
-            # additional base variants, including document wallpapers and their settings.
-            other = [_as_input(item) for item in theme.settings if type(item.base_theme) is not type(base)]
+
+        # updateTheme replaces the entire vector. Copies need the other base variants too.
+        other = [_as_input(item) for item in (theme.settings if theme else [])
+                 if type(item.base_theme) is not type(base)]
+        if theme and not duplicate:
             request = functions.account.UpdateThemeRequest(self._theme_format(),
                         types.InputTheme(theme.id, theme.access_hash), title=name, settings=[edited, *other])
         else:
             # Empty slug asks Telegram to generate a unique shareable link.
-            request = functions.account.CreateThemeRequest('', name, settings=[edited])
-        saved = await backend.client(request)
-        backend._theme_version = getattr(backend, '_theme_version', 0) + 1
+            request = functions.account.CreateThemeRequest('', name, settings=[edited, *other])
+
+        # The create, library and install calls are separate RPCs. Retrying an interrupted
+        # save on this account must not create another copy.
+        signature = bytes(request)
+        last, saved = getattr(backend, '_pending_saved_theme', (None, None))
+        if last != signature:
+            saved = await backend.client(request)
+            backend._theme_version = getattr(backend, '_theme_version', 0) + 1
+            if mode not in _variants(saved):
+                raise ValueError('Telegram did not return this theme variant.')
+            backend._pending_saved_theme = signature, saved
         self.check_backend_context(account, backend)
-        if mode not in _variants(saved):
-            raise ValueError('Telegram did not return this theme variant.')
+        added = await backend.client(functions.account.SaveThemeRequest(
+            types.InputTheme(saved.id, saved.access_hash), unsave=False))
+        self.check_backend_context(account, backend)
+        if not added:
+            raise ValueError('Telegram could not save this theme.')
+        backend._theme_version = getattr(backend, '_theme_version', 0) + 1
         return saved
 
     async def api_apply_chat_theme(self, account, target, theme_id, dark=False):
@@ -252,11 +316,19 @@ class ChatThemes:
         pending.add(identity)
         try:
             theme = choice = None
-            if theme_id != '':
-                catalogue = await self._theme_catalogue(backend, general)
+            source_id = edit[1].get('source_id') if edit else ''
+            if source_id and theme_id != '':
+                raise ValueError('Invalid theme source')
+            document = False
+            if theme_id != '' or source_id:
+                catalogue, _ = await self._theme_catalogue(backend, general, refresh=bool(edit))
                 self.check_backend_context(account, backend)
-                theme = catalogue.get(str(theme_id))
-                if not theme or (not edit and general and mode not in _variants(theme)):
+                theme = catalogue.get(str(source_id or theme_id))
+                if not theme:
+                    raise ValueError('This chat theme is no longer available.')
+                document = not _variants(theme)
+                theme = await self._resolve_theme(account, backend, theme)
+                if not edit and general and mode not in _variants(theme):
                     raise ValueError('This chat theme is no longer available.')
             if edit:
                 theme = await self._save_theme(account, backend, theme, mode, *edit)
@@ -267,7 +339,7 @@ class ChatThemes:
                 request = functions.account.InstallThemeRequest(
                     dark=bool(dark), format=self._theme_format(),
                     theme=types.InputTheme(theme.id, theme.access_hash) if theme else None,
-                    base_theme=_variants(theme)[mode].base_theme if theme else None)
+                    base_theme=_variants(theme)[mode].base_theme if theme and (edit or not document) else None)
                 if not await backend.client(request):
                     raise ValueError('Telegram could not install this theme.')
             else:
@@ -278,6 +350,11 @@ class ChatThemes:
                 variants = themes.setdefault('all', {})
                 if choice:
                     variants[mode] = choice
+                    if edit:
+                        # Title and share link belong to the theme, not the selected variant.
+                        for item in variants.values():
+                            if item.get('id') == choice['id']:
+                                item.update(name=choice['name'], link=choice['link'])
                 else:
                     variants.pop(mode, None)
                 if not variants:
@@ -288,6 +365,8 @@ class ChatThemes:
                 themes.pop(target, None)
             folder = self.wallpaper_dir(account)
             write_json(folder / 'themes.json', themes)
+            if edit:
+                backend._pending_saved_theme = None, None
             self._theme_background(account, target, target in themes, replacing=bool(choice))
             appearance = self.appearance()
             if choice and target in appearance['chats']:

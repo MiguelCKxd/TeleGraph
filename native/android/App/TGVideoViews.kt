@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -43,12 +44,14 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -61,7 +64,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
 
 internal class TGVideoHub {
     var capture by mutableStateOf<TGVideoCapture?>(null)
@@ -251,12 +253,25 @@ private val flashIcon by lazy {
         .addPath(addPathNodes("M7,2h11l-5,8h5L7,23l2,-10H5z"), fill = SolidColor(Color.Black)).build()
 }
 
+/** Playback of the local takes is independent of whether Send will include their audio. */
+private class TGReviewHead {
+    var listening by mutableStateOf(false)
+    var running by mutableStateOf(true)
+    var scrub by mutableStateOf<Long?>(null)
+    var elapsed by mutableLongStateOf(0L)
+    var stoppedAt = 0L
+
+    fun position(session: TGVideoCapture): Long =
+        (scrub ?: (session.start + elapsed)).coerceIn(session.start, session.end)
+}
+
 @Composable
 private fun TGVideoOverlay(store: TGStore, session: TGVideoCapture, foreground: Boolean) {
     val owner = LocalView.current.findViewTreeLifecycleOwner() ?: return
     val review = session.phase == TGCameraPhase.REVIEW
     val sending = session.phase == TGCameraPhase.SENDING
     val finishing = session.phase == TGCameraPhase.FINISHING
+    val head = remember(session, review, foreground) { TGReviewHead() }
     val textColor = if (session.screenLight) Color.Black else Color.White
     val shade = if (session.screenLight) Color.White else Color.Black.copy(alpha = 0.60f)
     val selector = remember { MutableInteractionSource() }
@@ -281,7 +296,7 @@ private fun TGVideoOverlay(store: TGStore, session: TGVideoCapture, foreground: 
                 Box(Modifier.fillMaxSize().padding(8.dp).clip(CircleShape).background(Color.Black), contentAlignment = Alignment.Center) {
                     when {
                         sending -> Text(store.t("Enviando..."), color = Color.White)
-                        review -> if (foreground) TGVideoReview(session, store)
+                        review -> if (foreground) TGVideoReview(session, store, head)
                         else -> key(session.clips.size) {
                             AndroidView(factory = { host ->
                                 PreviewView(host).apply {
@@ -296,12 +311,15 @@ private fun TGVideoOverlay(store: TGStore, session: TGVideoCapture, foreground: 
                 }
                 if (sending) CircularProgressIndicator(Modifier.fillMaxSize(), color = noteBlue)
                 else CircularProgressIndicator(progress = {
-                    (if (review) session.currentMs else time.value).toFloat() / VIDEO_NOTE_MAX_MS
+                    if (review) (head.position(session) - session.start).toFloat() / session.currentMs.coerceAtLeast(1)
+                    else time.value.toFloat() / VIDEO_NOTE_MAX_MS
                 }, Modifier.fillMaxSize().padding(2.dp), color = noteBlue, strokeWidth = 5.dp, trackColor = Color.White.copy(alpha = 0.28f))
             }
         }
         if (review) {
-            TGVideoTrim(store, session)
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                TGVideoTrim(store, session, head)
+            }
             Spacer(Modifier.height(12.dp))
         }
         if (!sending) {
@@ -334,7 +352,10 @@ private fun TGVideoOverlay(store: TGStore, session: TGVideoCapture, foreground: 
                     IconButton(session::cancel, Modifier.background(glass, CircleShape)) {
                         Icon(Icons.Filled.Delete, store.t("Delete"), tint = Color(0xffff6666))
                     }
-                    IconButton({ session.muted = !session.muted }, Modifier.background(glass, CircleShape)) {
+                    IconButton({
+                        session.muted = !session.muted
+                        head.listening = !session.muted
+                    }, Modifier.background(glass, CircleShape)) {
                         Icon(if (session.muted) TGModernIcons.Muted else TGModernIcons.Sound,
                             store.t(if (session.muted) "Unmute" else "Mute"), tint = Color.White)
                     }
@@ -385,35 +406,66 @@ private fun TGVideoClock(session: TGVideoCapture, time: State<Long>, modifier: M
 }
 
 @Composable
-private fun TGVideoReview(session: TGVideoCapture, store: TGStore) {
+private fun TGVideoReview(session: TGVideoCapture, store: TGStore, head: TGReviewHead) {
     val context = LocalContext.current
     val source = session.clips
     var playback by remember(source) { mutableStateOf<TGVideoPlayback?>(null) }
     var selected by remember(source) { mutableStateOf(source) }
-    LaunchedEffect(source) {
+    LaunchedEffect(source, head) {
         try {
-            // Keep the last frame and surface while a handle moves. Apply only the settled selection.
-            snapshotFlow { session.start to session.end }.collectLatest { (start, end) ->
+            // A drag needs the full timeline, even frames outside the old cut. Rebuild the
+            // clipped playlist once on release so each loop respects the exact audio bounds.
+            snapshotFlow { Triple(session.start, session.end, head.scrub) }.collectLatest { (start, end, scrub) ->
+                val next = if (scrub == null) source.trimmed(start, end) else source
                 val player = playback
-                if (player != null) {
-                    player.pause()
-                    delay(130)
-                }
-                selected = source.trimmed(start, end)
-                val items = selected.map { it.item() }
                 if (player == null) {
-                    playback = TGVideoPlayback(context, items, audible = true, loop = true).also { it.mute(session.muted) }
-                } else player.playItems(items)
+                    playback = TGVideoPlayback(context, next.map { it.item() }, audible = true, loop = true,
+                        initiallyMuted = !head.listening)
+                } else if (selected != next) {
+                    player.playItems(next.map { it.item() }, autoplay = false)
+                }
+                selected = next
+                val engine = playback ?: return@collectLatest
+                if (scrub != null) {
+                    engine.pause()
+                    engine.previewAt(source, scrub)
+                } else {
+                    head.elapsed = if (head.running) 0L else (head.stoppedAt - start).coerceIn(0L, end - start)
+                    engine.previewAt(next, head.elapsed)
+                    if (head.running) engine.play()
+                }
             }
         } finally { playback?.release() }
     }
     val player = playback
-    Box(Modifier.fillMaxSize().clickable { player?.toggle() }, contentAlignment = Alignment.Center) {
+    val listen = !head.listening && !session.muted && player?.failed != true
+    val action = if (listen) "Unmute" else if (head.running) "Pause" else "Play"
+    Box(Modifier.fillMaxSize().clickable(enabled = player != null && head.scrub == null,
+        role = Role.Button, onClickLabel = store.t(action)) {
+        if (listen) {
+            head.listening = true
+            head.running = true
+            player?.previewAt(selected, 0)
+            player?.play()
+        } else {
+            player?.toggle()
+            head.running = player?.playing == true
+        }
+    }, contentAlignment = Alignment.Center) {
         if (player == null) CircularProgressIndicator(color = Color.White)
         else {
-            LaunchedEffect(player, session.muted) { player.mute(session.muted) }
+            LaunchedEffect(player, head.listening) { player.mute(!head.listening) }
+            LaunchedEffect(player, selected, player.playing, head.scrub != null) {
+                while (player.playing && head.scrub == null) {
+                    head.elapsed = player.previewTime(selected)
+                    delay(33)
+                }
+            }
             player.Picture(selected)
-            if (!player.playing) Icon(TGModernIcons.Play, store.t("Play"), Modifier.size(44.dp), tint = Color.White)
+            if (!player.playing && head.scrub == null)
+                Icon(TGModernIcons.Play, store.t("Play"), Modifier.size(44.dp), tint = Color.White)
+            if (!head.listening) Icon(TGModernIcons.Muted, null, Modifier.align(Alignment.BottomCenter)
+                .padding(bottom = 16.dp).size(28.dp).background(glass, CircleShape).padding(6.dp), tint = Color.White)
         }
     }
 }
@@ -459,47 +511,53 @@ private suspend fun timelineFrames(clips: List<TGVideoClip>): List<ImageBitmap?>
 }
 
 @Composable
-private fun TGVideoTrim(store: TGStore, session: TGVideoCapture) {
+private fun TGVideoTrim(store: TGStore, session: TGVideoCapture, head: TGReviewHead) {
     val clips = session.clips
     val duration = session.clipsMs
     val frames by produceState<List<ImageBitmap?>>(emptyList(), clips) { value = timelineFrames(clips) }
     val first = session.start.toFloat() / duration
     val last = session.end.toFloat() / duration
     BoxWithConstraints(Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(9.dp)).background(glass)) {
-        Row(Modifier.fillMaxSize()) {
-            frames.forEach { frame ->
+        Row(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+            frames.forEachIndexed { index, frame ->
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    if (frame != null) Image(frame, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    val clip = clips.previewFrame((2 * index + 1) * duration / 18).first
+                    if (frame != null) Image(frame, null, Modifier.fillMaxSize()
+                        .scale(if (clips[clip].mirror) -1f else 1f, 1f), contentScale = ContentScale.Crop)
                 }
             }
         }
-        Canvas(Modifier.fillMaxSize().systemGestureExclusion().pointerInput(clips) {
+        Canvas(Modifier.fillMaxSize().systemGestureExclusion().pointerInput(clips, head) {
             awaitEachGesture {
                 val down = awaitFirstDown()
-                fun point(x: Float) = (duration * (x / size.width).coerceIn(0f, 1f)).toLong()
-                val at = point(down.position.x)
-                val left = abs(at - session.start) < abs(at - session.end)
-                val minimum = minOf(duration, VIDEO_NOTE_MIN_MS)
+                val width = (size.width - 24.dp.toPx()).coerceAtLeast(1f)
+                val drag = TGVideoTrimDrag(session.start, session.end, duration, down.position.x / density - 12, width / density)
                 down.consume()
-                while (true) {
-                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                    val value = point(change.position.x)
-                    if (left) session.trim(minOf(session.end - minimum, value), session.end)
-                    else session.trim(session.start, maxOf(session.start + minimum, value))
-                    change.consume()
-                    if (!change.pressed) break
-                }
+                try {
+                    while (true) {
+                        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        val range = drag.moved(((change.position.x - down.position.x) / width * duration).toLong())
+                        session.trim(range.first, range.last)
+                        head.stoppedAt = if (drag.trailing) maxOf(range.first, range.last - 33) else range.first
+                        head.scrub = head.stoppedAt
+                        change.consume()
+                        if (!change.pressed) break
+                    }
+                } finally { head.scrub = null }
             }
         }) {
             val w = size.width
             val h = size.height
-            val low = first * w
-            val high = last * w
             val handle = 12.dp.toPx()
+            val span = (w - handle * 2).coerceAtLeast(0f)
+            val low = handle + first * span
+            val high = handle + last * span
             drawRect(glass, size = size.copy(width = low))
             drawRect(glass, Offset(high, 0f), size.copy(width = w - high))
             drawRect(noteBlue, Offset(low, 0f), size.copy(width = high - low), style = androidx.compose.ui.graphics.drawscope.Stroke(5.dp.toPx()))
-            listOf(low, high - handle).forEach { at ->
+            val cursor = handle + head.position(session).toFloat() / duration * span
+            drawLine(Color.White, Offset(cursor, 0f), Offset(cursor, h), 2.dp.toPx())
+            listOf(low - handle, high).forEach { at ->
                 val x = at.coerceIn(0f, maxOf(0f, w - handle))
                 drawRect(noteBlue, Offset(x, 0f), size.copy(width = handle))
                 drawLine(Color.White, Offset(x + handle / 2, h * 0.3f), Offset(x + handle / 2, h * 0.7f), 2.dp.toPx())

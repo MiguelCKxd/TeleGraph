@@ -110,9 +110,15 @@ extension TGSettings {
         case .account:
             if me == nil, let profile = await call({ try await api.myProfile() }), profile.object != nil { me = profile }
             if let lock = try? await api.lockInfo(), current() { store.adopt(lock: lock) }
+            await loadPrivacy()
         case .premium:
             if premium == nil, let data = await call({ try await api.premiumSettings() }), data.object != nil { premium = data }
         case .logos: await loadLogos()
+        case .notifications:
+            if let list = await call({ try await api.accountNotifications() })?.array { accountNotify = list }
+        case .data:
+            await loadAutoSave()
+            await loadAutoDownload()
         default: break
         }
     }
@@ -160,6 +166,7 @@ extension TGSettings {
             locking.append(.button(key: "a:lock_enable", label: t("Enable app lock")))
         }
         sections.append(TGSettingSection(title: t("App lock"), rows: locking))
+        sections += privacySections()  // 4.3 (punto 21).
         if platform == "iOS" {
             sections.append(TGSettingSection(title: "Siri", rows: [.button(key: "a:siri", label: t("Nombres de chats para Siri"))]))
         }

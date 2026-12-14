@@ -202,7 +202,13 @@ internal fun TGModernAttachmentsBar(store: TGStore, conversation: TGConversation
                 TextButton({ qualities = true }) {
                     Text(store.t("Photo quality") + ": " + store.t(current), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.controlStrong))
                 }
-                TGModernMaterial {
+                if (theme.systemMenus) {
+                    TGSystemPopup(qualities, { qualities = false }, TGAttachment.QUALITIES.map { (value, label) ->
+                        TGSystemItem(store.t(label), checked = value == conversation.photoQuality) {
+                            store.conversation.setPhotoQuality(value)
+                        }
+                    }, Modifier.matchParentSize())
+                } else TGModernMaterial {
                     DropdownMenu(qualities, { qualities = false }, containerColor = theme.fill(theme.panel)) {
                         TGAttachment.QUALITIES.forEach { (value, name) ->
                             DropdownMenuItem({

@@ -86,10 +86,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -124,7 +122,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -281,7 +278,8 @@ fun TGModernHome(store: TGStore, state: TGState) {
     fun push(route: TGModernRoute, fromMain: Boolean) {
         if (wide && route.beside && !fromMain) layers.removeAll { it.route.beside }
         // 4.0.1: a contact card opened from a row grows out of it.
-        val from = (route as? TGModernRoute.Profile)?.takeIf { !it.fromChat }?.let { hero?.take(it.chat.id) }
+        // 4.3 (point 16): from a chat, out of the header's photo.
+        val from = (route as? TGModernRoute.Profile)?.let { hero?.take(it.chat.id) }
         layers.add(TGModernLayer(next++, route, from))
     }
     val open: (TGModernRoute) -> Unit = { push(it, fromMain = false) }
@@ -399,7 +397,7 @@ fun TGModernHome(store: TGStore, state: TGState) {
         }
         // 4.0.1: the bottom tabs: over the base of a tab, without a search or the keyboard up.
         val atRoot = if (nowWide) layers.none { !it.route.beside } else layers.isEmpty()
-        val showsBar = tabs.size > 1 && atRoot && !searching && !keyboard
+        val showsBar = tabs.isNotEmpty() && atRoot && !searching && !keyboard
         var measuredBar by remember { mutableStateOf(0.dp) }
         val barHeight = tgTabBarSpace(modern = true, measuredBar)
         // With the transparent mode the chats scroll under the floating bar (their last padding keeps the last row
@@ -540,7 +538,16 @@ private fun TGModernLayerView(layer: TGModernLayer, back: Float, onGone: () -> U
             // Touches stop at this layer: the list underneath is not tapped through it.
             .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
             .tgCovered(covered)
-    ) { content() }
+    ) {
+        content()
+        // 4.3 (point 16): once it starts to go (back pressed or the back gesture begun), the screen takes no more
+        // touches; if the gesture is abandoned, it takes them again.
+        if (layer.closing || back > 0f) {
+            Box(Modifier.matchParentSize().pointerInput(Unit) {
+                awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
+            })
+        }
+    }
 }
 
 // ---- the list
@@ -584,9 +591,7 @@ fun TGModernChatListScreen(
     val ids = listOf<Long?>(null) + chats.folders.map { it.id }
     val paged = !archive && chats.folders.isNotEmpty() && !searching
     val pager = rememberPagerState(initialPage = ids.indexOf(chats.folder).coerceAtLeast(0)) { ids.size }
-    if (paged) LaunchedEffect(pager, ids) {
-        snapshotFlow { pager.currentPage }.collect { store.chats.selectFolder(ids.getOrNull(it)) }
-    }
+    if (paged) TGSyncFolderPager(store, chats.folder, ids, pager)
     val header: @Composable () -> Unit = {
         TGModernListBar(store, state, archive, searching, query, changeQuery, { store.chats.rememberSearch(query, section) }, close,
             onSearching = { value -> onSearching(value); if (!value) { store.chats.rememberSearch(query, section); changeQuery("") } },
@@ -615,8 +620,12 @@ fun TGModernChatListScreen(
                         selectedContentColor = theme.controlStrong, unselectedContentColor = theme.secondary,
                         text = {
                             val folder = chats.folders.firstOrNull { it.id == id }
-                            TGInlineLabel(store, folder?.title ?: store.t("Todos los chats"), folder?.emoji.orEmpty(),
-                                style = theme.style(TGTextStyle.SUBHEADLINE, bold = on, color = if (on) theme.controlStrong else theme.secondary))
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                TGInlineLabel(store, folder?.title ?: store.t("Todos los chats"), folder?.emoji.orEmpty(),
+                                    style = theme.style(TGTextStyle.SUBHEADLINE, bold = on, color = if (on) theme.controlStrong else theme.secondary),
+                                    maxLines = 1)
+                                if (folder != null) TGFolderCount(remember(folder, chats.chats) { folder.unreadChats(chats.chats) }, modern = true)
+                            }
                         })
                 }
             }
@@ -737,63 +746,65 @@ private fun TGModernListBar(
             Box {
                 IconButton({ menu = true; designs = false }) { Icon(Icons.Filled.MoreVert, store.t("More options"), tint = theme.controlStrong) }
                 TGModernMaterial {
-                    DropdownMenu(menu, { menu = false }, containerColor = theme.fill(theme.panel), shape = theme.modernFieldShape,
-                        modifier = Modifier.tgPanelEffects(theme, theme.modernFieldShape)) {
-                      if (designs) {
-                        // «Diseños»: the designs as choices, the one in use with a check.
-                        TGModernMenuItem(store.t("Diseños"), Icons.AutoMirrored.Filled.ArrowBack) { designs = false }
-                        HorizontalDivider(color = theme.muted.copy(alpha = 0.25f))
-                        TGDesign.BUILTIN.forEach { design ->
-                            TGModernMenuItem(store.t(design.name), if (design.id == theme.design) Icons.Filled.Check else null) {
-                                menu = false
-                                if (design.id != theme.design) scope.launch { store.setDesign(design.id) }
+                    androidx.compose.runtime.key(theme.systemMenus && designs) {
+                        TGActionDropdown(menu, { menu = false }, containerColor = theme.fill(theme.panel), shape = theme.modernFieldShape,
+                            modifier = Modifier.tgPanelEffects(theme, theme.modernFieldShape)) {
+                          if (designs) {
+                            // «Diseños»: the designs as choices, the one in use with a check.
+                            item(store.t("Diseños"), Icons.AutoMirrored.Filled.ArrowBack) { designs = false; menu = true }
+                            divider()
+                            TGDesign.BUILTIN.forEach { design ->
+                                item(store.t(design.name), if (design.id == theme.design) Icons.Filled.Check else null) {
+                                    menu = false
+                                    if (design.id != theme.design) scope.launch { store.setDesign(design.id) }
+                                }
                             }
+                          } else {
+                            // Without the floating button («Botón flotante» off) and without the compose icon.
+                            if (!theme.floatingButton && theme.presentation.primaryAction != "compose") {
+                                item(store.t("Nuevo chat"), Icons.Filled.Create) { menu = false; compose() }
+                            }
+                            // 4.0.1: what the bottom tabs already open leaves the menu.
+                            val tabs = TGTab.shown(store, theme)
+                            if (TGTab.Contacts !in tabs) {
+                                item(store.t("Contactos"), Icons.Filled.Person) { menu = false; open(TGModernRoute.Contacts) }
+                            }
+                            item(store.t("Nuevo grupo"), TGModernIcons.Group) {
+                                menu = false
+                                store.contacts.show(TGContactForm.Community(channel = false))
+                            }
+                            item(store.t("New channel"), TGModernIcons.Channel) {
+                                menu = false
+                                store.contacts.show(TGContactForm.Community(channel = true))
+                            }
+                            item(store.t("Archivados"), TGModernIcons.Archive) { menu = false; open(TGModernRoute.Archive) }
+                            // 4.2: with every tab hidden the bar is gone, so they come back from here (only when one is hidden).
+                            if (theme.tabBar && TGHiddenTabs.names.isNotEmpty()) {
+                                item(store.t("Show hidden tabs"), TGModernIcons.Eye) { menu = false; TGHiddenTabs.set(emptySet()) }
+                            }
+                            item(store.t("Windows"), TGModernIcons.Chat) { menu = false; store.windows.listing(true) }
+                            if (TGTab.News !in tabs) {
+                                item(store.t("Noticias"), TGModernIcons.News) { menu = false; open(TGModernRoute.News) }
+                            }
+                            if (store.calls.historyOn && TGTab.Calls !in tabs) {
+                                item(store.t("Calls"), TGModernIcons.Call) { menu = false; open(TGModernRoute.Calls) }
+                            }
+                            if ("stories" !in state.featuresOff && TGTab.Stories !in tabs) {
+                                item(store.t("Stories"), TGModernIcons.Stories) { menu = false; open(TGModernRoute.Stories) }
+                            }
+                            item(store.t("Descargas"), TGModernIcons.Download) { menu = false; store.downloads.show() }
+                            item(store.t("Saved Messages"), TGModernIcons.Bookmark) {
+                                menu = false
+                                scope.launch { store.chats.savedMessages()?.let { open(TGModernRoute.Chat(it)) } }
+                            }
+                            item(store.t("Reconnect"), Icons.Filled.Refresh) { menu = false; scope.launch { store.chats.reconnect() } }
+                            divider()
+                            if (TGTab.Settings !in tabs) {
+                                item(store.t("Ajustes"), Icons.Filled.Settings) { menu = false; open(TGModernRoute.Settings()) }
+                            }
+                            item(store.t("Diseños"), TGModernIcons.Palette) { designs = true; menu = true }
+                          }
                         }
-                      } else {
-                        // Without the floating button («Botón flotante» off) and without the compose icon.
-                        if (!theme.floatingButton && theme.presentation.primaryAction != "compose") {
-                            TGModernMenuItem(store.t("Nuevo chat"), Icons.Filled.Create) { menu = false; compose() }
-                        }
-                        // 4.0.1: what the bottom tabs already open leaves the menu.
-                        val tabs = TGTab.shown(store, theme)
-                        if (TGTab.Contacts !in tabs) {
-                            TGModernMenuItem(store.t("Contactos"), Icons.Filled.Person) { menu = false; open(TGModernRoute.Contacts) }
-                        }
-                        TGModernMenuItem(store.t("Nuevo grupo"), TGModernIcons.Group) {
-                            menu = false
-                            store.contacts.show(TGContactForm.Community(channel = false))
-                        }
-                        TGModernMenuItem(store.t("New channel"), TGModernIcons.Channel) {
-                            menu = false
-                            store.contacts.show(TGContactForm.Community(channel = true))
-                        }
-                        TGModernMenuItem(store.t("Archivados"), TGModernIcons.Archive) { menu = false; open(TGModernRoute.Archive) }
-                        // 4.2: with every tab hidden the bar is gone, so they come back from here (only when one is hidden).
-                        if (theme.tabBar && TGHiddenTabs.names.isNotEmpty()) {
-                            TGModernMenuItem(store.t("Show hidden tabs"), TGModernIcons.Eye) { menu = false; TGHiddenTabs.set(emptySet()) }
-                        }
-                        TGModernMenuItem(store.t("Windows"), TGModernIcons.Chat) { menu = false; store.windows.listing(true) }
-                        if (TGTab.News !in tabs) {
-                            TGModernMenuItem(store.t("Noticias"), TGModernIcons.News) { menu = false; open(TGModernRoute.News) }
-                        }
-                        if (store.calls.historyOn && TGTab.Calls !in tabs) {
-                            TGModernMenuItem(store.t("Calls"), TGModernIcons.Call) { menu = false; open(TGModernRoute.Calls) }
-                        }
-                        if ("stories" !in state.featuresOff && TGTab.Stories !in tabs) {
-                            TGModernMenuItem(store.t("Stories"), TGModernIcons.Stories) { menu = false; open(TGModernRoute.Stories) }
-                        }
-                        TGModernMenuItem(store.t("Descargas"), TGModernIcons.Download) { menu = false; store.downloads.show() }
-                        TGModernMenuItem(store.t("Saved Messages"), TGModernIcons.Bookmark) {
-                            menu = false
-                            scope.launch { store.chats.savedMessages()?.let { open(TGModernRoute.Chat(it)) } }
-                        }
-                        TGModernMenuItem(store.t("Reconnect"), Icons.Filled.Refresh) { menu = false; scope.launch { store.chats.reconnect() } }
-                        HorizontalDivider(color = theme.muted.copy(alpha = 0.25f))
-                        if (TGTab.Settings !in tabs) {
-                            TGModernMenuItem(store.t("Ajustes"), Icons.Filled.Settings) { menu = false; open(TGModernRoute.Settings()) }
-                        }
-                        TGModernMenuItem(store.t("Diseños"), TGModernIcons.Palette) { designs = true }
-                      }
                     }
                 }
             }
@@ -861,6 +872,7 @@ private fun TGModernChatRows(
         first.id = firstId
     }
 
+    val unjoined = rememberFolderUnjoined(store, chats, archive)
     TGModernMaterial {
         PullToRefreshBox(
             isRefreshing = refreshing,
@@ -955,6 +967,10 @@ private fun TGModernChatRows(
                         }
                     }
                 }
+                // 4.3 (punto 18): the open shared folder's chats you are not in, with «Join».
+                if (!archive && !searching) tgFolderUnjoined(store, chats, unjoined, modern = true,
+                    join = { peer -> scope.launch { unjoined.join(peer, store) } },
+                    open = { peer -> open(TGModernRoute.Chat(peer.chat)) })
                 if (!archive && chats.query.trim().length >= 2) {
                     item("global-title") {
                         Text(store.t("Search in Telegram"), style = theme.style(TGTextStyle.FOOTNOTE, bold = true, color = theme.muted),
@@ -1257,67 +1273,106 @@ private fun TGModernChatMenu(store: TGStore, chat: TGChat, archive: Boolean, onD
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var muting by remember { mutableStateOf(false) }
+    fun afterDismiss(action: () -> Unit) {
+        if (theme.systemMenus) { onDismiss(); action() }
+        else scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); action() }
+    }
     val finish: (suspend () -> Unit) -> Unit = { work ->
-        scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss() }
-        scope.launch { work() }
+        if (theme.systemMenus) { onDismiss(); store.launch(work) }
+        else {
+            scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss() }
+            scope.launch { work() }
+        }
+    }
+    fun actions(durations: Boolean) = TGMenuEntries().apply {
+        if (durations) {
+            listOf("For 1 hour" to 3600L, "For 8 hours" to 8 * 3600L, "For 1 day" to 86400L,
+                "For 7 days" to 7 * 86400L, "Forever" to null).forEach { (label, seconds) ->
+                item(store.t(label), TGModernIcons.Muted) { finish { store.chats.mute(chat, true, seconds) } }
+            }
+            item(store.t("Cancelar"), Icons.Filled.Close) { muting = false }
+        } else {
+            item(store.t("Select"), Icons.Filled.Check) { onDismiss(); select() }
+            item(store.t("Add to folder"), TGModernIcons.Archive) { onDismiss(); folders() }
+            item(store.t("Abrir chat"), Icons.AutoMirrored.Filled.ArrowForward) { finish { open(TGModernRoute.Chat(chat)) } }
+            // 4.3: Web's «Vista previa»: the chat opens without marking it as read.
+            item(store.t("Preview"), TGModernIcons.Eye) {
+                store.conversation.previewNext = chat.id
+                finish { open(TGModernRoute.Chat(chat)) }
+            }
+            // 4.3: the chat's messages for later, over the chat once it is open.
+            if (chat.kind != "secret") item(store.t("Scheduled messages"), TGModernIcons.Calendar) {
+                store.conversation.scheduledNext = chat.id
+                finish { open(TGModernRoute.Chat(chat)) }
+            }
+            item(store.t(if (chat.hasUnread) "Marcar como leido" else "Marcar como no leido"),
+                if (chat.hasUnread) TGModernIcons.Read else Icons.Filled.Email) {
+                finish { if (chat.hasUnread) store.chats.markRead(chat) else store.chats.markUnread(chat) }
+            }
+            item(store.t(if (chat.pinned) "Desfijar" else "Fijar"), TGModernIcons.Pin) {
+                finish { store.chats.pin(chat, !chat.pinned) }
+            }
+            item(store.t(if (chat.muted) "Activar sonido" else "Silenciar"),
+                if (chat.muted) TGModernIcons.Sound else TGModernIcons.Muted) {
+                if (chat.muted) finish { store.chats.mute(chat, false) } else muting = true
+            }
+            item(store.t(if (chat.archived) "Desarchivar" else "Archivar"),
+                if (chat.archived) TGModernIcons.Unarchive else TGModernIcons.Archive) {
+                finish { store.chats.archive(chat, !chat.archived) }
+            }
+            if (chat.pinned) {
+                item(store.t("Move pin up"), Icons.Filled.KeyboardArrowUp) { finish { store.chats.movePin(chat, -1) } }
+                item(store.t("Move pin down"), Icons.Filled.KeyboardArrowDown) { finish { store.chats.movePin(chat, 1) } }
+            }
+            // Phase 3k: a secret chat with this person, a secret chat's key, or exporting the chat.
+            store.chatTools(chat) { open(TGModernRoute.Chat(it)) }.forEach { tool ->
+                item(tool.title(modern = true), tool.icon(), checked = true.takeIf { tool.checked }) {
+                    afterDismiss { store.launch(tool.work) }
+                }
+            }
+            // Phase 3j: «Clear history», «Leave» or «Delete chat»: the question comes once this sheet has gone.
+            store.endings(chat).forEach { (label, ending) ->
+                item(store.t(label), if (ending.clear) Icons.Filled.Delete else Icons.AutoMirrored.Filled.ExitToApp,
+                    danger = true) {
+                    afterDismiss { ask(ending) }
+                }
+            }
+        }
+    }.items
+    @Composable fun preview() {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TGModernChatAvatar(store, chat, 44.dp)
+            Spacer(Modifier.size(12.dp))
+            TGInlineLabel(store, if (chat.isSelf) store.t("Saved Messages") else chat.name, chat.nameEmoji, chat.emojiStatus,
+                style = theme.style(TGTextStyle.HEADLINE, bold = true, color = if (chat.isSelf) theme.strong else store.peerPalette.apply(chat.peerStyle).nameColor(theme.dark) ?: theme.strong), maxLines = 1)
+        }
+        TGModernBubble(chat.preview, chat.out, chat.date, Modifier.padding(vertical = 12.dp), store, chat.previewEmoji)
+    }
+    if (theme.systemMenus) {
+        TGSystemDialog(null, onDismiss) {
+            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().background(theme.panel)) {
+                val previewHeight = maxHeight * 0.4f
+                Column {
+                    Column(Modifier.heightIn(max = previewHeight).verticalScroll(rememberScrollState()).padding(16.dp)) {
+                        preview()
+                    }
+                    TGSystemList(actions(muting), Modifier.fillMaxWidth())
+                }
+            }
+        }
+        return
     }
     TGModernMaterial {
         ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = theme.fill(theme.panel),
             shape = theme.modernSheetShape,
             dragHandle = { BottomSheetDefaults.DragHandle(color = theme.muted) }) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TGModernChatAvatar(store, chat, 44.dp)
-                    Spacer(Modifier.size(12.dp))
-                    TGInlineLabel(store, if (chat.isSelf) store.t("Saved Messages") else chat.name, chat.nameEmoji, chat.emojiStatus,
-                        style = theme.style(TGTextStyle.HEADLINE, bold = true, color = if (chat.isSelf) theme.strong else store.peerPalette.apply(chat.peerStyle).nameColor(theme.dark) ?: theme.strong), maxLines = 1)
-                }
-                TGModernBubble(chat.preview, chat.out, chat.date, Modifier.padding(vertical = 12.dp), store, chat.previewEmoji)
+                preview()
                 AnimatedContent(muting, transitionSpec = { fadeIn(theme.spring()) togetherWith fadeOut(theme.spring()) },
                     label = "menu") { durations ->
                     Column {
-                        if (durations) {
-                            listOf("For 1 hour" to 3600L, "For 8 hours" to 8 * 3600L, "For 1 day" to 86400L,
-                                "For 7 days" to 7 * 86400L, "Forever" to null).forEach { (label, seconds) ->
-                                TGModernSheetAction(store.t(label), TGModernIcons.Muted) { finish { store.chats.mute(chat, true, seconds) } }
-                            }
-                            TGModernSheetAction(store.t("Cancelar"), Icons.Filled.Close) { muting = false }
-                        } else {
-                            TGModernSheetAction(store.t("Select"), Icons.Filled.Check) { onDismiss(); select() }
-                            TGModernSheetAction(store.t("Add to folder"), TGModernIcons.Archive) { onDismiss(); folders() }
-                            TGModernSheetAction(store.t("Abrir chat"), Icons.AutoMirrored.Filled.ArrowForward) { finish { open(TGModernRoute.Chat(chat)) } }
-                            TGModernSheetAction(store.t(if (chat.hasUnread) "Marcar como leido" else "Marcar como no leido"),
-                                if (chat.hasUnread) TGModernIcons.Read else Icons.Filled.Email) {
-                                finish { if (chat.hasUnread) store.chats.markRead(chat) else store.chats.markUnread(chat) }
-                            }
-                            TGModernSheetAction(store.t(if (chat.pinned) "Desfijar" else "Fijar"), TGModernIcons.Pin) {
-                                finish { store.chats.pin(chat, !chat.pinned) }
-                            }
-                            TGModernSheetAction(store.t(if (chat.muted) "Activar sonido" else "Silenciar"),
-                                if (chat.muted) TGModernIcons.Sound else TGModernIcons.Muted) {
-                                if (chat.muted) finish { store.chats.mute(chat, false) } else muting = true
-                            }
-                            TGModernSheetAction(store.t(if (chat.archived) "Desarchivar" else "Archivar"),
-                                if (chat.archived) TGModernIcons.Unarchive else TGModernIcons.Archive) {
-                                finish { store.chats.archive(chat, !chat.archived) }
-                            }
-                            if (chat.pinned) {
-                                TGModernSheetAction(store.t("Move pin up"), Icons.Filled.KeyboardArrowUp) { finish { store.chats.movePin(chat, -1) } }
-                                TGModernSheetAction(store.t("Move pin down"), Icons.Filled.KeyboardArrowDown) { finish { store.chats.movePin(chat, 1) } }
-                            }
-                            // Phase 3k: a secret chat with this person, a secret chat's key, or exporting the chat.
-                            store.chatTools(chat) { open(TGModernRoute.Chat(it)) }.forEach { tool ->
-                                TGModernSheetAction(tool.title(modern = true), tool.icon()) {
-                                    scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); store.launch(tool.work) }
-                                }
-                            }
-                            // Phase 3j: «Clear history», «Leave» or «Delete chat»: the question comes once this sheet has gone.
-                            store.endings(chat).forEach { (label, ending) ->
-                                TGModernSheetAction(store.t(label), if (ending.clear) Icons.Filled.Delete else Icons.AutoMirrored.Filled.ExitToApp,
-                                    danger = true) {
-                                    scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); ask(ending) }
-                                }
-                            }
+                        actions(durations).forEach { option ->
+                            TGModernSheetAction(option.text, requireNotNull(option.icon), option.danger, option.action)
                         }
                     }
                 }

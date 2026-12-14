@@ -482,7 +482,7 @@ struct TGProfileStyleScreen: View {
     }
 
     private func art(_ id: String, side: CGFloat, alt: String = "") -> some View {
-        StyleArt(url: store.client.bound(to: owner ?? "").resource("/sticker", ["id": id]), side: side, alt: alt)
+        TGStickerImage(store: store, id: id, emoji: alt, side: side, api: store.client.bound(to: owner ?? ""))
             .id(id).accessibilityHidden(true)
     }
 
@@ -581,23 +581,6 @@ struct TGProfileStyleScreen: View {
             }
         }
         if current { dismiss() }
-    }
-}
-
-@available(iOS 17.0, *)
-private struct StyleArt: View {
-    let url: URL
-    let side: CGFloat
-    let alt: String
-    @State private var image: UIImage?
-
-    var body: some View {
-        Group {
-            if let image { Image(uiImage: image).resizable().scaledToFit() }
-            else { Text(alt).font(.system(size: side * 0.8)) }
-        }
-        .frame(width: side, height: side)
-        .task(id: url) { image = await TGEmojiArt.image(url, side: side) }
     }
 }
 

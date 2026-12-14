@@ -47,8 +47,6 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -65,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -83,6 +82,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -150,8 +150,9 @@ private val QR_DEFAULT = listOf(Color(0xFF3A3A3C), Color(0xFF1C1C1E))
 private fun tgQRColour(value: String): Color? = runCatching { Color(android.graphics.Color.parseColor(value)) }.getOrNull()
 
 /** One code and what its screen does. */
-class TGQRModel(private val store: TGStore, val peer: Long?) {
+class TGQRModel(val store: TGStore, val peer: Long?) {
     private val owner = store.state.value.account
+    internal val client = owner?.let(store.client::forAccount) ?: store.client
     val loaded = mutableStateOf(false)
     val link = mutableStateOf("")
     val label = mutableStateOf("")
@@ -242,7 +243,8 @@ class TGQRModel(private val store: TGStore, val peer: Long?) {
     private suspend fun loadPattern() {
         for (id in style.value?.marks.orEmpty().mapNotNull { it.id }) {
             if (id in patterns.value) continue
-            val picture = fetchImage(store.client.resource("/sticker", mapOf("id" to id))) ?: continue
+            val picture = fetchImage(client.resource("/sticker", mapOf("id" to id))) ?: continue
+            if (!current) return
             patterns.value = patterns.value + (id to picture)
         }
     }
@@ -364,6 +366,16 @@ private fun TGQRBackdrop(model: TGQRModel) {
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(gradient))) {
         Box(Modifier.fillMaxSize().background(Brush.radialGradient(listOf(Color.White.copy(alpha = 0.12f), Color.Transparent))))
         if (marks.isNotEmpty()) {
+            val store = model.store
+            val client = model.client
+            // Share one frame clock for all occurrences of the same symbol. Read the
+            // changing bitmap only when drawing, without rebuilding the entire grid.
+            val frames = marks.distinctBy { it.key }.associate { mark ->
+                mark.key to androidx.compose.runtime.key(mark.key) {
+                    if (mark.id == null) standardFrame(store, mark.emoji, client = client)
+                    else stickerFrame(store, client.resource("/sticker", mapOf("id" to mark.id)))
+                }
+            }
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val step = 78.dp
                 val rows = (maxHeight / step).toInt() + 2
@@ -375,8 +387,13 @@ private fun TGQRBackdrop(model: TGQRModel) {
                     val y = step * row + ((column * 17) % 23).dp - side / 2
                     // The emoji or gifts in turn.
                     val mark = marks[(row + column) % marks.size]
+                    val frame = frames.getValue(mark.key)
                     val picture = mark.id?.let { model.patterns.value[it] }
-                    Box(Modifier.offset(x, y).size(side), contentAlignment = Alignment.Center) {
+                    Box(Modifier.offset(x, y).size(side).drawWithContent {
+                        val image = frame.value
+                        if (image == null) drawContent()
+                        else drawImage(image, dstSize = IntSize(size.width.toInt(), size.height.toInt()))
+                    }, contentAlignment = Alignment.Center) {
                         if (picture != null) androidx.compose.foundation.Image(picture, null, Modifier.fillMaxSize())
                         else if (style?.kind == "emoji") Text(mark.emoji, fontSize = (side.value * 0.75f).sp)
                     }
@@ -470,7 +487,10 @@ internal fun rememberScanPerson(store: TGStore): () -> Unit {
     val links = androidx.compose.ui.platform.LocalUriHandler.current
     var question by remember { mutableStateOf<Pair<String, suspend () -> Unit>?>(null) }
     question?.let { (text, action) ->
-        androidx.compose.material3.AlertDialog({ question = null },
+        if (LocalTGTheme.current.systemMenus) TGSystemActions(text, { question = null }, listOf(
+            TGSystemItem(store.t("Confirm")) { scope.launch { action() } }
+        ), store.t("Cancelar"))
+        else androidx.compose.material3.AlertDialog({ question = null },
             text = { Text(text) },
             confirmButton = { TextButton({ question = null; scope.launch { action() } }) { Text(store.t("Confirm")) } },
             dismissButton = { TextButton({ question = null }) { Text(store.t("Cancelar")) } })
@@ -539,16 +559,12 @@ fun TGQRScreen(store: TGStore, request: TGQRRequest, modern: Boolean, close: () 
                 Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box {
                         QRRound(t("Share"), click = { sharing = true }) { Icon(Icons.Filled.Share, null, tint = Color.White) }
-                        DropdownMenu(sharing, { sharing = false }) {
-                            DropdownMenuItem({ Text(t("Copy link")) }, {
-                                sharing = false
+                        TGPlainDropdown(sharing, { sharing = false }) {
+                            item(t("Copy link")) {
                                 clipboard.setText(AnnotatedString(model.link.value))
                                 store.showToast(t("Link copied."))
-                            })
-                            DropdownMenuItem({ Text(t("Share…")) }, {
-                                sharing = false
-                                scope.launch { model.export("share", context.cacheDir) }
-                            })
+                            }
+                            item(t("Share…")) { scope.launch { model.export("share", context.cacheDir) } }
                         }
                     }
                     Spacer(Modifier.weight(1f))
@@ -592,7 +608,10 @@ fun TGQRScreen(store: TGStore, request: TGQRRequest, modern: Boolean, close: () 
                 })
         }
         question?.let { (text, action) ->
-            androidx.compose.material3.AlertDialog({ question = null },
+            if (LocalTGTheme.current.systemMenus) TGSystemActions(text, { question = null }, listOf(
+                TGSystemItem(t("Confirm")) { scope.launch { action() } }
+            ), t("Cancelar"))
+            else androidx.compose.material3.AlertDialog({ question = null },
                 text = { Text(text) },
                 confirmButton = { TextButton({ question = null; scope.launch { action() } }) { Text(t("Confirm")) } },
                 dismissButton = { TextButton({ question = null }) { Text(t("Cancelar")) } })
@@ -609,7 +628,8 @@ private fun QRChosenEmoji(store: TGStore, model: TGQRModel, remove: (TGQRMark) -
         emojis.forEach { mark ->
             Box(Modifier.size(38.dp).clickable { remove(mark) }.semantics { contentDescription = store.t("Remove emoji") + " " + mark.emoji },
                 contentAlignment = Alignment.Center) {
-                if (mark.id != null) TGStickerImage(store, mark.id, mark.emoji, 26.dp) else Text(mark.emoji, fontSize = 22.sp)
+                if (mark.id != null) TGStickerImage(store, mark.id, mark.emoji, 26.dp, client = model.client)
+                else TGReactionEmoji(store, mark.emoji, androidx.compose.ui.text.TextStyle(fontSize = 22.sp), 26.dp, model.client)
                 Icon(Icons.Filled.Close, null, tint = Color.White, modifier = Modifier.align(Alignment.TopEnd).size(13.dp)
                     .clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)))
             }
@@ -671,7 +691,9 @@ private fun QRPanel(store: TGStore, model: TGQRModel, panel: String, openLink: (
                             .then(if (chosen) Modifier.border(2.5.dp, Color.White, RoundedCornerShape(16.dp)) else Modifier)
                             .clickable { toggleGift(gift) }
                             .semantics { contentDescription = gift.optString("title") }, contentAlignment = Alignment.Center) {
-                            gift.optString("emoji").takeIf { it.isNotEmpty() && !gift.isNull("emoji") }?.let { TGStickerImage(store, it, "🎁", 56.dp) }
+                            gift.optString("emoji").takeIf { it.isNotEmpty() && !gift.isNull("emoji") }?.let {
+                                TGStickerImage(store, it, "🎁", 56.dp, client = model.client)
+                            }
                         }
                     }
                 }

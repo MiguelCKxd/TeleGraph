@@ -572,6 +572,10 @@ private fun TGSettingsSheets(store: TGStore, settings: TGSettings, modern: Boole
             Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) { TGProfileStyleScreen(store, modern, sheet.field, close) }
         }
         TGSettingsSheet.Folders -> key(sheet) { TGFoldersScreen(store, modern, gone) }
+        TGSettingsSheet.News -> key(sheet) { TGNewsSettingsScreen(store, modern, gone) }
+        is TGSettingsSheet.Pick -> key(sheet) { TGSettingList(store, modern, sheet.title, sheet.items, gone, search = true) }
+        is TGSettingsSheet.Privacy -> key(sheet) { TGPrivacyForm(store, settings, sheet.rule, modern, gone) }
+        is TGSettingsSheet.AutoSaveException -> key(sheet) { TGAutoSaveExceptionForm(store, settings, sheet.exception, modern, gone) }
     }
 }
 
@@ -580,9 +584,33 @@ private fun TGSettingsSheets(store: TGStore, settings: TGSettings, modern: Boole
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TGSettingList(store: TGStore, modern: Boolean, title: String, items: List<TGSettingItem>, onGone: () -> Unit,
-                           note: String = "") {
+                           note: String = "", search: Boolean = false) {
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
+    // 4.3 (punto 21): a search field over the choices (a chat to add as an exception).
+    var query by remember { mutableStateOf("") }
+    val wanted = query.trim()
+    val shown = if (!search || wanted.isEmpty()) items else items.filter { it.text.contains(wanted, ignoreCase = true) }
+    if (modern && theme.systemMenus) {
+        val hasSelection = items.any { it.chosen }
+        val choices = shown.map { item ->
+            TGSystemItem(item.text, danger = item.danger, checked = item.chosen.takeIf { hasSelection }) {
+                if (search) onGone()
+                store.launch(item.work)
+            }
+        }
+        if (search) {
+            // Search and the explanatory note are part of the choice, even for an empty result.
+            TGSystemDialog(title, onGone, store.t("Cancelar")) {
+                Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                    if (note.isNotEmpty()) Text(note, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
+                    TGComposeField(store.t("Buscar"), query, { query = it }, modern = true, capitalize = false)
+                    TGSystemList(choices, Modifier.fillMaxWidth().tgSheetCap(0.6f))
+                }
+            }
+        } else TGSystemActions(title, onGone, choices, store.t("Cancelar"), note)
+        return
+    }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val then: (TGSettingItem?) -> Unit = { item ->
         scope.launch { sheet.hide() }.invokeOnCompletion {
@@ -596,8 +624,9 @@ internal fun TGSettingList(store: TGStore, modern: Boolean, title: String, items
                 Text(note, style = theme.small(0.9f, theme.muted), modifier = Modifier.padding(horizontal = theme.emDp(0.4f))
                     .padding(bottom = theme.emDp(0.4f)))
             }
+            if (search) TGComposeField(store.t("Buscar"), query, { query = it }, modern = false, capitalize = false)
             Column(Modifier.weight(1f, fill = false).tgSheetCap(0.6f).verticalScroll(rememberScrollState())) {
-                items.forEach { item -> TGSheetItem((if (item.chosen) "✓ " else "") + item.text, item.danger) { then(item) } }
+                shown.forEach { item -> TGSheetItem((if (item.chosen) "✓ " else "") + item.text, item.danger) { then(item) } }
             }
             TGSheetItem(store.t("Cancelar")) { then(null) }
         }
@@ -609,7 +638,8 @@ internal fun TGSettingList(store: TGStore, modern: Boolean, title: String, items
                     Text(note, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary),
                         modifier = Modifier.padding(horizontal = 8.dp).padding(top = 4.dp, bottom = 8.dp))
                 }
-                items.forEach { item ->
+                if (search) TGComposeField(store.t("Buscar"), query, { query = it }, modern = true, capitalize = false)
+                shown.forEach { item ->
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { then(item) }
                         .semantics { selected = item.chosen }.padding(horizontal = 8.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically) {
@@ -627,6 +657,12 @@ internal fun TGSettingList(store: TGStore, modern: Boolean, title: String, items
 @Composable
 internal fun TGSettingQuestion(store: TGStore, modern: Boolean, text: String, danger: Boolean, action: suspend () -> Unit, onGone: () -> Unit) {
     val theme = LocalTGTheme.current
+    if (modern && theme.systemMenus) {
+        TGSystemActions(null, onGone, listOf(TGSystemItem(store.t("Confirm"), danger = danger) {
+            store.launch(action)
+        }), store.t("Cancelar"), note = text)
+        return
+    }
     if (!modern) {
         // The sheet's title is one line: a long question keeps its first sentence there and the rest underneath.
         val cut = Regex("(?<=[?.!])\\s+").find(text)?.range?.first
@@ -932,7 +968,19 @@ private fun TGSettingRadio(label: String, options: List<TGSettingOption>, chosen
     val theme = LocalTGTheme.current
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (label.isNotEmpty()) Text(label, style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.85f, theme.muted))
-        if (modern) {
+        if (modern && theme.systemMenus) {
+            var expanded by remember { mutableStateOf(false) }
+            Box {
+                TextButton({ expanded = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(options.firstOrNull { it.value == chosen }?.label ?: chosen,
+                        modifier = Modifier.weight(1f), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                    Text("▾", color = theme.controlStrong)
+                }
+                TGSystemPopup(expanded, { expanded = false }, options.map { option ->
+                    TGSystemItem(option.label, checked = option.value == chosen) { choose(option.value) }
+                }, Modifier.matchParentSize())
+            }
+        } else if (modern) {
             Column(Modifier.clip(RoundedCornerShape(12.dp)).background(theme.text.copy(alpha = 0.06f))) {
                 options.forEach { option ->
                     Row(Modifier.fillMaxWidth().clickable(role = Role.RadioButton) { choose(option.value) }
@@ -976,8 +1024,16 @@ internal fun TGNotificationsHost(store: TGStore, modern: Boolean) {
             ), gone)
         }
         is TGNotifySheet.Exceptions -> key(sheet) {
-            TGSettingList(store, modern, t("Exceptions"), sheet.chats.map { (id, name) -> TGSettingItem(name) { model.chat(id, name) } }, gone)
+            // 4.3 (punto 21): «Add exception», the chats (🔕 when muted) and «Delete all exceptions», as in Telegram.
+            TGSettingList(store, modern, t("Exceptions"),
+                listOf(TGSettingItem(t("Add exception")) { model.addException(sheet.chats) }) +
+                    sheet.chats.map { chat -> TGSettingItem(chat.name + if (chat.muted) " 🔕" else "") { model.chat(chat.id, chat.name) } } +
+                    (if (sheet.chats.isEmpty()) emptyList() else listOf(TGSettingItem(t("Delete all exceptions"), danger = true) {
+                        model.askClearExceptions()
+                    })),
+                gone, search = sheet.chats.size > 8)
         }
+        is TGNotifySheet.Pick -> key(sheet) { TGSettingList(store, modern, t("Add exception"), sheet.items, gone, search = true) }
         is TGNotifySheet.Form -> key(sheet) { TGNotifyForm(store, model, sheet, modern, gone) }
         is TGNotifySheet.Reactions -> key(sheet) { TGReactionNotifyForm(store, model, sheet, modern, gone) }
         is TGNotifySheet.Confirm -> key(sheet) { TGSettingQuestion(store, modern, sheet.text, true, sheet.action, gone) }
@@ -1012,6 +1068,61 @@ private fun TGNotifyForm(store: TGStore, model: TGNotifications, form: TGNotifyS
         TGSettingRadio(store.t("Sound"), model.soundChoices(current.sound, form.ringtones), sound, { sound = it }, modern)
         TGSettingRadio(store.t("Stories") + " · " + store.t("Sound"), model.soundChoices(current.storiesSound, form.ringtones),
             storiesSound, { storiesSound = it }, modern)
+        val peer = form.target as? Long
+        if (peer != null) {
+            // 4.3 (punto 21): the chat stops being an exception.
+            TGButton(store.t("Remove"), { onGone(); store.launch { model.removeException(peer) } }, danger = true)
+        }
+    }
+}
+
+/** 4.3 (punto 21): a privacy setting: who may, and the people always or never allowed (each with «Remove» and «Add exception»). */
+@Composable
+private fun TGPrivacyForm(store: TGStore, settings: TGSettings, start: TGPrivacyRule, modern: Boolean, onGone: () -> Unit) {
+    val theme = LocalTGTheme.current
+    var rule by remember { mutableStateOf(start) }
+    val t = store::t
+    val bases = TG_PRIVACY_BASES.filter { !(rule.everyoneOrContacts && it == "Nobody") }.map { TGSettingOption(it, t(it)) }
+    TGComposeForm(store, t(rule.key), t("Guardar"), modern, ready = true, { settings.savePrivacy(rule) }, onGone) {
+        TGSettingRadio(t(rule.key), bases, rule.base, { rule = rule.copy(base = it) }, modern)
+        listOf(false, true).forEach { allow ->
+            if (if (allow) rule.showsAllow else rule.showsDeny) {
+                val list = if (allow) rule.allow else rule.deny
+                val chats = if (allow) rule.allowChats else rule.denyChats
+                val title = t(if (allow) "Always allow" else "Never allow")
+                Text(title + if (list.isEmpty() && chats == 0) "" else " · ${list.size + chats}",
+                    style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.85f, theme.muted))
+                list.forEach { person ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(person.name, style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(0.95f, theme.text),
+                            modifier = Modifier.weight(1f))
+                        TGButton(t("Remove"), {
+                            rule = if (allow) rule.copy(allow = rule.allow - person) else rule.copy(deny = rule.deny - person)
+                        }, danger = modern)
+                    }
+                }
+                TGButton(t("Add exception"), { settings.pickPerson(rule, allow) })
+            }
+        }
+    }
+}
+
+/** 4.3 (punto 21): a chat's exception of «Guardar en la galería»: photos, videos up to a size, and «Remove» once it exists. */
+@Composable
+private fun TGAutoSaveExceptionForm(store: TGStore, settings: TGSettings, start: TGAutoSaveException, modern: Boolean,
+                                    onGone: () -> Unit) {
+    var exception by remember { mutableStateOf(start) }
+    val t = store::t
+    TGComposeForm(store, exception.name, t("Guardar"), modern, ready = true, { settings.saveAutoSaveException(exception) }, onGone) {
+        TGComposeToggle(t("Photos"), exception.photos, { exception = exception.copy(photos = it) }, modern)
+        TGComposeToggle(t("Videos"), exception.videos, { exception = exception.copy(videos = it) }, modern)
+        if (exception.videos) {
+            TGSettingRadio(t("Maximum video size"), TG_AUTO_SAVE_SIZES.map { (value, label) -> TGSettingOption(value.toString(), label) },
+                exception.size.toString(), { value -> value.toLongOrNull()?.let { exception = exception.copy(size = it) } }, modern)
+        }
+        if (exception.existing) {
+            TGButton(t("Remove"), { onGone(); store.launch { settings.removeAutoSaveException(exception.peer) } }, danger = true)
+        }
     }
 }
 

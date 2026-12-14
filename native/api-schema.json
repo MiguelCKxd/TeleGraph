@@ -168,10 +168,24 @@
   },
   {
    "emitted_in": [
+    "tg_ascii_mobile/mini_apps.py"
+   ],
+   "handled_by_web": false,
+   "type": "mini_app_closed"
+  },
+  {
+   "emitted_in": [
     "tg_ascii_mobile/core.py"
    ],
    "handled_by_web": true,
    "type": "native_call"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/news_controls.py"
+   ],
+   "handled_by_web": true,
+   "type": "news_settings"
   },
   {
    "emitted_in": [
@@ -252,6 +266,13 @@
   },
   {
    "emitted_in": [
+    "tg_ascii_mobile/transcripts.py"
+   ],
+   "handled_by_web": false,
+   "type": "transcript"
+  },
+  {
+   "emitted_in": [
     "tg_ascii_mobile/core.py"
    ],
    "handled_by_web": true,
@@ -279,6 +300,14 @@
     }
    ],
    "summary": "Everything «Edit profile» shows, read again each time the screen opens.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "account_notifications",
+   "parameters": [],
+   "summary": "Every signed-in account with its own notification settings, for Ajustes › Notificaciones.",
    "while_locked": false
   },
   {
@@ -331,6 +360,98 @@
     }
    ],
    "summary": "New contact by phone, or save the person being viewed (peer) as a contact.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.ai_writer.AIWriter",
+   "name": "ai_tone",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "action",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "tone",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "values",
+     "required": false
+    }
+   ],
+   "summary": "Preview, resolve, install or manage one writing tone.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.ai_writer.AIWriter",
+   "name": "ai_tones",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "Refresh this account's built-in and saved writing tones using the previous Telegram hash.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.ai_writer.AIWriter",
+   "name": "ai_write",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "text",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "tone",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "proofread",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "emojify",
+     "required": false
+    },
+    {
+     "default": "",
+     "name": "language",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "formats",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "custom",
+     "required": false
+    },
+    {
+     "default": "",
+     "name": "prompt",
+     "required": false
+    }
+   ],
+   "summary": "Preview a rewrite. Never change the draft or send a message.",
    "while_locked": false
   },
   {
@@ -551,6 +672,34 @@
   {
    "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "auto_download",
+   "parameters": [
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "auto_save",
+   "parameters": [
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
    "name": "block",
    "parameters": [
     {
@@ -706,6 +855,11 @@
      "default": "all",
      "name": "target",
      "required": false
+    },
+    {
+     "default": null,
+     "name": "theme_id",
+     "required": false
     }
    ],
    "summary": "List Telegram colour themes. Only shared emoji themes can be applied to a conversation.",
@@ -767,6 +921,20 @@
   {
    "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "clear_auto_save_exceptions",
+   "parameters": [
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
    "name": "clear_background",
    "parameters": [],
    "summary": "",
@@ -792,6 +960,24 @@
     {
      "default": false,
      "name": "everyone",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "clear_notify_exceptions",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "kind",
      "required": false
     }
    ],
@@ -2095,6 +2281,24 @@
   {
    "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
+   "name": "folder_unjoined",
+   "parameters": [
+    {
+     "name": "folder",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "4.3: a shared folder's groups and channels you are not in, as Telegram shows them at the foot of the folder with «Join»: the folder's own chats missing from your list and those its owner added since.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
    "name": "folder_updates",
    "parameters": [
     {
@@ -3067,6 +3271,100 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.mini_apps.MiniApps",
+   "name": "mini_app_menu",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "Show the current bot's menu button, or an Open App shortcut to its main app.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.mini_apps.MiniApps",
+   "name": "mini_app_open",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "platform",
+     "required": true
+    },
+    {
+     "name": "theme",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "peer",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "link",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "id",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "row",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "column",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "signature",
+     "required": false
+    }
+   ],
+   "summary": "Launch from a Telegram link, the current bot menu or an exact, revalidated message button.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.mini_apps.MiniApps",
+   "name": "mini_app_session",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "session",
+     "required": true
+    },
+    {
+     "name": "action",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "data",
+     "required": false
+    }
+   ],
+   "summary": "Refresh a WebView query, end its session or deliver a simple keyboard's single response.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
    "name": "move_pin",
    "parameters": [
@@ -3175,6 +3473,37 @@
   {
    "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.news.MobileNews",
+   "name": "news_action",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "section",
+     "required": true
+    },
+    {
+     "name": "action",
+     "required": true
+    },
+    {
+     "default": 0,
+     "name": "peer",
+     "required": false
+    },
+    {
+     "default": 0,
+     "name": "id",
+     "required": false
+    }
+   ],
+   "summary": "Handle a rating, channel visibility change, mark-all-read or explicit post action.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.news.MobileNews",
    "name": "news_ad_event",
    "parameters": [
     {
@@ -3196,6 +3525,29 @@
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.news.MobileNews",
+   "name": "news_hidden",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "offset",
+     "required": false
+    },
+    {
+     "default": "",
+     "name": "query",
+     "required": false
+    }
+   ],
+   "summary": "One searchable page of channels hidden from recommendations.",
    "while_locked": false
   },
   {
@@ -3242,9 +3594,75 @@
      "default": true,
      "name": "first",
      "required": false
+    },
+    {
+     "default": false,
+     "name": "refresh",
+     "required": false
+    },
+    {
+     "default": "",
+     "name": "query",
+     "required": false
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.news.MobileNews",
+   "name": "news_preview",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    }
+   ],
+   "summary": "Show a short channel preview around this post without opening a conversation.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.news.MobileNews",
+   "name": "news_settings",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "details",
+     "required": false
+    }
+   ],
+   "summary": "Read the account's news settings and optionally its interests and chat folders.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.news.MobileNews",
+   "name": "news_update",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "changes",
+     "required": true
+    }
+   ],
+   "summary": "Change only the specified Telegram feed settings for the active account.",
    "while_locked": false
   },
   {
@@ -3335,7 +3753,7 @@
    "defined_in": "tg_ascii_mobile.core.Core",
    "name": "notify_exceptions",
    "parameters": [],
-   "summary": "",
+   "summary": "4.3 (punto 21): the chats with their own settings, with their kind and whether they are muted.",
    "while_locked": false
   },
   {
@@ -3704,6 +4122,19 @@
   {
    "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "privacy_rules",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
    "name": "profile",
    "parameters": [
     {
@@ -3890,6 +4321,37 @@
   {
    "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "reaction_list",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "value",
+     "required": false
+    },
+    {
+     "default": "",
+     "name": "offset",
+     "required": false
+    }
+   ],
+   "summary": "4.3: who reacted to a message (with [value] or with anything), a page at a time.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
    "name": "reactions",
    "parameters": [
     {
@@ -3993,6 +4455,41 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "remove_auto_save_exception",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "remove_notify_exception",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
    "name": "reorder_folders",
    "parameters": [
@@ -4052,6 +4549,19 @@
      "default": "",
      "name": "comment",
      "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "reset_auto_download",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
     }
    ],
    "summary": "",
@@ -4435,6 +4945,52 @@
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "scheduled_edit",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "schedule",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "text",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "spans",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "emojis",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "custom",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "media",
+     "required": false
+    }
+   ],
+   "summary": "4.3: a message for later with new words (``text``; None keeps them), a new time (``schedule``, the page's local time as in ``api_send``) or both; the list that is left. The time always goes: Telegram tells a scheduled message from a sent one with the same number only by it.",
    "while_locked": false
   },
   {
@@ -4831,9 +5387,14 @@
      "default": null,
      "name": "photo_quality",
      "required": false
+    },
+    {
+     "default": null,
+     "name": "captions",
+     "required": false
     }
    ],
-   "summary": "",
+   "summary": "Send the staged files: up to 10 in one album, more as consecutive albums of up to 10 (4.3). `caption` (with its formatting) goes on the first file; `captions`, aligned with `keys`, is each other file's own text from the photo editor.",
    "while_locked": false
   },
   {
@@ -5070,6 +5631,113 @@
     {
      "default": null,
      "name": "topic_id",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "set_account_notifications",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "name",
+     "required": true
+    },
+    {
+     "name": "value",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "set_auto_download",
+   "parameters": [
+    {
+     "name": "name",
+     "required": true
+    },
+    {
+     "name": "value",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "media",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "set_auto_save",
+   "parameters": [
+    {
+     "name": "kind",
+     "required": true
+    },
+    {
+     "name": "photos",
+     "required": true
+    },
+    {
+     "name": "videos",
+     "required": true
+    },
+    {
+     "name": "video_max_size",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "set_auto_save_exception",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "photos",
+     "required": true
+    },
+    {
+     "name": "videos",
+     "required": true
+    },
+    {
+     "name": "video_max_size",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
      "required": false
     }
    ],
@@ -5374,6 +6042,35 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "set_privacy_rule",
+   "parameters": [
+    {
+     "name": "key",
+     "required": true
+    },
+    {
+     "name": "base",
+     "required": true
+    },
+    {
+     "name": "allow",
+     "required": true
+    },
+    {
+     "name": "deny",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.account_edit.AccountEditor",
    "name": "set_profile_privacy",
    "parameters": [
@@ -5554,6 +6251,74 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.sticker_editor.StickerEditor",
+   "name": "sticker_create",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "png",
+     "required": true
+    },
+    {
+     "name": "emoji",
+     "required": true
+    },
+    {
+     "name": "action",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "pack",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "title",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "thread_root",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "reply_to",
+     "required": false
+    }
+   ],
+   "summary": "Upload a finished sticker and perform exactly one of send, favorite, create or add.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.sticker_editor.StickerEditor",
+   "name": "sticker_cutout",
+   "parameters": [
+    {
+     "name": "png",
+     "required": true
+    }
+   ],
+   "summary": "Remove the background locally from a base64 PNG of at most 1280 × 1280.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
    "name": "sticker_documents",
    "parameters": [
@@ -5564,6 +6329,14 @@
     }
    ],
    "summary": "A pack's stickers / emoji, or the recent stickers (pack None).",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.sticker_editor.StickerEditor",
+   "name": "sticker_owned",
+   "parameters": [],
+   "summary": "Only normal sticker sets created by the active account, including uninstalled sets.",
    "while_locked": false
   },
   {
@@ -6014,7 +6787,7 @@
   },
   {
    "cancel_on_disconnect": false,
-   "defined_in": "tg_ascii_mobile.core.Core",
+   "defined_in": "tg_ascii_mobile.transcripts.MobileTranscripts",
    "name": "transcribe",
    "parameters": [
     {
@@ -6026,7 +6799,7 @@
      "required": true
     }
    ],
-   "summary": "",
+   "summary": "Transcribe a voice or round video message; the text also stays for next time.",
    "while_locked": false
   },
   {
@@ -6481,6 +7254,7 @@
    "path": "/sticker",
    "query": [
     "anim",
+    "emoji",
     "id"
    ]
   },

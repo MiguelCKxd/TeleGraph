@@ -100,7 +100,10 @@ enum class TGTab(
             if ("stories" !in store.state.value.featuresOff) add(Stories)
             add(News)
             add(Settings)
-        }.filter { it == Chats || it.name !in TGHiddenTabs.names }
+        }.filter { it.name !in TGHiddenTabs.names }.let { tabs ->
+            // A single tab has no bar. Keep its destination available from the list's menu.
+            if (tabs.size == 1 && Chats !in tabs) emptyList() else tabs
+        }
     }
 }
 
@@ -160,7 +163,8 @@ private fun TGTab.icon(): ImageVector = when (this) {
  *  a new call on «Calls», the sections on «News»; and hiding the tab (it stays in the list's menu). A plain dropdown
  *  from the tab: nothing lifts and the screen does not dim. */
 @Composable
-private fun TGTabMenu(store: TGStore, tab: TGTab, open: Boolean, close: () -> Unit, choose: (TGTab) -> Unit, chosen: TGTab) {
+private fun TGTabMenu(store: TGStore, tab: TGTab, open: Boolean, close: () -> Unit, choose: (TGTab) -> Unit, chosen: TGTab,
+                      editFolders: () -> Unit) {
     val theme = LocalTGTheme.current
     val t = store::t
     val go: (TGTab) -> Unit = { if (it != chosen) choose(it) }
@@ -182,6 +186,8 @@ private fun TGTabMenu(store: TGStore, tab: TGTab, open: Boolean, close: () -> Un
         val state = store.chats.state.collectAsState().value
         when (tab) {
             TGTab.Chats -> {
+                item(t("Edit folders"), run = editFolders)
+                androidx.compose.material3.HorizontalDivider(color = theme.line)
                 item(t("Todos los chats"), on = state.folder == null) { go(TGTab.Chats); store.chats.selectFolder(null) }
                 state.folders.forEach { folder ->
                     val count = state.chats.count { it.id in folder.chats && it.hasUnread && !it.muted }
@@ -198,6 +204,9 @@ private fun TGTabMenu(store: TGStore, tab: TGTab, open: Boolean, close: () -> Un
                 item(t("Actualizar")) { go(TGTab.News); tgNewsCommands.tryEmit("refresh") }
                 androidx.compose.material3.HorizontalDivider(color = theme.line)
                 TGNews.SECTIONS.forEach { (key, label) -> item(t(label)) { go(TGTab.News); tgNewsCommands.tryEmit(key) } }
+                androidx.compose.material3.HorizontalDivider(color = theme.line)
+                // 4.3: Telegram's News settings, from the tab as in the original Android app.
+                item(t("News settings")) { go(TGTab.News); store.openNewsSettings() }
             }
             TGTab.Settings -> {
                 item(t("Añadir cuenta")) { store.launch { store.client.api.accountAdd() } }
@@ -210,14 +219,17 @@ private fun TGTabMenu(store: TGStore, tab: TGTab, open: Boolean, close: () -> Un
             }
             TGTab.Stories -> {}
         }
-        if (tab != TGTab.Chats) {
-            androidx.compose.material3.HorizontalDivider(color = theme.line)
-            item(t("Hide tab"), danger = true) {
-                if (chosen == tab) choose(TGTab.Chats)
-                TGHiddenTabs.set(TGHiddenTabs.names + tab.name)
-            }
+        if (TGTab.Chats.name in TGHiddenTabs.names) item(t("Chats")) {
+            TGHiddenTabs.set(TGHiddenTabs.names - TGTab.Chats.name)
+            go(TGTab.Chats)
         }
         if (TGHiddenTabs.names.isNotEmpty()) item(t("Show hidden tabs")) { TGHiddenTabs.set(emptySet()) }
+        androidx.compose.material3.HorizontalDivider(color = theme.line)
+        item(t("Hide tab"), danger = true) {
+            // The open tab hidden (Chats too): the next one still on the bar, as on the iPhone.
+            if (chosen == tab) choose(TGTab.shown(store, theme).firstOrNull { it != tab } ?: TGTab.Chats)
+            TGHiddenTabs.set(TGHiddenTabs.names + tab.name)
+        }
     }
 }
 
@@ -237,6 +249,8 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
     LaunchedEffect(Unit) { TGHiddenTabs.load(context) }
     // 4.1: «Noticias» starts loading in the background, so it is ready when opened.
     val account = store.state.collectAsState().value.account
+    var editing by remember(account) { mutableStateOf(false) }
+    if (editing) TGFoldersScreen(store, modern) { editing = false }
     LaunchedEffect(account, TGTab.News in tabs) {
         if (account == null || TGTab.News !in tabs) return@LaunchedEffect
         kotlinx.coroutines.delay(1500)
@@ -357,7 +371,7 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Box {
-                        TGTabMenu(store, tab, menu == tab, { menu = null }, choose, chosen)
+                        TGTabMenu(store, tab, menu == tab, { menu = null }, choose, chosen) { editing = true }
                         if (tab == TGTab.Settings && store.state.collectAsState().value.account != null) {
                             // 4.1: «Settings» shows the account's photo, or Telegram's default one (its initials on its
                             // colour), as Telegram's bar (ringed when chosen).
@@ -445,7 +459,7 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                         Text(store.t(tab.label), style = theme.small(0.68f, tint, bold = selected),
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    TGTabMenu(store, tab, menu == tab, { menu = null }, choose, chosen)
+                    TGTabMenu(store, tab, menu == tab, { menu = null }, choose, chosen) { editing = true }
                 }
             }
         }
@@ -539,6 +553,10 @@ class TGHero {
 
     /** The row of [id] was touched to open its card. */
     fun mark(id: Long) { marked = bounds[id]?.let { id to it } }
+
+    /** 4.3 (point 16): the card of [id] grows from [rect] (the chat header's photo, which the list's row of the
+     *  same chat, still laid out underneath, must not stand in for). */
+    fun markAt(id: Long, rect: Rect) { marked = id to rect }
 
     /** The bounds to grow the card of [id] from, once. */
     fun take(id: Long): Rect? = marked?.takeIf { it.first == id }?.second.also { marked = null }

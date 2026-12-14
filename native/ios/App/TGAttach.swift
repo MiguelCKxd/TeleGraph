@@ -56,7 +56,11 @@ enum TGAttachKind: String, CaseIterable, Identifiable {
     @MainActor static func offered(_ store: TGStore, _ chat: TGChat) -> [TGAttachKind] {
         let secret = chat.kind == "secret"
         func feature(_ key: String) -> Bool { store.settings["advanced_features"]?[key]?.bool != false }
+        // 4.3: a message for later being edited takes the place of its photo, video or file only, as Telegram
+        // allows: no voice message, no poll, contact, article or checklist.
+        let replacing = store.conversation.scheduledEditing != nil
         return allCases.filter { kind in
+            if replacing, kind == .voice || kind.composes { return false }
             switch kind {
             case .camera: return UIImagePickerController.isSourceTypeAvailable(.camera)
             case .poll: return !secret && (chat.kind != "user" || chat.isSelf) && feature("polls")
