@@ -434,22 +434,7 @@ struct TGFolderForm: View {
     }
 
     @ViewBuilder private var iconButton: some View {
-        if modern && theme.systemMenus {
-            Menu {
-                Picker(t("Folder icon"), selection: $icon) {
-                    Text(t("Restablecer")).tag("")
-                    ForEach(details?["icons"]?.array?.compactMap(\.string) ?? [], id: \.self) { value in
-                        Text(value).tag(value)
-                    }
-                }
-                .pickerStyle(.inline)
-            } label: { iconLabel }
-            .menuOrder(.fixed)
-            .menuIndicator(.hidden)
-            .accessibilityValue(icon.isEmpty ? "📁" : icon)
-        } else {
-            Button { choosingIcon = true } label: { iconLabel }
-        }
+        Button { choosingIcon = true } label: { iconLabel }
     }
 
     private var nameSection: some View {

@@ -163,14 +163,14 @@ En el simulador de iPhone se comprobó en ambos diseños que al escribir «fluid
 
 ### Comprobación tras integrar las dos partes
 
-Medido el 13 de diciembre de 2026 sobre `57fdc53`, que junta la optimización de Claude (`bbd3854`) y la de Codex (`80bc4d5`). Mismo método que la tabla de Android de arriba: emulador de Pixel 7 con la GPU del Mac (ANGLE sobre Metal), 60 Hz, APK de vista previa en modo release y chat de Ana García abierto 1,25 s antes de `tools/native_perf.py android scroll --swipes 10`. Tres pasadas por diseño, alternando Clásico y Moderno. El Mac tenía otros procesos en marcha (carga media de 6 a 10).
+Medido el 13 de diciembre de 2026 sobre `57fdc53`, que junta las dos optimizaciones (`bbd3854` y `80bc4d5`). Mismo método que la tabla de Android de arriba: emulador de Pixel 7 con la GPU del Mac (ANGLE sobre Metal), 60 Hz, APK de vista previa en modo release y chat de Ana García abierto 1,25 s antes de `tools/native_perf.py android scroll --swipes 10`. Tres pasadas por diseño, alternando Clásico y Moderno. El Mac tenía otros procesos en marcha (carga media de 6 a 10).
 
 | Diseño, desplazar | Interfaz p50 | Interfaz p90 | Interfaz p99 | Fotogramas de más de 16,7 ms |
 |---|---:|---:|---:|---:|
 | Clásico | 1,9 | 3,5 | 7,5 | 0 de 1724 |
 | Moderno | 1,8 | 3,2 | 7,1 | 0 de 1727 |
 
-Medianas de las tres pasadas, en milisegundos. El aumento de Moderno que salió en la medida de Codex (1,9 → 2,1 ms de p50) no se repite: queda por debajo de la base de `7f50e89`. Con la GPU por software del emulador (SwiftShader) las cifras salen diez veces peores y no sirven para comparar.
+Medianas de las tres pasadas, en milisegundos. El aumento de Moderno que salió en la otra medida (1,9 → 2,1 ms de p50) no se repite: queda por debajo de la base de `7f50e89`. Con la GPU por software del emulador (SwiftShader) las cifras salen diez veces peores y no sirven para comparar.
 
 La app de iPhone se compiló también como se archivará la 4.2 (`-O`, un solo módulo, iOS 15, dispositivo) con todo el código nativo: sin errores, en unos dos minutos.
 

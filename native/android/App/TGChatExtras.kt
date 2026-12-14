@@ -159,9 +159,6 @@ internal fun TGEndingQuestion(store: TGStore, ending: TGEnding, modern: Boolean,
     }
     if (!modern) {
         TGChoices(title, onDismiss, listOf(TGChoice(label, danger = true, action = act), TGChoice(store.t("Cancelar")) {}))
-    } else if (theme.systemMenus) {
-        TGSystemActions(title, onDismiss, listOf(TGSystemItem(label, danger = true, action = act)),
-            cancel = store.t("Cancelar"))
     } else TGModernMaterial {
         AlertDialog(onDismissRequest = onDismiss, containerColor = theme.fill(theme.panel),
             title = { Text(title, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.strong)) },

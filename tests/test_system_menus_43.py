@@ -30,18 +30,21 @@ class SystemMenus(unittest.IsolatedAsyncioTestCase):
         for value in (False, None, 1, 'true', [], True):
             with self.subTest(value=value):
                 self.assertIs(interface_look({}, {'native_dialogs': value}, 'dark')['native_dialogs'], value is True)
-        for file in (IOS / 'TGTheme.swift', ANDROID / 'TGTheme.kt'):
-            self.assertIn('modern && nativeDialogs', file.read_text())
+        # 5.0: the preference still reaches the web interface's dialogs; the native iOS app keeps
+        # Moderno's own sheets, as before 4.3.
+        self.assertNotIn('systemMenus', (IOS / 'TGTheme.swift').read_text())
 
     def test_choices_reuse_actions_and_keep_search_in_settings(self):
         swift = (IOS / 'TGSettingsViews.swift').read_text()
         self.assertIn('case .choose, .download, .actions:', swift)
         self.assertIn('items: choices.items', swift)
-        self.assertIn('return view.needsSearch ? nil : view.choices', swift)
         self.assertIn('search: needsSearch', swift)
-        self.assertIn('Picker(label, selection: $chosen)', swift)
+        self.assertNotIn('systemMenus', swift)
         kotlin = (ANDROID / 'TGSettingsViews.kt').read_text()
-        self.assertIn('danger = item.danger', kotlin)
-        self.assertIn('TGSystemDialog(title, onGone', kotlin)
-        self.assertIn('TGSystemList(choices', kotlin)
-        self.assertIn('checked = option.value == chosen', kotlin)
+        for modern in ('false', 'true'):
+            self.assertIn('if (search) TGComposeField(store.t("Buscar"), query, { query = it }, modern = ' + modern, kotlin)
+        self.assertIn('items.filter { it.text.contains(wanted, ignoreCase = true) }', kotlin)
+        self.assertIn('if (item != null) store.launch(item.work)', kotlin)
+        self.assertIn('if (item.danger) theme.danger else theme.text', kotlin)
+        self.assertIn('semantics { selected = item.chosen }', kotlin)
+        self.assertIn('semantics { selected = option.value == chosen }', kotlin)

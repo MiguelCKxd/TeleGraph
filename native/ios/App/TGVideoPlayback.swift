@@ -270,8 +270,9 @@ struct TGNoteBubble: View {
         ZStack {
             Circle().fill(.black.opacity(0.35))
             if store.inlineMedia {
-                AsyncImage(url: store.client.resource("/media", ["peer": String(peer), "id": String(message.id), "thumb": "1"])) {
-                    $0.image?.resizable().scaledToFill()
+                // From the previews already read: a note scrolled back into view keeps its picture.
+                TGCachedPicture(url: store.client.resource("/media", ["peer": String(peer), "id": String(message.id), "thumb": "1"])) {
+                    if let image = $0 { Image(uiImage: image).resizable().scaledToFill() }
                 }.clipShape(Circle())
             }
             if let player {

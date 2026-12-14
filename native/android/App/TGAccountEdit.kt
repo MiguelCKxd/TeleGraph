@@ -358,10 +358,7 @@ internal fun TGAccountEditScreen(store: TGStore, modern: Boolean, addAccount: ()
         Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) { TGProfileStyleScreen(store, modern, "profile_color", close) }
     }
     if (removing) {
-        if (theme.systemMenus) TGSystemActions(t("Remove photo"), { removing = false }, listOf(
-            TGSystemItem(t("Remove photo"), danger = true) { scope.launch { model.deletePhoto() } }
-        ), t("Cancelar"))
-        else AlertDialog({ removing = false }, confirmButton = {
+        AlertDialog({ removing = false }, confirmButton = {
             TextButton({ removing = false; scope.launch { model.deletePhoto() } }) { Text(t("Remove photo"), color = theme.danger) }
         }, dismissButton = { TextButton({ removing = false }) { Text(t("Cancelar")) } }, text = { Text(t("Remove photo")) })
     }
@@ -545,7 +542,7 @@ private fun TGAutomationDialog(store: TGStore, model: TGAccountEditModel, onGone
 /** The account's photo from /account-avatar, over a neutral circle while it loads or when there is none. */
 @Composable
 internal fun TGAccountPortrait(store: TGStore, account: String, version: Int, side: Int) {
-    val photo by produceState<ImageBitmap?>(null, account, version) {
+    val photo by produceState<ImageBitmap?>(null, account, version, LocalTGResourceKey.current) {
         value = withContext(Dispatchers.IO) {
             runCatching {
                 val url = java.net.URI(store.client.resource("/account-avatar", mapOf("account" to account, "v" to version.toString()))).toURL()

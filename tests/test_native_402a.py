@@ -1,4 +1,4 @@
-"""4.0.2, Claude's points of PLAN-4.0.2.md: the tab bar, the glass chat, News, the photo editor and the reply bar.
+"""4.0.2, points of PLAN-4.0.2.md: the tab bar, the glass chat, News, the photo editor and the reply bar.
 
 SwiftUI and Compose cannot run here; these tests check that the pieces the screens rely on are still in place.
 """
@@ -21,7 +21,8 @@ class TabBarRoom(unittest.TestCase):
     def test_ios_lists_get_the_measured_height_of_the_bar(self):
         wide = read(IOS / 'TGWide.swift')
         self.assertIn('.safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: barSpace)', wide)
-        self.assertIn('private var barSpace: CGFloat { showsBar ? barHeight : 0 }', wide)
+        # 5.0: the room follows the bar itself, not the keyboard or a pushed screen, so lists do not jump.
+        self.assertIn('return tabs.count > 1 && !barHidden ? barHeight : 0', wide)
         self.assertIn('barHeight = $0', wide)
 
     def test_android_bases_leave_the_measured_height_of_the_bar(self):
@@ -214,8 +215,9 @@ class TabMenus(unittest.TestCase):
         self.assertNotIn('UIContextMenuInteraction', text)
         for key in ('"New call"', '"Hide tab"', '"Show hidden tabs"', '"Añadir cuenta"', '"Todos los chats"'):
             self.assertIn(key, text)
-        # 4.1: the account's photo or Telegram's default one (Codex's TGAccountAvatar).
-        self.assertIn('myPhoto = await tgAccountAvatarImage(store)', text)
+        # 4.1: the account's photo or Telegram's default one (TGAccountAvatar).
+        self.assertIn('let photo = await tgAccountAvatarImage(store)', text)
+        self.assertIn('myPhoto = photo', text)
 
     def test_android_menu_and_photo(self):
         text = (ROOT / 'native/android/App/TGTabs.kt').read_text()
@@ -402,7 +404,7 @@ class FinalOptimization(unittest.TestCase):
         self.assertIn('text = ios_release_optimizations(text)', source)
 
     def test_android_pictures_cannot_hang_on_a_stalled_read(self):
-        # Codex's note (COWORKING 13/12 04:05): a connection limit alone lets a stalled photo wait forever.
+        # Noted on 13/12: a connection limit alone lets a stalled photo wait forever.
         for path in sorted(ANDROID.glob('*.kt')):
             source = read(path)
             self.assertEqual(source.count('connectTimeout = 5_000'), source.count('readTimeout = 15_000'), path.name)

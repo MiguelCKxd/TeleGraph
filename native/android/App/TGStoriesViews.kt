@@ -445,11 +445,6 @@ private fun TGStorySheets(store: TGStore, stories: TGStories, state: TGStories.S
 @Composable
 private fun TGStoryChoices(store: TGStore, modern: Boolean, title: String, items: List<TGStoryItem>, onGone: () -> Unit) {
     val theme = LocalTGTheme.current
-    if (modern && theme.systemMenus) {
-        TGSystemActions(title, onGone, items.map { TGSystemItem(it.text, danger = it.danger, action = it.action) },
-            store.t("Cancelar"))
-        return
-    }
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val then: (TGStoryItem?) -> Unit = { item ->

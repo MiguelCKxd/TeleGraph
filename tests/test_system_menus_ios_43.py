@@ -1,4 +1,5 @@
-"""System action/choice menus in Moderno. No app, device or live account."""
+"""Choice menus in Moderno: 4.3 built them as Apple dialogs; 5.0 opens them as Moderno's own sheet from the
+bottom again, as before 4.3. No app, device or live account."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -105,93 +106,42 @@ enum TGWallpaperSheet {
                            input=swift, text=True, check=True)
             subprocess.run([exe], check=True)
 
-    def test_caption_second_tap_switches_only_the_menu(self):
-        editor = source('TGPhotoEditor')
+    def test_caption_menu_is_the_editors_own(self):
         marks = declaration('TGPhotoEditor', '    func marks(_ size:', '\n    }')
         self.assertIn('if objectMenu, panel == .draw, let chosen, chosen.caption != nil', marks)
-        self.assertIn('if theme.systemMenus', marks)
-        self.assertIn('TGPhotoTextMenu(store:', marks)
-        self.assertIn('TGPhotoObjectMenu(store:', marks)
+        self.assertNotIn('systemMenus', marks)
         for action in ('remove: { removeObject(chosen) }', 'edit: { editObject(chosen) }',
                        'duplicate: { add(chosen.duplicate()) }'):
-            self.assertEqual(marks.count(action), 2)
-        self.assertIn('objectMenu = show && item.caption != nil', editor)
-        self.assertIn('hold: decal.caption == nil ? nil : edit', source('TGPhotoTools'))
-        menu = declaration('TGPhotoEditor', 'private struct TGPhotoTextMenu:')
-        for key in ('Delete', 'Editar', 'Duplicate'):
-            self.assertIn('UIAction(title: menu.store.t("' + key + '")', menu)
-        for fragment in ('attributes: .destructive', 'interaction.presentEditMenu(', 'interaction.dismissMenu()',
-                         'interaction.updateVisibleMenuPosition(', 'accessibilityPerformEscape()', 'willDismissMenuFor'):
-            self.assertIn(fragment, menu)
+            self.assertEqual(marks.count(action), 1)
+        self.assertIn('TGPhotoObjectMenu(store:', marks)
+        self.assertNotIn('TGPhotoTextMenu', source('TGPhotoEditor'))
 
-    @unittest.skipUnless(shutil.which('swiftc'), 'Requires Swift')
-    def test_caption_menu_targets_rotated_text_and_stays_inside_the_canvas(self):
-        target = declaration('TGPhotoEditor', '    static func target(in size:', '\n    }')
-        swift = '''import Foundation
-#if canImport(CoreGraphics)
-import CoreGraphics
-#endif
-enum Anchor {
-''' + target + '''
-}
-let size = CGSize(width: 320, height: 640)
-let extent = CGSize(width: 140, height: 48)
-let center = CGPoint(x: 0.5, y: 0.5)
-let original = Anchor.target(in: size, center: center, extent: extent, angle: 0)
-precondition(original == CGRect(x: 80, y: 290, width: 160, height: 60))
-let rotated = Anchor.target(in: size, center: center, extent: extent, angle: .pi / 2)
-precondition(abs(rotated.width - 60) < 0.001 && abs(rotated.height - 160) < 0.001)
-for frame in [size, CGSize(width: 260, height: 260), CGSize(width: 640, height: 250)] {
-    let canvas = CGRect(origin: .zero, size: frame)
-    for location in [CGPoint.zero, center, CGPoint(x: 1, y: 0), CGPoint(x: 0, y: 1), CGPoint(x: 1, y: 1)] {
-        for angle: CGFloat in [0, .pi / 4, -.pi / 2, .pi] {
-            let rect = Anchor.target(in: frame, center: location, extent: extent, angle: angle)
-            precondition(!rect.isEmpty && canvas.contains(rect))
-        }
-    }
-}
-'''
-        with tempfile.TemporaryDirectory() as work:
-            exe = Path(work) / 'anchor'
-            subprocess.run(['swiftc', '-swift-version', '6', '-', '-o', exe], input=swift, text=True, check=True)
-            subprocess.run([exe], check=True)
-
-    def test_apple_dialog_and_sheet_are_mutually_exclusive(self):
-        presenter = declaration('TGModern', 'private struct TGChoicePresenter<')
-        for expected in ('modern && theme.systemMenus', 'dialog == nil ? item : nil', 'item?.id == id',
-                         '.confirmationDialog(', 'Text(menu.note)', 'choice.chosen', 'choice.danger ? .destructive',
-                         'role: .cancel', 'store.revision == revision', '!store.locked', 'await choice.work()'):
-            self.assertIn(expected, presenter)
-        self.assertIn('modern && nativeDialogs', source('TGTheme'))
+    def test_choices_open_as_moderns_own_sheet(self):
+        presenter = declaration('TGModern', '    func tgChoiceSheet<')
+        self.assertIn('sheet(item: item, onDismiss: onDismiss, content: content)', presenter)
+        self.assertNotIn('confirmationDialog', presenter)
+        self.assertNotIn('systemMenus', source('TGTheme'))
         for view in ('TGCallsViews', 'TGCommunityViews', 'TGStoriesViews', 'TGWallpaperViews'):
             self.assertIn('.tgChoiceSheet(store,', source(view))
 
-    def test_chat_actions_keep_selection_validation_and_folder_refresh(self):
+    def test_chat_actions_keep_selection_validation(self):
         code = source('TGChatListView')
-        actions = declaration('TGChatListView', 'struct TGChatSelectionBar:')
-        self.assertEqual(code.count('ForEach(tgChatBatchOptions,'), 2)
-        for expected in ('modern && theme.systemMenus', 'Menu {', 'batch(request, option.0, true)',
-                         'batch(request, option.0, false)', 'chats.valid(request)', 'presenting: deleting',
-                         'batch(request, "delete", true)', 'chats.selection.subtract(request.peers)'):
-            self.assertIn(expected, actions)
-        folders = declaration('TGChatListView', 'struct TGModernFolderAssignment:')
-        for expected in ('await chats.loadMembership(request)', 'await chats.applyFolder(folder, request: request)',
-                         'folder.chats.contains', 'No folders yet.', 'Reintentar', 'chats.actionSheet?.id == request.id'):
-            self.assertIn(expected, folders)
-        self.assertIn('case .television: return nil', source('TGModern'))
+        self.assertNotIn('systemMenus', code)
+        self.assertNotIn('TGModernFolderAssignment', code)
+        self.assertEqual(code.count('ForEach(tgChatBatchOptions,'), 1)
         self.assertIn('TGChatActionSheet(store: store, chats: chats, request: request, modern: true)', source('TGModern'))
 
     def test_selection_forms_and_contact_actions_keep_their_values(self):
         community = source('TGCommunityViews')
         for expected in ('chosen: option.chosen', 'community.set(field, option.value)', 'danger: action.danger',
                          'community.askLink(data, nil)', 'case .text, .permissions, .invite, .admin, .restrict:',
-                         'selection: $duration', 'tag(Optional(choice.value))', 'TGCommunityChip('):
+                         'TGCommunityChip('):
             self.assertIn(expected, community)
         folder = source('TGFolderEditor')
-        self.assertIn('Picker(t("Folder icon"), selection: $icon)', folder)
+        self.assertNotIn('Picker(t("Folder icon")', folder)
         self.assertIn('Button { choosingIcon = true }', folder)
-        self.assertIn('Text(tgSyncLabel(store, choice, editor.chat)).tag(choice)', source('TGWallpaperViews'))
+        self.assertNotIn('systemMenus', community + folder + source('TGWallpaperViews'))
         contacts = declaration('TGContacts', 'struct TGModernContactsScreen:')
-        for expected in ('if theme.systemMenus', 'if !theme.systemMenus', 'contacts.newGroup()', 'shareSelection(chosen)',
-                         'contacts.selectAll()', 'contacts.clearSelection()'):
+        self.assertNotIn('systemMenus', contacts)
+        for expected in ('contacts.newGroup()', 'contacts.selectAll()', 'contacts.clearSelection()'):
             self.assertIn(expected, contacts)

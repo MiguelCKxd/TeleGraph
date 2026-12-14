@@ -2,10 +2,23 @@
 from tg_ascii.logos import LOGO_PALETTES, mobile_wordmark
 
 
+def android_wordmark(variant):
+    return 'tg_launcher_' + variant.replace('-', '_')
+
+
+def android_wordmarks(variants):
+    # VectorDrawable reads pathData as a string. Store each geometry once across all colour pairs.
+    rows = []
+    for variant in sorted(set(variants)):
+        path = ''.join(f'M{x},{y}H{r}V{b}H{x}Z' for x, y, r, b in mobile_wordmark(variant))
+        rows.append(f'<string name="{android_wordmark(variant)}" translatable="false">{path}</string>')
+    return '<resources>\n' + '\n'.join(rows) + '\n</resources>\n'
+
+
 def android_vector(choice, round_icon):
     variant, theme, color = choice
     background, ink = ('#%02x%02x%02x' % rgb for rgb in LOGO_PALETTES[color][theme])
-    path = ''.join(f'M{x},{y}H{r}V{b}H{x}Z' for x, y, r, b in mobile_wordmark(variant))
+    path = '@string/' + android_wordmark(variant)
     badge = 'M512,0a512,512 0,1 1,-1,0Z' if round_icon else 'M0,0H1024V1024H0Z'
     return (f'<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" '
             f'android:height="48dp" android:viewportWidth="1024" android:viewportHeight="1024">'

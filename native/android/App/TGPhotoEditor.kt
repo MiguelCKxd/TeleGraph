@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.*
@@ -158,7 +159,7 @@ internal fun TGPhotoEditor(store: TGStore, photo: TGAttachment, close: () -> Uni
     val chat = store.conversation
     val input = remember(photo.key) { chat.photoInput() }
     val start = remember(photo.key) { chat.state.value }
-    val source = remember(photo.key) { store.client.resource("/staged", mapOf("key" to photo.key)) }
+    val source = remember(photo.key, LocalTGResourceKey.current) { store.client.resource("/staged", mapOf("key" to photo.key)) }
     // 4.3: a photo of several but the first has a text of its own (seen in the viewer); the first's is the composer's.
     val own = remember(photo.key) { start.ownsCaption(photo.key) }
     PhotoEditor(store, source, close, if (own) start.photoCaptions[photo.key].orEmpty() else input?.text,
@@ -214,19 +215,27 @@ internal fun PhotoEditor(
     sticker: StickerStudio? = null, apply: (suspend (File?, String, String, Boolean) -> Boolean)? = null
 ) {
     val cache = LocalContext.current.cacheDir
-    val studio = remember(source) { PhotoStudio() }
+    // All editor sources are local. Only the server address and token change on resume.
+    // Retry an unfinished download, but keep the decoded file, edits and caption for this photo.
+    val asset = remember(source) {
+        val uri = URI(source)
+        uri.rawPath to uri.rawQuery?.split('&')?.filterNot { it.startsWith("t=") }
+    }
+    var loaded by remember(asset) { mutableStateOf<String?>(null) }
+    val studio = remember(asset) { PhotoStudio() }
     val shell by store.state.collectAsState()
     val revision = remember { shell.revision }
     val scope = rememberCoroutineScope()
-    var original by remember(source) { mutableStateOf<File?>(null) }
-    var base by remember(source) { mutableStateOf<Bitmap?>(null) }
-    var caption by remember(source) { mutableStateOf(initialCaption.orEmpty()) }
-    var quality by remember(source) { mutableStateOf(initialQuality) }
+    var original by remember(asset) { mutableStateOf<File?>(null) }
+    var base by remember(asset) { mutableStateOf<Bitmap?>(null) }
+    var caption by remember(asset) { mutableStateOf(initialCaption.orEmpty()) }
+    var quality by remember(asset) { mutableStateOf(initialQuality) }
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     val theme = LocalTGTheme.current
     LaunchedEffect(shell.revision) { if (shell.revision != revision) close() }
-    LaunchedEffect(source) {
+    LaunchedEffect(loaded ?: source) {
+        failed = false
         var file: File? = null
         try {
             val decoded = withContext(Dispatchers.IO) {
@@ -240,6 +249,7 @@ internal fun PhotoEditor(
             }
             base = decoded
             original = file
+            loaded = source
             awaitCancellation()
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -399,14 +409,10 @@ private fun QualityMenu(store: TGStore, quality: String, set: (String) -> Unit) 
     var menu by remember { mutableStateOf(false) }
     Box {
         PhotoButton(if (quality == "original") store.t("Original") else "HD", quality != "sd") { menu = true }
-        if (LocalTGTheme.current.systemMenus) {
-            TGSystemPopup(menu, { menu = false }, TGAttachment.QUALITIES.map { (value, label) ->
-                TGSystemItem(store.t(label), checked = value == quality) { set(value) }
-            }, Modifier.matchParentSize())
-        } else DropdownMenu(menu, { menu = false }) {
+        DropdownMenu(menu, { menu = false }) {
             TGAttachment.QUALITIES.forEach { (key, name) ->
-                DropdownMenuItem({ Text(store.t(name), color = if (key == quality) photoBlue else Color.White) },
-                    { menu = false; set(key) })
+                DropdownMenuItem({ Text(store.t(name)) }, { menu = false; set(key) },
+                    trailingIcon = if (key == quality) ({ Icon(Icons.Filled.Check, null, tint = photoBlue) }) else null)
             }
         }
     }

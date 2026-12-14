@@ -51,7 +51,10 @@ for language in ["es_ES", "en_US"] {
             let atStart = chat.editedLine(TGMessage(editedAt: minute))!
             let later = chat.editedLine(TGMessage(editedAt: minute + 42))!
             precondition((atStart != later) == (seconds == true))
-            precondition(later.contains(" · ") == (minute != now))
+            // 5.0: in numbers like the read time: «dd/MM/yyyy HH:mm» before today, the time alone today.
+            precondition((later.range(of: #"\d{2}/\d{2}/\d{4} \d{2}:\d{2}"#, options: .regularExpression) != nil)
+                         == (minute != now))
+            precondition(!later.contains(" · "))
             precondition(later.hasPrefix(minute == now ? "Edited today at " : "Edited at "))
         }
     }

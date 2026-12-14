@@ -2,16 +2,29 @@
 import asyncio
 import json
 import os
+import time
 
 from telethon import errors
 from .news_controls import Reader, present
+from .store_restrictions import active, ignored_reasons
 
 
 class MobileNews:
     def invalidate_news(self):
         self._news_epoch = getattr(self, '_news_epoch', 0) + 1
+        self._stop_news_prefetch()
         self._news_owner = None
         self._news_ads = {}
+
+    def _stop_news_prefetch(self):
+        prefetch = getattr(self, '_news_prefetch', None)
+        if prefetch is not None and not prefetch.done():
+            prefetch.cancel()
+        self._news_prefetch = None
+        # The account may already be detached or replaced when the window closes.
+        for task in self.__dict__.pop('_news_settings_tasks', ()):
+            if not task.done():
+                task.cancel()
 
     # 4.1: the newest posts of each section stay on the device, with the account's data, so «Noticias» shows
     # them at once next time while Telegram answers. They go with the account (logout) and with the app's data.
@@ -19,7 +32,7 @@ class MobileNews:
     # 4.3: the posts are shown without waiting more than this for Telegram's sponsored posts of the first page
     # (they are a separate read that was often the slower one), and the first page of each section is read in
     # the background soon after connecting, so «Noticias» opens on recent posts.
-    NEWS_ADS_GRACE = 1.5
+    NEWS_ADS_GRACE = .35
     NEWS_PREFETCH_DELAY = 8
     NEWS_PREFETCH_AGE = 600
 
@@ -28,15 +41,24 @@ class MobileNews:
             raise ValueError('Invalid news page')
         return self.root / 'mobile' / f'news-{account}-{section}.json'
 
+    def _news_policy(self):
+        return sorted(ignored_reasons(getattr(self.backend, '_capability_config', None) or {}))
+
     def _keep_news(self, account, section, rows):
         path = self._news_kept(account, section)
         partial = path.with_name(path.name + '.partial')
         try:
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            partial.write_text(json.dumps(list(rows)[:self.KEPT_NEWS]), encoding='utf-8')
+            kept = rows[:self.KEPT_NEWS]
+            if active():
+                kept = {'ios_policy': self._news_policy(), 'rows': kept}
+            partial.write_text(json.dumps(kept, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
             os.replace(partial, path)
         except (OSError, TypeError, ValueError):
-            partial.unlink(missing_ok=True)
+            try:
+                partial.unlink(missing_ok=True)
+            except OSError:
+                pass  # A full or read-only cache must not break the network response.
 
     async def api_news_kept(self, account, section):
         """The posts kept from the last first page of a section, or none."""
@@ -46,8 +68,17 @@ class MobileNews:
             rows = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             return {'rows': []}
+        # A development build can have stored unfiltered rows. Never expose them in a store build.
+        if active():
+            if not isinstance(rows, dict) or rows.get('ios_policy') != self._news_policy():
+                return {'rows': []}
+            rows = rows.get('rows')
         reader = self._reader(account)
-        kept = reader.allowed([row for row in rows if isinstance(row, dict)]) if isinstance(rows, list) else []
+        if not isinstance(rows, list):
+            return {'rows': []}
+        kept = reader.allowed([r for r in rows[:self.KEPT_NEWS] if isinstance(r, dict)
+                               and type(r.get('peer')) is int and type(r.get('id')) is int
+                               and type(r.get('date', 0)) is int])
         reader.actions.register(section, kept, {})
         return {'rows': kept}
 
@@ -72,93 +103,143 @@ class MobileNews:
         return reader
 
     async def api_news_page(self, account, section, cursor=None, limit=20, first=True, refresh=False, query=''):
-        from tg_ascii.news_feed import news_page
+        return await self._news_page(account, section, cursor, limit, first, refresh, query)
+
+    async def _news_page(self, account, section, cursor, limit, first, refresh, query, *, prefetch=False):
         if (type(first) is not bool or section not in ('added', 'for_you') or type(refresh) is not bool
+                or type(limit) is not int or not 1 <= limit <= 50
                 or not isinstance(query, str) or len(query) > 512):
             raise ValueError('Invalid news page')
-        backend = self._news_backend(account)
-        generation, epoch = self._push_generation, getattr(self, '_news_epoch', 0)
-        owner = (account, id(backend), generation)
+        reader = self._reader(account)
+        token = reader.current()
+        owner = (account, id(reader.backend), token[0])
         if getattr(self, '_news_owner', None) != owner:
             self._news_ads = {}
             self._news_owner = owner
-        # 4.1: each post brings its blurred preview (a tiny JPEG Telegram already sends), so the feed shows
-        # its pictures at once instead of waiting for one download per post.
-        reader = self._reader(account)
-        revision = reader.revision
         query = query.strip() if section == 'for_you' else ''
-        metadata = {}
-        options = dict(embedded_previews=True)
-        if section == 'for_you':
-            options.update(query=query, refresh=refresh, metadata=metadata)
+        # A second For You page has no cursor either. It must not replace the first page on disk.
+        head = first and not query and cursor is None
+        if head and refresh:
+            reader.heads[section] = object()
+        edition = reader.edition(section)
+        key = (token, section, limit, edition)
         ads = None
-        if first and not query:
+        if first and not query and not prefetch:
             from tg_ascii.news_feed import _sponsored, functions
             feed = getattr(functions, 'feed', None)
             if feed is not None:
-                ads = asyncio.ensure_future(_sponsored(backend.client, feed, section))
+                ads = asyncio.create_task(reader.shared(('ads', token, section, edition),
+                                                        lambda: _sponsored(reader.client, feed, section)))
+
+        async def read():
+            return await self._read_news(reader, token, section, cursor, limit, refresh, query, head, edition)
+
         try:
-            result = await asyncio.wait_for(news_page(backend.client, section, cursor, limit, False,
-                                                      **options), 45)
+            if head:
+                result = await reader.shared(key, read)
+            else:
+                result = await read()
+            reader.check(token)
             if ads is not None and result.get('status') == 'ok':
                 done, _ = await asyncio.wait({ads}, timeout=self.NEWS_ADS_GRACE)
-                result['sponsored'], result['ad_policy'] = [], {}
-                if done and ads.exception() is None:  # Sponsored posts never hide the feed (as news_page).
-                    result['sponsored'], result['ad_policy'] = ads.result()
+                reader.check(token)
+                sponsored, policy = [], {}
+                if done and not ads.cancelled() and ads.exception() is None:
+                    sponsored, policy = ads.result()
+                result = dict(result, sponsored=sponsored, ad_policy=policy)
         finally:
-            if ads is not None and not ads.done():
-                ads.cancel()
-        if (self._news_backend(account) is not backend or self._push_generation != generation
-                or getattr(self, '_news_epoch', 0) != epoch):
-            raise PermissionError('News view changed')
+            if ads is not None:
+                if not ads.done():
+                    ads.cancel()
+                await asyncio.gather(ads, return_exceptions=True)
+
+        # Closing the ad request can suspend this coroutine too. Authorize nothing until it is done.
+        reader.check_page(token, section, edition)
         if first:
             for ad in result.get('sponsored', ()):
                 self._news_ads[(section, ad['id'])] = None
             while len(self._news_ads) > 256:
                 self._news_ads.pop(next(iter(self._news_ads)))
-        if result.get('status') == 'ok':
-            rows = result.get('rows', [])
-            interests = result.get('interests_at', -1)
-            before = {id(row) for row in rows[:interests]} if interests >= 0 else set()
-            rows = reader.allowed(present(self, backend, rows))
-            reader.actions.register(section, rows, metadata, query)
-            if section == 'for_you':
-                try:
-                    await asyncio.wait_for(reader.translate(rows), 8)
-                except (errors.RPCError, OSError, ValueError, ImportError):
-                    pass  # The original posts are usable when translation is unavailable.
-            reader.check((generation, epoch))
-            rows = reader.allowed(rows)
-            result['rows'] = rows
-            if interests >= 0:
-                result['interests_at'] = sum(id(row) in before for row in rows)
-            if cursor is None and not query and revision == reader.revision:
-                self._keep_news(account, section, rows)
+        if result.get('rows') and (reader.hidden_peers or reader.dismissed):
+            rows_before_ads = result['rows']
+            visible = reader.allowed(rows_before_ads)
+            if len(visible) != len(result['rows']):
+                result = dict(result, rows=visible)
+                if result.get('interests_at', -1) >= 0:
+                    result['interests_at'] = len(reader.allowed(rows_before_ads[:result['interests_at']]))
+        return result
+
+    async def _read_news(self, reader, token, section, cursor, limit, refresh, query, head, edition):
+        from tg_ascii.news_feed import news_page
+        reader.check_page(token, section, edition)
+        metadata = {}
+        options = dict(embedded_previews=True)
+        if section == 'for_you':
+            options.update(query=query, refresh=refresh, metadata=metadata)
+
+        # A page may contain only service messages, hidden channels or posts unavailable on this
+        # platform. Follow at most two advancing cursors, without an unbounded scan or a new timeout.
+        async with asyncio.timeout(45):
+            for _ in range(3):
+                result = await news_page(reader.client, section, cursor, limit, False, **options)
+                reader.check_page(token, section, edition)
+                if result.get('status') != 'ok':
+                    return result
+                rows = result.get('rows', [])
+                interests = result.get('interests_at', -1)
+                before = {id(row) for row in rows[:interests]} if interests >= 0 else set()
+                rows = reader.allowed(present(self, reader.backend, rows))
+                next_cursor = result.get('cursor')
+                if (rows or section != 'added' or not result.get('more')
+                        or not next_cursor or next_cursor == cursor):
+                    break
+                cursor = next_cursor
+        if section == 'for_you':
+            try:
+                await asyncio.wait_for(reader.translate(rows), 8)
+            except (errors.RPCError, OSError, ValueError, ImportError):
+                pass  # Use original posts if translation is unavailable.
+        reader.check_page(token, section, edition)
+        rows = reader.allowed(rows)
+        result['rows'] = rows
+        if interests >= 0:
+            result['interests_at'] = sum(id(row) in before for row in rows)
+        reader.actions.register(section, rows, metadata, query)
+        if head and (rows or not result.get('more')):
+            self._keep_news(reader.account, section, rows)
         return result
 
     def prefetch_news_soon(self, account):
         """Read the first page of each section a little after connecting, unless it was kept recently."""
-        if getattr(self, '_news_prefetch', None) is not None and not self._news_prefetch.done():
+        if self.in_background or self.locked:
             return
+        pending = getattr(self, '_news_prefetch', None)
+        if pending is not None and not pending.done():
+            if self._news_prefetch_account == account:
+                return
+            pending.cancel()
+        self._news_prefetch_account = account
         self._news_prefetch = self.loop.create_task(self._prefetch_news(account))
 
     async def _prefetch_news(self, account):
-        import time
         await asyncio.sleep(self.NEWS_PREFETCH_DELAY)
-        for section in ('added', 'for_you'):
+
+        async def prefetch(section):
             try:
                 kept = self._news_kept(account, section).stat().st_mtime
             except (OSError, ValueError):
                 kept = 0
-            if time.time() - kept < self.NEWS_PREFETCH_AGE:
-                continue
             try:
-                await self.api_news_page(account, section, first=False)
-            except (PermissionError, ValueError, ConnectionError, OSError, asyncio.TimeoutError):
-                return  # Another account, locked, in the background or offline: the window reads it when opened.
-            except Exception as exc:  # Telegram refused the feed (not available for this account): leave it.
+                if (time.time() - kept < self.NEWS_PREFETCH_AGE
+                        and (await self.api_news_kept(account, section))['rows']):
+                    return
+                await self._news_page(account, section, None, 20, True, False, '', prefetch=True)
+            except (PermissionError, ValueError, OSError, errors.RPCError):
+                return  # A failure of one section need not prevent loading the other.
+            except Exception as exc:
                 print('news prefetch:', type(exc).__name__)
-                return
+
+        await asyncio.gather(prefetch('added'), prefetch('for_you'))
 
     async def api_news_ad_event(self, account, section, ad_id, clicked=False):
         from tg_ascii.news_feed import news_ad_event

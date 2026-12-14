@@ -558,7 +558,7 @@ private struct TGCallSheets: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .tgChoiceSheet(store, item: $calls.sheet, modern: modern, onDismiss: calls.sheetGone, choices: choices) { sheet in
+            .tgChoiceSheet(store, item: $calls.sheet, modern: modern, onDismiss: calls.sheetGone) { sheet in
                 switch sheet {
                 case .group, .person, .conference:
                     if let menu = choices(sheet) {

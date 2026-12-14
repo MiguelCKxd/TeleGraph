@@ -11,7 +11,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.sync.Mutex
@@ -128,16 +130,20 @@ internal fun stickerFrame(store: TGStore, url: String, size: Int = 64): State<Im
     val enabled by remember(store) {
         store.state.map { it.animatedEmoji && !it.locked }.distinctUntilChanged()
     }.collectAsState(store.state.value.let { it.animatedEmoji && !it.locked })
+    val window = LocalWindowInfo.current
     val play = enabled && !LocalTGTheme.current.reduceMotion
     return key(url, play, size) {
         produceState<ImageBitmap?>(null) {
             if (!play) return@produceState
-            val loop = StickerMotion.load(view.context, url, size) ?: return@produceState
-            while (isActive) {
-                if (!view.isShown || !view.hasWindowFocus()) { delay(250); continue }
-                val time = android.os.SystemClock.uptimeMillis() % loop.duration
-                value = loop.frames[(time * loop.frames.size / loop.duration).toInt()]
-                delay((loop.duration / loop.frames.size).coerceAtLeast(32))
+            // Keep the frame while another window has focus. No timers or decode work while hidden.
+            snapshotFlow { window.isWindowFocused }.collectLatest { focused ->
+                if (!focused) return@collectLatest
+                val loop = StickerMotion.load(view.context, url, size) ?: return@collectLatest
+                while (isActive) {
+                    val time = android.os.SystemClock.uptimeMillis() % loop.duration
+                    value = loop.frames[(time * loop.frames.size / loop.duration).toInt()]
+                    delay((loop.duration / loop.frames.size).coerceAtLeast(32))
+                }
             }
         }
     }
@@ -146,7 +152,7 @@ internal fun stickerFrame(store: TGStore, url: String, size: Int = 64): State<Im
 @Composable
 internal fun standardFrame(store: TGStore, emoji: String, size: Int = 64, client: TGClient = store.client): State<ImageBitmap?> {
     val owner = client.windowAccount ?: store.state.value.account
-    val url = remember(client, owner, emoji) {
+    val url = remember(client, LocalTGResourceKey.current, owner, emoji) {
         (owner?.let(client::forAccount) ?: client).resource("/sticker", mapOf("emoji" to emoji))
     }
     return stickerFrame(store, url, size)

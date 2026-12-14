@@ -22,6 +22,16 @@ public final class TGNativeRoot: NSObject {
     @MainActor private static var host: UIViewController?
     @MainActor private static var previous: UIViewController?
     @MainActor private static var store: AnyObject?
+    /// 5.0: a store replaced (new port, other design) stays alive a while after `stop()`. Its screens' models hold
+    /// it `unowned`, and a request already on its way could come back and read it once it was gone, which ends the
+    /// app. Three minutes outlast any request and its retries; then it is let go.
+    @MainActor private static var retired: [(store: AnyObject, until: Date)] = []
+
+    @MainActor private static func retire(_ old: AnyObject?) {
+        let now = Date()
+        retired.removeAll { $0.until < now }
+        if let old { retired.append((old, now.addingTimeInterval(180))) }
+    }
 
     /// Whether this device can show the native interface (SwiftUI of iOS 17).
     @objc public static var supported: Bool {
@@ -66,21 +76,18 @@ public final class TGNativeRoot: NSObject {
     public static func finishChat(_ controller: UIViewController, completion: @escaping @MainActor () -> Void) {
         guard #available(iOS 17.0, *), let chat = controller as? TGSystemChatController else { completion(); return }
         chat.store.stop()
+        retire(chat.store)
         Task { await chat.store.windows.closeScene(); completion() }
     }
 
-    /// The local server came back on another port (iOS closes it in the background): reconnect.
+    /// The local server came back on another port (iOS closes it in the background): the interface on screen
+    /// follows it. 5.0: it used to be replaced by a new one, which started again from «Conectando…» with the
+    /// default look, an empty list and the first tab, every time the app was opened after a long while.
     @MainActor
     @objc(setPort:token:)
     public static func set(port: Int, token: String) {
-        guard #available(iOS 17.0, *), let window = host?.view.window, let old = store as? TGStore else { return }
-        old.stop()
-        let model = TGStore(client: TGClient(port: port, token: token))
-        store = model
-        let controller = UIHostingController(rootView: TGRootView(store: model))
-        controller.view.backgroundColor = .clear
-        host = controller
-        window.rootViewController = controller
+        guard #available(iOS 17.0, *), host != nil, let current = store as? TGStore else { return }
+        current.move(port: port, token: token)
     }
 
     /// Puts back the window's previous content (the web interface).
@@ -89,6 +96,7 @@ public final class TGNativeRoot: NSObject {
     public static func detach(from window: UIWindow) {
         guard host != nil else { return }
         if #available(iOS 17.0, *) { (store as? TGStore)?.stop() }
+        retire(store)
         if let previous { window.rootViewController = previous }
         host = nil
         previous = nil

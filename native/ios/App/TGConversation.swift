@@ -488,9 +488,12 @@ extension TGMessage {
     /// An album of photos and videos, drawn as a grid; an album of files is drawn as their list.
     var visualAlbum: Bool { albumItems.count > 1 && albumItems.allSatisfy(\.visual) }
 
+    /// One detector for every message: building it is far dearer than a match, and the menus ask per row.
+    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
     /// The first link in what it says, for «Open link» and «Copy link».
     public var link: URL? {
-        guard !body.isEmpty, let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
+        guard !body.isEmpty, let detector = Self.linkDetector else { return nil }
         let found = detector.firstMatch(in: body, range: NSRange(body.startIndex..., in: body))?.url
         return found.flatMap { ["http", "https", "tg"].contains($0.scheme?.lowercased() ?? "") ? $0 : nil }
     }
@@ -534,9 +537,10 @@ public final class TGConversation: ObservableObject {
     private var receivedDraft = false
     /// The header's line under the name («online», «last seen…», «3 members»).
     @Published public private(set) var status = ""
-    /// The draft as the core keeps it: the composer starts from it.
-    @Published public private(set) var draft = ""
-    @Published public private(set) var draftReply: Int64?
+    /// The draft as the core keeps it: the composer starts from it. No view draws it, so saving it after
+    /// a pause in typing does not redraw the chat.
+    public private(set) var draft = ""
+    public private(set) var draftReply: Int64?
     /// The message the next one answers, and the one being edited.
     @Published public private(set) var replyTo: Int64?
     @Published public private(set) var editing: Int64?
@@ -602,6 +606,21 @@ public final class TGConversation: ObservableObject {
     private var translating: Task<Void, Never>?
 
     private var loadTask: Task<Void, Never>?
+    /// The newest messages of the chats closed lately (by account and peer, the most recent last): a chat opened
+    /// again shows them at once instead of «Cargando…» during the whole push, until its first page replaces them.
+    /// Only in memory, only plain chats (never a topic or a post's comments).
+    private var snapshots: [String: [TGMessage]] = [:]
+    private var snapshotOrder: [String] = []
+    private static let snapshotMessages = 60
+    private static let snapshotChats = 8
+    /// The messages on screen that only the snapshot brought: the first page takes their place. A live event
+    /// for one of them makes it a message of this opening.
+    private var snapshotOnly: Set<Int64> = []
+    /// Every message the snapshot brought, edited meanwhile or not.
+    private var snapshotShown: Set<Int64> = []
+    /// The pinned messages that came before the first page: they come with it, so the bar does not push the
+    /// list down a moment after it.
+    private var earlyPinned: [TGMessage]?
     // The core clears its active peer on close. A rapid reopen must follow
     // that peer's final draft and close, without delaying unrelated opens.
     private var closing: [Int64: (session: UUID, task: Task<Void, Never>)] = [:]
@@ -680,9 +699,13 @@ public final class TGConversation: ObservableObject {
     }
 
     var rows: TGChatRows { TGChatRows(messages: messages, pending: pending) }
+    /// The same as `rows.isEmpty`, without walking the whole history to build the rows.
+    var rowsEmpty: Bool { messages.isEmpty && pending.isEmpty }
 
     /// Follows the store: another account, the lock or signing out closes the chat.
     func follow() {
+        // Locked or signed out: nothing of the chats stays in memory to be shown again.
+        if store.locked || store.stage != .ready { forgetSnapshots() }
         guard peer != nil else { return }
         if store.locked || store.stage != .ready || store.account != account { close() }
     }
@@ -701,6 +724,9 @@ public final class TGConversation: ObservableObject {
         discussion = nil
         cursor = nil
         messages = []
+        snapshotOnly = []
+        snapshotShown = []
+        earlyPinned = nil
         loading = false
         loadingOlder = false
         reachedStart = false
@@ -789,32 +815,49 @@ public final class TGConversation: ObservableObject {
         }
         scheduledNext = nil
         loading = true
+        // The chat as it was left, while its first page comes (`loading` stays true until then).
+        if topic == nil, let account, let kept = snapshots[Self.snapshotKey(account, peer)] {
+            messages = kept
+            snapshotOnly = Set(kept.map(\.id))
+            snapshotShown = snapshotOnly
+        }
         let openedAt = composerRevision
         let previous = closing[peer]?.task
+        let spot = topic.map { Place.topic($0.id) }, root = thread, session = composeSession
         loadTask = Task { [weak self] in
             await previous?.value
             guard let self, !Task.isCancelled else { return }
+            // The pinned messages are asked for with the page, not after it: the bar comes with the messages.
+            let pins = Task { [weak self] in
+                guard let list = try? await self?.api.pinned(peer: Self.number(peer), threadRoot: root), list.array != nil,
+                      let self, !Task.isCancelled, session == composeSession, current(peer, account, place: spot) else { return }
+                let next = TGMessage.list(list)
+                if loading { earlyPinned = next } else if next != pinned { pinned = next }
+            }
             let answer: JSONValue?
             if let topic {
                 // A topic's messages come with its answer; no `history` follows.
                 do {
                     answer = try await api.forumOpen(peer: Self.number(peer), topicId: Self.number(topic.id), account: account.map(JSONValue.string))
                 } catch {
+                    pins.cancel()
                     guard current(peer, account, place: .topic(topic.id)), !Task.isCancelled else { return }
                     store.toast = store.failureText(error) ?? store.toast
-                    loading = false
+                    failedLoading()
                     return
                 }
             } else {
                 answer = try? await api.open(peer: Self.number(peer), read: previewing ? .bool(false) : nil)
             }
-            guard current(peer, account, place: topic.map { .topic($0.id) }), !Task.isCancelled else { return }
+            guard current(peer, account, place: spot), !Task.isCancelled else { pins.cancel(); return }
             guard let answer, answer.object != nil else {
-                loading = false
+                pins.cancel()
+                failedLoading()
                 return
             }
             if topic == nil, answer["forum"]?.bool == true {
                 // A group with topics that its row did not announce: the screen shows its topics instead.
+                pins.cancel()
                 store.forums.remember(peer)
                 reset()
                 return
@@ -828,8 +871,12 @@ public final class TGConversation: ObservableObject {
                 // Phase 3l: the chat's own translation (a topic's is not asked for here).
                 adoptTranslation(answer, fresh: true)
             }
-            // A live edit or a history event may have beaten the cached page.
-            if loading { messages = Self.merge(page, messages); loading = false }
+            // A live edit or a history event may have beaten the cached page. What only the snapshot brought
+            // gives way to it; around a message gone to meanwhile, those messages stay (as after `history`).
+            if loading {
+                if !detached { messages = Self.merge(page, withoutSnapshot(messages, before: page.first?.id)) }
+                finishLoading()
+            }
             translatePending()
             adoptOpening(answer, thread: topic?.id, revision: openedAt)
             if let choices = try? await api.defaultReactionChoices(), current(peer, account) {
@@ -838,8 +885,63 @@ public final class TGConversation: ObservableObject {
                 if !quick.isEmpty && reactionChoices != quick { reactionChoices = quick }
                 doubleTapReaction = choices["current"]?.string ?? "👍"
             }
-            await loadPinned()
         }
+    }
+
+    /// The first page is here: the snapshot's messages are gone from the screen, the pinned messages that
+    /// came first join it in the same update.
+    private func finishLoading() {
+        snapshotOnly = []
+        snapshotShown = []
+        if let early = earlyPinned {
+            earlyPinned = nil
+            if early != pinned { pinned = early }
+        }
+        loading = false
+    }
+
+    /// No page came: the chat shows what it would have without the snapshot (only what live events brought).
+    private func failedLoading() {
+        earlyPinned = nil
+        if !snapshotOnly.isEmpty { messages = withoutSnapshot(messages) }
+        snapshotOnly = []
+        snapshotShown = []
+        loading = false
+    }
+
+    /// `rows` without the messages that only the snapshot brought, nor those it brought (edited meanwhile)
+    /// older than `oldest`, the first page's first: kept before it, they would stand apart, with a gap between.
+    private func withoutSnapshot(_ rows: [TGMessage], before oldest: Int64? = nil) -> [TGMessage] {
+        if snapshotShown.isEmpty { return rows }
+        return rows.filter { !snapshotOnly.contains($0.id) && !(snapshotShown.contains($0.id) && $0.id < (oldest ?? .min)) }
+    }
+
+    private static func snapshotKey(_ account: String, _ peer: Int64) -> String { "\(account)/\(peer)" }
+
+    /// Keeps the newest messages of the chat being closed (an album is never cut in two).
+    private func keepSnapshot() {
+        guard let peer, let account else { return }
+        guard !store.locked, store.stage == .ready, store.account == account else {
+            forgetSnapshots()
+            return
+        }
+        // Only a chat's own newest messages, as its first page would bring them.
+        guard topic == nil, discussion == nil, !detached, !loading, !messages.isEmpty else { return }
+        var start = max(0, messages.count - Self.snapshotMessages)
+        while start > 0, start < messages.count, let album = messages[start].album, messages[start - 1].album == album {
+            start += 1
+        }
+        guard start < messages.count else { return }
+        let key = Self.snapshotKey(account, peer)
+        snapshots[key] = Array(messages[start...])
+        snapshotOrder.removeAll { $0 == key }
+        snapshotOrder.append(key)
+        while snapshotOrder.count > Self.snapshotChats { snapshots[snapshotOrder.removeFirst()] = nil }
+    }
+
+    private func forgetSnapshots() {
+        snapshots = [:]
+        snapshotOrder = []
     }
 
     /// Phase 3j: the comments of the channel `source`'s `post` (app.js loadComments): the core opens its
@@ -909,8 +1011,15 @@ public final class TGConversation: ObservableObject {
 
     /// Phase 3j: «Clear history» went through: nothing of this chat stays on the screen (app.js leaveItems).
     func cleared(_ chat: Int64) {
+        if let account = store.account {
+            let key = Self.snapshotKey(account, chat)
+            snapshots[key] = nil
+            snapshotOrder.removeAll { $0 == key }
+        }
         guard peer == chat, threadRoot == nil else { return }
         messages = []
+        snapshotOnly = []
+        snapshotShown = []
         pinned = []
         selection = nil
         replyTo = nil
@@ -934,6 +1043,7 @@ public final class TGConversation: ObservableObject {
 
     public func close() {
         guard let peer else { return }
+        keepSnapshot()
         loadTask?.cancel()
         draftTask?.cancel()
         draftTask = nil
@@ -1945,16 +2055,15 @@ public final class TGConversation: ObservableObject {
         return formatter.string(from: Date(timeIntervalSince1970: seconds))
     }
 
+    /// 5.0: in numbers, as the core writes when a message was read («10/12/2026 12:32», or the time alone today), so
+    /// «Read» and «Edited» read alike and each fits on one line of the menu.
     private func menuDate(_ seconds: Double) -> String {
         let date = Date(timeIntervalSince1970: seconds)
         let formatter = DateFormatter()
-        formatter.locale = TGJoined.locale(store.language)
-        formatter.timeStyle = store.settings["show_seconds"]?.bool == true ? .medium : .short
-        let time = formatter.string(from: date)
-        if Calendar.current.isDateInToday(date) { return time }
-        formatter.timeStyle = .none
-        formatter.dateStyle = .medium
-        return time + " · " + formatter.string(from: date)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        let time = store.settings["show_seconds"]?.bool == true ? "HH:mm:ss" : "HH:mm"
+        formatter.dateFormat = Calendar.current.isDateInToday(date) ? time : "dd/MM/yyyy " + time
+        return formatter.string(from: date)
     }
 
     public func editedLine(_ message: TGMessage) -> String? {
@@ -2228,7 +2337,8 @@ public final class TGConversation: ObservableObject {
     public func jump(_ id: Int64) async {
         guard let peer else { return }
         let account = self.account, place = place, topicValue = topicValue, root = discussion?.root, threaded = threadRoot != nil
-        if message(id) == nil {
+        // A message only the snapshot shows may be gone from the first page: the messages around it are asked for.
+        if message(id) == nil || snapshotOnly.contains(id) {
             let page = await answer(peer, account) {
                 if let root {
                     try await self.api.context(peer: Self.number(peer), id: Self.number(id), account: account.map(JSONValue.string),
@@ -2250,6 +2360,8 @@ public final class TGConversation: ObservableObject {
                 return
             }
             messages = Self.ordered(around)
+            snapshotOnly = []
+            snapshotShown = []
             reachedStart = false
             detached = true
             wantsLatest = false
@@ -2379,18 +2491,20 @@ public final class TGConversation: ObservableObject {
                 detached = false
                 wantsLatest = false
                 reachedStart = false
-                loading = false
+                finishLoading()
                 focus = nil
                 focusRevision += 1
                 return true
             }
             // Reading the messages around an old one: they stay until the newest are asked for.
             if detached { return true }
+            // The snapshot shown while opening is no earlier page: kept before these, it could leave a gap.
+            if loading, !snapshotShown.isEmpty { messages = withoutSnapshot(messages, before: fresh.first?.id) }
             // The latest messages again: the earlier pages already loaded stay before them (app.js).
             let oldest = fresh.first?.id ?? .max
             let start = TGChatRows.lowerBound(messages, oldest)
             if !messages[start...].elementsEqual(fresh) { messages.replaceSubrange(start..., with: fresh) }
-            if loading { loading = false }
+            if loading { finishLoading() }
         case "message":
             // In a topic, only what is written to it (app.js: message.topic_id === open.topic.id); in a post's
             // comments, only what answers in them (message.thread_root === open.thread.root).
@@ -2402,6 +2516,7 @@ public final class TGConversation: ObservableObject {
                         let key = lingering.removeFirst()
                         pending.removeAll { $0.key == key }
                     }
+                    snapshotOnly.remove(message.id)
                     upsert(message)
                     translatePending()
                 }
@@ -2410,12 +2525,14 @@ public final class TGConversation: ObservableObject {
             // 4.3: a transcription asked for, or finished by Telegram later, goes under its message.
             guard let id = data["id"]?.int else { break }
             if let index = messages.firstIndex(where: { $0.id == id }) {
+                snapshotOnly.remove(id)
                 messages[index].transcript = data["text"]?.string ?? ""
                 messages[index].transcriptPending = data["pending"]?.bool ?? false
             }
         case "edit":
             if let message = TGMessage(data["message"]) {
                 retranslate([message])
+                snapshotOnly.remove(message.id)
                 replace(message)
                 translatePending()
             }

@@ -157,20 +157,25 @@ data class TGNewsPage(
     /** Position in organic posts, independent of how many ads the server places before it. */
     val interestsAt: Int = -1,
 ) {
-    /** The next sponsored post, once enough posts came before it (news.js addDueAd). */
-    fun withDueAd(): TGNewsPage {
-        if (ads.isEmpty() || seen.size < nextAd) return this
-        return copy(items = items + TGNewsItem.Ad(ads.first()), ads = ads.drop(1), nextAd = seen.size + adGap)
-    }
-
-    /** A page of posts: the new ones, each followed by a sponsored post when one is due. */
+    /** Copy the previous page just once, including when a group spans several channels. */
     fun adding(posts: List<TGNewsPost>): TGNewsPage {
-        var page = withDueAd()
-        for (post in posts) {
-            if (post.key in page.seen) continue
-            page = page.copy(seen = page.seen + post.key, items = page.items + TGNewsItem.Post(post)).withDueAd()
+        val added = items.toMutableList()
+        val known = seen.toMutableSet()
+        var inserted = 0
+        var next = nextAd
+        fun placeAd() {
+            if (inserted < ads.size && known.size >= next) {
+                added.add(TGNewsItem.Ad(ads[inserted++]))
+                next = known.size + adGap
+            }
         }
-        return page
+        placeAd()
+        for (post in posts) {
+            if (!known.add(post.key)) continue
+            added.add(TGNewsItem.Post(post))
+            placeAd()
+        }
+        return copy(items = added, seen = known, ads = ads.drop(inserted), nextAd = next)
     }
 }
 
@@ -285,6 +290,7 @@ class TGNews(private val store: TGStore) {
     private val t: (String) -> String = store::t
     /** Each page asked for, by section: an answer for an older one (before «Actualizar») is dropped. */
     private var serial = 0
+    private var selecting = 0
     private val asking = mutableMapOf<String, Int>()
 
     private fun current(): Boolean = store.state.value.let { it.account == account && !it.locked }
@@ -325,11 +331,13 @@ class TGNews(private val store: TGStore) {
 
     private fun problem(error: Exception): String = (error as? TGClientError.Core)?.message ?: t("No disponible")
 
-    private fun adopt(data: JSONObject) {
+    private fun adopt(data: JSONObject, selection: String? = null) {
         val old = mutable.value
         val before = old.settings
         val settings = before.updated(data)
-        val section = data.optString("section").takeIf { id -> SECTIONS.any { it.first == id } } ?: old.section
+        val section = selection ?: data.optString("section").takeIf { id ->
+            selecting == 0 && SECTIONS.any { it.first == id }
+        } ?: old.section
         val reset = mutableSetOf<String>()
         if (settings.includeArchived != before.includeArchived || settings.folderIds != before.folderIds) reset += "added"
         // An interest chip remains under the user's finger while choosing more than one topic.
@@ -384,16 +392,15 @@ class TGNews(private val store: TGStore) {
     /** Let the saved posts appear without waiting for the network settings request. */
     suspend fun appear() = coroutineScope {
         val initial = visibleKey()
-        val snapshot = launch { if (initial != SEARCH) seed(initial) }
+        launch { ensurePage() }
         syncSettings()
-        snapshot.join()
-        ensurePage(seeded = initial)
+        if (visibleKey() != initial || !page(initial).tried) ensurePage()
     }
 
-    private suspend fun ensurePage(seeded: String? = null) {
+    private suspend fun ensurePage() {
         val key = visibleKey()
         if (!current() || page(key).tried) return
-        if (key != SEARCH && key != seeded) seed(key)
+        if (key != SEARCH) seed(key)
         if (!page(key).tried && key == visibleKey()) load(key)
     }
 
@@ -432,21 +439,23 @@ class TGNews(private val store: TGStore) {
         val rows = value.optJSONArray("rows")
         val posts = (0 until (rows?.length() ?: 0)).mapNotNull { TGNewsPost.from(rows?.optJSONObject(it)) }
         if (posts.isEmpty()) return
-        var seeded = page
-        for (post in posts) {
-            if (post.key in seeded.seen) continue
-            seeded = seeded.copy(seen = seeded.seen + post.key, items = seeded.items + TGNewsItem.Post(post))
-        }
-        put(key, seeded.copy(kept = true))
+        put(key, page.adding(posts).copy(kept = true))
     }
 
     suspend fun choose(key: String) {
         if (key == mutable.value.section || !current() || SECTIONS.none { it.first == key }) return
-        if (!change("section", key)) {
-            // An unsupported settings API must never make either section inaccessible.
-            if (!current()) return
-            adopt(JSONObject().put("section", key))
+        // Move at the tap. A slow write or an older reply must not send us back to the previous tab.
+        adopt(JSONObject(), selection = key)
+        coroutineScope {
+            launch { ensurePage() }
+            selecting++
+            try {
+                change("section", key)
+            } finally {
+                selecting--
+            }
         }
+        // The reply may have changed filters and invalidated the page that loaded during the write.
         ensurePage()
     }
 
@@ -455,7 +464,8 @@ class TGNews(private val store: TGStore) {
         if (!current()) return
         val key = visibleKey()
         asking.remove(key)
-        put(key, TGNewsPage())
+        val visible = page(key)
+        put(key, TGNewsPage(items = visible.items, seen = visible.seen, kept = visible.items.isNotEmpty()))
         load(key, refresh = true)
     }
 
@@ -521,7 +531,10 @@ class TGNews(private val store: TGStore) {
             put(key, page(key).copy(loading = false, status = t("No se pudieron cargar las noticias."),
                 detail = (error as? TGClientError.Core)?.message, action = "Reintentar"))
         } finally {
-            if (asking[key] == asked && page(key).loading) put(key, before)
+            if (asking[key] == asked && page(key).loading) {
+                // A cancelled retry must not restore its predecessor's permanent loading flag.
+                put(key, if (again) before.copy(loading = false, tried = false, status = "") else before)
+            }
         }
     }
 

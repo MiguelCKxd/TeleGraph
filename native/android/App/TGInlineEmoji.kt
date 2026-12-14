@@ -55,7 +55,7 @@ internal fun tgComposerArt(store: TGStore, state: TGConversationState, field: Te
     val owner = store.state.value.account
     val client = remember(store.client, owner) { owner?.let(store.client::forAccount) ?: store.client }
     for (id in ids) key(id) {
-        val url = remember(client) { client.resource("/sticker", mapOf("id" to id)) }
+        val url = remember(client, LocalTGResourceKey.current) { client.resource("/sticker", mapOf("id" to id)) }
         motion[id] = stickerFrame(store, url)
         (rememberStickerPicture(url) ?: motion.getValue(id).value)?.let { images[id] = it }
     }

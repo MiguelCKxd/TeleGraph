@@ -240,10 +240,7 @@ private fun TGDownloadQuestions(store: TGStore, choosing: TGDownload?, deleting:
     val wrap: @Composable (@Composable () -> Unit) -> Unit = { content -> TGModernMaterial(content) }
     choosing?.let { item ->
         val choices = listOf("Guardar en archivos" to "save", "Guardar en galería" to "save_gallery")
-        if (theme.systemMenus) TGSystemActions(store.t("Save"), done, choices.map { (key, action) ->
-            TGSystemItem(store.t(key)) { scope.launch { store.downloads.open(item, action) } }
-        }, store.t("Cancelar"), item.name)
-        else wrap {
+        wrap {
             AlertDialog(onDismissRequest = done, containerColor = theme.fill(theme.panel),
                 title = { Text(store.t("Save"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.strong)) },
                 text = {
@@ -262,10 +259,7 @@ private fun TGDownloadQuestions(store: TGStore, choosing: TGDownload?, deleting:
         }
     }
     deleting?.let { item ->
-        if (theme.systemMenus) TGSystemActions(item.name, done, listOf(
-            TGSystemItem(store.t("Eliminar archivo"), danger = true) { scope.launch { store.downloads.control(item, "delete") } }
-        ), store.t("Cancelar"), store.t("¿Eliminar el archivo descargado? No se puede deshacer."))
-        else wrap {
+        wrap {
             AlertDialog(onDismissRequest = done, containerColor = theme.fill(theme.panel),
                 text = { Text(store.t("¿Eliminar el archivo descargado? No se puede deshacer."), style = theme.style(TGTextStyle.BODY)) },
                 confirmButton = {
@@ -421,10 +415,7 @@ private fun TGModernDownloadCard(store: TGStore, item: TGDownload, scope: Corout
                         IconButton({ more = true }, Modifier.semantics { contentDescription = store.t("Más") }) {
                             Icon(Icons.Filled.MoreVert, null, tint = theme.muted)
                         }
-                        if (theme.systemMenus) TGSystemPopup(more, { more = false }, actions.drop(3).map { action ->
-                            TGSystemItem(store.t(action.key), danger = action.danger) { action.run() }
-                        }, Modifier.matchParentSize())
-                        else DropdownMenu(more, { more = false }, containerColor = theme.fill(theme.panel)) {
+                        DropdownMenu(more, { more = false }, containerColor = theme.fill(theme.panel)) {
                             actions.drop(3).forEach { action ->
                                 DropdownMenuItem({ Text(store.t(action.key), color = if (action.danger) theme.danger else theme.text) },
                                     { more = false; action.run() })

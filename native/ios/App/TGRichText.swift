@@ -292,6 +292,22 @@ private enum TGLinkScheme {
     }
 }
 
+/// A text cut into its blocks, kept for as long as the text, its formatting and the links setting stay the same:
+/// animated custom emoji redraw the view many times a second, and only their pictures change.
+@MainActor
+final class TGParsedText {
+    private var key: (text: String, formats: [TGFormat], links: Bool)?
+    private(set) var blocks: [TGTextBlock] = []
+    private(set) var units: [UInt16] = []
+
+    func update(_ text: String, formats: [TGFormat], links: Bool) {
+        if let key, key.links == links, key.formats == formats, key.text == text { return }
+        key = (text, formats, links)
+        blocks = TGRichText.blocks(text, formats: formats, links: links)
+        units = Array(text.utf16)
+    }
+}
+
 /// A message's text with its formatting, links and quotes. A tap on a hidden spoiler shows them all;
 /// a collapsed quote opens with a tap. Without formatting or links it is the plain text.
 @available(iOS 17.0, *)
@@ -311,9 +327,11 @@ struct TGRichTextView: View {
     @Environment(\.openURL) private var openURL
     @State private var revealed = false
     @State private var opened: Set<Int> = []
+    @State private var parsed = TGParsedText()
 
     var body: some View {
-        let blocks = TGRichText.blocks(text, formats: store.asciiText ? [] : formats, links: store.textLinks)
+        let _ = parsed.update(text, formats: store.asciiText ? [] : formats, links: store.textLinks)
+        let blocks = parsed.blocks
         if !store.asciiText, formats.isEmpty, emoji.isEmpty, text.tgSingleEmoji {
             TGStickerFrames(url: store.animationURL(emoji: text), size: 128) { frame in
                 if let frame {
@@ -358,14 +376,14 @@ struct TGRichTextView: View {
     }
 
     private func spoken(_ block: TGTextBlock) -> String {
-        let units = Array(text.utf16)
+        let units = parsed.units
         return block.runs.map { run in
             run.spoiler ? "[\(store.t("Spoiler"))]" : String(decoding: units[run.start..<run.end], as: UTF16.self)
         }.joined()
     }
 
     private func inlineText(_ block: TGTextBlock) -> Text {
-        let units = Array(text.utf16)
+        let units = parsed.units
         var whole = Text("")
         for run in block.runs {
             let words = String(decoding: units[run.start..<run.end], as: UTF16.self)
@@ -523,7 +541,8 @@ struct TGFormatBar: View {
                 }
                 .padding(.horizontal, modern ? 4 : 0)
             }
-            .transition(.opacity)
+            // It fades by itself: the composer no longer animates as a whole as the field gains focus.
+            .transition(.opacity.animation(theme.reduceMotion ? nil : .easeOut(duration: 0.18)))
         }
     }
 
@@ -962,10 +981,14 @@ struct TGLinkPreviewCard: View {
                 }
                 if page.photo && store.inlineMedia {
                     let url = store.client.resource("/media", ["peer": String(chat.id), "id": String(message.id), "thumb": "1"])
-                    AsyncImage(url: url) { phase in
-                        if let image = phase.image {
-                            image.resizable().scaledToFit().frame(maxWidth: 268, maxHeight: 160)
+                    // A picture read before is there in the first frame; one whose proportions are known keeps its
+                    // box while it comes again, so the card does not grow under the reader.
+                    TGCachedPicture(url: url) { image in
+                        if let image {
+                            Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: 268, maxHeight: 160)
                                 .clipShape(RoundedRectangle(cornerRadius: 4)).accessibilityHidden(true)
+                        } else if let ratio = TGThumbnails.ratio(url) {
+                            Color.clear.aspectRatio(ratio, contentMode: .fit).frame(maxWidth: 268, maxHeight: 160)
                         }
                     }
                 }
