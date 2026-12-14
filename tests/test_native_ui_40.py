@@ -420,10 +420,13 @@ class NativeLargeText(TestCase):
     def test_covered_screens_are_out_of_talkbacks_reach(self):
         shared = self.source('android', 'TGChatList.kt')
         self.assertIn('internal fun Modifier.tgCovered(covered: Boolean): Modifier = if (covered) clearAndSetSemantics {} else this', shared)
+        motion = self.source('android', 'TGLayerMotion.kt')
+        self.assertIn('val covered by derivedStateOf { gone == 0f }', motion)
+        self.assertIn('.tgCovered(top?.covered == true)) { base() }', motion)
         for name in ('TGChatList.kt', 'TGModernChatList.kt'):
             source = self.source('android', name)
-            self.assertIn('.tgCovered(cover >= 1f)) { base() }', source, name)
-            self.assertIn('covered = cover >= 1f && layer !== paneTop', source, name)
+            self.assertIn('TGPaneBase(paneTop,', source, name)
+            self.assertIn('covered = paneTop?.covered == true && layer !== paneTop', source, name)
             self.assertIn('.tgCovered(covered)', source, name)
 
 

@@ -136,6 +136,7 @@ class TGClient(private val port: Int, private val token: String, val windowAccou
     fun events(): Flow<TGEvent> = callbackFlow {
         val job = launch {
             var first = true
+            var lastRetry: Long? = null
             while (isActive) {
                 try {
                     val connection = open("/events").apply { readTimeout = 0 }
@@ -148,7 +149,8 @@ class TGClient(private val port: Int, private val token: String, val windowAccou
                                 if (!isActive) break
                                 if (!line.startsWith("data: ")) continue
                                 val event = runCatching { JSONObject(line.substring(6)) }.getOrNull() ?: continue
-                                trySend(TGEvent(event.optString("type"),
+                                // A busy UI can fill the flow. Backpressure keeps even the final lock or stage event.
+                                send(TGEvent(event.optString("type"),
                                     event.opt("data").takeUnless { it == JSONObject.NULL },
                                     event.optString("account").takeUnless { event.isNull("account") }))
                             }
@@ -158,7 +160,12 @@ class TGClient(private val port: Int, private val token: String, val windowAccou
                     }
                 } catch (error: IOException) {
                 }
-                delay(1_000)  // the server's "retry: 1000"
+                // On resume, replace a lost stream immediately. If the server stays down or closes
+                // repeatedly, keep its one-second retry interval between consecutive attempts.
+                val elapsed = lastRetry?.let { (System.nanoTime() - it) / 1_000_000L }
+                if (elapsed != null) delay(1_000L - elapsed)
+                else if (first) delay(1_000L)
+                lastRetry = System.nanoTime()
             }
         }
         awaitClose { job.cancel() }

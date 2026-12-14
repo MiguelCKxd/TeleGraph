@@ -184,7 +184,9 @@ final class TGProfileModel: ObservableObject {
     @Published var editor: TGProfileEditor?
     @Published var viewingPhotos = false
     @Published var avatarRevision = 0
-    @Published var profile: TGProfile?
+    @Published var profile: TGProfile? {
+        didSet { if let profile, let account { Self.remember(profile, key: "\(account)|\(peer)") } }
+    }
     @Published var failed: String?
 
     init(store: TGStore, peer: Int64) {
@@ -193,6 +195,20 @@ final class TGProfileModel: ObservableObject {
         account = store.account
         ownerRevision = store.revision
         api = store.account.map { store.client.bound(to: $0) } ?? store.client
+        // 5.0: a card opened again starts from what it showed last time (its size, photo and sections) while the
+        // fresh copy loads, instead of a default header that resized and sections that popped in.
+        if let account = store.account, !store.locked { profile = Self.recent["\(account)|\(peer)"] }
+    }
+
+    /// The last cards shown this session, by account and peer (a few dozen at most).
+    private static var recent: [String: TGProfile] = [:]
+    private static var recentOrder: [String] = []
+
+    private static func remember(_ profile: TGProfile, key: String) {
+        recent[key] = profile
+        recentOrder.removeAll { $0 == key }
+        recentOrder.append(key)
+        if recentOrder.count > 40 { recent[recentOrder.removeFirst()] = nil }
     }
 
     var current: Bool { store.account == account && store.revision == ownerRevision && !store.locked }
@@ -470,10 +486,9 @@ struct TGSharedCell: View {
             .aspectRatio(1, contentMode: .fit)
             .overlay {
                 if store.inlineMedia {
-                    AsyncImage(url: store.client.resource("/media", ["peer": String(peer), "id": String(message.id), "thumb": "1"]),
-                               transaction: Transaction(animation: theme.reduceMotion ? nil : .easeOut(duration: 0.15))) { phase in
-                        if let image = phase.image { image.resizable().scaledToFill() } else { Color.clear }
-                    }
+                    // 5.0: through the shared cache, so the grid does not fade in again on every scroll or visit.
+                    TGCachedImage(url: store.client.resource("/media", ["peer": String(peer), "id": String(message.id), "thumb": "1"]),
+                                  side: 160, fade: theme.reduceMotion ? nil : .easeOut(duration: 0.15)) { Color.clear }
                 } else {
                     Text(label).font(modern ? theme.font(.footnote) : theme.ems(0.85)).foregroundStyle(theme.muted)
                 }

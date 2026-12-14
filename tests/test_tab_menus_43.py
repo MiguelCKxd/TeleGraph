@@ -78,11 +78,13 @@ precondition(TGFolder(chats: [1]).unreadChats(in: []) == 0)
                 self.assertIn(fragment, text)
         # 4.3: the custom bar is 4.2's again: plain tabs with the drop, no menu button on each tab.
         bar = part(swift, 'struct TGTabBar: View {', 'struct TGTabBarMenus')
-        for gone in ('primaryAction', 'Menu {', 'tabButton', 'TGTabAction'):
-            self.assertNotIn(gone, swift if gone == 'TGTabAction' else bar)
+        for gone in ('primaryAction', 'Menu {', 'tabButton'):
+            self.assertNotIn(gone, bar)
+        # 5.0: a tab held down in Clásico opens Clásico's own sheet with the same actions.
+        self.assertIn('.sheet(item: $held)', bar)
         self.assertIn('.highPriorityGesture(slide(width))', bar)
         self.assertIn('.simultaneousGesture(hold(width))', bar)
-        self.assertIn('TGTabBar(store: store, tabs: tabs, chosen: router.tab, unread: unread, modern: modern)', swift)
+        self.assertIn('TGTabBar(store: store, tabs: tabs, chosen: router.tab, unread: unread, modern: modern,', swift)
         # The menus held down stay on the system's bar (Moderno on iOS 26), as in 4.2.
         self.assertIn('TGTabBarMenus(count: tabs.count', swift)
         self.assertIn('TabView(selection: Binding(get:', swift)
@@ -107,9 +109,9 @@ precondition(TGFolder(chats: [1]).unreadChats(in: []) == 0)
         # Hiding the open tab moves to another one still on the bar, never to a hidden Chats.
         self.assertIn('router.choose(tabs.first { $0 != tab } ?? .chats)', swift)
         self.assertIn('TGTab.shown(store, theme).firstOrNull { it != tab } ?: TGTab.Chats', android)
-        self.assertIn('action(t("Chats"), TGTab.chats.symbol)', swift)
+        self.assertIn('TGTabAction(t("Chats"), TGTab.chats.symbol)', swift)
         self.assertIn('item(t("Chats")) {', android)
-        for text, prefix in ((swift, 'action'), (android, 'item')):
+        for text, prefix in ((swift, 'TGTabAction'), (android, 'item')):
             self.assertLess(text.index(prefix + '(t("Show hidden tabs")'), text.index(prefix + '(t("Hide tab")'))
         for name in ('TGChatList.kt', 'TGModernChatList.kt'):
             view = (ANDROID / name).read_text('utf-8')

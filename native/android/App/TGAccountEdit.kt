@@ -358,10 +358,7 @@ internal fun TGAccountEditScreen(store: TGStore, modern: Boolean, addAccount: ()
         Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) { TGProfileStyleScreen(store, modern, "profile_color", close) }
     }
     if (removing) {
-        if (theme.systemMenus) TGSystemActions(t("Remove photo"), { removing = false }, listOf(
-            TGSystemItem(t("Remove photo"), danger = true) { scope.launch { model.deletePhoto() } }
-        ), t("Cancelar"))
-        else AlertDialog({ removing = false }, confirmButton = {
+        AlertDialog({ removing = false }, confirmButton = {
             TextButton({ removing = false; scope.launch { model.deletePhoto() } }) { Text(t("Remove photo"), color = theme.danger) }
         }, dismissButton = { TextButton({ removing = false }) { Text(t("Cancelar")) } }, text = { Text(t("Remove photo")) })
     }

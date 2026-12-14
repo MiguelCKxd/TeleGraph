@@ -24,7 +24,7 @@ internal class TGListSelection {
 }
 
 @Composable
-internal fun TGSelectionBar(store: TGStore, selection: TGListSelection, visible: List<TGChat>, account: String, modern: Boolean) {
+internal fun TGSelectionBar(store: TGStore, selection: TGListSelection, visible: () -> List<TGChat>, account: String, modern: Boolean) {
     val scope = rememberCoroutineScope()
     val theme = LocalTGTheme.current
     var busy by remember { mutableStateOf(false) }
@@ -48,7 +48,7 @@ internal fun TGSelectionBar(store: TGStore, selection: TGListSelection, visible:
     }
     if (selection.actions && peers.isNotEmpty()) {
         TGListDialog(store, modern, "${store.t("Selected")} · ${peers.size}", { selection.actions = false }) {
-            item(store.t("Select all")) { selection.ids = visible.map { it.id }.toSet(); selection.actions = false }
+            item(store.t("Select all")) { selection.ids = visible().map { it.id }.toSet(); selection.actions = false }
             item(store.t("Desmarcar todos")) { selection.ids = emptySet(); selection.actions = false }
             for ((action, yes, no) in listOf(
                 Triple("archive", "Archivar", "Desarchivar"), Triple("mute", "Silenciar", "Activar sonido"),
@@ -77,7 +77,7 @@ internal fun TGSelectionBar(store: TGStore, selection: TGListSelection, visible:
             choices = store.chats.folderChoices(account)
             failed = choices == null
         }
-        TGListDialog(store, modern, store.t("Add to folder"), { if (!saving) selection.foldersFor = null }, saving) {
+        TGListDialog(store, modern, store.t("Add to folder"), { if (!saving) selection.foldersFor = null }) {
             when {
                 failed -> item(store.t("Reintentar")) { attempt++ }
                 choices == null || saving -> item(store.t("Cargando..."), enabled = false) {}
@@ -103,17 +103,10 @@ internal fun TGSelectionBar(store: TGStore, selection: TGListSelection, visible:
 }
 
 @Composable
-private fun TGListDialog(store: TGStore, modern: Boolean, title: String, close: () -> Unit, saving: Boolean = false,
+private fun TGListDialog(store: TGStore, modern: Boolean, title: String, close: () -> Unit,
                          content: TGMenuEntries.() -> Unit) {
     val theme = LocalTGTheme.current
     val items = TGMenuEntries().apply(content).items
-    if (modern && theme.systemMenus) {
-        TGSystemDialog(title, close, store.t("Cancelar"), cancelable = !saving) {
-            // The folder membership marks are independent. Several can be checked at once.
-            TGSystemList(items, Modifier.fillMaxWidth(), multiple = true)
-        }
-        return
-    }
     AlertDialog(onDismissRequest = close, containerColor = theme.panel, titleContentColor = theme.strong,
         title = { Text(title) }, text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {

@@ -158,7 +158,7 @@ fun main() {
             ios = (IOS / (view + '.swift')).read_text()
             android = (ANDROID / (view + '.kt')).read_text()
             self.assertIn('TGConversationList(conversation:', ios)
-            self.assertIn('conversation.rows.isEmpty', ios)
+            self.assertIn('conversation.rowsEmpty', ios)
             self.assertIn('TGFollowNewest(list, lines.key(0), conversation.focusRevision)', android)
             self.assertIn('TGLoadOlder(store, list, lines.size)', android)
             self.assertIn('key = lines::key, contentType = lines::type', android)

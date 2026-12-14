@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -350,12 +351,11 @@ internal fun TGStickerSheet(
                         DropdownMenu(choosing, { choosing = false }, containerColor = theme.fill(theme.panel), shape = theme.buttonShape) {
                             state.choices.forEachIndexed { index, choice ->
                                 DropdownMenuItem({
-                                    Text(choice.label(store), style = theme.small(0.95f, if (index == state.chosen) theme.strong else theme.text,
-                                        bold = index == state.chosen))
+                                    Text(choice.label(store), style = theme.small(0.95f, if (index == state.chosen) theme.strong else theme.text))
                                 }, {
                                     choosing = false
                                     scope.launch { picker.choose(index) }
-                                })
+                                }, trailingIcon = if (index == state.chosen) ({ Icon(Icons.Filled.Check, null, tint = theme.strong) }) else null)
                             }
                         }
                     }

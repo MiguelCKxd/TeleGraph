@@ -392,9 +392,45 @@ fun main(args: Array<String>): Unit = runBlocking {
     floatingWindows(store, forum, report)
     composeAndCompanions(store, report) { ask(it) }
     lockAndRestore(store, report) { ask(it) }
+    cachedStartup(store) { ask(it) }
     report.put("haptics", haptics)
     println(report)
     Runtime.getRuntime().halt(0)
+}
+
+/** A cached row can only queue a selection for the matching live account. */
+suspend fun cachedStartup(store: TGStore, ask: (String) -> Unit) {
+    suspend fun until(test: (TGState) -> Boolean) = withTimeout(8000) { store.state.first(test) }
+    suspend fun select(): Int {
+        ask("test_cache_account")
+        val list = until { it.cachedChats && it.account == "account" && it.startupRows.any { chat -> chat.id == 201L } }
+        check(list.startupRows.all { it.photo == null && !it.online && it.emojiStatus == null })
+        store.selectStartupChat(list.revision, 201L)
+        check(store.state.value.startupPeer == 201L && store.takeStartupChat() == null)
+        return list.revision
+    }
+    fun cleared(now: TGState) = check(!now.cachedChats && now.startupRows.isEmpty() && now.startupPeer == null)
+
+    val old = select()
+    ask("lock")
+    cleared(until { it.locked })
+    select()
+    ask("test_cache_work")
+    check(until { it.account == "work" && it.startupRows.isNotEmpty() }.startupPeer == null)
+    store.selectStartupChat(old, 201L)
+    check(store.state.value.startupPeer == null)
+    select()
+    ask("test_cache_error")
+    cleared(until { it.stage == TGStage.ERROR })
+    select()
+    ask("test_cache_revoked")
+    cleared(until { !it.cachedChats })
+    select()
+    ask("ready")
+    check(until { it.stage == TGStage.READY }.startupRows.isEmpty())
+    withTimeout(8000) { store.chats.state.first { it.loaded && it.account == "account" } }
+    check(store.takeStartupChat()?.id == 201L)
+    check(store.takeStartupChat() == null)
 }
 
 /** Phase 3e: a forum's topics (pages, search, creating, pinning, deleting) and the conversation of each
@@ -2322,6 +2358,8 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
             ordering = []
 
             async def delay_close(name, params):
+                if name == 'chats' and core.stage == 'loading':
+                    return core.chats
                 if str(params.get('peer')) == '201' and name in ('close', 'open'):
                     if name == 'close':
                         ordering.append('closing')
@@ -2343,7 +2381,14 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
                 async def talk():
                     while line := await process.stdout.readline():
                         text = line.decode().strip()
-                        if text.startswith('ASK '):
+                        if text.startswith('ASK test_cache_'):
+                            command = text.split('test_cache_', 1)[1]
+                            core.account = 'work' if command == 'work' else 'account'
+                            core.locked = False
+                            core.error = ''
+                            core.stage = 'error' if command == 'error' else 'loading'
+                            core.emit('stage', dict(core.snapshot(), cached_chats=command != 'revoked'))
+                        elif text.startswith('ASK '):
                             core.command(text[4:])
                         else:
                             lines.append(text)

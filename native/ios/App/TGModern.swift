@@ -5,8 +5,7 @@
 // draws carries the TGModern prefix. TGRootView chooses between the two by `theme.design`.
 import SwiftUI
 
-/// One set of choices backs both a sheet and the system dialog. The text of
-/// each action includes its checkmark because iOS dialogs omit label images.
+/// A titled list of choices, drawn by the sheets of calls, communities, settings, stories and wallpapers.
 @available(iOS 17.0, *)
 struct TGSystemChoices {
     let title: String
@@ -21,61 +20,13 @@ struct TGSystemChoices {
 
 @available(iOS 17.0, *)
 extension View {
-    /// Return nil for a form, searchable list, gallery or any other sheet
-    /// whose contents cannot be represented by dialog actions.
+    /// The sheet of one of the stores' choices (calls, communities, settings, stories, wallpapers, message tools).
+    /// 5.0: always TeleGraph's own sheet; the system dialog of 4.3 is gone with «native dialogs» in the apps.
     func tgChoiceSheet<Item: Identifiable, Sheet: View>(
         _ store: TGStore, item: Binding<Item?>, modern: Bool, onDismiss: @escaping () -> Void,
-        choices: @escaping (Item) -> TGSystemChoices?, @ViewBuilder content: @escaping (Item) -> Sheet
+        @ViewBuilder content: @escaping (Item) -> Sheet
     ) -> some View {
-        modifier(TGChoicePresenter(store: store, item: item, modern: modern, onDismiss: onDismiss,
-                                   choices: choices, sheet: content))
-    }
-}
-
-@available(iOS 17.0, *)
-private struct TGChoicePresenter<Item: Identifiable, Sheet: View>: ViewModifier {
-    @ObservedObject var store: TGStore
-    @Binding var item: Item?
-    let modern: Bool
-    let onDismiss: () -> Void
-    let choices: (Item) -> TGSystemChoices?
-    let sheet: (Item) -> Sheet
-    @Environment(\.tgTheme) private var theme
-
-    func body(content: Content) -> some View {
-        let dialog = modern && theme.systemMenus ? item.flatMap(choices) : nil
-        let id = item?.id
-        let revision = store.revision
-        let showing = Binding(get: { dialog != nil && item?.id == id }, set: { value in
-            guard !value, dialog != nil, let id, item?.id == id else { return }
-            item = nil
-            onDismiss()
-        })
-        content
-            .sheet(item: Binding(get: { dialog == nil ? item : nil }, set: { value in
-                if dialog == nil, item?.id == id { item = value }
-            }), onDismiss: onDismiss, content: sheet)
-            // A stable source rect for the iPad popover, including a split
-            // view's profile column when the menu followed a network call.
-            .background {
-                Color.clear.frame(width: 1, height: 1)
-                    .confirmationDialog(dialog?.title ?? "", isPresented: showing, titleVisibility: .visible,
-                                        presenting: dialog) { menu in
-                        ForEach(menu.items.indices, id: \.self) { index in
-                            let choice = menu.items[index]
-                            Button((choice.chosen ? "✓ " : "") + choice.text, role: choice.danger ? .destructive : nil) {
-                                showing.wrappedValue = false
-                                Task { @MainActor in
-                                    guard store.revision == revision, !store.locked else { return }
-                                    await choice.work()
-                                }
-                            }
-                        }
-                        Button(menu.dismissLabel(cancel: store.t("Cancelar"), close: store.t("Close")), role: .cancel) {}
-                    } message: { menu in
-                        if !menu.note.isEmpty { Text(menu.note) }
-                    }
-            }
+        sheet(item: item, onDismiss: onDismiss, content: content)
     }
 }
 
@@ -208,8 +159,14 @@ struct TGModernLoginView: View {
     @State private var password = ""
     @State private var shakes = 0
     @State private var forward = true
-    @State private var shown: TGStage = .phone
+    /// 5.0: starts on the step the core is at, so the phone step no longer shows for a frame first.
+    @State private var shown: TGStage
     @FocusState private var focused: Bool
+
+    init(store: TGStore) {
+        self.store = store
+        _shown = State(initialValue: store.stage)
+    }
 
     private static let order: [TGStage] = [.signup, .phone, .qr, .code, .password, .error]
 
@@ -483,9 +440,11 @@ struct TGModernAccountAvatar: View {
 struct TGModernHomeView: View {
     @ObservedObject var store: TGStore
     @ObservedObject var chats: TGChatList
-    @ObservedObject var downloads: TGDownloads
-    @ObservedObject var contacts: TGContacts
-    @ObservedObject var sharing: TGSharing
+    // 5.0: observed only by the small layers that show them (`TGHomeDownloads`, `TGHomeForms`): a download's
+    // progress or a form opening no longer redraws the whole home.
+    let downloads: TGDownloads
+    let contacts: TGContacts
+    let sharing: TGSharing
     @Environment(\.tgTheme) private var theme
     @StateObject private var router = TGHomeRouter()
     @State private var composing = false
@@ -501,16 +460,6 @@ struct TGModernHomeView: View {
     }
 
     private var floating: Bool { theme.floatingButton && router.atList && chats.query.isEmpty && chats.selection.isEmpty }
-
-    /// With the action menu on the selection bar, only its folder command
-    /// needs a second chooser. Apple TV still needs a form with two toggles.
-    private var folderRequest: TGChatActionRequest? {
-        guard theme.systemMenus, let request = chats.actionSheet else { return nil }
-        switch request.kind {
-        case .folders, .selection: return request
-        case .television: return nil
-        }
-    }
 
     var body: some View {
         TGHomeStacks(store: store, router: router, modern: true, tabs: TGTab.shown(store, theme), unread: chats.unreadChats,
@@ -551,21 +500,10 @@ struct TGModernHomeView: View {
         }
         // Phase 3p: «Diseños» of Settings leads back to Settings in the new design.
         .onAppear { if let route = store.reopened(store.theme.design) { router.show(route) } }
-        .overlay(alignment: .top) {
-            // Clear of the header above and of the composer or the tab bar below.
-            TGDownloadIndicator(store: store, downloads: downloads, modern: true).padding(.top, 52).padding(.bottom, 64)
-        }
-        .animation(theme.spring, value: downloads.latest?.id)
-        .overlay {
-            if let request = folderRequest {
-                TGModernFolderAssignment(store: store, chats: chats, request: request).id(request.id)
-            }
-        }
-        .sheet(item: Binding(get: { folderRequest == nil ? chats.actionSheet : nil },
-                             set: { if folderRequest == nil { chats.actionSheet = $0 } })) { request in
+        .modifier(TGHomeDownloads(store: store, downloads: downloads, modern: true))
+        .sheet(item: $chats.actionSheet) { request in
             TGChatActionSheet(store: store, chats: chats, request: request, modern: true)
         }
-        .sheet(isPresented: $downloads.showing) { TGModernDownloadsSheet(store: store, downloads: downloads) }
         .sheet(isPresented: $composing, onDismiss: {
             if let chat = found { router.open(chat) }
             found = nil
@@ -579,17 +517,7 @@ struct TGModernHomeView: View {
             .presentationBackground(theme.translucent ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(theme.panel))
             .presentationCornerRadius(theme.modernSheetRadius)
         }
-        // The forms of the contacts and of new groups; what they create or find opens once they have gone.
-        .sheet(item: $contacts.form, onDismiss: {
-            if let route = contacts.opening { router.go(route) }
-            contacts.opening = nil
-        }) { form in
-            TGContactFormSheet(store: store, contacts: contacts, form: form, modern: true)
-        }
-        // The chat that receives forwarded messages or contact cards (phase 3c).
-        .sheet(item: $sharing.request, onDismiss: { sharing.cancel() }) { request in
-            TGShareSheet(store: store, chats: chats, sharing: sharing, request: request, modern: true)
-        }
+        .modifier(TGHomeForms(store: store, chats: chats, contacts: contacts, sharing: sharing, modern: true) { router.go($0) })
         // Phase 3k: a secret chat's key and exporting a chat, over any screen; a secret chat closed there
         // takes its screens with it.
         .tgSecretExportSheets(store, modern: true) { peer in router.remove(peer: peer) }
@@ -683,6 +611,10 @@ struct TGModernChatListView: View {
         .scrollContentBackground(.hidden)
         .background { ZStack { theme.background; TGBackdrop(store: store) }.ignoresSafeArea() }
         .environment(\.editMode, $editing)
+        // A new folder replaces the rows at once; only a chat moving within the same folder animates.
+        .transaction(value: chats.folder) { $0.animation = nil }
+        // The first rows (launch, another account, the lock opening) appear in place instead of springing in.
+        .transaction(value: rows.isEmpty) { $0.animation = nil }
         .animation(theme.spring, value: rows.map(\.id))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
@@ -761,9 +693,10 @@ struct TGModernChatListView: View {
         .moveDisabled(!chat.pinned || searching)
         .swipeActions(edge: .leading, allowsFullSwipe: true) { swipe(leading, chat) }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) { swipe(trailing, chat) }
-        .accessibilityActions { menu(chat) }
+        // 5.0: built when VoiceOver or the menu asks, not with every redraw of every row.
+        .accessibilityActions { TGDeferred { menu(chat) } }
         .contextMenu {
-            menu(chat)
+            TGDeferred { menu(chat) }
         } preview: {
             TGModernChatPeek(store: store, chat: chat)
         }
@@ -895,6 +828,8 @@ struct TGModernChatListView: View {
         .padding(.vertical, 6)
         .background(theme.background)
         .listRowInsets(EdgeInsets())
+        // The list drops the folder change's animation for its rows; the underline still slides.
+        .transaction(value: chats.folder) { $0.animation = theme.spring }
     }
 
     private func tab(_ id: Int64?, _ title: String) -> some View {

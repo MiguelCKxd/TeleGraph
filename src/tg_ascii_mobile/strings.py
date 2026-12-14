@@ -500,6 +500,10 @@ def install():
         return
     from tg_ascii import i18n
     from tg_ascii.translations import CATALOGUES
+    from . import packed_languages
+    if packed_languages.install(i18n, CATALOGUES):
+        _installed = True
+        return
     from . import translations_mobile
     translations_mobile.install(CATALOGUES)
     for english, spanish in {
@@ -560,16 +564,16 @@ def install():
     # 4.0.1 (points 3–6): activity in the list, folder tags, bottom tabs and transparent mode.
     from . import translations_mobile_401a
     translations_mobile_401a.install(CATALOGUES)
-    # 4.0.2 (Claude's points): editing one's own photo again.
+    # 4.0.2: editing one's own photo again.
     from . import translations_mobile_402a
     translations_mobile_402a.install(CATALOGUES)
     # 4.1 (points 15 and 16): «Edit profile», «Change photo» and «Use an emoji».
     from . import translations_mobile_41a
     translations_mobile_41a.install(CATALOGUES)
-    # 4.1 (Codex): the 80 languages; last, after every layer above.
+    # 4.1: the 80 languages; last, after every layer above.
     from . import languages
     languages.install(i18n, CATALOGUES)
-    # 4.2 (Claude's points): chat folders, the QR codes and the scanner.
+    # 4.2: chat folders, the QR codes and the scanner.
     from . import translations_mobile_42a
     translations_mobile_42a.install(CATALOGUES)
     from . import translations_mobile_42b

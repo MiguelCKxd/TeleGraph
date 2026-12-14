@@ -117,9 +117,66 @@
       ['settings', 'Ajustes', () => go('settings')],
     ];
     const navigation = h('nav', {class: 'app-navigation', 'aria-label': t('Navegación principal')}, entries.map(([key,label,action]) =>
-      h('button', {type:'button', 'data-ui-icon':key, 'aria-label':t(label), 'aria-current':mode === key ? 'page' : null, onclick: action},
-        h('span', {'aria-hidden':'true', html:icon(key)}), h('span', {}, t(label)))));
+      holdable(h('button', {type:'button', 'data-ui-icon':key, 'aria-label':t(label), 'aria-current':mode === key ? 'page' : null,
+        'aria-haspopup':'menu', onclick: action},
+        h('span', {'aria-hidden':'true', html:icon(key)}), h('span', {}, t(label))), () => tabMenu(key, label, action))));
     (root.querySelector('.pane.side') || root).append(navigation);
+  }
+  // 5.0: a tab held down (or right-clicked) opens its actions in the web's own sheet, as the native bars do:
+  // the folders on «Chats», a new contact, a new call, the News settings and the accounts on «Settings».
+  function tabMenu(key, label, open) {
+    const mark = on => on ? '✓ ' : '';
+    const items = [];
+    if (key === 'chats') {
+      const choose = id => () => go('chats', {search:'', folder:id});
+      items.push([mark(state.folder == null) + t('Todos los chats'), choose(null)]);
+      for (const folder of state.folders || []) {
+        const peers = new Set(folder.chats || []);
+        let unread = 0;
+        for (const chat of state.chats || []) {
+          if ((chat.unread > 0 || chat.unread_mark) && !chat.muted && peers.has(chat.id)) unread++;
+        }
+        items.push([mark(state.folder === folder.id) + folder.title + (unread ? ' (' + unread + ')' : ''), choose(folder.id)]);
+      }
+      items.push([t('Archivados'), () => go('archived', {archived:null, search:''})]);
+    } else if (key === 'contacts') {
+      items.push([t('Add contact'), () => { open(); contactForm(null); }]);
+    } else if (key === 'calls') {
+      items.push([t('New call'), () => go('contacts', {contacts:null, search:''})]);
+    } else if (key === 'news') {
+      items.push([t('Noticias'), open]);
+      items.push([t('News settings'), () => { open(); tgNews.openNewsSettings(); }]);
+    } else if (key === 'settings') {
+      for (const account of state.accounts || []) {
+        if (!account.label) continue;
+        items.push([mark(account.current) + (account.alias || account.label), () => { if (!account.current) switchAccount(account.key); }]);
+      }
+      items.push([t('Añadir cuenta'), async () => { if (await flushOpenDrafts()) await attempt(() => api('account.add')); }]);
+    }
+    if (items.length) sheet(t(label), items);
+  }
+  // Held still for 450 ms: the menu; a right click (or Android's long press) opens it too. The click that a touch
+  // may still send when the finger lifts lands on the sheet now over the bar, so it is swallowed once.
+  let holdUp = 0;
+  document.addEventListener('click', event => {
+    if (Date.now() - holdUp < 700) { holdUp = 0; event.stopPropagation(); event.preventDefault(); }
+  }, true);
+  function holdable(button, menu) {
+    let timer = null, start = null, held = false;
+    const stop = () => { clearTimeout(timer); timer = null; };
+    const open = () => { if (held) return; held = true; navigator.vibrate?.(10); menu(); };
+    button.addEventListener('pointerdown', event => {
+      if (event.button !== 0) return;
+      held = false; start = [event.clientX, event.clientY]; stop();
+      timer = setTimeout(() => { timer = null; open(); }, 450);
+    });
+    button.addEventListener('pointermove', event => {
+      if (timer && start && Math.hypot(event.clientX - start[0], event.clientY - start[1]) > 10) stop();
+    });
+    button.addEventListener('pointerup', () => { stop(); if (held) holdUp = Date.now(); });
+    for (const name of ['pointercancel', 'pointerleave']) button.addEventListener(name, stop);
+    button.addEventListener('contextmenu', event => { event.preventDefault(); stop(); open(); held = false; });
+    return button;
   }
   function preview() {
     const message = (out, text) => h('article', {class: 'msg' + (out ? ' out' : '')},

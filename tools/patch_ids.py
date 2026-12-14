@@ -582,7 +582,14 @@ if platform == 'android':
         target = res / folder.name
         target.mkdir(exist_ok=True)
         for icon in folder.glob('*.png'):
-            shutil.copyfile(icon, target / icon.name)
+            # The default alias uses ic_launcher, copied above. Clean only its unused staging copies.
+            if icon.name in ('ic_launcher_default.png', 'ic_launcher_default_round.png'):
+                (target / icon.name).unlink(missing_ok=True)
+            else:
+                shutil.copyfile(icon, target / icon.name)
+    from launcher_art import android_wordmarks
+    variants = (choice[0] for key, choice in NATIVE_LOGOS.items() if key not in LEGACY)
+    (res / 'values' / 'tg_launcher_paths.xml').write_text(android_wordmarks(variants), encoding='utf-8')
     vectors = res / 'mipmap-anydpi-v21'
     vectors.mkdir(exist_ok=True)
     for key, choice in NATIVE_LOGOS.items():
@@ -816,3 +823,9 @@ elif platform == 'ios':
     from prune_ios_support import prune_ios_support
     print('iOS Python support:', prune_ios_support(build / 'ios' / 'xcode'))
     print('iOS id ->', IOS_ID, VERSION, IOS_BUILD)
+
+# Compile the mobile overlays from this exact Briefcase copy, with fresh imports.
+if platform in ('ios', 'android'):
+    import subprocess
+    subprocess.run([sys.executable, '-I', '-B', str(Path(__file__).with_name('pack_languages.py')),
+                    str(build), platform], check=True)

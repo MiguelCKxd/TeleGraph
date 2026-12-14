@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.BottomSheetDefaults
@@ -202,21 +203,15 @@ internal fun TGModernAttachmentsBar(store: TGStore, conversation: TGConversation
                 TextButton({ qualities = true }) {
                     Text(store.t("Photo quality") + ": " + store.t(current), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.controlStrong))
                 }
-                if (theme.systemMenus) {
-                    TGSystemPopup(qualities, { qualities = false }, TGAttachment.QUALITIES.map { (value, label) ->
-                        TGSystemItem(store.t(label), checked = value == conversation.photoQuality) {
-                            store.conversation.setPhotoQuality(value)
-                        }
-                    }, Modifier.matchParentSize())
-                } else TGModernMaterial {
+                TGModernMaterial {
                     DropdownMenu(qualities, { qualities = false }, containerColor = theme.fill(theme.panel)) {
                         TGAttachment.QUALITIES.forEach { (value, name) ->
                             DropdownMenuItem({
-                                Text(store.t(name), style = theme.style(TGTextStyle.BODY, bold = value == conversation.photoQuality))
+                                Text(store.t(name), style = theme.style(TGTextStyle.BODY))
                             }, {
                                 qualities = false
                                 store.conversation.setPhotoQuality(value)
-                            })
+                            }, trailingIcon = if (value == conversation.photoQuality) ({ Icon(Icons.Filled.Check, null, tint = theme.strong) }) else null)
                         }
                     }
                 }

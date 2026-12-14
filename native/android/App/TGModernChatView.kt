@@ -24,7 +24,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -112,40 +111,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
-/** One model for each dropdown. Native and themed presenters dismiss before running the action. */
 @Composable
-private fun BoxScope.TGChatPopup(
+private fun TGChatPopup(
     open: Boolean, dismiss: () -> Unit, rounded: Boolean = false,
-    richTitle: String? = null, label: (@Composable (Int, String) -> Unit)? = null, items: () -> List<TGSystemItem>,
+    label: (@Composable (Int, String) -> Unit)? = null, items: () -> List<TGSystemItem>,
 ) {
     val theme = LocalTGTheme.current
-    if (theme.systemMenus) {
-        if (open && richTitle != null && label != null) {
-            // A PopupMenu title cannot play custom emoji. Keep the original label in a system dialog.
-            TGSystemDialog(richTitle, dismiss) {
-                val choices = items()
-                LazyColumn(Modifier.fillMaxWidth().tgSheetCap(0.65f)) {
-                    items(choices.size) { index ->
-                        val choice = choices[index]
-                        Box(Modifier.fillMaxWidth().clickable(role = Role.Button, enabled = choice.enabled) {
-                            dismiss()
-                            choice.action()
-                        }.padding(horizontal = 16.dp, vertical = 14.dp)) { label(index, choice.text) }
-                    }
-                }
-            }
-        } else if (open) TGSystemPopup(true, dismiss, items(), Modifier.matchParentSize())
-        return
-    }
     TGModernMaterial {
         val content: @Composable ColumnScope.() -> Unit = {
             items().forEachIndexed { index, item ->
                 val choose = { dismiss(); item.action() }
                 when {
-                    !item.enabled -> Text(item.text, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary),
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                    label != null -> DropdownMenuItem({ label(index, item.text) }, choose)
-                    else -> TGModernMenuItem(item.text + if (item.checked == true) " ✓" else "", item.icon, item.danger, choose)
+                    !item.enabled -> TGModernMenuItem(item.text, item.icon, item.danger, enabled = false, action = {})
+                    label != null -> DropdownMenuItem({ label(index, item.text) }, choose,
+                        trailingIcon = if (item.checked == true) ({ Icon(Icons.Filled.Check, null, tint = theme.strong) }) else null)
+                    else -> TGModernMenuItem(item.text, item.icon, item.danger, checked = item.checked == true, action = choose)
                 }
             }
         }
@@ -335,8 +315,7 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, channel:
                     }
                     if (count > 1) Icon(Icons.Filled.Menu, null, tint = theme.secondary, modifier = Modifier.size(18.dp))
                 }
-                val richPins = pinnedMenu && theme.systemMenus && conversation.pinned.any { it.emoji.isNotEmpty() }
-                TGChatPopup(pinnedMenu, { pinnedMenu = false }, richTitle = if (richPins) store.t("Pinned messages") else null,
+                TGChatPopup(pinnedMenu, { pinnedMenu = false },
                     label = { index, text ->
                         TGInlineLabel(store, text, conversation.pinned[index].emoji, style = theme.style(TGTextStyle.BODY),
                             maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
@@ -525,9 +504,7 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, channel:
                 add(TGSystemItem(store.t("Delete for everyone"), danger = true) { go(true) })
             }
         }
-        if (theme.systemMenus) {
-            TGSystemActions(title, { deleting = false }, options, cancel = store.t("Cancelar"))
-        } else TGModernMaterial {
+        TGModernMaterial {
             AlertDialog(
                 onDismissRequest = { deleting = false },
                 containerColor = theme.fill(theme.panel),
@@ -930,13 +907,9 @@ internal fun TGModernMessageActions(
             finish { store.conversation.toggleSelected(ids) }
         }
     }
-    if (theme.systemMenus) {
-        TGSystemList(items, Modifier.fillMaxWidth())
-    } else {
-        items.forEach { option ->
-            if (option.dividerBefore) androidx.compose.material3.HorizontalDivider(color = theme.line)
-            TGMenuAction(option.text, option.icon, option.danger, option.action)
-        }
+    items.forEach { option ->
+        if (option.dividerBefore) androidx.compose.material3.HorizontalDivider(color = theme.line)
+        TGMenuAction(option.text, option.icon, option.danger, option.action)
     }
 }
 

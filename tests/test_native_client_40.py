@@ -50,6 +50,7 @@ exit(0)
 '''
 KOTLIN_MAIN = r'''
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -60,6 +61,18 @@ fun main(arguments: Array<String>): Unit = runBlocking {
     val port = arguments[0].toInt()
     val client = TGClient(port, arguments[1])
     val report = JSONObject()
+    if (arguments.getOrNull(2) == "burst") {
+        var count = 0
+        var locked = false
+        client.events().first { event ->
+            if (event.type == "message" && ++count == 1) delay(150)  // UI busy while the stream fills
+            if (event.type == "lock") locked = event.data == true
+            event.type == "reconnected"
+        }
+        println(JSONObject().put("count", count).put("locked", locked))
+        System.out.flush()
+        Runtime.getRuntime().halt(0)
+    }
     report.put("echo", client.call("echo", params("peer" to 123456789012345L, "text" to "hola ñ ✓", "flag" to true,
         "items" to listOf(1, null), "skip" to Unset)))
     report.put("state", client.api.state(locale = "es"))
@@ -148,6 +161,36 @@ class NativeClients(unittest.IsolatedAsyncioTestCase):
             classpath = await asyncio.to_thread(native.build_kotlin, Path(folder) / 'classes', (main,))
             java = native.kotlin_toolchain()[0]
             self.check(await self.run_client(lambda port, token: (java, '-cp', classpath, 'MainKt', str(port), token)))
+            await self.check_android_burst(java, classpath)
+
+    async def check_android_burst(self, java, classpath):
+        """A stalled consumer must receive the lock after a burst, then resync after a dropped stream."""
+        connections = []
+
+        async def events(reader, writer):
+            try:
+                await reader.readuntil(b'\r\n\r\n')
+                connections.append(asyncio.get_running_loop().time())
+                writer.write(b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n')
+                if len(connections) == 1:
+                    writer.write(b'data: {"type":"message","data":1}\n\n' * 180)
+                    writer.write(b'data: {"type":"lock","data":true}\n\n')
+                await writer.drain()
+            finally:
+                writer.close()
+
+        async with await asyncio.start_server(events, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            process = await asyncio.create_subprocess_exec(java, '-cp', classpath, 'MainKt', str(port), 'qa', 'burst',
+                                                            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            try:
+                out, err = await asyncio.wait_for(process.communicate(), 15)
+            finally:
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
+        self.assertEqual(process.returncode, 0, err.decode())
+        self.assertEqual(json.loads(out), {"count": 180, "locked": True})
 
 
 if __name__ == '__main__':

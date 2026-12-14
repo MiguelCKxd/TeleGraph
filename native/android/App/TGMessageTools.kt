@@ -106,10 +106,8 @@ private fun TGMessageToolSheet(store: TGStore, tool: TGMessageTool, modern: Bool
         }
     }
     /** A choice: closes the sheet, then starts [work]. */
-    val system = modern && LocalTGTheme.current.systemMenus
     val go: (suspend () -> Unit) -> () -> Unit = { work ->
-        // A system action dialog has already called gone() when the choice is dispatched.
-        { if (system) run(work) else then { run(work) } }
+        { then { run(work) } }
     }
     val close: () -> Unit = { then {} }
     var written by remember { mutableStateOf((tool as? TGMessageTool.EditPending)?.pending?.let { it.full.ifEmpty { it.text } }
@@ -237,9 +235,6 @@ internal fun TGToolChoices(
             }
             TGSheetItem(store.t("Cancelar"), onClick = close)
         }
-    } else if (theme.systemMenus) {
-        TGSystemActions(title, gone, items.map { (text, action) -> TGSystemItem(text, action = action) },
-            cancel = store.t("Cancelar"))
     } else {
         TGToolModernSheet(sheet, title, store.t("Cancelar"), close, gone) {
             Column(Modifier.weight(1f, fill = false).tgSheetCap(0.7f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)

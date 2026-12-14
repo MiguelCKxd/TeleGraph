@@ -169,32 +169,35 @@ struct TGKeyboardDismiss: ViewModifier {
 
     func body(content: Content) -> some View {
         content.overlay(alignment: .topTrailing) {
-            // The iPad's keyboard has its own key.
-            if focused && width != .regular {
-                Button {
-                    focused = false
-                } label: {
-                    Image(systemName: "keyboard.chevron.compact.down")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(modern ? theme.controlStrong : theme.text)
-                        .frame(width: Self.side, height: Self.side)
-                        .background {
-                            if modern {
-                                Circle().fill(.regularMaterial)
-                            } else {
-                                theme.buttonShape.fill(theme.fill(theme.panel))
-                                theme.buttonShape.stroke(theme.line, lineWidth: 1)
+            // Only the button fades: an animation over the whole bar fought the keyboard moving it.
+            ZStack {
+                // The iPad's keyboard has its own key.
+                if focused && width != .regular {
+                    Button {
+                        focused = false
+                    } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(modern ? theme.controlStrong : theme.text)
+                            .frame(width: Self.side, height: Self.side)
+                            .background {
+                                if modern {
+                                    Circle().fill(.regularMaterial)
+                                } else {
+                                    theme.buttonShape.fill(theme.fill(theme.panel))
+                                    theme.buttonShape.stroke(theme.line, lineWidth: 1)
+                                }
                             }
-                        }
-                        .contentShape(Rectangle())
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, modern ? 14 : theme.emLength(0.4))
+                    .offset(y: -(Self.side + 6))
+                    .transition(.opacity)
+                    .accessibilityLabel(store.t("Hide keyboard"))
                 }
-                .buttonStyle(.plain)
-                .padding(.trailing, modern ? 14 : theme.emLength(0.4))
-                .offset(y: -(Self.side + 6))
-                .transition(.opacity)
-                .accessibilityLabel(store.t("Hide keyboard"))
             }
+            .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.18), value: focused)
         }
-        .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.18), value: focused)
     }
 }

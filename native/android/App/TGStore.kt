@@ -5,7 +5,10 @@
 package org.tgas.nativeui
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -98,6 +101,10 @@ data class TGState(
     val look: Map<String, Any?> = emptyMap(),
     val qr: List<List<Boolean>>? = null,
     val started: Boolean = false,
+    /** Local startup list only. It never gives the live conversation or menus access to a loading session. */
+    val cachedChats: Boolean = false,
+    val startupRows: List<TGChat> = emptyList(),
+    val startupPeer: Long? = null,
     /** A step that is waiting for the core (sign-in, unlock, account choice). */
     val busy: Boolean = false,
     /** The last failure of an action of this interface, shown under the form. */
@@ -127,6 +134,7 @@ class TGStore(
     private val api get() = client.api
     @Volatile private var strings: Map<String, String> = emptyMap()
     private var events: Job? = null
+    private var startupLoad: Job? = null
 
     /** The chat list (phase 2a): follows the account and the lock of this store. */
     val peerPalette: TGPeerPalette get() = state.value.peerPalette
@@ -181,6 +189,8 @@ class TGStore(
     }
 
     fun stop() {
+        startupLoad?.cancel()
+        mutable.update { it.copy(cachedChats = false, startupRows = emptyList(), startupPeer = null) }
         events?.cancel()
         events = null
         windows.stop()
@@ -193,12 +203,20 @@ class TGStore(
     suspend fun synchronize(first: Boolean = false) {
         repeat(if (first) 50 else 3) { attempt ->
             try {
+                val revision = state.value.revision
                 val snapshot = api.state(locale = locale()) as? JSONObject ?: JSONObject()
+                // A stage or lock event overtook the response. Ask for the new state, never reapply the old one.
+                if (state.value.revision != revision) return@repeat
                 adopt(snapshot)
                 windows.follow(snapshot.optJSONObject("appearance"))
                 wallpapers.update(snapshot.opt("appearance"))
-                if (strings.isEmpty() || first) loadStrings()
-                loadLook()
+                // Start fetching the stored chat list while loading the two independent catalogues.
+                // follow() guards the account and ignores a second request while loading or loaded.
+                if (first) chats.follow()
+                coroutineScope {
+                    if (strings.isEmpty() || first) launch { loadStrings() }
+                    loadLook()
+                }
                 mutable.update { it.copy(started = true) }
                 if (first) launch { notices.route() }
                 chats.follow()
@@ -240,7 +258,12 @@ class TGStore(
             val stage = TGStage.from(snapshot.optString("stage"))
             val locked = snapshot.optBoolean("locked")
             val account = if (snapshot.isNull("account")) null else snapshot.optString("account")
-            val changed = stage != old.stage || locked != old.locked || account != old.account
+            val error = if (snapshot.isNull("error")) "" else snapshot.optString("error")
+            val cached = stage == TGStage.LOADING && snapshot.opt("cached_chats") == true &&
+                snapshot.opt("account") is String && !account.isNullOrBlank() && snapshot.opt("locked") == false &&
+                error.isBlank() && client.windowAccount == null
+            val same = account == old.account && !locked && error.isBlank()
+            val changed = stage != old.stage || locked != old.locked || account != old.account || cached != old.cachedChats
             val settings = snapshot.optJSONObject("settings")
             old.copy(
                 stage = stage,
@@ -248,7 +271,10 @@ class TGStore(
                 account = account,
                 lock = TGLockInfo.from(snapshot.opt("lock")),
                 connection = snapshot.optString("connection"),
-                coreError = if (snapshot.isNull("error")) "" else snapshot.optString("error"),
+                coreError = error,
+                cachedChats = cached,
+                startupRows = if (cached && same) old.startupRows else emptyList(),
+                startupPeer = if (same && (cached || stage == TGStage.READY)) old.startupPeer else null,
                 accounts = accounts(snapshot.opt("accounts")),
                 askAccountAtStartup = settings?.optBoolean("ask_account_startup", true) ?: true,
                 localPins = settings?.optBoolean("local_pins") ?: false,
@@ -268,6 +294,52 @@ class TGStore(
             )
         }
         tgDateLocale = tgLocaleOf(state.value.language)
+        followStartup()
+    }
+
+    private var startupRevision = -1
+
+    private fun followStartup() {
+        val snapshot = state.value
+        if (!snapshot.cachedChats) {
+            startupLoad?.cancel()
+            return
+        }
+        val account = snapshot.account ?: return
+        if (snapshot.startupRows.isNotEmpty() || (startupRevision == snapshot.revision && startupLoad?.isActive == true)) return
+        startupLoad?.cancel()
+        startupRevision = snapshot.revision
+        startupLoad = scope.launch {
+            val result = runCatching { client.forAccount(account).api.chats() }.getOrNull() as? JSONArray ?: return@launch
+            val rows = withContext(Dispatchers.Default) {
+                // Initials and text only. No avatar, online status, sticker or emoji requests before authorization.
+                TGChat.list(result).distinctBy { it.id }.map { row ->
+                    row.copy(photo = null, online = false, emojiStatus = null, nameEmoji = emptyList(),
+                        previewEmoji = emptyList(), draftEmoji = emptyList())
+                }
+            }
+            mutable.update { now ->
+                if (now.cachedChats && now.revision == snapshot.revision && now.account == account && !now.locked)
+                    now.copy(startupRows = rows) else now
+            }
+        }
+    }
+
+    internal fun selectStartupChat(revision: Int, peer: Long) {
+        mutable.update { now ->
+            if (now.revision == revision && now.stage == TGStage.LOADING && now.cachedChats &&
+                !now.locked && now.startupRows.any { it.id == peer }) now.copy(startupPeer = peer) else now
+        }
+    }
+
+    /** Consume once, against the new live list. A missing chat or a notification takes precedence. */
+    internal fun takeStartupChat(): TGChat? {
+        val now = state.value
+        val peer = now.startupPeer ?: return null
+        val live = chats.state.value
+        if (now.locked || now.stage != TGStage.READY || now.account == null || live.account != now.account || !live.loaded) return null
+        if (!mutable.compareAndSet(now, now.copy(startupPeer = null)) || notices.state.value.opening != null) return null
+        return live.chats.firstOrNull { it.id == peer }
     }
 
     private suspend fun receive(event: TGEvent) {
@@ -299,6 +371,7 @@ class TGStore(
                 if (value == state.value.locked) return
                 mutable.update {
                     it.copy(locked = value, revision = it.revision + 1,
+                        cachedChats = false, startupRows = emptyList(), startupPeer = null,
                         qr = if (value) null else it.qr, toast = if (value) null else it.toast)
                 }
                 downloads.follow()
@@ -312,6 +385,7 @@ class TGStore(
                 windows.follow()
                 // Unlocked, synchronize follows the calls again.
                 if (value) calls.follow()
+                startupLoad?.cancel()
                 if (value) notices.clear()
                 if (value) {
                     conversation.close()

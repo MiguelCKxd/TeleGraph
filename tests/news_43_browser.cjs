@@ -92,7 +92,7 @@ const landscape = '<svg width="384" height="216" xmlns="http://www.w3.org/2000/s
       original:i===1?'Original language.':'',url:i===2?'https://example.invalid/biblioteca':'',link_title:'Horario de la biblioteca',
       text:i===3?row.text.repeat(5):row.text,protected:i===5}));
     const hidden = new Map(), dismissed = new Set();
-    let failAction = '', reject;
+    let failAction = '', reject, holdRefresh = true, releaseRefresh;
     function answer(name,args) {
       switch(name) {
       case 'news_settings':return {...filters,...(args.details?settings:{})};
@@ -121,6 +121,10 @@ const landscape = '<svg width="384" height="216" xmlns="http://www.w3.org/2000/s
       if(file.startsWith('api/')) {
         const name=file.slice(4), args=route.request().postDataJSON()||{};
         calls.push({name,args});
+        if(name==='news_page' && args.refresh && holdRefresh){
+          holdRefresh=false;
+          await new Promise(resolve=>{releaseRefresh=resolve;});
+        }
         if(name==='news_action' && args.action===failAction){
           failAction='';
           await new Promise(resolve=>{reject=resolve;});
@@ -185,7 +189,11 @@ const landscape = '<svg width="384" height="216" xmlns="http://www.w3.org/2000/s
     await page.mouse.up();
     await shot('04-menu');
     await btn('Recargar feed',modal).click();
-    await waitFor(()=>requests('news_page').at(-1).refresh);
+    await waitFor(()=>releaseRefresh);
+    assert.ok(requests('news_page').at(-1).refresh);
+    assert.equal(await first.isVisible(),true);
+    releaseRefresh();
+    await waitFor(async()=>!(await page.locator('.news-status').innerText()).includes('Cargando'));
     await first.waitFor();
     await layout.click({button:'right'});
     await btn('Marcar todo como leído',modal).click();

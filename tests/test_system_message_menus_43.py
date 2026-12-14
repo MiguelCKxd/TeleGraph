@@ -19,7 +19,7 @@ class SystemMessageMenus(unittest.TestCase):
         swift = ios('TGMessageMenu')
         kotlin = android('TGModernChatView').split('internal fun TGModernMessageActions(', 1)[1]
         ios_commands = swift.split('func actions(_ message:', 1)[1].split('return items', 1)[0]
-        android_commands, rendering = kotlin.split('if (theme.systemMenus)', 1)
+        android_commands, rendering = kotlin.split('items.forEach { option ->', 1)
         # Compare the real labels, including the three file actions iOS adds in a loop.
         labels = set(re.findall(r'add\("([^"]+)"', ios_commands))
         labels.update(re.findall(r'\("(\w+)", "(?:file|save|share)",', ios_commands))
@@ -32,7 +32,7 @@ class SystemMessageMenus(unittest.TestCase):
             for fragment in ('"Fijar"', '"Desfijar"', 'albumCarrier', 'albumReactor', 'deletesForEveryone',
                              'forwards(', 'chat.kind == "secret"'):
                 self.assertIn(fragment, commands)
-        self.assertIn('TGSystemList(items,', rendering)
+        self.assertIn('if (option.dividerBefore)', rendering)
         self.assertIn('TGMenuAction(option.text, option.icon, option.danger, option.action)', rendering)
         # iOS Moderno: the same actions as the system's own UIMenu, with the dates as its title.
         self.assertIn('func menu(read: String?, perform:', swift)
@@ -58,32 +58,45 @@ class SystemMessageMenus(unittest.TestCase):
         self.assertIn('conversation.readLine(', swift)
         self.assertIn('conversation.editedLine(', swift)
         host = android('TGMessageMenu')
-        self.assertIn('modern && theme.systemMenus', host)
+        self.assertIn('if (after == null) after = work', host)
+        self.assertIn('val finish = lifted::finish', host)
+        self.assertIn('if (closing && menu.lifted === lifted)', host)
         self.assertIn('!store.state.value.locked && lifted.valid(store.conversation.state.value)', host)
         self.assertIn('TGQuickReactions(store, message.albumReactor', host)
         self.assertIn('TGMessageMenuDates(store, chat, message, modern)', host)
-        self.assertIn('maxHeight = limits.maxHeight / 2', host)
+        self.assertIn('maxHeight = space.actionLimit', host)
+        self.assertIn('.verticalScroll(rememberScrollState())', host)
         self.assertIn('conversation, lifted.picture, finish', host)
         self.assertIn('TGClassicMessageActions(', host)
-        self.assertIn('ListView(context)', android('TGSystemMenus'))
+        self.assertIn('TGModernMessageActions(store, chat, message, conversation, lifted.picture, finish)', host)
 
     def test_dropdowns_preserve_chat_targets_state_and_attachment_preferences(self):
         screen = android('TGModernChatView')
-        self.assertIn('if (theme.systemMenus)', screen)
-        self.assertIn('TGSystemPopup(', screen)
-        self.assertIn('DropdownMenu(open, dismiss', screen)
+        popup = screen.split('private fun TGChatPopup(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('items().forEachIndexed', popup)
+        self.assertIn('val choose = { dismiss(); item.action() }', popup)
+        self.assertIn('!item.enabled -> TGModernMenuItem', popup)
+        self.assertIn('enabled = false, action = {}', popup)
+        self.assertIn('checked = item.checked == true, action = choose', popup)
+        self.assertIn('label(index, item.text)', popup)
+        self.assertEqual(popup.count('DropdownMenu(open, dismiss'), 2)
+        self.assertIn('TGInlineLabel(store, text, conversation.pinned[index].emoji', screen)
         for fragment in ('TGChatPopup(pinnedMenu', 'TGChatPopup(open && pending.settled', 'TGChatPopup(attaching',
                          'TGChatPopup(sendMenu', 'store.chatTools(chat, inChat = true)', 'store.endings(chat)',
                          'store.conversation.jump(message.id)', 'pending.note(store), enabled = false',
                          'TGAttachKind.offered(store, chat)', 'conversation.sendChoices(chat)',
-                         'choice.sendsAtOnce(store, scope)', 'TGSystemActions(title, { deleting = false }'):
+                         'choice.sendsAtOnce(store, scope)', 'onDismissRequest = { deleting = false }',
+                         'picked.all { chat.deletesForEveryone(it) }', 'store.conversation.deleteSelected(everyone)'):
             self.assertIn(fragment, screen)
         # 4.3: «Send without sound» and «Send when online» send at once from either design's send menu.
         compose = android('TGComposeViews')
         for fragment in ('store.conversation.submit(silent = true)', 'store.conversation.submit(schedule = SCHEDULE_WHEN_ONLINE)'):
             self.assertIn(fragment, compose)
         self.assertEqual(screen.count('TGChatPopup(more,'), 2)  # header and file actions
-        self.assertIn('TGSystemActions(title, onDismiss', android('TGChatExtras'))
+        ending = android('TGChatExtras')
+        self.assertIn('TGChoices(title, onDismiss', ending)
+        self.assertIn('AlertDialog(onDismissRequest = onDismiss', ending)
+        self.assertIn('TextButton({ onDismiss(); act() })', ending)
         native = ios('TGModernChatView')
         for fragment in ('Menu {', 'Menu { sendMenu } label:', 'primaryAction: { if ready', '.confirmationDialog(', 'conversation.pinned'):
             self.assertIn(fragment, native)
@@ -93,14 +106,19 @@ class SystemMessageMenus(unittest.TestCase):
         self.assertIn('content.tgChoiceSheet(', swift)
         self.assertIn('choices(options.title, options.items.map', swift)
         kotlin = android('TGMessageTools')
-        self.assertIn('TGSystemActions(title, gone, items.map', kotlin)
-        self.assertIn('if (system) run(work) else then { run(work) }', kotlin)
+        self.assertIn('then { run(work) }', kotlin)
+        self.assertIn('is TGMessageTool.Languages -> TGToolChoices(', kotlin)
+        self.assertIn('is TGMessageTool.ReportReasons -> TGToolChoices(', kotlin)
+        choices = kotlin.split('internal fun TGToolChoices(', 1)[1]
+        self.assertIn('TGSheet(gone, sheet, title)', choices)
+        self.assertIn('TGSheetItem(text, onClick = action)', choices)
+        self.assertIn('TGToolModernSheet(sheet, title', choices)
+        self.assertIn('.clickable(role = Role.Button, onClick = action)', choices)
         for source in (swift, kotlin):
             self.assertIn('translationLanguages', source)
             self.assertIn('reason.option', source)
         ai = android('TGComposeViews').split('private fun TGComposeAISheet(', 1)[1].split('private fun utcDay(', 1)[0]
         # The language list replaces the first menu without closing the draft.
         self.assertIn('languages = true', ai)
-        self.assertIn('TGSystemDialog(title, close', ai)
-        self.assertIn('TGSystemList(choices.map', ai)
+        self.assertIn('TGToolChoices(store, sheet, modern, title, choices, close, close)', ai)
         self.assertIn('model.composeCurrent(input)', ai)

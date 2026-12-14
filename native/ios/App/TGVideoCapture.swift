@@ -95,50 +95,67 @@ struct TGNoteClip: Sendable, Equatable {
 }
 
 #if os(iOS)
-/// The capture session and the file delegate are serialized on a dedicated queue. The
-/// preview layer only attaches the session. A new segment starts on each change of lens.
+import os.log
+
+/// The preview is connected before the first segment. Serialize camera work across
+/// consecutive notes too, so a cancelled session releases its devices before the next start.
 @available(iOS 17.0, *)
 final class TGNoteCamera: NSObject, AVCaptureFileOutputRecordingDelegate, @unchecked Sendable {
     let session = AVCaptureSession()
-    private let queue = DispatchQueue(label: "org.tgas.video-note.camera", qos: .userInitiated)
+    private static let queue = DispatchQueue(label: "org.tgas.video-note.camera", qos: .userInitiated)
     private let output = AVCaptureMovieFileOutput()
     private var device: AVCaptureDevice?
     private var closed = false
     private var stopping = false
     typealias Event = @MainActor @Sendable (Bool) -> Void
+    private var start: Event?
     private var completion: Event?
+    private var cleanup: (@MainActor @Sendable () -> Void)?
+
+    override init() {
+        super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(runtimeError(_:)),
+                                               name: AVCaptureSession.runtimeErrorNotification, object: session)
+    }
+
+    @objc private func runtimeError(_ notification: Notification) {
+        if let error = notification.userInfo?[AVCaptureSessionErrorKey] as? NSError {
+            Self.log(error, stage: "session")
+        }
+    }
+
+    private static func log(_ error: NSError, stage: String) {
+        let cause = error.userInfo[NSUnderlyingErrorKey] as? NSError
+        let finished = error.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? NSNumber
+        os_log("TGNoteCamera %{public}@ %{public}@/%{public}ld underlying=%{public}@/%{public}ld finished=%{public}d %{private}@",
+               type: .error, stage, error.domain, error.code, cause?.domain ?? "-", cause?.code ?? 0,
+               finished?.int32Value ?? -1, error.localizedDescription)
+    }
 
     func record(url: URL, front: Bool, flash: Bool, remaining: Double,
                 started: @escaping Event, finished: @escaping Event) {
-        queue.async { [self] in
-            guard !closed else { return }
+        Self.queue.async { [self] in
+            guard !closed, completion == nil else { return }
             do {
-                let lens = try configure(front: front)
-                if !session.isRunning { session.startRunning() }
-                guard session.isRunning, let connection = output.connection(with: .video) else { throw CocoaError(.fileWriteUnknown) }
-                if connection.isVideoRotationAngleSupported(90) { connection.videoRotationAngle = 90 }
-                if connection.isVideoMirroringSupported {
-                    connection.automaticallyAdjustsVideoMirroring = false
-                    connection.isVideoMirrored = front
-                }
-                if output.availableVideoCodecTypes.contains(.h264) {
-                    output.setOutputSettings([AVVideoCodecKey: AVVideoCodecType.h264], for: connection)
-                }
+                guard !FileManager.default.fileExists(atPath: url.path) else { throw CocoaError(.fileWriteFileExists) }
+                try configure(front: front)
                 output.maxRecordedDuration = CMTime(seconds: remaining, preferredTimescale: 600)
+                session.startRunning()
+                guard session.isRunning, !session.isInterrupted else { throw CocoaError(.fileWriteUnknown) }
+                applyTorch(flash)
                 stopping = false
+                start = started
                 completion = finished
                 output.startRecording(to: url, recordingDelegate: self)
-                applyTorch(flash)
-                let torch = lens.hasTorch
-                Task { @MainActor in started(torch) }
             } catch {
+                Self.log(error as NSError, stage: "prepare")
                 shutDown()
                 Task { @MainActor in finished(false) }
             }
         }
     }
 
-    private func configure(front: Bool) throws -> AVCaptureDevice {
+    private func configure(front: Bool) throws {
         guard let lens = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: front ? .front : .back),
               let microphone = AVCaptureDevice.default(for: .audio) else { throw CocoaError(.fileReadNoSuchFile) }
         session.beginConfiguration()
@@ -153,12 +170,25 @@ final class TGNoteCamera: NSObject, AVCaptureFileOutputRecordingDelegate, @unche
         if session.outputs.isEmpty {
             guard session.canAddOutput(output) else { throw CocoaError(.fileWriteUnknown) }
             session.addOutput(output)
+            // Recording is the first operation, not a later action from a running preview.
+            if #available(iOS 26.0, *), output.isDeferredStartSupported {
+                output.isDeferredStartEnabled = false
+            }
+        }
+        guard let connection = output.connection(with: .video), output.connection(with: .audio) != nil
+        else { throw CocoaError(.fileWriteUnknown) }
+        if connection.isVideoRotationAngleSupported(90) { connection.videoRotationAngle = 90 }
+        if connection.isVideoMirroringSupported {
+            connection.automaticallyAdjustsVideoMirroring = false
+            connection.isVideoMirrored = front
+        }
+        if output.availableVideoCodecTypes.contains(.h264) {
+            output.setOutputSettings([AVVideoCodecKey: AVVideoCodecType.h264], for: connection)
         }
         device = lens
-        return lens
     }
 
-    func torch(_ enabled: Bool) { queue.async { self.applyTorch(enabled) } }
+    func torch(_ enabled: Bool) { Self.queue.async { if !self.closed { self.applyTorch(enabled) } } }
 
     private func applyTorch(_ enabled: Bool) {
         guard let device, device.hasTorch, (try? device.lockForConfiguration()) != nil else { return }
@@ -173,37 +203,55 @@ final class TGNoteCamera: NSObject, AVCaptureFileOutputRecordingDelegate, @unche
     }
 
     func stop() {
-        queue.async { [self] in
+        Self.queue.async { [self] in
             stopping = true
             if output.isRecording { output.stopRecording() }
         }
     }
 
-    func close() {
-        queue.async { [self] in
+    func close(cleanup: @escaping @MainActor @Sendable () -> Void) {
+        Self.queue.async { [self] in
+            guard !closed else { return }
             closed = true
-            completion = nil
+            start = nil
             if output.isRecording { output.stopRecording() }
             shutDown()
+            if completion != nil {
+                // The caller releases its camera on cancel. Keep the delegate until didFinish
+                // clears cleanup, even when the writer never received its first sample.
+                self.cleanup = { [self] in withExtendedLifetime(self, cleanup) }
+            } else {
+                Task { @MainActor in cleanup() }
+            }
         }
     }
 
     func fileOutput(_ output: AVCaptureFileOutput, didStartRecordingTo fileURL: URL, from connections: [AVCaptureConnection]) {
-        queue.async { [self] in
-            if (stopping || closed) && self.output.isRecording { self.output.stopRecording() }
+        Self.queue.async { [self] in
+            if stopping || closed {
+                if self.output.isRecording { self.output.stopRecording() }
+            } else if let started = start {
+                start = nil
+                let torch = device?.hasTorch == true
+                Task { @MainActor in started(torch) }
+            }
         }
     }
 
     func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo fileURL: URL,
                     from connections: [AVCaptureConnection], error: Error?) {
+        if let error { Self.log(error as NSError, stage: "finish") }
         let success = error == nil || (error as NSError?)?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool == true
-        queue.async { [self] in
-            shutDown()
-            if let done = completion {
-                completion = nil
-                Task { @MainActor in done(success) }
+        Self.queue.async { [self] in
+            start = nil
+            let done = completion
+            completion = nil
+            if let cleanup {
+                self.cleanup = nil
+                Task { @MainActor in cleanup() }
             } else {
-                try? FileManager.default.removeItem(at: fileURL)
+                shutDown()
+                Task { @MainActor in done?(success) }
             }
         }
     }

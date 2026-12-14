@@ -82,7 +82,8 @@ object TGNativeRoot {
         fresh.launch {
             // Phase 4c: the launch ends when the chats are on screen ("Fully drawn" in the system log,
             // time to full display in Android vitals); the system counts only the first call.
-            next.chats.state.first { it.loaded }
+            val ready = next.state.first { it.started && (it.startupRows.isNotEmpty() || it.stage == TGStage.READY) }
+            if (ready.startupRows.isEmpty()) next.chats.state.first { it.loaded }
             Choreographer.getInstance().postFrameCallback {
                 compose.post {
                     val activity = compose.context as? Activity

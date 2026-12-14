@@ -47,8 +47,10 @@ private struct TGNewsFeed: View {
         Group {
             if modern { modernBody } else { classicBody }
         }
-        .task {
+        // 5.0: opened while the core still loads (the kept chat list is already on screen), it starts once ready.
+        .task(id: store.stage == .ready) {
             search = news.query
+            guard store.stage == .ready else { return }
             await news.start()
         }
         .task(id: search) {
@@ -602,6 +604,31 @@ private struct TGNewsExcerpt: View {
     }
 }
 
+private extension View {
+    /// The picture's own shape when it is known; otherwise the box as before.
+    @ViewBuilder func tgNewsShape(_ ratio: CGFloat?) -> some View {
+        if let ratio { aspectRatio(ratio, contentMode: .fit) } else { self }
+    }
+}
+
+/// 5.0: the posts' blurred previews, decoded once instead of on every redraw of their row.
+@MainActor private enum TGNewsPreviews {
+    private static let decoded: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 200
+        return cache
+    }()
+
+    static func image(_ post: TGNewsPost) -> UIImage? {
+        guard let data = post.preview else { return nil }
+        let key = post.key as NSString
+        if let image = decoded.object(forKey: key) { return image }
+        guard let image = UIImage(data: data) else { return nil }
+        decoded.setObject(image, forKey: key)
+        return image
+    }
+}
+
 @available(iOS 17.0, *)
 private struct TGNewsImage: View {
     let news: TGNews
@@ -618,6 +645,7 @@ private struct TGNewsImage: View {
 
     var body: some View {
         let shape = modern ? AnyShape(RoundedRectangle(cornerRadius: 10, style: .continuous)) : AnyShape(theme.buttonShape)
+        let preview = TGNewsPreviews.image(post)
         AsyncImage(url: news.thumbnail(post)) { phase in
             switch phase {
             case .success(let image):
@@ -626,13 +654,16 @@ private struct TGNewsImage: View {
                 Image(systemName: post.video ? "video" : "photo").foregroundStyle(theme.secondary)
                     .frame(maxWidth: .infinity, minHeight: 76)
             default:
-                if let data = post.preview, let preview = UIImage(data: data) {
+                if let preview {
                     Image(uiImage: preview).resizable().aspectRatio(contentMode: compact ? .fill : .fit).blur(radius: 6)
                 } else {
                     theme.panel.frame(height: compact ? 80 : 180)
                 }
             }
         }
+        // 5.0: the box has the picture's shape (from its blurred preview) from the first frame, so the post does
+        // not grow when the picture arrives.
+        .tgNewsShape(compact ? nil : preview.map { $0.size.width / max($0.size.height, 1) })
         .frame(maxWidth: compact ? 80 : .infinity, maxHeight: compact ? 80 : 340)
         .frame(width: compact ? 80 : nil, height: compact ? 80 : nil)
         .background(theme.panel)

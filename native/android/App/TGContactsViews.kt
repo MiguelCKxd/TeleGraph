@@ -463,10 +463,7 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
             }
         }
         deleting?.let { contact ->
-            if (theme.systemMenus) TGSystemActions(store.t("Delete contact") + ": " + contact.name + "?", { deleting = null },
-                listOf(TGSystemItem(store.t("Delete contact"), danger = true) { scope.launch { model.delete(contact.id) } }),
-                store.t("Cancelar"))
-            else AlertDialog(
+            AlertDialog(
                 onDismissRequest = { deleting = null },
                 containerColor = theme.panel,
                 title = { Text(store.t("Delete contact") + ": " + contact.name + "?", style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong)) },

@@ -1,6 +1,7 @@
 """An account-scoped connection between Telegram feed settings and the three mobile views."""
 import asyncio
 import base64
+import time
 
 from telethon import errors, events, functions, types
 
@@ -26,6 +27,9 @@ def present(core, backend, rows):
 
 
 class Reader:
+    SETTINGS_GRACE = .25
+    SETTINGS_AGE = 60
+
     def __init__(self, core, account, backend):
         self.core = core
         self.account = account
@@ -39,6 +43,29 @@ class Reader:
         self.dismissed = set()
         self.hidden_choices = set()
         self.watching = False
+        self.fetched_at = None
+        self.settings_task = None
+        self.inflight = {}
+        self.heads = {}
+
+    async def shared(self, key, read):
+        """One read per page and session. A closed window only cancels its own subscription."""
+        if key not in self.inflight:
+            self.inflight[key] = (asyncio.create_task(read()), set())
+        task, subscribers = self.inflight[key]
+        ticket = object()
+        subscribers.add(ticket)
+        try:
+            return await asyncio.shield(task)
+        finally:
+            subscribers.remove(ticket)
+            if not subscribers:
+                del self.inflight[key]
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                elif not task.cancelled():
+                    task.exception()  # The last subscriber may have been cancelled at completion.
 
     def current(self):
         if self.core._news_backend(self.account) is not self.backend or self.backend.client is not self.client:
@@ -49,8 +76,19 @@ class Reader:
         if token != self.current():
             raise PermissionError('News view changed')
 
+    def edition(self, section):
+        policy = tuple(self.core._news_policy()) if active() else None
+        return self.revision, self.heads.get(section), policy
+
+    def check_page(self, token, section, edition):
+        self.check(token)
+        if edition != self.edition(section):
+            raise PermissionError('News view changed')
+
     def accept(self, result, *, external=False):
         settings = settings_json(result)
+        self.fetched_at = time.monotonic()
+        self.fetched_token = self.current()
         if self.snapshot == settings:
             return
         old = self.snapshot
@@ -70,22 +108,63 @@ class Reader:
                 return
             self.accept(update.settings, external=True)
 
-    async def fetch(self, token):
+    async def fetch(self, token, *, notify=None):
         if not self.watching:
             self.client.add_event_handler(self.changed, events.Raw(types.UpdateForYouSettings))
             self.watching = True
         value = await _read(self.client, functions.feed.GetSettingsRequest())
         self.check(token)
-        self.accept(value)
+        self.accept(value, external=notify is not None and notify.is_set())
+
+    async def _refresh(self, token, notify):
+        async with self.lock:
+            self.check(token)
+            await self.fetch(token, notify=notify)
+            return dict(self.snapshot)
+
+    async def _preferences(self, token, details):
+        # The feed can start with the local selection. If Telegram is slow, its settings arrive via
+        # the same event as an edit from another device. The settings editor still waits for the server.
+        if (not details and self.fetched_at is not None and token == self.fetched_token and not self.lock.locked()
+                and time.monotonic() - self.fetched_at < self.SETTINGS_AGE):
+            return dict(self.snapshot)
+        if self.settings_task is None or self.settings_task[0] != token or self.settings_task[1].done():
+            if self.settings_task is not None:
+                self.settings_task[1].cancel()
+            notify = asyncio.Event()
+            task = asyncio.create_task(self._refresh(token, notify))
+            self.settings_task = token, task, notify
+            pending = self.core.__dict__.setdefault('_news_settings_tasks', set())
+            pending.add(task)
+
+            def finished(done):
+                pending.discard(done)
+                if self.settings_task and self.settings_task[1] is done:
+                    self.settings_task = None
+                if not done.cancelled():
+                    done.exception()  # A background read has no caller left to receive its error.
+
+            task.add_done_callback(finished)
+        _, task, notify = self.settings_task
+        if not details:
+            await asyncio.wait({task}, timeout=self.SETTINGS_GRACE if self.snapshot is None else 0)
+            self.check(token)
+            if not task.done():
+                notify.set()
+                return dict(self.snapshot or {})
+        try:
+            result = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            self.check(token)
+            raise
+        self.check(token)
+        return dict(result)
 
     async def settings(self, details):
         if type(details) is not bool:
             raise ValueError('Invalid news settings')
         token = self.current()
-        async with self.lock:
-            self.check(token)
-            await self.fetch(token)
-            answer = dict(self.snapshot)
+        answer = await self._preferences(token, details)
         if details:
             interests = await news_interests(self.client)
             self.check(token)
@@ -185,11 +264,24 @@ class Reader:
         selected = await asyncio.to_thread(to_translate, rows, settings)
         if not selected:
             return
+        # Resolve each channel once. A missing channel must not prevent translating the remaining posts.
+        slots = asyncio.Semaphore(4)
+
+        async def resolve(peer):
+            async with slots:
+                self.check(token)
+                try:
+                    return await self.client.get_input_entity(peer)
+                except (ValueError, errors.RPCError, OSError):
+                    return None
+
+        peers = list(dict.fromkeys(row['peer'] for row in selected))
+        entities = dict(zip(peers, await asyncio.gather(*(resolve(peer) for peer in peers))))
+        self.check(token)
         # The Telegram request uses only ids, never the contents of an unrelated conversation.
-        for batch in batches(selected):
+        for batch in batches(row for row in selected if entities[row['peer']] is not None):
             self.check(token)
-            posts = [types.InputFeedPost(await self.client.get_input_entity(r['peer']), r['id']) for r in batch]
-            self.check(token)
+            posts = [types.InputFeedPost(entities[r['peer']], r['id']) for r in batch]
             translations = await _read(self.client, functions.feed.TranslatePostsRequest(posts, settings['translate_to']),
                                        attempts=1)
             self.check(token)

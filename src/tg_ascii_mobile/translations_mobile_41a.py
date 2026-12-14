@@ -1,4 +1,4 @@
-"""4.1 (Claude's points 15 and 16): «Edit profile», «Change photo» and «Use an emoji", as Telegram's.
+"""4.1 (points 15 and 16): «Edit profile», «Change photo» and «Use an emoji", as Telegram's.
 
 One row per key, in the order of ``KEYS``. A key a desktop catalogue already translates keeps that text.
 """

@@ -476,17 +476,9 @@ private extension TGPhotoEditor {
         .clipped()
         .overlay {
             if objectMenu, panel == .draw, let chosen, chosen.caption != nil {
-                if theme.systemMenus {
-                    TGPhotoTextMenu(store: store, item: chosen, size: size, dismiss: { objectMenu = false },
-                                    remove: { removeObject(chosen) }, edit: { editObject(chosen) },
-                                    duplicate: { add(chosen.duplicate()) })
-                        .frame(width: size.width, height: size.height)
-                        .id(chosen.id)
-                } else {
-                    TGPhotoObjectMenu(store: store, item: chosen, size: size, dismiss: { objectMenu = false },
-                                      remove: { removeObject(chosen) }, edit: { editObject(chosen) },
-                                      duplicate: { add(chosen.duplicate()) })
-                }
+                TGPhotoObjectMenu(store: store, item: chosen, size: size, dismiss: { objectMenu = false },
+                                  remove: { removeObject(chosen) }, edit: { editObject(chosen) },
+                                  duplicate: { add(chosen.duplicate()) })
             }
         }
     }
@@ -582,98 +574,6 @@ private extension TGPhotoEditor {
                 Button { editing = nil; textSheet = true } label: { Label(store.t("Text"), systemImage: "textformat") }
             }
             .lineLimit(1).minimumScaleFactor(0.6).font(.subheadline.weight(.medium)).frame(minHeight: 40)
-        }
-    }
-}
-
-/// A second tap shows Apple's editing commands next to the selected caption.
-/// The object keeps its own drag, resize and long-press recognizers.
-@available(iOS 17.0, *)
-private struct TGPhotoTextMenu: UIViewRepresentable {
-    let store: TGStore
-    let item: TGPhotoDecal
-    let size: CGSize
-    let dismiss: () -> Void
-    let remove: () -> Void
-    let edit: () -> Void
-    let duplicate: () -> Void
-
-    /// The unrotated menu points at the visible part of the rotated selection.
-    static func target(in size: CGSize, center: CGPoint, extent: CGSize, angle: CGFloat) -> CGRect {
-        let w = max(76, extent.width + 20), h = max(40, extent.height + 12)
-        let c = abs(cos(angle)), s = abs(sin(angle))
-        let width = w * c + h * s, height = h * c + w * s
-        let rect = CGRect(x: center.x * size.width - width / 2, y: center.y * size.height - height / 2,
-                          width: width, height: height)
-        return rect.intersection(CGRect(origin: .zero, size: size))
-    }
-
-    func makeUIView(context: Context) -> Host { Host(frame: .zero) }
-
-    func updateUIView(_ view: Host, context: Context) {
-        view.menu = self
-        view.setNeedsLayout()
-    }
-
-    static func dismantleUIView(_ view: Host, coordinator: ()) {
-        view.menu = nil
-        view.interaction.dismissMenu()
-    }
-
-    final class Host: UIView, @MainActor UIEditMenuInteractionDelegate {
-        var menu: TGPhotoTextMenu?
-        lazy var interaction = UIEditMenuInteraction(delegate: self)
-        private var anchor = CGRect.zero
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if window != nil { setNeedsLayout() }
-        }
-
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            guard window != nil, !bounds.isEmpty, let menu else { return }
-            let item = menu.item
-            let next = TGPhotoTextMenu.target(in: menu.size, center: item.center, extent: item.size(in: menu.size), angle: item.angle)
-            guard !next.isEmpty, next != anchor else { return }
-            anchor = next
-            if interaction.view == nil {
-                addInteraction(interaction)
-                addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(close)))
-                Task { @MainActor [weak self] in
-                    guard let self, window != nil, let menu = self.menu else { return }
-                    let point = CGPoint(x: anchor.midX, y: anchor.midY)
-                    interaction.presentEditMenu(with: UIEditMenuConfiguration(identifier: menu.item.id as NSUUID, sourcePoint: point))
-                }
-            } else {
-                interaction.updateVisibleMenuPosition(animated: false)
-            }
-        }
-
-        @objc private func close() { menu?.dismiss() }
-
-        override func accessibilityPerformEscape() -> Bool {
-            close()
-            return true
-        }
-
-        func editMenuInteraction(_ interaction: UIEditMenuInteraction, targetRectFor configuration: UIEditMenuConfiguration) -> CGRect {
-            anchor
-        }
-
-        func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
-                                 suggestedActions: [UIMenuElement]) -> UIMenu? {
-            guard let menu else { return nil }
-            return UIMenu(children: [
-                UIAction(title: menu.store.t("Delete"), image: UIImage(systemName: "trash"), attributes: .destructive) { _ in menu.remove() },
-                UIAction(title: menu.store.t("Editar"), image: UIImage(systemName: "pencil")) { _ in menu.edit() },
-                UIAction(title: menu.store.t("Duplicate"), image: UIImage(systemName: "plus.square.on.square")) { _ in menu.duplicate() }
-            ])
-        }
-
-        func editMenuInteraction(_ interaction: UIEditMenuInteraction, willDismissMenuFor configuration: UIEditMenuConfiguration,
-                                 animator: UIEditMenuInteractionAnimating) {
-            animator.addCompletion { [weak self] in self?.close() }
         }
     }
 }

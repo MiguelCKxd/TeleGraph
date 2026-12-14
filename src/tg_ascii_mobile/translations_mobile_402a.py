@@ -1,4 +1,4 @@
-"""4.0.2 (Claude's points): editing one's own photo again, in its message or as a new one; the bottom tabs' menus.
+"""4.0.2: editing one's own photo again, in its message or as a new one; the bottom tabs' menus.
 
 One row per key, in the order of ``KEYS``. A key a desktop catalogue already translates keeps that text.
 """

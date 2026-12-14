@@ -13,6 +13,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
@@ -63,6 +70,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -159,17 +167,61 @@ private fun TGTab.icon(): ImageVector = when (this) {
     TGTab.Settings -> Icons.Filled.Settings
 }
 
-/** 4.0.2: what a tab held down offers, as Telegram's own bar: the folders on «Chats», the accounts on «Settings»,
- *  a new call on «Calls», the sections on «News»; and hiding the tab (it stays in the list's menu). A plain dropdown
- *  from the tab: nothing lifts and the screen does not dim. */
+/** Long-press actions are identical in both layouts. Only the presentation differs. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TGTabMenu(store: TGStore, tab: TGTab, open: Boolean, close: () -> Unit, choose: (TGTab) -> Unit, chosen: TGTab,
-                      editFolders: () -> Unit) {
+                      classic: Boolean = false, editFolders: () -> Unit) {
+    val theme = LocalTGTheme.current
+    if (!classic) {
+        androidx.compose.material3.DropdownMenu(open, close, containerColor = theme.fill(theme.panel)) {
+            TGTabItems(store, tab, choose, chosen, editFolders, classic = false) { run -> close(); run() }
+        }
+        return
+    }
+    if (!open) return
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    var closing by remember { mutableStateOf(false) }
+    fun pick(run: () -> Unit) {
+        if (closing) return
+        closing = true
+        scope.launch {
+            try {
+                sheet.hide()
+                close()
+                run()
+            } finally {
+                closing = false
+            }
+        }
+    }
+    TGSheet(close, sheet, store.t(tab.label)) {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            TGTabItems(store, tab, choose, chosen, editFolders, classic = true, pick = ::pick)
+            TGSheetItem(store.t("Cancelar")) { pick {} }
+        }
+    }
+}
+
+@Composable
+private fun TGTabItems(store: TGStore, tab: TGTab, choose: (TGTab) -> Unit, chosen: TGTab, editFolders: () -> Unit,
+                       classic: Boolean, pick: (() -> Unit) -> Unit) {
     val theme = LocalTGTheme.current
     val t = store::t
     val go: (TGTab) -> Unit = { if (it != chosen) choose(it) }
     @Composable
+    fun divider() {
+        HorizontalDivider(modifier = if (classic) Modifier.padding(vertical = theme.emDp(0.3f)) else Modifier,
+            color = theme.line)
+    }
+    @Composable
     fun item(text: String, on: Boolean = false, danger: Boolean = false, note: String? = null, run: () -> Unit) {
+        if (classic) {
+            val label = (if (on) "✓ " else "") + text + (note?.let { " ($it)" } ?: "")
+            TGSheetItem(label, danger) { pick(run) }
+            return
+        }
         androidx.compose.material3.DropdownMenuItem(
             text = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -179,57 +231,58 @@ private fun TGTabMenu(store: TGStore, tab: TGTab, open: Boolean, close: () -> Un
                 }
             },
             trailingIcon = if (on) ({ Icon(Icons.Filled.Check, null, tint = theme.strong) }) else null,
-            onClick = { close(); run() },
+            onClick = { pick(run) },
         )
     }
-    androidx.compose.material3.DropdownMenu(open, close, containerColor = theme.fill(theme.panel)) {
-        val state = store.chats.state.collectAsState().value
-        when (tab) {
-            TGTab.Chats -> {
-                item(t("Edit folders"), run = editFolders)
-                androidx.compose.material3.HorizontalDivider(color = theme.line)
-                item(t("Todos los chats"), on = state.folder == null) { go(TGTab.Chats); store.chats.selectFolder(null) }
-                state.folders.forEach { folder ->
-                    val count = state.chats.count { it.id in folder.chats && it.hasUnread && !it.muted }
-                    item(folder.title, on = state.folder == folder.id, note = count.takeIf { it > 0 }?.toString()) {
-                        go(TGTab.Chats); store.chats.selectFolder(folder.id)
-                    }
+    when (tab) {
+        TGTab.Chats -> {
+            val state = store.chats.state.collectAsState().value
+            item(t("Edit folders"), run = editFolders)
+            divider()
+            item(t("Todos los chats"), on = state.folder == null) { go(TGTab.Chats); store.chats.selectFolder(null) }
+            state.folders.forEach { folder ->
+                val count = folder.unreadChats(state.chats)
+                item(folder.title, on = state.folder == folder.id, note = count.takeIf { it > 0 }?.toString()) {
+                    go(TGTab.Chats); store.chats.selectFolder(folder.id)
                 }
             }
-            TGTab.Contacts -> item(t("Add contact")) {
-                go(TGTab.Contacts); store.contacts.show(TGContactForm.Contact(null, "", "", "", adding = true))
-            }
-            TGTab.Calls -> item(t("New call")) { go(TGTab.Contacts) }
-            TGTab.News -> {
-                item(t("Actualizar")) { go(TGTab.News); tgNewsCommands.tryEmit("refresh") }
-                androidx.compose.material3.HorizontalDivider(color = theme.line)
-                TGNews.SECTIONS.forEach { (key, label) -> item(t(label)) { go(TGTab.News); tgNewsCommands.tryEmit(key) } }
-                androidx.compose.material3.HorizontalDivider(color = theme.line)
-                // 4.3: Telegram's News settings, from the tab as in the original Android app.
-                item(t("News settings")) { go(TGTab.News); store.openNewsSettings() }
-            }
-            TGTab.Settings -> {
-                item(t("Añadir cuenta")) { store.launch { store.client.api.accountAdd() } }
-                androidx.compose.material3.HorizontalDivider(color = theme.line)
-                store.state.collectAsState().value.accounts.forEach { account ->
-                    item(tgAccountName(account), on = account.current) {
-                        if (!account.current) store.launch { store.select(account) }
-                    }
+        }
+        TGTab.Contacts -> item(t("Add contact")) {
+            go(TGTab.Contacts); store.contacts.show(TGContactForm.Contact(null, "", "", "", adding = true))
+        }
+        TGTab.Calls -> item(t("New call")) { go(TGTab.Contacts) }
+        TGTab.News -> {
+            item(t("Actualizar")) { go(TGTab.News); tgNewsCommands.tryEmit("refresh") }
+            divider()
+            TGNews.SECTIONS.forEach { (key, label) -> item(t(label)) { go(TGTab.News); tgNewsCommands.tryEmit(key) } }
+            divider()
+            // 4.3: Telegram's News settings, from the tab as in the original Android app.
+            item(t("News settings")) { go(TGTab.News); store.openNewsSettings() }
+        }
+        TGTab.Settings -> {
+            item(t("Añadir cuenta")) { store.launch { store.client.api.accountAdd() } }
+            val accounts = store.state.collectAsState().value.accounts
+            if (!classic || accounts.isNotEmpty()) divider()
+            accounts.forEach { account ->
+                item(tgAccountName(account), on = account.current) {
+                    if (!account.current) store.launch { store.select(account) }
                 }
             }
-            TGTab.Stories -> {}
         }
-        if (TGTab.Chats.name in TGHiddenTabs.names) item(t("Chats")) {
-            TGHiddenTabs.set(TGHiddenTabs.names - TGTab.Chats.name)
-            go(TGTab.Chats)
-        }
-        if (TGHiddenTabs.names.isNotEmpty()) item(t("Show hidden tabs")) { TGHiddenTabs.set(emptySet()) }
-        androidx.compose.material3.HorizontalDivider(color = theme.line)
-        item(t("Hide tab"), danger = true) {
-            // The open tab hidden (Chats too): the next one still on the bar, as on the iPhone.
-            if (chosen == tab) choose(TGTab.shown(store, theme).firstOrNull { it != tab } ?: TGTab.Chats)
-            TGHiddenTabs.set(TGHiddenTabs.names + tab.name)
-        }
+        TGTab.Stories -> {}
+    }
+    // The iOS sheet groups the restore actions separately. Keep the existing dropdown dividers.
+    if (classic && tab != TGTab.Stories && TGHiddenTabs.names.isNotEmpty()) divider()
+    if (TGTab.Chats.name in TGHiddenTabs.names) item(t("Chats")) {
+        TGHiddenTabs.set(TGHiddenTabs.names - TGTab.Chats.name)
+        go(TGTab.Chats)
+    }
+    if (TGHiddenTabs.names.isNotEmpty()) item(t("Show hidden tabs")) { TGHiddenTabs.set(emptySet()) }
+    if (!classic || tab != TGTab.Stories || TGHiddenTabs.names.isNotEmpty()) divider()
+    item(t("Hide tab"), danger = true) {
+        // The open tab hidden (Chats too): the next one still on the bar, as on the iPhone.
+        if (chosen == tab) choose(TGTab.shown(store, theme).firstOrNull { it != tab } ?: TGTab.Chats)
+        TGHiddenTabs.set(TGHiddenTabs.names + tab.name)
     }
 }
 
@@ -361,7 +414,7 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                 val selected = tab == lit
                 val pill by animateColorAsState(if (selected) theme.text.copy(alpha = 0.1f) else Color.Transparent, theme.spring(), label = "pill")
                 Column(
-                    Modifier.weight(1f).heightIn(min = 52.dp).clip(shape).background(pill)
+                    Modifier.weight(1f).heightIn(min = 52.dp).clip(shape).drawBehind { drawRect(pill) }
                         .clickable(remember { MutableInteractionSource() }, null, role = Role.Tab) { tap(tab) }
                         .semantics(mergeDescendants = true) {
                             this.selected = selected
@@ -372,7 +425,7 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                 ) {
                     Box {
                         TGTabMenu(store, tab, menu == tab, { menu = null }, choose, chosen) { editing = true }
-                        if (tab == TGTab.Settings && store.state.collectAsState().value.account != null) {
+                        if (tab == TGTab.Settings && account != null) {
                             // 4.1: «Settings» shows the account's photo, or Telegram's default one (its initials on its
                             // colour), as Telegram's bar (ringed when chosen).
                             Box(Modifier.size(26.dp).clip(CircleShape)
@@ -396,25 +449,26 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
             }
         }
         // The drop: a little larger than a tab, over the bar, following the finger.
-        finger?.let { x ->
-            if (width > 0 && height > 0) {
-                val tab = width.toFloat() / tabs.size
-                // 4.0.2: a lens larger than the bar, as the system's own glass: it stands out above, below and at the ends.
-                val dropWidth = minOf(tab * 1.45f, width * 0.6f)
-                val dropHeight = height * 1.55f
-                val inset = with(density) { 4.dp.toPx() }
-                val spill = with(density) { 14.dp.toPx() }
-                val left = (x - dropWidth / 2).coerceIn(-spill, width - dropWidth + spill)
-                Box(
-                    Modifier
-                        .offset { IntOffset((inset + left).roundToInt(), (inset + (height - dropHeight) / 2).roundToInt()) }
-                        .size(with(density) { dropWidth.toDp() }, with(density) { dropHeight.toDp() })
-                        // Clear glass: the tab under it shows through, with a bright rim and a faint sheen.
-                        .shadow(6.dp, shape, ambientColor = Color.Black.copy(alpha = 0.25f), spotColor = Color.Black.copy(alpha = 0.25f))
-                        .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.04f))), shape)
-                        .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.45f), Color.White.copy(alpha = 0.12f))), shape),
-                )
-            }
+        val dragging by remember { derivedStateOf { finger != null } }
+        if (dragging && width > 0 && height > 0) {
+            val tab = width.toFloat() / tabs.size
+            // 4.0.2: a lens larger than the bar, as the system's own glass: it stands out above, below and at the ends.
+            val dropWidth = minOf(tab * 1.45f, width * 0.6f)
+            val dropHeight = height * 1.55f
+            val inset = with(density) { 4.dp.toPx() }
+            val spill = with(density) { 14.dp.toPx() }
+            Box(
+                Modifier
+                    .offset {
+                        val left = ((finger ?: 0f) - dropWidth / 2).coerceIn(-spill, width - dropWidth + spill)
+                        IntOffset((inset + left).roundToInt(), (inset + (height - dropHeight) / 2).roundToInt())
+                    }
+                    .size(with(density) { dropWidth.toDp() }, with(density) { dropHeight.toDp() })
+                    // Clear glass: the tab under it shows through, with a bright rim and a faint sheen.
+                    .shadow(6.dp, shape, ambientColor = Color.Black.copy(alpha = 0.25f), spotColor = Color.Black.copy(alpha = 0.25f))
+                    .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.04f))), shape)
+                    .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.45f), Color.White.copy(alpha = 0.12f))), shape),
+            )
         }
         }
     } else {
@@ -459,7 +513,7 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                         Text(store.t(tab.label), style = theme.small(0.68f, tint, bold = selected),
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    TGTabMenu(store, tab, menu == tab, { menu = null }, choose, chosen) { editing = true }
+                    TGTabMenu(store, tab, menu == tab, { menu = null }, choose, chosen, classic = true) { editing = true }
                 }
             }
         }
@@ -501,8 +555,12 @@ fun tgKeyboardUp(): Boolean = androidx.compose.foundation.layout.WindowInsets.is
 @Stable
 class TGGlassBackdrop(internal val layer: GraphicsLayer, internal val blurred: GraphicsLayer) {
     internal var origin by mutableStateOf(Offset.Zero)
-    /** Bumped by each frame of the source, so the islands draw again with it. */
+    // Only the islands should observe frame. Reading it in the source draw pass
+    // would invalidate that same pass on every write, even on a still screen.
+    private var revision = 0
     internal var frame by mutableIntStateOf(0)
+        private set
+    internal fun recorded() { frame = ++revision }
 }
 
 @Composable
@@ -522,7 +580,7 @@ fun Modifier.tgGlassSource(backdrop: TGGlassBackdrop?): Modifier =
         .drawWithContent {
             backdrop.layer.record { this@drawWithContent.drawContent() }
             drawLayer(backdrop.layer)
-            backdrop.frame++
+            backdrop.recorded()
         }
 
 /** Draws [backdrop]'s source behind this island, blurred, where it lies under it. Before [tgGlass]'s clip. */

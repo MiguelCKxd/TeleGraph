@@ -1,6 +1,7 @@
-"""System action/choice menus: native controls share the same ordered options and callbacks."""
+"""Android 5.0 keeps one ordered action model for Compose menus."""
 import importlib.util
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -18,7 +19,7 @@ def view(name):
 
 class SystemMenusAndroid(unittest.TestCase):
     @unittest.skipUnless(native.kotlin_toolchain(), 'Requires Kotlin')
-    def test_native_selection_observes_live_options_and_closes_once(self):
+    def test_compose_entries_preserve_order_state_and_callbacks(self):
         java, compiler, libs = native.kotlin_toolchain()
         source = view('SystemMenus')
         models = source[source.index('internal class TGSystemItem'):source.index('@Composable\ninternal fun BoxScope.')]
@@ -37,29 +38,21 @@ fun main() {
     check(menu.items.map { it.text } == listOf("Loading", "A", "B"))
     check(menu.items[1].icon === icon && menu.items[1].dividerBefore && menu.items[1].checked == true)
     check(!menu.items[2].dividerBefore && menu.items[2].danger && menu.items[2].checked == false)
-    var live = menu.items.toList()
-    val selection = TGSystemSelection({ live }) { calls += "dismiss" }
-    selection.choose(-1)
-    selection.choose(3)
-    selection.choose(0)
-    check(calls.isEmpty())
-    // The request finished while the popup was open. Its old callback must not fire.
-    live = listOf(TGSystemItem("Current", icon, checked = true, note = "status", fontFamily = "monospace") {
-        calls += "current"
-    })
-    selection.choose(0)
-    selection.choose(0)
-    selection.dismiss()
-    check(calls == listOf("dismiss", "current"))
-    val outside = TGSystemSelection({ live }) { calls += "cancel" }
-    outside.dismiss()
-    outside.choose(0)
-    outside.dismiss()
-    val disposed = TGSystemSelection({ live }) { calls += "stale" }
-    disposed.dispose()
-    disposed.dismiss()
-    disposed.choose(0)
-    check(calls == listOf("dismiss", "current", "cancel"))
+    check(!menu.items[0].enabled && menu.items[1].enabled && menu.items[2].enabled)
+    check(menu.items[0].checked == null && !menu.items[0].dividerBefore)
+    menu.items.filter { it.enabled }.forEach { it.action() }
+    check(calls == listOf("A", "B"))
+    // Build the entries again with new callbacks and no pending divider.
+    val next = TGMenuEntries().apply {
+        item("A", checked = false) { calls += "new A" }
+        divider()
+        divider()
+        item("New", checked = true) { calls += "new" }
+    }
+    check(!next.items.first().dividerBefore && next.items.last().dividerBefore)
+    check(next.items.map { it.checked } == listOf(false, true))
+    next.items.first().action()
+    check(calls == listOf("A", "B", "new A"))
 }
 '''
         with tempfile.TemporaryDirectory() as work:
@@ -69,58 +62,77 @@ fun main() {
                             '-no-stdlib', '-no-reflect', '-classpath', libs, '-d', work, runner], check=True)
             subprocess.run([java, '-cp', f'{work}:{libs}', 'NativeMenuChecksKt'], check=True)
 
-    def test_native_controls_preserve_icons_state_and_descriptions(self):
-        self.assertIn('get() = modern && nativeDialogs', view('Theme'))
-        src = view('SystemMenus')
-        for part in ('PopupMenu(context, anchor)', 'setForceShowIcon', 'ImageSpan(icon)', 'rememberVectorPainter',
-                     'menu.setGroupDividerEnabled', 'isEnabled = row.enabled', 'isChecked = row.checked',
-                     'AlertDialog.Builder(context)', 'ListView(context)', 'TypefaceSpan(fontFamily)',
-                     'RelativeSizeSpan', 'FLAG_ALT_FOCUSABLE_IM', 'setViewTreeLifecycleOwner',
-                     'setViewTreeSavedStateRegistryOwner', 'setOnDismissListener(null)', 'body.disposeComposition()'):
-            self.assertIn(part, src)
-        self.assertGreaterEqual(src.count('if (theme.systemMenus)'), 2)
-        self.assertGreaterEqual(src.count('else DropdownMenu('), 2)
-        self.assertIn('TGModernMenuItem(option.text, option.icon, option.danger, option.action)', src)
-        self.assertIn('multiple -> android.R.layout.simple_list_item_multiple_choice', src)
-        self.assertIn('TGSystemList(items, Modifier.fillMaxWidth(), multiple = true)', view('ChatListActions'))
-        chat = view('ModernChatView')
-        self.assertIn('conversation.pinned.any { it.emoji.isNotEmpty() }', chat)
-        self.assertIn('TGSystemDialog(richTitle, dismiss)', chat)
-        self.assertIn('TGInlineLabel(store, text, conversation.pinned[index].emoji', chat)
+    def test_tab_menus_share_the_same_ordered_actions_and_dismissal(self):
+        tabs = view('Tabs')
+        menu = tabs.split('private fun TGTabMenu(', 1)[1].split('private fun TGTabItems(', 1)[0]
+        modern, classic = menu.split('if (!open) return', 1)
+        self.assertIn('if (!classic)', modern)
+        self.assertIn('material3.DropdownMenu(open, close', modern)
+        self.assertIn('classic = false) { run -> close(); run() }', modern)
+        self.assertIn('TGSheet(close, sheet, store.t(tab.label))', classic)
+        self.assertIn('if (closing) return', classic)
+        self.assertRegex(classic, r'sheet\.hide\(\)\s+close\(\)\s+run\(\)')
+        self.assertIn('classic = true, pick = ::pick', classic)
+        self.assertLess(classic.index('TGTabItems('), classic.index('TGSheetItem(store.t("Cancelar"))'))
+        self.assertEqual(menu.count('TGTabItems('), 2)
+        actions = tabs.split('private fun TGTabItems(', 1)[1].split('fun TGTabBar(', 1)[0]
+        self.assertIn('val label = (if (on) "✓ " else "") + text + (note?.let { " ($it)" } ?: "")', actions)
+        self.assertIn('TGSheetItem(label, danger) { pick(run) }', actions)
+        self.assertIn('material3.DropdownMenuItem(', actions)
+        self.assertIn('HorizontalDivider(', actions)
+        self.assertIn('on = state.folder == folder.id', actions)
+        self.assertIn('on = account.current', actions)
+        self.assertEqual(re.findall(r'\bitem\((t\("[^"]+"\)|tgAccountName\(account\)|folder\.title|t\(label\))', actions), [
+            't("Edit folders")', 't("Todos los chats")', 'folder.title', 't("Add contact")', 't("New call")',
+            't("Actualizar")', 't(label)', 't("News settings")', 't("Añadir cuenta")', 'tgAccountName(account)',
+            't("Chats")', 't("Show hidden tabs")', 't("Hide tab")'])
+        bar = tabs.split('fun TGTabBar(', 1)[1]
+        calls = [line for line in bar.splitlines() if 'TGTabMenu(' in line]
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn('classic = true', calls[0])
+        self.assertIn('classic = true', calls[1])
 
     def test_chat_preview_and_folder_state_stay_attached_to_the_choices(self):
         chat = view('ModernChatList')
         for part in ('TGActionDropdown(menu', 'if (designs)', 'TGDesign.BUILTIN', 'TGHiddenTabs.set(emptySet())',
-                     'TGSystemDialog(null, onDismiss)', 'TGModernChatAvatar(store, chat', 'TGModernBubble(chat.preview',
-                     'chat.nameEmoji, chat.emojiStatus', 'TGSystemList(actions(muting)', 'actions(durations).forEach',
+                     'ModalBottomSheet(onDismissRequest = onDismiss', 'TGModernChatAvatar(store, chat',
+                     'TGModernBubble(chat.preview', 'chat.nameEmoji, chat.emojiStatus', 'actions(durations).forEach',
+                     'TGModernSheetAction(option.text, requireNotNull(option.icon), option.danger, option.action)',
                      'store.chatTools(chat)', 'store.endings(chat)', 'store.chats.movePin(chat, -1)',
                      'store.chats.movePin(chat, 1)', 'store.chats.mute(chat, true, seconds)'):
             self.assertIn(part, chat)
         selection = view('ChatListActions')
-        for part in ('TGSystemList(items', 'cancelable = !saving', 'checked = ids.singleOrNull() in folder.chats',
+        for part in ('if (!saving) selection.foldersFor = null', 'choices == null || saving',
+                     'checked = ids.singleOrNull() in folder.chats', 'if (!option.enabled)', 'option.checked == true',
                      'store.chats.changeFolder(account, ids, folder)', 'item(store.t("Reintentar"))'):
             self.assertIn(part, selection)
         folders = view('FolderEditor')
-        for part in ('TGSystemActions(', 'Leave folder and its chats', 'Leave folder, keep the chats',
-                     'TGSystemDialog(title', 'selected = icon == chosen'):
+        for part in ('Leave folder and its chats', 'Leave folder, keep the chats', 'selected = icon == chosen'):
             self.assertIn(part, folders)
 
-    def test_other_menus_have_a_system_path(self):
+    def test_compose_menus_keep_their_actions_and_state(self):
+        for file in APP.glob('*.kt'):
+            self.assertNotIn('systemMenus', file.read_text('utf-8'), file.name)
         for name, calls in {
-            'ModernProfile': ['TGSystemDialog(', 'TGSystemActions(', 'TGModernChatAvatar('],
+            'SystemMenus': ['if (option.dividerBefore) HorizontalDivider', 'option.icon, option.danger',
+                            'checked = option.checked == true', 'enabled = option.enabled, action = option.action',
+                            'onClick = { close(); option.action() }', 'if (option.checked == true) ({ Icon(Icons.Filled.Check'],
+            'ModernProfile': ['ModalBottomSheet(', 'AlertDialog(', 'TGModernChatAvatar('],
             'AccountEdit': ['TGPlainDropdown(', 'checked = current?.first == base'],
             'ContactsViews': ['TGActionDropdown(adding', 'TGActionDropdown(menu == contact.id'],
             'ForumViews': ['TGActionDropdown(', 'topicIcon(choice.icon)'],
-            'StoriesViews': ['TGActionDropdown(', 'TGSystemActions(', 'tgStoryActions('],
-            'DevicesViews': ['TGSystemPopup(', 'checked = days == state.ttl'],
-            'QRCode': ['TGPlainDropdown(sharing', 'TGSystemActions('],
-            'CallsViews': ['TGSystemPopup(', 'group.canShareScreen', 'group.canPip'],
-            'DownloadsViews': ['TGSystemPopup(', 'TGSystemActions(', 'action.danger'],
-            'SecretExportViews': ['TGSystemPopup(', 'checked = seconds == info.ttl'],
-            'WindowsViews': ['TGSystemDialog(', 'TGSystemActions(', 'win.chat.nameEmoji'],
-            'CommunityViews': ['TGSystemActions(', 'danger = item.danger'],
-            'MiniAppViews': ['TGSystemDialog(page.title', 'page.dismissPopup(null)', 'page.dismissPopup(item.optString("id"))'],
-            'WallpaperViews': ['TGToolChoices(', 'if (system) store.launch(work)'],
+            'StoriesViews': ['TGActionDropdown(', 'TGSheetItem(item.text, item.danger)', 'tgStoryActions('],
+            'DevicesViews': ['DropdownMenu(open, onClose', 'days == state.ttl'],
+            'QRCode': ['TGPlainDropdown(sharing', 'AlertDialog({ question = null }'],
+            'CallsViews': ['DropdownMenu(more', 'group.canShareScreen', 'group.canPip'],
+            'DownloadsViews': ['DropdownMenu(more', 'ModalBottomSheet(', 'action.danger'],
+            'SecretExportViews': ['DropdownMenu(timers', 'checked = seconds == info.ttl'],
+            'WindowsViews': ['AlertDialog(onDismissRequest = close', 'win.chat.nameEmoji'],
+            'CommunityViews': ['TGSheetItem(item.text, item.danger)', 'if (item.danger) theme.danger'],
+            'MiniAppViews': ['TGSystemItem(label, danger = type == "destructive")', 'page.dismissPopup(null)',
+                             'page.dismissPopup(item.optString("id"))', 'TGButton(option.text, option.action'],
+            'WallpaperViews': ['TGToolChoices(', 'then(work)', 'store.launch(work)'],
         }.items():
             for call in calls:
-                self.assertIn(call, view(name), name)
+                with self.subTest(screen=name, call=call):
+                    self.assertIn(call, view(name))

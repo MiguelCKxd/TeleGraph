@@ -10,11 +10,16 @@ import SwiftUI
 
 /// What `message` says, with its formatting: translated when its chat is (app.js messageText), then a line that
 /// turns it back to its own words («Traducción · Mostrar original») and again («Traducción»).
+/// The row hands it its translation and whether the original shows: observing the whole conversation here
+/// redrew every visible message on each change of the chat (a key typed, a tick, a page).
 @available(iOS 17.0, *)
 struct TGMessageBody: View {
     @ObservedObject var store: TGStore
-    @ObservedObject var conversation: TGConversation
+    let conversation: TGConversation
     let message: TGMessage
+    /// `conversation.translation(message)` and whether «Mostrar original» is on for it.
+    let translation: TGTranslation?
+    let original: Bool
     let font: Font
     let ink: Color
     var linkColor: Color?
@@ -24,8 +29,7 @@ struct TGMessageBody: View {
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
-        if let translation = conversation.translation(message) {
-            let original = conversation.originals.contains(message.id)
+        if let translation {
             VStack(alignment: .leading, spacing: modern ? 3 : 2) {
                 TGRichTextView(store: store, conversation: conversation, text: original ? message.body : translation.text,
                                formats: original ? message.formats : translation.formats, font: font, ink: ink, linkColor: linkColor,
@@ -314,7 +318,7 @@ private struct TGWallpaperSheets: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .tgChoiceSheet(store, item: $wallpapers.sheet, modern: modern, onDismiss: wallpapers.sheetGone, choices: choices) { sheet in
+            .tgChoiceSheet(store, item: $wallpapers.sheet, modern: modern, onDismiss: wallpapers.sheetGone) { sheet in
                 switch sheet {
                 case .menu, .restore:
                     if let menu = choices(sheet) {
@@ -707,29 +711,18 @@ private struct TGWallpaperEditorSheet: View {
                 }
                 .listRowBackground(theme.text.opacity(0.06))
                 Section {
-                    if theme.systemMenus {
-                        Picker(store.t("Apply to"), selection: Binding(get: { editor.sync }, set: { choice in
-                            wallpapers.change { $0.sync = choice }
-                        })) {
-                            ForEach(editor.syncChoices, id: \.self) { choice in
-                                Text(tgSyncLabel(store, choice, editor.chat)).tag(choice)
+                    ForEach(editor.syncChoices, id: \.self) { choice in
+                        Button { wallpapers.change { $0.sync = choice } } label: {
+                            HStack {
+                                Text(tgSyncLabel(store, choice, editor.chat)).foregroundStyle(theme.text)
+                                Spacer()
+                                if editor.sync == choice { Image(systemName: "checkmark").foregroundStyle(theme.controlStrong) }
                             }
                         }
-                        .pickerStyle(.menu)
-                    } else {
-                        ForEach(editor.syncChoices, id: \.self) { choice in
-                            Button { wallpapers.change { $0.sync = choice } } label: {
-                                HStack {
-                                    Text(tgSyncLabel(store, choice, editor.chat)).foregroundStyle(theme.text)
-                                    Spacer()
-                                    if editor.sync == choice { Image(systemName: "checkmark").foregroundStyle(theme.controlStrong) }
-                                }
-                            }
-                            .accessibilityAddTraits(editor.sync == choice ? .isSelected : [])
-                        }
+                        .accessibilityAddTraits(editor.sync == choice ? .isSelected : [])
                     }
                 } header: {
-                    if !theme.systemMenus { Text(store.t("Apply to")).foregroundStyle(theme.secondary) }
+                    Text(store.t("Apply to")).foregroundStyle(theme.secondary)
                 } footer: {
                     problem(editor)
                 }
