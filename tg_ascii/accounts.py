@@ -31,6 +31,9 @@ class Accounts:
             self.registry = read_json(self.root / 'accounts.json', self.registry)
         self._persisted_registry = deepcopy(self.registry)
         self._restore_slots = asyncio.Semaphore(3)
+        # 3.6: True on the watch, where the open account must not wait for the others to connect.
+        self.restore_in_background = False
+        self._restore_tasks = set()
         entries = self.registry.get('accounts', {})
         if not isinstance(entries, dict):
             entries = {}
@@ -79,7 +82,12 @@ class Accounts:
         if state == 'ready':
             await self.register(key)
             # Each saved session stays connected, including background accounts.
-            await self.restore_saved()
+            if self.restore_in_background:
+                task = asyncio.get_running_loop().create_task(self.restore_saved())
+                self._restore_tasks.add(task)
+                task.add_done_callback(self._restore_tasks.discard)
+            else:
+                await self.restore_saved()
         return state
 
     async def register(self, key):

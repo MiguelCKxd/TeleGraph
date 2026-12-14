@@ -1,6 +1,6 @@
 """TG-ASCII 1.5.3 labels (offline use, pending actions, app data) in every language.
 
-Written by the AI integrator (Claude); not reviewed by native speakers.
+Not reviewed by native speakers.
 Valencian (ca-valencia) is written as its own language; Chileno and Andaluz
 are the playful variants in colloquial slang spelled as pronounced.
 """

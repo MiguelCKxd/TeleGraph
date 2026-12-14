@@ -2,6 +2,7 @@
 import asyncio
 import weakref
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 from telethon import errors, functions, helpers, types, utils
 
@@ -63,6 +64,12 @@ def _position(date, peer, ident):
     return [int(date.timestamp()), peer.channel_id, ident]
 
 
+def _order(position):
+    # Within one second Telegram treats the smaller channel id as the newer item.
+    date, channel, msg_id = position
+    return date, -channel, msg_id
+
+
 def _cursor(values):
     if (not isinstance(values, (list, tuple)) or len(values) != 3
             or any(type(n) is not int or n <= 0 for n in values)
@@ -112,6 +119,29 @@ def _posts(messages, chats, embedded_previews=False):
                      'text':text, 'media':kind, 'can_share':bool(shareable and text),
                      'preview_safe':shareable and isinstance(media, (types.MessageMediaPhoto, types.MessageMediaDocument)),
                      'date':int(message.date.timestamp())})
+        row = rows[-1]
+        row.update(views=message.views or 0, protected=not shareable, duration=0)
+        if shareable and isinstance(media, types.MessageMediaDocument):
+            video = next((a for a in getattr(media.document, 'attributes', ())
+                          if isinstance(a, types.DocumentAttributeVideo)), None)
+            if video:
+                row['duration'] = max(0, int(video.duration))
+        if shareable and isinstance(media, types.MessageMediaWebPage):
+            link = getattr(media, 'webpage', None)
+            if isinstance(link, types.WebPage):
+                try:
+                    parsed = urlsplit(link.url)
+                    if parsed.scheme in ('http', 'https') and parsed.hostname and not parsed.username:
+                        row.update(url=link.url, link_title=link.title or link.site_name or parsed.hostname,
+                                   link_description=link.description or '')
+                except ValueError:
+                    pass  # A malformed preview URL must not break the rest of the feed.
+        # Telegram's per-platform restrictions of the post or its channel, as
+        # [platform, reason, text]. Only a store build that must honour them reads this.
+        restrictions = [[reason.platform, reason.reason, reason.text] for item in (message, channel)
+                        for reason in getattr(item, 'restriction_reason', None) or ()]
+        if restrictions:
+            rows[-1]['restrictions'] = restrictions
         if embedded_previews and rows[-1]['preview_safe']:
             source = getattr(media, 'photo', None) or getattr(media, 'document', None)
             sizes = getattr(source, 'sizes', None) or getattr(source, 'thumbs', None) or ()
@@ -122,7 +152,28 @@ def _posts(messages, chats, embedded_previews=False):
     return rows
 
 
-async def news_page(client, section, cursor=None, limit=20, first=True, *, embedded_previews=False):
+def _for_you(feed, limit, query, refresh):
+    if not refresh:
+        return feed.GetForYouRequest(limit=limit, query=query or None)
+    # Pinned Telethon 2b1417ea has the right layer and constructor but lacks bit 1.
+    # Telegram Desktop, mtproto/scheme/api.tl: feed.getForYou#33b8e5eb, refresh:flags.1?true.
+    try:
+        return feed.GetForYouRequest(limit=limit, query=query or None, refresh=True)
+    except TypeError:
+        class RefreshForYou(feed.GetForYouRequest):
+            refresh = True
+
+            def _bytes(self):
+                raw = super()._bytes()
+                if self.CONSTRUCTOR_ID != 0x33b8e5eb:
+                    raise ValueError('Unsupported feed refresh')
+                return raw[:4] + bytes([raw[4] | 2]) + raw[5:]
+
+        return RefreshForYou(limit=limit, query=query or None)
+
+
+async def news_page(client, section, cursor=None, limit=20, first=True, *, embedded_previews=False,
+                    refresh=False, query='', metadata=None, sponsored_timeout=None):
     """Return one page. No subscription changes, read receipts, timers or local histories."""
     if section not in ('added', 'for_you') or type(limit) is not int or not 1 <= limit <= 50:
         raise ValueError('Invalid news page')
@@ -131,9 +182,13 @@ async def news_page(client, section, cursor=None, limit=20, first=True, *, embed
         return {'status':'unsupported'}
     if section == 'for_you' and cursor is not None:
         raise ValueError('For You has no cursor')
+    if type(refresh) is not bool or not isinstance(query, str) or len(query) > 512:
+        raise ValueError('Invalid news search')
+    query = query.strip() if section == 'for_you' else ''
     position = None if cursor is None else _cursor(cursor)
+    ranks, interests_at, rank = {}, -1, 0
     # The feed and its sponsored posts are independent reads: ask for both at once.
-    ads_task = asyncio.ensure_future(_sponsored(client, feed, section)) if first else None
+    ads_task = asyncio.ensure_future(_sponsored(client, feed, section)) if first and not query else None
     try:
         if section == 'added':
             result = await _read(client, feed.GetFeedRequest(filter_id=0, add_offset=0, limit=limit,
@@ -142,20 +197,31 @@ async def news_page(client, section, cursor=None, limit=20, first=True, *, embed
             next_pos = getattr(result, 'min_position', None)
             next_cursor = _position(next_pos.date, next_pos.peer, next_pos.id) if next_pos else None
             positions = [_position(m.date, m.peer_id, m.id) for m in messages if isinstance(m, types.Message)]
-            oldest = min((value for value in positions if value), default=None)
-            if oldest is not None and (next_cursor is None or next_cursor > oldest):
+            oldest = min((value for value in positions if value), key=_order, default=None)
+            if oldest is not None and (next_cursor is None or _order(next_cursor) > _order(oldest)):
                 next_cursor = oldest
-            more = bool(messages and next_cursor and (cursor is None or next_cursor < list(cursor)))
+            more = bool(messages and next_cursor and (cursor is None or _order(next_cursor) < _order(cursor)))
         else:
-            result = await _read(client, feed.GetForYouRequest(limit=limit))
+            result = await _read(client, _for_you(feed, limit, query, refresh))
             messages = []
             for item in result.items:
-                if isinstance(item, types.FeedItemMessage):
-                    messages.append(item.message)
-                elif isinstance(item, types.FeedItemMessageGroup):
-                    messages.extend(item.messages)
-            next_cursor, more = None, bool(result.items)
-        sponsored, ad_policy = (await ads_task) if ads_task else ([], {})
+                if isinstance(item, types.FeedItemInterestCategories):
+                    if interests_at == -1:
+                        interests_at = len(ranks)
+                    continue
+                rank += 1
+                items = [item.message] if isinstance(item, types.FeedItemMessage) else getattr(item, 'messages', ())
+                for message in items:
+                    if isinstance(message, types.Message) and isinstance(message.peer_id, types.PeerChannel):
+                        ranks.setdefault((utils.get_peer_id(message.peer_id), message.id), rank)
+                        messages.append(message)
+            next_cursor, more = None, bool(result.items and (not query or messages))
+        sponsored, ad_policy = [], {}
+        if ads_task is not None:
+            # A slow companion request must not consume the watch's entire response budget.
+            done, _ = await asyncio.wait({ads_task}, timeout=sponsored_timeout)
+            if done and not ads_task.cancelled() and ads_task.exception() is None:
+                sponsored, ad_policy = ads_task.result()
     except errors.RPCError as exc:
         if isinstance(exc, errors.PremiumAccountRequiredError):
             return {'status':'premium_required'}
@@ -164,12 +230,27 @@ async def news_page(client, section, cursor=None, limit=20, first=True, *, embed
             return {'status':'unavailable'}
         raise
     finally:
-        if ads_task is not None and not ads_task.done():
-            ads_task.cancel()
+        if ads_task is not None:
+            if not ads_task.done():
+                ads_task.cancel()
             await asyncio.gather(ads_task, return_exceptions=True)
     channels = {c.id:c for c in getattr(result, 'chats', ()) if isinstance(c, types.Channel)}
-    return {'status':'ok','rows':_posts(messages, channels, embedded_previews), 'cursor':next_cursor if more else None,
-            'more':more, 'sponsored':sponsored, 'ad_policy':ad_policy}
+    rows = _posts(messages, channels, embedded_previews)
+    # Recommendation ids are signed 64-bit and never need to leave this account's client.
+    if metadata is not None:
+        metadata.update(ranks=ranks, recommendation=getattr(result, 'recommendation_id', None),
+                        highest=getattr(result, 'max_position', None))
+    if section == 'added':
+        read = getattr(result, 'read_max_position', None)
+        mark = _position(read.date, read.peer, read.id) if read else None
+        for row in rows:
+            peer, _ = utils.resolve_id(row['peer'])
+            row['unread'] = mark is not None and _order([row['date'], peer, row['id']]) > _order(mark)
+    page = {'status':'ok', 'rows':rows, 'cursor':next_cursor if more else None, 'more':more,
+            'sponsored':sponsored, 'ad_policy':ad_policy}
+    if interests_at >= 0:
+        page['interests_at'] = interests_at
+    return page
 
 
 async def news_ad_event(client, ad_id, clicked=False):

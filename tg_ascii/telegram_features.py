@@ -105,6 +105,8 @@ class TelegramFeatures(ProfileDetails, FolderFeatures):
             raise ValueError(tr('Telegram pide reintentar mas tarde.'))
         if not result.users:
             raise ValueError(tr('No se encontro una cuenta accesible con ese numero.'))
+        from .contact_facts import forget_saved_dates
+        forget_saved_dates(self.client)
         return result.users[0]
 
     async def resolve_chat(self, value):
@@ -189,7 +191,9 @@ class TelegramFeatures(ProfileDetails, FolderFeatures):
                    if isinstance(value,types.Photo)),None) if isinstance(entity,types.User) else None
         from .profile_customization import overlay_profile
         from .telegram_actions import peer_activity
+        from .contact_facts import reciprocal
         return overlay_profile(self, {**profile_fields(entity, full), 'id': utils.get_peer_id(entity), 'name': utils.get_display_name(entity),
+                'mutual_contact': reciprocal(entity),
                 'first_name': getattr(entity, 'first_name', '') or '',
                 'last_name': getattr(entity, 'last_name', '') or '',
                 'username': getattr(entity, 'username', '') or '',
@@ -344,7 +348,8 @@ class TelegramFeatures(ProfileDetails, FolderFeatures):
             if cache_entry is not None and await asyncio.to_thread(media_cache.fetch,cache_entry,target):
                 return target
         from . import fast_download
-        resumable = partial_path is not None and fast_download.eligible(self.client, media, thumb) is not None
+        parallel = fast_download.eligible(self.client, media, thumb)
+        resumable = partial_path is not None and parallel is not None
         async def attempt():
             # A FLOOD_WAIT is waited out *outside* the slot, so other
             # accounts/categories keep their concurrency meanwhile.
@@ -354,27 +359,45 @@ class TelegramFeatures(ProfileDetails, FolderFeatures):
                 if resumable:
                     part_file = Path(partial_path)
                     part_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    temporary = str(part_file)
-                    mode = 'r+b' if part_file.is_file() else 'w+b'
-                    opener = lambda: open(temporary, mode)
+                    # Never write stripes at the resumable path. If the process
+                    # dies before rollback, even a full-length sparse working
+                    # file cannot be mistaken for a checkpoint on restart.
+                    fd, temporary = tempfile.mkstemp(prefix='.tg-download-', dir=part_file.parent)
+                    os.close(fd)
+                    try:
+                        if part_file.is_symlink():
+                            raise PermissionError('Unexpected partial file')
+                        if part_file.is_file():
+                            os.replace(part_file, temporary)
+                    except BaseException:
+                        Path(temporary).unlink(missing_ok=True)
+                        raise
+                    opener = lambda: open(temporary, 'r+b')
                 else:
                     fd, temporary = tempfile.mkstemp(prefix='.tg-download-', suffix=target.suffix, dir=target.parent)
                     opener = lambda: os.fdopen(fd, 'wb')
-                completed = False
+                checkpoint = False
+
+                def checkpoint_ready():
+                    nonlocal checkpoint
+                    checkpoint = True
+
                 try:
                     with opener() as stream:
                         resume_offset = 0
                         if resumable:
                             existing = os.fstat(stream.fileno()).st_size
-                            resume_offset = (existing // fast_download.BLOCK_SIZE) * fast_download.BLOCK_SIZE
+                            if existing <= parallel.size:
+                                resume_offset = (existing // fast_download.BLOCK_SIZE) * fast_download.BLOCK_SIZE
                             if existing != resume_offset:
                                 stream.truncate(resume_offset)
                         # Timeout only when no bytes arrive. A large, active transfer
                         # may legitimately take much longer than a small RPC.
                         async with transfer_timeout(progress_state.report,DOWNLOAD_IDLE_TIMEOUT) as report:
-                            if fast_download.eligible(self.client, media, thumb) is not None:
+                            if parallel is not None:
                                 result = await fast_download.download_document_parallel(
-                                    self.client, media, stream, progress_callback=report, resume_offset=resume_offset)
+                                    self.client, media, stream, progress_callback=report, resume_offset=resume_offset,
+                                    checkpoint_ready=checkpoint_ready if resumable else None)
                             else:
                                 async def written_progress(_current,total):
                                     await report(stream.tell(),total)
@@ -402,10 +425,11 @@ class TelegramFeatures(ProfileDetails, FolderFeatures):
                             target=original.with_name(f'{original.stem} ({number}){original.suffix}')
                             number+=1
                     os.replace(temporary,target)
-                    completed = True
                     return target
                 finally:
-                    if not resumable or completed:
+                    if checkpoint:
+                        os.replace(temporary, part_file)
+                    else:
                         Path(temporary).unlink(missing_ok=True)
         from .flood_control import read_with_flood_wait
         result=await read_with_flood_wait(self,'download',attempt)
