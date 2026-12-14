@@ -73,14 +73,14 @@ fun TGMediaPreview(
         return
     }
     // An edit can replace the photo. Keep its old image only within the same message and account.
-    val url = remember(store.client, shell.account, peer, message.id, message.editedAt) {
+    val url = remember(store.client, shell.resourceKey, shell.account, peer, message.id, message.editedAt) {
         val client = shell.account?.let(store.client::forAccount) ?: store.client
         client.resource("/media", mapOf("peer" to peer.toString(), "id" to message.id.toString(), "thumb" to "1") +
             (message.editedAt?.let { mapOf("v" to it.toString()) } ?: emptyMap()))
     }
     var shown by remember(shell.account, peer, message.id) { mutableStateOf(url to mediaCache.get(url)) }
     val frameImage = if (sticker && message.stickerId != null) {
-        val source = remember(store.client, shell.account, message.stickerId) {
+        val source = remember(store.client, shell.resourceKey, shell.account, message.stickerId) {
             val client = shell.account?.let(store.client::forAccount) ?: store.client
             client.resource("/sticker", mapOf("id" to message.stickerId))
         }

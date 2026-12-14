@@ -366,12 +366,19 @@ struct TGReactionEmoji: View {
     var side: CGFloat = 18
     var api: TGClient? = nil
 
+    @Environment(\.tgTheme) private var theme
+
     var body: some View {
         if TGReaction.isCustom(value) {
             TGStickerImage(store: store, id: value, emoji: "◆", side: side, api: api)
         } else {
-            TGStickerFrames(url: store.animationURL(emoji: value, client: api)) { frame in
+            let url = store.animationURL(emoji: value, client: api)
+            // While its animation is on the way (or paused) the letter holds the animation's box, so the chip does not
+            // change size twice; with none to come it stays as it is.
+            let coming = url.map { !theme.reduceMotion && !TGStickerMotion.isStill($0) } ?? false
+            TGStickerFrames(url: url) { frame in
                 if let frame { Image(uiImage: frame).resizable().frame(width: side, height: side).accessibilityLabel(value) }
+                else if coming { Text(value).font(font).fixedSize().frame(width: side, height: side) }
                 else { Text(value).font(font) }
             }
         }

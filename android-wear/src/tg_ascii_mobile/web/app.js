@@ -1030,7 +1030,8 @@ function render(direction = 'forward') {
   if (changed) closeSheet(true);
   state.lastScreen = screen;
   state.lastSection = section;
-  const listTop = document.getElementById('chatlist')?.scrollTop || 0;
+  const previousList = document.getElementById('chatlist');
+  const listTop = previousList?.scrollTop || 0;
   const settingsTop = document.getElementById('settings-scroll')?.scrollTop || 0;
   const previousScroll = document.getElementById('scroll');
   const sameChat = !changed && state.view === 'chat' && !open?.forumList && root.mountedConversation === open;
@@ -1051,7 +1052,12 @@ function render(direction = 'forward') {
   }
   window.tgPresentation?.mount();
   const list = document.getElementById('chatlist'), settings = document.getElementById('settings-scroll');
-  if (list && listTop) list.scrollTop = listTop;
+  // Populate the mounted list before the first paint. An empty scroller clamps
+  // every restored position to zero, including the side pane of an open chat.
+  if (list) {
+    drawFolderTabs(); drawChatList(); drawChatSelection();
+    if (listTop && previousList.listScope === list.listScope) list.scrollTop = listTop;
+  }
   if (settings && settingsTop) settings.scrollTop = settingsTop;
   updateConnectionIndicator();
   window.tgNativeDialogs?.sync();
@@ -1252,11 +1258,14 @@ function loginView() {
 // Telegram's seven default avatar gradients, indexed by the unmarked peer id.
 const avatarColors = [['#ff845e','#d45246'], ['#febb5b','#f68136'], ['#b694f9','#6c61df'], ['#9ad164','#46ba43'],
   ['#5bcbe3','#359ad4'], ['#5caffa','#408acf'], ['#ff8aac','#d95574']];
+let initialSegments;
 function initials(name) {
   const words = String(name || '?').trim().split(/\s+/u).filter(Boolean);
   const first = word => {
     if (!word) return '';
-    return typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, {granularity: 'grapheme'}).segment(word)[Symbol.iterator]().next().value.segment : Array.from(word)[0];
+    if (typeof Intl.Segmenter !== 'function') return Array.from(word)[0];
+    initialSegments ||= new Intl.Segmenter(undefined, {granularity: 'grapheme'});
+    return initialSegments.segment(word)[Symbol.iterator]().next().value.segment;
   };
   return (first(words[0]) + (words.length > 1 ? first(words.at(-1)) : '')).toLocaleUpperCase() || '?';
 }
@@ -1282,13 +1291,18 @@ function avatar(id, name, extra = '', owner = null, color = null) {
   }
   return box;
 }
-function shortTime(seconds) {
+function shortTime(seconds, formats = {}) {
   if (!seconds) return '';
   const date = new Date(seconds * 1000), now = new Date();
+  if (Number.isNaN(date.getTime())) return date.toString();
   if (date.toDateString() === now.toDateString()) return date.toTimeString().slice(0, 5);
   const days = (now - date) / 86400000;
-  if (days < 7) return date.toLocaleDateString(state.language, { weekday: 'short' });
-  return date.toLocaleDateString(state.language, { day: '2-digit', month: '2-digit', year: '2-digit' });
+  if (days < 7) {
+    formats.weekday ||= new Intl.DateTimeFormat(state.language, { weekday: 'short' });
+    return formats.weekday.format(date);
+  }
+  formats.date ||= new Intl.DateTimeFormat(state.language, { day: '2-digit', month: '2-digit', year: '2-digit' });
+  return formats.date.format(date);
 }
 
 function chatListView(forwarding = false, archived = false) {
@@ -1307,7 +1321,6 @@ function chatListView(forwarding = false, archived = false) {
   const list = h('div', { class: 'scroll', id: 'chatlist' });
   const tabs = forwarding || archived ? null : h('div', { class: 'tabs', id: 'tabs', role: 'tablist', 'aria-label': t('Carpetas') });
   const selectionBar = forwarding ? null : h('div', { class: 'selection-bar', id: 'chat-selection-bar', hidden: true });
-  setTimeout(() => { drawFolderTabs(); drawChatList(); drawChatSelection(); }, 0);
   if (!forwarding && !archived && !state.foldersLoaded) {
     state.foldersLoaded = true;
     const revision = state.accountRevision;
@@ -1386,7 +1399,18 @@ const TICKS = { pending: '◷', failed: '⚠', sent: '✓', read: '✓✓' };
 // (no reload, no flicker, no lost scroll position).
 function reconcile(parent, nodes) {
   let cursor = parent.firstChild;
+  let retained;
   for (const node of nodes) {
+    // A deletion before the cursor must not detach and reinsert all surviving
+    // siblings. Doing so also blurs focused controls and can restart players.
+    if (cursor && node !== cursor && node.parentNode === parent) {
+      retained ||= new Set(nodes);
+      while (cursor && !retained.has(cursor)) {
+        const next = cursor.nextSibling;
+        cursor.remove();
+        cursor = next;
+      }
+    }
     if (node === cursor) { cursor = cursor.nextSibling; continue; }
     parent.insertBefore(node, cursor);
   }
@@ -1423,7 +1447,7 @@ function rowIndicator(node, parent, before, className, value, title = '') {
   return node;
 }
 
-function chatRow(chat, mode, selecting) {
+function chatRow(chat, mode, selecting, formats) {
   const actions = !selecting && mode !== 'forward';
   const hold = holdContextMenu(() => { if (mode !== 'forward') chatMenu(chat); }, 550);
   const mark = selecting ? h('span', {class: 'mark'}) : null;
@@ -1443,7 +1467,7 @@ function chatRow(chat, mode, selecting) {
       else openChat(chat.id);
     }}, mark, avatarButton || picture, h('div', {class:'body'}, top, bottom));
   const last = {photo: chat.photo, version: avatarVersions.get(chat.id), name: chat.name, color: chat.color};
-  row.updateChat = (latest, now, showActivity, today) => {
+  row.updateChat = (latest, now, showActivity, today, dates) => {
     chat = latest;
     const active = state.open?.peer === chat.id && mode !== 'forward';
     if (last.active !== active) { row.classList.toggle('on', active); last.active = active; }
@@ -1496,7 +1520,7 @@ function chatRow(chat, mode, selecting) {
       last.tick = chat.status;
     }
     if (last.date !== chat.date || last.day !== today) {
-      when.textContent = shortTime(chat.date);
+      when.textContent = shortTime(chat.date, dates);
       last.date = chat.date; last.day = today;
     }
     const symbols = (chat.pinned ? '*' : '') + (chat.muted ? '~' : '');
@@ -1510,7 +1534,7 @@ function chatRow(chat, mode, selecting) {
       last.count = count; last.muted = chat.muted;
     }
   };
-  row.updateChat(chat, Date.now(), feature('chat_list_activity'), new Date().toDateString());
+  row.updateChat(chat, Date.now(), feature('chat_list_activity'), new Date().toDateString(), formats);
   return actions && TOUCH ? swipeChatRow(row, () => chat) : row;
 }
 
@@ -1525,6 +1549,7 @@ function drawChatList() {
     else photoIds.delete(chat.id);
   }
   const folder = mode === 'chats' && state.folder !== null ? state.folders.find((item) => item.id === state.folder) : null;
+  list.listScope = JSON.stringify([state.accountRevision, state.account, mode, folder?.id, query]);
   if (folder) {
     const ids = new Set(folder.chats);
     source = source.filter(chat => ids.has(chat.id));
@@ -1550,7 +1575,8 @@ function drawChatList() {
   const context = [state.account, mode, !!selecting, state.language, state.rtl,
     state.settings?.ascii_text, animationEnabled()].join('|');
   if (context !== chatRows.context) { chatRows.context = context; chatRows.rows.clear(); }
-  const now = Date.now(), kept = new Map();
+  // Date formatters share the current language and time zone for this draw only.
+  const now = Date.now(), kept = new Map(), formats = {};
   let nextExpiry = 0;
   const rows = chats.map(chat => {
     const typingUntil = state.listTyping?.[chat.id];
@@ -1559,8 +1585,8 @@ function drawChatList() {
     const expiry = chat.emoji_status && chat.emoji_status_until * 1000;
     if (expiry > now && (!nextExpiry || expiry < nextExpiry)) nextExpiry = expiry;
     let row = !kept.has(chat.id) && chatRows.rows.get(chat.id);
-    if (row) row.updateChat(chat, now, activity, today);
-    else row = chatRow(chat, mode, selecting);
+    if (row) row.updateChat(chat, now, activity, today, formats);
+    else row = chatRow(chat, mode, selecting, formats);
     kept.set(chat.id, row);
     return row;
   });
@@ -3888,11 +3914,49 @@ function cachedMessageNode(message, open, replied, kept) {
   return node;
 }
 
+// Anchor a reader to the first visible message that survives a redraw. A change
+// below it (new group messages, edits, deletions) must not move the viewport.
+// The distance from the bottom is still right at the end or for a replaced page.
+function keepMessagePosition(scroll, container) {
+  const distance = scroll.scrollHeight - scroll.scrollTop;
+  const anchors = [];
+  if (distance > scroll.clientHeight + 4) {
+    const viewport = scroll.getBoundingClientRect();
+    const rows = container.children;
+    let first = 0, end = rows.length;
+    while (first < end) {
+      const mid = (first + end) >>> 1;
+      if (rows[mid].getBoundingClientRect().bottom <= viewport.top) first = mid + 1;
+      else end = mid;
+    }
+    for (let i = first; i < rows.length; i++) {
+      const row = rows[i], rect = row.getBoundingClientRect();
+      if (rect.top >= viewport.bottom) break;
+      // An album is one horizontal strip in the vertical list.
+      const id = row.id || row.querySelector('.msg[id]')?.id;
+      if (id) anchors.push([id, rect.top - viewport.top]);
+    }
+  }
+  return () => {
+    for (const [id, top] of anchors) {
+      const message = document.getElementById(id);
+      if (!message || !container.contains(message)) continue;
+      const row = message.closest('.photo-album') || message;
+      const delta = row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - top;
+      if (Math.abs(delta) >= 1) scroll.scrollTop += delta;
+      return;
+    }
+    const target = scroll.scrollHeight - distance;
+    if (Math.abs(scroll.scrollTop - target) >= 1) scroll.scrollTop = target;
+  };
+}
+
 function drawMessages(toBottom) {
   const container = document.getElementById('messages');
   const scroll = document.getElementById('scroll');
   if (!container || !state.open) return;
   const open = state.open;
+  const restore = toBottom ? null : keepMessagePosition(scroll, container);
   const nodes = [];
   if (open.olderFailed) nodes.push(button(t('Reintentar'), () => loadOlder(true)));
   const byId = new Map(open.messages.map((message) => [message.id, message]));
@@ -3929,17 +3993,12 @@ function drawMessages(toBottom) {
   }
   cache.nodes = kept; open.dayNodes = keptDays;
   if (!nodes.length) nodes.push(emptyHistory(open));
-  const previous = scroll.scrollHeight - scroll.scrollTop;
   reconcile(container, nodes);
   watchImages(container);
   reviveAnimations(container);
   if (open.translate) translatePending();
   if (toBottom) { scroll.scrollTop = scroll.scrollHeight; open.stickUntil = Date.now() + 5000; }
-  else {
-    // Keep the same messages in view (older pages are added above them).
-    const target = scroll.scrollHeight - previous;
-    if (Math.abs(scroll.scrollTop - target) >= 1) scroll.scrollTop = target;
-  }
+  else restore();
 }
 // Pictures load after the chat is drawn: stay at the newest message meanwhile.
 document.addEventListener('load', (event) => {
@@ -3968,8 +4027,10 @@ function replaceMessage(message) {
   const open = state.open;
   if (open.chat?.kind === 'group') { drawMessages(false); return; }
   const replied = message.reply_to ? open.messages.find((item) => item.id === message.reply_to) : null;
+  const restore = keepMessagePosition(document.getElementById('scroll'), document.getElementById('messages'));
   messageCache(open).nodes.delete(message.id);
   node.replaceWith(cachedMessageNode(message, open, replied));
+  restore();
 }
 
 function drawOutbox() {

@@ -281,7 +281,7 @@ private fun TGClassicSettingRow(store: TGStore, settings: TGSettings, row: TGSet
 @Composable
 private fun TGSettingPicture(store: TGStore, row: TGSettingRow.Picture) {
     val theme = LocalTGTheme.current
-    val url = remember(row.path, row.query) { store.client.resource(row.path, row.query) }
+    val url = remember(LocalTGResourceKey.current, row.path, row.query) { store.client.resource(row.path, row.query) }
     var failed by remember(url) { mutableStateOf(false) }
     val image by produceState<ImageBitmap?>(null, url) {
         value = fetchImage(url)
@@ -591,26 +591,6 @@ internal fun TGSettingList(store: TGStore, modern: Boolean, title: String, items
     var query by remember { mutableStateOf("") }
     val wanted = query.trim()
     val shown = if (!search || wanted.isEmpty()) items else items.filter { it.text.contains(wanted, ignoreCase = true) }
-    if (modern && theme.systemMenus) {
-        val hasSelection = items.any { it.chosen }
-        val choices = shown.map { item ->
-            TGSystemItem(item.text, danger = item.danger, checked = item.chosen.takeIf { hasSelection }) {
-                if (search) onGone()
-                store.launch(item.work)
-            }
-        }
-        if (search) {
-            // Search and the explanatory note are part of the choice, even for an empty result.
-            TGSystemDialog(title, onGone, store.t("Cancelar")) {
-                Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                    if (note.isNotEmpty()) Text(note, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
-                    TGComposeField(store.t("Buscar"), query, { query = it }, modern = true, capitalize = false)
-                    TGSystemList(choices, Modifier.fillMaxWidth().tgSheetCap(0.6f))
-                }
-            }
-        } else TGSystemActions(title, onGone, choices, store.t("Cancelar"), note)
-        return
-    }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val then: (TGSettingItem?) -> Unit = { item ->
         scope.launch { sheet.hide() }.invokeOnCompletion {
@@ -657,12 +637,6 @@ internal fun TGSettingList(store: TGStore, modern: Boolean, title: String, items
 @Composable
 internal fun TGSettingQuestion(store: TGStore, modern: Boolean, text: String, danger: Boolean, action: suspend () -> Unit, onGone: () -> Unit) {
     val theme = LocalTGTheme.current
-    if (modern && theme.systemMenus) {
-        TGSystemActions(null, onGone, listOf(TGSystemItem(store.t("Confirm"), danger = danger) {
-            store.launch(action)
-        }), store.t("Cancelar"), note = text)
-        return
-    }
     if (!modern) {
         // The sheet's title is one line: a long question keeps its first sentence there and the rest underneath.
         val cut = Regex("(?<=[?.!])\\s+").find(text)?.range?.first
@@ -968,19 +942,7 @@ private fun TGSettingRadio(label: String, options: List<TGSettingOption>, chosen
     val theme = LocalTGTheme.current
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (label.isNotEmpty()) Text(label, style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.85f, theme.muted))
-        if (modern && theme.systemMenus) {
-            var expanded by remember { mutableStateOf(false) }
-            Box {
-                TextButton({ expanded = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text(options.firstOrNull { it.value == chosen }?.label ?: chosen,
-                        modifier = Modifier.weight(1f), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
-                    Text("▾", color = theme.controlStrong)
-                }
-                TGSystemPopup(expanded, { expanded = false }, options.map { option ->
-                    TGSystemItem(option.label, checked = option.value == chosen) { choose(option.value) }
-                }, Modifier.matchParentSize())
-            }
-        } else if (modern) {
+        if (modern) {
             Column(Modifier.clip(RoundedCornerShape(12.dp)).background(theme.text.copy(alpha = 0.06f))) {
                 options.forEach { option ->
                     Row(Modifier.fillMaxWidth().clickable(role = Role.RadioButton) { choose(option.value) }

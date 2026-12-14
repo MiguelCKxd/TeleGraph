@@ -171,7 +171,6 @@ data class TGTheme(
     // The native designs' own options (native_ui.NATIVE_OPTIONS).
     val translucent: Boolean = false,
     val closePicker: Boolean = true,
-    val nativeDialogs: Boolean = false,
     /** 4.0.1: the folders under each chat, the bottom tabs and Modern's transparent bars. */
     val folderTags: Boolean = false,
     val tabBar: Boolean = true,
@@ -188,7 +187,6 @@ data class TGTheme(
                           val outgoingInk: Color?)
 
     val modern: Boolean get() = design == "modern"
-    val systemMenus: Boolean get() = modern && nativeDialogs
     /** 4.0.2: Moderno with «Transparente» and «Translúcido»: the chat's top is a pill and circles of glass. */
     val glassChat: Boolean get() = modern && transparent && translucent
     // The presentation colours over the palette, as presentation.css does.
@@ -300,7 +298,6 @@ data class TGTheme(
                 bubbles = look["bubbles"] as? Boolean ?: false,
                 bubbleIn = (look["bubble_in"] as? String)?.takeIf { it.length == 7 }?.let(::hex),
                 bubbleOut = (look["bubble_out"] as? String)?.takeIf { it.length == 7 }?.let(::hex),
-                nativeDialogs = look["native_dialogs"] as? Boolean ?: false,
                 translucent = lookup(look["native"], "material") == "translucent",
                 closePicker = lookup(look["native"], "close_picker") as? Boolean ?: true,
                 folderTags = lookup(look["native"], "folder_tags") as? Boolean ?: false,

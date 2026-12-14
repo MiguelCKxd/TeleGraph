@@ -1014,9 +1014,17 @@ struct TGPollBox: View {
     /// A picture that goes with the question or the explanation (/media?…&poll=attached|solution).
     @ViewBuilder private func attachment(_ kind: String?, _ part: String) -> some View {
         if kind == "photo", store.inlineMedia {
-            AsyncImage(url: store.client.resource("/media", ["peer": String(peer), "id": String(message.id),
-                                                             "thumb": "1", "poll": part])) { phase in
-                if case .success(let image) = phase { image.resizable().scaledToFit() } else { muted.opacity(0.15) }
+            let url = store.client.resource("/media", ["peer": String(peer), "id": String(message.id), "thumb": "1", "poll": part])
+            // A picture read before is there in the first frame; while one whose proportions are known comes again,
+            // its placeholder has the picture's own box (the bare placeholder filled the largest one, then shrank).
+            TGCachedPicture(url: url) { image in
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFit()
+                } else if let ratio = TGThumbnails.ratio(url) {
+                    muted.opacity(0.15).aspectRatio(ratio, contentMode: .fit)
+                } else {
+                    muted.opacity(0.15)
+                }
             }
             .frame(maxWidth: modern ? 260 : theme.emLength(18), maxHeight: modern ? 200 : theme.emLength(14))
             .clipShape(RoundedRectangle(cornerRadius: modern ? 10 : 0, style: .continuous))

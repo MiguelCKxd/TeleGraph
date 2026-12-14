@@ -7,8 +7,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -292,9 +290,7 @@ internal fun TGModernProfileScreen(store: TGStore, chats: TGChatsState, seed: TG
                 }
                 Unit
             }
-            if (theme.systemMenus) TGSystemActions(store.t(verb) + ": " + (profile?.name ?: name) + "?", { question = null },
-                listOf(TGSystemItem(store.t("Confirm"), danger = true, action = confirm)), store.t("Cancelar"))
-            else AlertDialog(
+            AlertDialog(
                 onDismissRequest = { question = null },
                 containerColor = theme.panel,
                 title = { Text(store.t(verb) + ": " + (profile?.name ?: name) + "?",
@@ -380,8 +376,7 @@ private fun TGModernCommonSheet(store: TGStore, chats: TGChatsState, list: List<
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val finish: (() -> Unit) -> Unit = { then ->
-        if (theme.systemMenus) { onDismiss(); then() }
-        else scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); then() }
+        scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); then() }
     }
     @Composable fun groups() {
         if (list.isEmpty()) {
@@ -399,11 +394,7 @@ private fun TGModernCommonSheet(store: TGStore, chats: TGChatsState, list: List<
             }
         }
     }
-    if (theme.systemMenus) {
-        TGSystemDialog(store.t("Groups in common"), onDismiss, store.t("Cancelar")) {
-            Column(Modifier.fillMaxWidth().background(theme.panel).verticalScroll(rememberScrollState()).padding(12.dp)) { groups() }
-        }
-    } else ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = theme.fill(theme.panel),
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = theme.fill(theme.panel),
         shape = theme.modernSheetShape, dragHandle = { BottomSheetDefaults.DragHandle(color = theme.muted) }) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 8.dp, bottom = 6.dp)) {
@@ -423,12 +414,6 @@ private fun TGModernMuteSheet(store: TGStore, chat: TGChat, name: String, onDism
     val theme = LocalTGTheme.current
     val durations = listOf("For 1 hour" to 3600L, "For 8 hours" to 8 * 3600L, "For 1 day" to 86400L,
         "For 7 days" to 7 * 86400L, "Forever" to null)
-    if (theme.systemMenus) {
-        TGSystemActions(store.t("Silenciar") + ": " + name, onDismiss, durations.map { (label, seconds) ->
-            TGSystemItem(store.t(label), TGModernIcons.Muted) { store.launch { store.chats.mute(chat, true, seconds) } }
-        } + TGSystemItem(store.t("Cancelar"), Icons.Filled.Close) {})
-        return
-    }
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val finish: (suspend () -> Unit) -> Unit = { work ->

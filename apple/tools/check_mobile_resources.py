@@ -1,10 +1,30 @@
 """Validate the generated catalogue and platform-specific resources before signing."""
 from io import BytesIO
+import json
 from pathlib import Path
 import sys
-from zipfile import ZipFile
+from zipfile import Path as ZipPath, ZipFile
+import zlib
 
 INDEX = Path(__file__).resolve().parents[1] / 'src/tg_ascii_mobile/web_keys.json'
+
+
+def check_languages(package):
+    """Check all mobile overlays in the actual Apple bundle or Chaquopy archive."""
+    directory = package / 'locales'
+    index = directory / 'index.zlib'
+    if not index.is_file() and not any((package / name).is_file()
+                                       for name in ('packed_languages.py', 'packed_languages.pyc')):
+        return  # Packages before the compiled mobile catalogues.
+    data = json.loads(zlib.decompress(index.read_bytes()))
+    expected = set(data['codes'])
+    packs = {p.name[:-5]: p for p in directory.iterdir() if p.name.endswith('.zlib') and p.name != 'index.zlib'}
+    if expected != packs.keys() or not (set(data['languages']) - {'en', 'ro-MD'}) <= expected:
+        raise ValueError('Incomplete mobile language packs')
+    for code, path in packs.items():
+        labels = json.loads(zlib.decompress(path.read_bytes()))
+        if len(labels) != len(data['keys']) or not any(labels):
+            raise ValueError(f'Incomplete language pack: {code}')
 
 
 def check_android(path, app):
@@ -13,6 +33,7 @@ def check_android(path, app):
         def inner(name):
             return ZipFile(BytesIO(outer.read(prefix + 'assets/chaquopy/' + name + '.imy')))
         with inner('app') as modules, inner('requirements-common') as requirements:
+            check_languages(ZipPath(modules) / 'tg_ascii_mobile')
             if modules.read('tg_ascii_mobile/web_keys.json') != INDEX.read_bytes():
                 raise ValueError('Incorrect Android mobile translation index')
             web = {i.filename.removeprefix('tg_ascii_mobile/web/') for i in modules.infolist()
@@ -29,6 +50,7 @@ def check_android(path, app):
 
 
 def check_apple(phone):
+    check_languages(phone / 'app/tg_ascii_mobile')
     if (phone / 'app/tg_ascii_mobile/web_keys.json').read_bytes() != INDEX.read_bytes():
         raise ValueError('Incorrect Apple mobile translation index')
     stdlib, = (phone / 'python/lib').glob('python3.*')

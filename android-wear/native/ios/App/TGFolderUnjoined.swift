@@ -9,15 +9,23 @@ final class TGFolderUnjoinedModel: ObservableObject {
     @Published private(set) var peers: [TGFolderPeer] = []
     @Published private(set) var joining = Set<Int64>()
     private var folder: Int64?
+    /// The last answer per account and folder: going back to a folder shows its section at once, and another
+    /// folder's chats never stay on screen while Telegram answers.
+    private var known: [String: [TGFolderPeer]] = [:]
 
     func load(_ store: TGStore, chats: TGChatList) async {
         let shared = chats.folders.first { $0.id == chats.folder && $0.shared }
         folder = shared?.id
-        guard let shared, let account = store.account else { peers = []; return }
+        guard let shared, let account = store.account else { if !peers.isEmpty { peers = [] }; return }
+        let key = "\(account):\(shared.id)"
+        let cached = known[key] ?? []
+        if peers != cached { peers = cached }
         let value = try? await store.client.folderUnjoined(folder: .number(Double(shared.id)), account: .string(account))
         // The tab or the account changed while Telegram answered.
         guard folder == shared.id, store.account == account else { return }
-        peers = TGFolderPeer.list(value)
+        let fresh = TGFolderPeer.list(value)
+        known[key] = fresh
+        if peers != fresh { peers = fresh }
     }
 
     func join(_ peer: TGFolderPeer, store: TGStore, chats: TGChatList) async {

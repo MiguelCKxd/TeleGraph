@@ -90,7 +90,7 @@ private struct TGMessageToolsModifier: ViewModifier {
             let work = next
             next = nil
             work?()
-        }, choices: { tgMessageChoices($0, store: store, conversation: conversation) }) { tool in
+        }) { tool in
             TGMessageToolSheet(store: store, conversation: conversation, tool: tool, modern: modern) { work in
                 next = work
                 conversation.tool = nil
@@ -253,19 +253,35 @@ struct TGMessageToolSheet: View {
 }
 
 /// A sheet's items that scroll once they would be taller than `maxHeight` (a long menu on a small phone).
+/// Their height is known in the first layout: measured after it, the sheet rose at `maxHeight` and then shrank.
 @available(iOS 17.0, *)
 struct TGSheetScroll<Content: View>: View {
     let maxHeight: CGFloat
     @ViewBuilder let content: () -> Content
-    @State private var height: CGFloat = 0
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) { content() }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        TGHeightLimit(maxHeight: maxHeight) {
+            ScrollView {
+                VStack(spacing: 0) { content() }
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(height: min(height > 0 ? height : maxHeight, maxHeight))
+    }
+}
+
+/// As tall as what it holds wants to be (a scroll view: its content), up to `maxHeight`.
+@available(iOS 17.0, *)
+private struct TGHeightLimit: Layout {
+    let maxHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let ideal = content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? ideal.width, height: min(ideal.height, maxHeight))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
     }
 }
 

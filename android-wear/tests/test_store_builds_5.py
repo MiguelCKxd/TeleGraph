@@ -24,7 +24,7 @@ from tg_ascii_mobile.watch_news import watch_news_request
 ROOT = Path(__file__).resolve().parents[1]
 WATCH = ROOT / 'watch' / 'python'
 sys.path.insert(0, str(ROOT / 'tools' / 'android'))
-from play_config import KEEP_ALIVE_SUBTYPE, keep_alive_service  # noqa: E402
+from play_config import KEEP_ALIVE_SUBTYPE, keep_alive_service, keep_alive_source  # noqa: E402
 
 IOS = types.RestrictionReason('ios', 'porn', 'Not available on iOS.')
 ALL = types.RestrictionReason('all', 'terms', 'Blocked everywhere.')
@@ -270,6 +270,15 @@ class PlayManifest(unittest.TestCase):
         self.assertIn('getServiceInfo(new ComponentName(this, KeepAliveService.class), 0)', java)
         self.assertIn('.getForegroundServiceType();', java)
         self.assertIn('startForeground(1, notification, type);', java)
+
+    def test_service_lookup_failure_keeps_the_type_of_each_build(self):
+        java = read(ROOT / 'tools' / 'android' / 'KeepAliveService.java')
+        self.assertIn('int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING;', java)
+        self.assertEqual(keep_alive_source(java, False), java)
+        play = keep_alive_source(java, True)
+        self.assertIn('int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;', play)
+        self.assertNotIn('FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING', play)
+        self.assertIn("keep_alive_source(source, STORE == 'play')", read(ROOT / 'tools' / 'patch_ids.py'))
 
 
 class StoreBuildScripts(unittest.TestCase):

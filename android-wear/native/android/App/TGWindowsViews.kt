@@ -139,10 +139,7 @@ internal fun TGWindowWorkspace(store: TGStore, modern: Boolean, openMain: (TGCha
                         }
                     }
                 }
-                if (theme.systemMenus) TGSystemDialog(store.t("Windows"), close, store.t("Cerrar")) {
-                    Box(Modifier.fillMaxWidth().background(theme.panel).padding(12.dp)) { list() }
-                }
-                else AlertDialog(onDismissRequest = close, title = { Text(store.t("Windows")) }, containerColor = theme.panel,
+                AlertDialog(onDismissRequest = close, title = { Text(store.t("Windows")) }, containerColor = theme.panel,
                     titleContentColor = theme.strong, textContentColor = theme.text, text = list,
                     confirmButton = { TextButton(close) { Text(store.t("Cerrar"), color = theme.controlStrong) } })
             }
@@ -407,10 +404,7 @@ private fun TGWindowMessages(store: TGStore, item: TGWindow, modern: Boolean) {
 @Composable
 private fun WindowChoices(store: TGStore, modern: Boolean, title: String, choices: List<TGChoice>, close: () -> Unit) {
     val theme = LocalTGTheme.current
-    if (modern && theme.systemMenus) TGSystemActions(store.t(title), close, choices.map {
-        TGSystemItem(it.text, danger = it.danger, action = it.action)
-    }, store.t("Cerrar"))
-    else if (modern) AlertDialog(onDismissRequest = close, title = { Text(store.t(title)) }, containerColor = theme.panel,
+    if (modern) AlertDialog(onDismissRequest = close, title = { Text(store.t(title)) }, containerColor = theme.panel,
         titleContentColor = theme.strong, textContentColor = theme.text, text = {
         LazyColumn { items(choices) { option -> TextButton({ close(); option.action() }) { Text(option.text, color = theme.controlStrong) } } }
     }, confirmButton = { TextButton(close) { Text(store.t("Cerrar"), color = theme.controlStrong) } })

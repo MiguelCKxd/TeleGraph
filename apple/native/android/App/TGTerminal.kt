@@ -6,7 +6,6 @@
 
 package org.tgas.nativeui
 
-import android.graphics.BitmapFactory
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -48,7 +47,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,12 +56,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -90,9 +86,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 
 // ---- shapes, sizes and separators
 
@@ -465,7 +459,7 @@ fun TGSectionTitle(text: String) {
 fun TGSpinner(color: Color? = null, size: TextUnit? = null) {
     val theme = LocalTGTheme.current
     var frame by remember { mutableIntStateOf(0) }
-    if (!theme.reduceMotion) LaunchedEffect(Unit) {
+    if (!theme.reduceMotion && androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused) LaunchedEffect(Unit) {
         while (true) {
             delay(150)
             frame = (frame + 1) % 4
@@ -483,23 +477,8 @@ fun TGLogo(store: TGStore, modifier: Modifier = Modifier) {
     val query = theme.brandLogo.ifEmpty {
         mapOf("variant" to "title-short", "color" to "default", "theme" to if (theme.dark) "dark" else "light")
     }
-    val url = remember(query) { store.client.resource("/logo", query + ("face" to "3")) }
-    val image by produceState<ImageBitmap?>(logoCache[url], url) {
-        if (value != null) return@produceState
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                (java.net.URI(url).toURL().openConnection() as java.net.HttpURLConnection).run {
-                    connectTimeout = 5_000
-                    readTimeout = 15_000
-                    try {
-                        if (responseCode == 200) inputStream.use { BitmapFactory.decodeStream(it) }?.asImageBitmap() else null
-                    } finally {
-                        disconnect()
-                    }
-                }
-            }.getOrNull()
-        }?.also { logoCache[url] = it }
-    }
+    val url = remember(store.client, query) { store.client.resource("/logo", query + ("face" to "3")) }
+    val image = rememberTGImage(url, logoCache)
     Box(modifier, contentAlignment = Alignment.Center) {
         val picture = image
         if (picture != null) {
@@ -508,8 +487,6 @@ fun TGLogo(store: TGStore, modifier: Modifier = Modifier) {
         } else TGWordmark()
     }
 }
-
-private val logoCache = HashMap<String, ImageBitmap>()
 
 /** Text in the middle of an empty area (`.empty`). */
 @Composable

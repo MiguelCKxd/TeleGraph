@@ -33,8 +33,8 @@ struct TGModernChatScreen: View {
     @Namespace private var hero
     /// 4.3 (point 16): where the header's photo is, on screen. It sits in the system's bar, which iOS does not
     /// take as the source of a zoom (the profile grew from the middle of the screen), so the source is a copy
-    /// of the photo laid over it in the chat itself.
-    @State private var photoFrame: CGRect?
+    /// of the photo laid over it in the chat itself. Only that copy reads it (TGModernPhotoSource).
+    @State private var photoFrame = TGPhotoFrame()
 
     init(store: TGStore, chats: TGChatList, seed: TGChat, topic: TGForumTopic? = nil, comments: Int64? = nil) {
         self.store = store
@@ -203,7 +203,7 @@ struct TGModernChatScreen: View {
         Group {
             if !mine || (conversation.loading && conversation.messages.isEmpty) {
                 ProgressView().tint(theme.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if conversation.rows.isEmpty {
+            } else if conversation.rowsEmpty {
                 Text(store.t("No hay mensajes en este chat.")).font(theme.font(.subheadline)).foregroundStyle(theme.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -214,6 +214,7 @@ struct TGModernChatScreen: View {
                         if let chosen = conversation.selection {
                             // While choosing: a mark before each message, and a tap chooses it.
                             let picked = message.albumIDs.allSatisfy(chosen.contains)
+                            let shown = message.albumCarrier
                             HStack(alignment: .center, spacing: 8) {
                                 if !message.service {
                                     Image(systemName: picked ? "checkmark.circle.fill" : "circle")
@@ -222,6 +223,8 @@ struct TGModernChatScreen: View {
                                 }
                                 TGModernMessageView(store: store, chat: chat, message: message,
                                                     replied: conversation.message(message.replyTo),
+                                                    translation: conversation.translation(shown),
+                                                    showsOriginal: conversation.originals.contains(shown.id),
                                                     picked: chosen, pick: { conversation.toggleSelected([$0]) })
                                     .allowsHitTesting(message.visualAlbum)
                             }
@@ -230,20 +233,19 @@ struct TGModernChatScreen: View {
                             .onTapGesture { conversation.toggleSelected(message.albumIDs) }
                             .accessibilityAddTraits(picked ? [.isButton, .isSelected] : .isButton)
                         } else {
+                            let shown = message.albumCarrier
                             TGModernMessageView(store: store, chat: chat, message: message, replied: conversation.message(message.replyTo),
+                                                translation: conversation.translation(shown),
+                                                showsOriginal: conversation.originals.contains(shown.id),
                                                 quickReact: { react(message, conversation.doubleTapReaction) },
                                                 react: { react(message, $0) }, view: { view(message) }, viewItem: { view($0) },
                                                 jump: { if let id = message.replyTo { Task { await conversation.jump(id) } } })
                                 .equatable()
                                 .accessibilityActions {
-                                    if !message.service {
-                                        ForEach(conversation.reactionChoices, id: \.self) { value in
-                                            Button(value) { react(message, value) }
-                                        }
-                                    }
-                                    ForEach(actions(message), id: \.title) { item in
-                                        Button(item.title, action: item.run)
-                                    }
+                                    TGModernRowActions(message: message, chat: chat, choices: conversation.reactionChoices,
+                                                       pinned: conversation.isPinned(message.id), language: store.language,
+                                                       react: { react(message, $0) }, actions: { actions(message) })
+                                        .equatable()
                                 }
                                 .environment(\.tgMenuLink, TGMenuLink(host: messageMenu, id: message.id, modern: true) {
                                     TGMenuContent(store: store, conversation: conversation, chat: chat,
@@ -256,19 +258,23 @@ struct TGModernChatScreen: View {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    // After going to an old message: back to the newest ones.
-                    if conversation.detached {
-                        Button { Task { await conversation.latest() } } label: {
-                            Image(systemName: "chevron.down").font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(theme.controlStrong)
-                                .frame(width: 42, height: 42)
-                                .background(theme.fill(theme.panel), in: Circle())
-                                .overlay(Circle().stroke(theme.line, lineWidth: 0.5))
+                    // After going to an old message: back to the newest ones. Only the button springs: animating the
+                    // whole screen on the jump moved every message of the new page with it.
+                    ZStack {
+                        if conversation.detached {
+                            Button { Task { await conversation.latest() } } label: {
+                                Image(systemName: "chevron.down").font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(theme.controlStrong)
+                                    .frame(width: 42, height: 42)
+                                    .background(theme.fill(theme.panel), in: Circle())
+                                    .overlay(Circle().stroke(theme.line, lineWidth: 0.5))
+                            }
+                            .padding(12)
+                            .transition(.scale.combined(with: .opacity))
+                            .accessibilityLabel(store.t("Bajar"))
                         }
-                        .padding(12)
-                        .transition(.scale.combined(with: .opacity))
-                        .accessibilityLabel(store.t("Bajar"))
                     }
+                    .animation(theme.spring, value: conversation.detached)
                 }
             }
         }
@@ -296,7 +302,6 @@ struct TGModernChatScreen: View {
             }
         }
         .animation(theme.spring, value: conversation.selection == nil)
-        .animation(theme.spring, value: conversation.detached)
         // Phase 3l: the chat's own background (or the interface's picture).
         .background { ZStack { theme.background; TGChatBackdropView(store: store, wallpapers: store.wallpapers, peer: chat.id) }.ignoresSafeArea() }
         .navigationBarTitleDisplayMode(.inline)
@@ -380,7 +385,6 @@ struct TGModernChatScreen: View {
         }
     }
 
-    /// The zoom's source: the header's photo, drawn again where it is (invisibly), outside the bar.
     /// 4.3: «Scheduled messages» in the chat's «⋯» (it left «Enviar»'s menu), outside secret chats.
     @ViewBuilder private var scheduledItem: some View {
         if chat.kind != "secret" {
@@ -388,18 +392,10 @@ struct TGModernChatScreen: View {
         }
     }
 
+    /// The zoom's source: the header's photo, drawn again where it is (invisibly), outside the bar.
     @ViewBuilder private var photoSource: some View {
-        if let photoFrame, topic == nil, !theme.reduceMotion {
-            GeometryReader { proxy in
-                let origin = proxy.frame(in: .global).origin
-                TGModernChatAvatar(store: store, chat: whole, size: photoFrame.width)
-                    .opacity(0.001)
-                    .tgZoomSource(whole.id, in: hero, true, circle: photoFrame.width)
-                    .offset(x: photoFrame.minX - origin.x, y: photoFrame.minY - origin.y)
-            }
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        if topic == nil, !theme.reduceMotion {
+            TGModernPhotoSource(store: store, whole: whole, hero: hero, photoFrame: photoFrame)
         }
     }
 
@@ -410,7 +406,9 @@ struct TGModernChatScreen: View {
                 TGTopicIcon(store: store, topic: (mine ? conversation.topic : nil) ?? topic, size: 34)
             } else {
                 TGModernChatAvatar(store: store, chat: whole, size: 34)
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { photoFrame = $0 }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                        if photoFrame.rect != $0 { photoFrame.rect = $0 }
+                    }
             }
             VStack(alignment: .leading, spacing: 0) {
                 TGInlineLabel(store: store, text: heading, emoji: whole.nameEmoji, status: topic == nil && comments == nil ? whole.emojiStatus : nil)
@@ -445,19 +443,85 @@ struct TGModernChatScreen: View {
     }
 }
 
+/// Where the header's photo is on screen. The photo reports it on every frame of a push, a pop or a back swipe:
+/// kept in the screen's own state, each report drew the whole chat again; only the zoom's source reads it here.
+@available(iOS 17.0, *)
+@MainActor @Observable
+final class TGPhotoFrame {
+    var rect: CGRect?
+}
+
+/// The zoom's source over the chat: a copy of the header's photo, invisible, where the photo is.
+@available(iOS 17.0, *)
+private struct TGModernPhotoSource: View {
+    let store: TGStore
+    let whole: TGChat
+    let hero: Namespace.ID
+    let photoFrame: TGPhotoFrame
+
+    var body: some View {
+        if let photoFrame = photoFrame.rect {
+            GeometryReader { proxy in
+                let origin = proxy.frame(in: .global).origin
+                TGModernChatAvatar(store: store, chat: whole, size: photoFrame.width)
+                    .opacity(0.001)
+                    .tgZoomSource(whole.id, in: hero, true, circle: photoFrame.width)
+                    .offset(x: photoFrame.minX - origin.x, y: photoFrame.minY - origin.y)
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+/// VoiceOver's actions on a message: its reactions, then the menu's. Built again only when what they depend on
+/// changes: built in the row, every drawing of the chat made each visible message's whole menu.
+@available(iOS 17.0, *)
+private struct TGModernRowActions: View, Equatable {
+    let message: TGMessage
+    let chat: TGChat
+    let choices: [String]
+    let pinned: Bool
+    let language: String
+    let react: (String) -> Void
+    let actions: () -> [TGMessageAction]
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.message == rhs.message && lhs.choices == rhs.choices && lhs.pinned == rhs.pinned && lhs.language == rhs.language
+            && lhs.chat.id == rhs.chat.id && lhs.chat.kind == rhs.chat.kind && lhs.chat.deleteLocal == rhs.chat.deleteLocal
+            && lhs.chat.deleteReceived == rhs.chat.deleteReceived
+    }
+
+    var body: some View {
+        if !message.service {
+            ForEach(choices, id: \.self) { value in
+                Button(value) { react(value) }
+            }
+        }
+        ForEach(actions(), id: \.title) { item in
+            Button(item.title, action: item.run)
+        }
+    }
+}
+
 /// A message: a bubble (or the web's plain line without «Burbujas»), a centred note for services.
 @available(iOS 17.0, *)
 struct TGModernMessageView: View, Equatable {
     // Only the interactive bubble is equatable. Menu and accessibility actions
     // stay outside, as their availability depends on the conversation as well.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.message == rhs.message && lhs.replied == rhs.replied && lhs.chat == rhs.chat
+        lhs.message == rhs.message && lhs.replied == rhs.replied && lhs.chat.drawsMessagesAs(rhs.chat)
+            && lhs.translation == rhs.translation && lhs.showsOriginal == rhs.showsOriginal
     }
 
     @ObservedObject var store: TGStore
     let chat: TGChat
     let message: TGMessage
     let replied: TGMessage?
+    /// Phase 3l: its words' translation while the chat is translated, and «Mostrar original» (the album's text).
+    var translation: TGTranslation?
+    var showsOriginal = false
     var quickReact: () -> Void = {}
     var react: (String) -> Void = { _ in }
     /// Opens the photo or video in the viewer.
@@ -545,14 +609,14 @@ struct TGModernMessageView: View, Equatable {
             }
             if let poll = message.poll {
                 TGPollBox(store: store, peer: chat.id, message: message, poll: poll, modern: true, ink: ink, quiet: quiet)
-            } else if !store.asciiText, shown.emoji.isEmpty, shown.formats.isEmpty, shown.body.tgSingleEmoji,
-                      store.conversation.translation(shown) == nil {
+            } else if !store.asciiText, shown.emoji.isEmpty, shown.formats.isEmpty, shown.body.tgSingleEmoji, translation == nil {
                 TGReactionEmoji(store: store, value: shown.body, font: .largeTitle, side: 48)
                     .frame(width: 48, height: 48)
             } else if !shown.body.isEmpty {
                 // Phase 3i: its formatting, links and quotes.
                 // Phase 3l: or its translation, while the chat is translated.
-                TGMessageBody(store: store, conversation: store.conversation, message: shown, font: theme.messageFont, ink: ink,
+                TGMessageBody(store: store, conversation: store.conversation, message: shown, translation: translation,
+                              original: showsOriginal, font: theme.messageFont, ink: ink,
                               linkColor: theme.chatLink(out: message.out, fallback: tinted ? ink : theme.strong), quiet: quiet, modern: true, quoteStyle: author)
             }
             if let page = message.webpage {
@@ -626,8 +690,9 @@ struct TGModernPendingView: View {
     /// Phase 3g: unless it is going right now, a tap offers to send it again, change it or take it back
     /// (app.js drawOutbox).
     var body: some View {
-        placed.frame(maxWidth: 330, alignment: .trailing)
-            .frame(maxWidth: .infinity, alignment: theme.bubbles ? .trailing : .leading)
+        // As wide as the message that takes its place (TGModernMessageView): a line wrapped at another width
+        // changed the row's height the moment Telegram's copy came.
+        TGBubbleWidth(fraction: 0.82, trailing: theme.bubbles) { placed }
     }
 
     @ViewBuilder private var placed: some View {
@@ -658,10 +723,14 @@ struct TGModernPendingView: View {
         let ink = theme.bubbles ? theme.bubbleInk(out: true) ?? theme.background : theme.text
         VStack(alignment: .trailing, spacing: 3) {
             if !pending.text.isEmpty { Text(pending.text).font(theme.messageFont).foregroundStyle(ink).tgMessageText(theme) }
-            HStack(spacing: 4) {
-                if pending.files { Image(systemName: "paperclip") }
-                if pending.failed && !pending.error.isEmpty { Text(pending.error).tgReadableLines() }
-                Image(systemName: pending.failed ? "exclamationmark.triangle.fill" : "clock")
+            ZStack(alignment: .trailing) {
+                // As tall as the time that takes the clock's place (a symbol alone is shorter than a line).
+                Text(verbatim: "0").hidden().accessibilityHidden(true)
+                HStack(spacing: 4) {
+                    if pending.files { Image(systemName: "paperclip") }
+                    if pending.failed && !pending.error.isEmpty { Text(pending.error).tgReadableLines() }
+                    Image(systemName: pending.failed ? "exclamationmark.triangle.fill" : "clock")
+                }
             }
             .font(theme.font(.caption2))
             .foregroundStyle(pending.failed && !theme.bubbles ? theme.danger : ink.opacity(0.72))
@@ -715,7 +784,8 @@ struct TGModernComposer: View {
                 }
                 .padding(.leading, 8)
                 .tgGlassIsland(theme)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                // Only this line springs: animating the whole composer fought the keyboard rising with it.
+                .transition(.move(edge: .bottom).combined(with: .opacity).animation(theme.spring))
             }
             HStack(alignment: .bottom, spacing: 6) {
                 if conversation.composesAttachments {
@@ -799,7 +869,6 @@ struct TGModernComposer: View {
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
         .background(theme.glassBars ? AnyShapeStyle(Color.clear) : theme.fill(theme.bar))
-        .animation(theme.spring, value: target?.id)
         .modifier(TGComposerText(conversation: conversation, text: $text, focus: $focused))
         .modifier(TGKeyboardDismiss(store: store, focused: $focused, modern: true))
         .tgAttachPickers(store, conversation, kind: $attaching, modern: true)

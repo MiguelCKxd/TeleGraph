@@ -56,6 +56,11 @@ public final class TGStore: ObservableObject {
     @Published public private(set) var accounts: [TGAccount] = []
     @Published public private(set) var account: String?
     @Published public private(set) var connection = ""
+    /// 5.0: the core is still connecting but already has this account's saved chats (`cached_chats`): the
+    /// list is shown at once, read only, and a chat opened meanwhile waits for `ready`.
+    @Published public private(set) var cachedStart = false
+    /// The signed-in screens are on show: ready, or starting from the saved chats.
+    public var home: Bool { !locked && account != nil && (stage == .ready || cachedStart) }
     @Published public private(set) var coreError = ""
     @Published public private(set) var settings: JSONValue = [:]
     /// 4.0.2: the bottom tabs hidden with «Hide tab» (held on the tab, as Telegram), on this device.
@@ -77,7 +82,9 @@ public final class TGStore: ObservableObject {
         didSet { TGChatTime.locale = language.isEmpty ? .current : Locale(identifier: language) }
     }
     @Published public private(set) var version = ""
-    @Published public private(set) var theme = TGTheme()
+    /// 5.0: starts with the look of the last session, so the first frames are already in the chosen design and
+    /// colours instead of the default green on black until the core answers.
+    @Published public private(set) var theme = TGStore.lastTheme()
     @Published public private(set) var qr: [[Bool]]?
     @Published public private(set) var started = false
     /// A step that is waiting for the core (sign-in, unlock, account choice).
@@ -145,6 +152,11 @@ public final class TGStore: ObservableObject {
 
     public func start() {
         guard events == nil else { return }
+        listen()
+        Task { await synchronize(first: true) }
+    }
+
+    private func listen() {
         events = Task { [weak self] in
             guard let stream = self?.client.events() else { return }
             for await event in stream {
@@ -152,7 +164,17 @@ public final class TGStore: ObservableObject {
                 await self.receive(event)
             }
         }
-        Task { await synchronize(first: true) }
+    }
+
+    /// 5.0: the core's local server came back on another port (iOS closes it in the background). The screens
+    /// stay as they are (tab, open chat, scroll, look) and catch up as after any reconnection.
+    public func move(port: Int, token: String) {
+        client.move(port: port, token: token)
+        guard events != nil else { start(); return }
+        // The stream was waiting on the old port: ask the new one now rather than at its next retry.
+        events?.cancel()
+        listen()
+        Task { await synchronize() }
     }
 
     public func stop() {
@@ -173,8 +195,10 @@ public final class TGStore: ObservableObject {
                 adopt(snapshot)
                 wallpapers.update(snapshot["appearance"])
                 windows.follow(snapshot["appearance"], reconnect: !first)
+                // 5.0: the texts and the look are asked for together (two answers of the local server in one wait).
+                async let look: Void = loadLook()
                 if strings.isEmpty || first { await loadStrings() }
-                await loadLook()
+                await look
                 started = true
                 chats.follow()
                 conversation.follow()
@@ -200,9 +224,24 @@ public final class TGStore: ObservableObject {
 
     private func loadLook() async {
         if let look = try? await client.nativeLook() {
-            theme = TGTheme(look)
+            let fresh = TGTheme(look)
+            // Assigned only when it changes: every view of the app reads the theme.
+            if fresh != theme { theme = fresh }
             TGHaptics.enabled = theme.haptics
+            if let data = try? JSONEncoder().encode(look), data != UserDefaults.standard.data(forKey: Self.lookKey) {
+                UserDefaults.standard.set(data, forKey: Self.lookKey)
+            }
         }
+    }
+
+    private static let lookKey = "tg.lastLook"
+
+    private static func lastTheme() -> TGTheme {
+        guard let data = UserDefaults.standard.data(forKey: lookKey),
+              let look = try? JSONDecoder().decode(JSONValue.self, from: data) else { return TGTheme() }
+        let theme = TGTheme(look)
+        TGHaptics.enabled = theme.haptics
+        return theme
     }
 
     private func adopt(_ snapshot: JSONValue) {
@@ -214,18 +253,24 @@ public final class TGStore: ObservableObject {
             miniApp = nil
         }
         if newLocked || newAccount != account { notices.clear(); peerPalette = TGPeerPalette() }
-        stage = newStage
-        locked = newLocked
-        account = newAccount
-        lock = TGLockInfo(snapshot["lock"])
-        connection = snapshot["connection"]?.string ?? ""
-        coreError = snapshot["error"]?.string ?? ""
-        accounts = snapshot["accounts"]?.array?.map(TGAccount.init) ?? []
-        settings = snapshot["settings"] ?? [:]
-        rtl = snapshot["rtl"]?.bool ?? false
-        language = snapshot["language"]?.string ?? ""
-        version = snapshot["version"]?.string ?? ""
-        if stage != .qr { qr = nil }
+        // 5.0: each assignment of a published value redraws every screen that observes the store, and this runs
+        // at every reconnection (each return to the foreground): only what changed is assigned.
+        func update<Value: Equatable>(_ path: ReferenceWritableKeyPath<TGStore, Value>, _ value: Value) {
+            if self[keyPath: path] != value { self[keyPath: path] = value }
+        }
+        update(\.stage, newStage)
+        update(\.locked, newLocked)
+        update(\.account, newAccount)
+        update(\.cachedStart, newStage == .loading && !newLocked && newAccount != nil && snapshot["cached_chats"]?.bool == true)
+        update(\.lock, TGLockInfo(snapshot["lock"]))
+        update(\.connection, snapshot["connection"]?.string ?? "")
+        update(\.coreError, snapshot["error"]?.string ?? "")
+        update(\.accounts, snapshot["accounts"]?.array?.map(TGAccount.init) ?? [])
+        update(\.settings, snapshot["settings"] ?? [:])
+        update(\.rtl, snapshot["rtl"]?.bool ?? false)
+        update(\.language, snapshot["language"]?.string ?? "")
+        update(\.version, snapshot["version"]?.string ?? "")
+        if stage != .qr, qr != nil { qr = nil }
     }
 
     private func receive(_ event: TGEvent) async {

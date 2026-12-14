@@ -45,7 +45,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.Role
@@ -206,22 +205,10 @@ private fun TGMessageMenuLayout(store: TGStore, lifted: TGMessageLift, modern: B
         Box(Modifier.shadow(5.dp, CircleShape).background(theme.panel).pointerInput(Unit) { detectTapGestures {} }) {
             TGQuickReactions(store, message.albumReactor, conversation, chat.kind != "secret", finish)
         }
-        // Android's ListView must receive a bounded viewport and handle its own gestures.
-        // The metadata stays above it, so late read receipts cannot reset the list's scroll.
-        val system = modern && theme.systemMenus
-        val scrollPanel = if (system) Modifier else Modifier.pointerInput(Unit) { detectTapGestures {} }
+        val scrollPanel = Modifier.pointerInput(Unit) { detectTapGestures {} }
             .verticalScroll(rememberScrollState())
         Column(Modifier.shadow(6.dp, shape).background(theme.panel).then(scrollPanel).padding(vertical = 5.dp)) {
-            if (system) {
-                // In landscape with an open keyboard the entire action viewport can be
-                // shorter than two dates. Reserve at least half the viewport for commands.
-                Box(Modifier.layout { child, limits ->
-                    val info = child.measure(limits.copy(maxHeight = limits.maxHeight / 2))
-                    layout(info.width, info.height) { info.place(0, 0) }
-                }.verticalScroll(rememberScrollState())) {
-                    TGMessageMenuDates(store, chat, message, modern)
-                }
-            } else TGMessageMenuDates(store, chat, message, modern)
+            TGMessageMenuDates(store, chat, message, modern)
             if (modern) TGModernMaterial {
                 TGModernMessageActions(store, chat, message, conversation, lifted.picture, finish)
             } else TGClassicMessageActions(store, chat, message, conversation, lifted.picture, finish)

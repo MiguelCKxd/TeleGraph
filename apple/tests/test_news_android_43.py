@@ -60,6 +60,8 @@ class TGStore(val scope: CoroutineScope) {
     val sharing = this
     val actions = mutableListOf<String>()
     val reads = mutableListOf<String>()
+    var blockPage: CompletableDeferred<Unit>? = null
+    var blockSelection: CompletableDeferred<Unit>? = null
     var reject = false
     var shared = false
     fun t(key: String) = key
@@ -75,15 +77,21 @@ class TGStore(val scope: CoroutineScope) {
     }
     fun newsKept(account: String, section: String): Any = JSONObject()
     fun newsSettings(account: String, details: Boolean): Any = JSONObject()
-    fun newsUpdate(account: String, changes: JSONObject): Any { check(!reject); return changes }
+    suspend fun newsUpdate(account: String, changes: JSONObject): Any {
+        if (changes.has("section")) blockSelection?.await()
+        check(!reject)
+        if (changes.optString("section") == "for_you") changes.put("translate_to", "es")
+        return changes
+    }
     fun newsHidden(account: String, offset: String, query: String): Any = JSONObject()
     fun row(peer: Long, id: Long, text: String) = JSONObject().put("peer", peer).put("id", id)
         .put("text", text).put("media", "video/mp4").put("duration", 32).put("preview_safe", true)
     fun newsPreview(account: String, peer: Long, id: Long): Any = JSONObject().put("rows",
         JSONArray().put(row(peer, id, "Test")).put(row(peer - 1, id + 1, "Other")))
-    fun newsPage(account: String, section: String, cursor: Any, limit: Int, first: Boolean,
+    suspend fun newsPage(account: String, section: String, cursor: Any, limit: Int, first: Boolean,
                  refresh: Boolean, query: String): Any {
         reads.add("$section/$refresh/$query")
+        blockPage?.await()
         return JSONObject().put("status", "ok").put("rows", JSONArray()
             .put(row(-1, 1, "Alpha")).put(row(-1, 2, "Beta")).put(row(-2, 1, "Gamma")))
     }
@@ -136,8 +144,19 @@ fun main() = runBlocking {
         news.less(post)
         news.commit(news.state.value.pending!!)
         check(visible().map { it.key } == listOf("-1/2", "-2/1"))
-        news.choose("for_you")
-        news.refresh()
+        store.blockSelection = CompletableDeferred()
+        val choose = launch { news.choose("for_you") }
+        withTimeout(2000) { while (store.reads.last() != "for_you/false/") yield() }
+        check(!choose.isCompleted && news.state.value.section == "for_you" && visible().size == 2)
+        store.blockSelection!!.complete(Unit)
+        choose.join()
+        check(visible().size == 2 && store.reads.count { it == "for_you/false/" } == 2)
+        store.blockPage = CompletableDeferred()
+        val reload = launch(start = CoroutineStart.UNDISPATCHED) { news.refresh() }
+        check(news.state.value.page.loading && visible().size == 2)
+        store.blockPage!!.complete(Unit)
+        reload.join()
+        check(!news.state.value.page.loading && visible().size == 2)
         check(store.reads.takeLast(2) == listOf("for_you/false/", "for_you/true/"))
         news.search("alpha")
         withTimeout(2000) { while (store.reads.last() != "for_you/false/alpha") delay(10) }
@@ -148,10 +167,10 @@ fun main() = runBlocking {
         news.commit(news.state.value.pending!!, channel = true)
         check(visible().single().peer == -2L)
         news.search("")
-        check(news.state.value.page.items.size == 3 && store.reads.size == 4)
+        check(news.state.value.page.items.size == 3 && store.reads.size == 5)
         check(visible().single().peer == -2L)
         news.choose("added")
-        check(visible().single().peer == -2L && store.reads.size == 4)
+        check(visible().single().peer == -2L && store.reads.size == 5)
         news.search("beta")
         check(visible().isEmpty())
         check(news.restore(post.peer))

@@ -87,7 +87,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -459,8 +458,7 @@ private fun TGModernGroupCall(store: TGStore, calls: TGCalls, group: TGCall, det
                                 if (group.conference || group.canManage) item(store.t("Add members")) { store.launch { calls.askInvite() } }
                                 item(store.t("Minimize")) { calls.minimise(true) }
                             }.items
-                            if (theme.systemMenus) TGSystemPopup(more, { more = false }, actions, Modifier.matchParentSize())
-                            else DropdownMenu(more, { more = false }, containerColor = theme.panel) {
+                            DropdownMenu(more, { more = false }, containerColor = theme.panel) {
                                 actions.forEach { option ->
                                     DropdownMenuItem({ Text(option.text, style = theme.style(TGTextStyle.BODY)) }, {
                                         more = false

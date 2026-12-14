@@ -215,7 +215,16 @@ final class TGNews: ObservableObject {
                            "unavailable": "Noticias no está disponible en esta cuenta.",
                            "unsupported": "Esta versión no admite Noticias de Telegram."]
 
-    @Published private(set) var section = "added"
+    /// 5.0: starts on the section of the last visit, so the screen does not open on «Añadidos» and switch a moment
+    /// later when the settings arrive.
+    @Published private(set) var section = TGNews.lastSection {
+        didSet { if section != oldValue { UserDefaults.standard.set(section, forKey: "tg.newsSection") } }
+    }
+
+    private static var lastSection: String {
+        let saved = UserDefaults.standard.string(forKey: "tg.newsSection") ?? ""
+        return sections.contains(where: { $0.0 == saved }) ? saved : "added"
+    }
     @Published private(set) var pages: [String: TGNewsPage] = [:]
     @Published var question: TGSettingQuestion?
     @Published var showSettings = false
@@ -258,8 +267,10 @@ final class TGNews: ObservableObject {
     }
 
     /// 4.1: the feed starts loading as soon as the app is ready, before «Noticias» is opened.
+    /// 5.0: only once the core is ready: with the kept chat list on screen during «loading», the core turns away
+    /// News' requests until then.
     static func warm(_ store: TGStore) async {
-        guard store.account != nil, !store.locked else { return }
+        guard store.account != nil, !store.locked, store.stage == .ready else { return }
         await feed(store).start()
     }
 
@@ -317,10 +328,13 @@ final class TGNews: ObservableObject {
 
     // MARK: per-account settings
 
+    /// 5.0: the section on screen loads (what the device kept, then Telegram's first page) while the settings
+    /// arrive, instead of after them. A section or language the settings change is asked for again at the end:
+    /// the answers for the old one are dropped by `invalidate`.
     func start() async {
-        async let snapshot: Void = seed(section)
+        async let first: Void = appear()
         await settings()
-        await snapshot
+        await first
         await appear()
     }
 
@@ -459,11 +473,19 @@ final class TGNews: ObservableObject {
     }
 
     /// «Actualizar»: the section again from its newest posts.
+    /// 5.0: what is on screen stays until Telegram answers (as the kept posts at start): a slow or failed
+    /// refresh no longer leaves the feed blank.
     func refresh() async {
         guard current() else { return }
         let key = pageKey(section)
         asking[key] = nil
-        pages[key] = TGNewsPage()
+        var fresh = TGNewsPage()
+        if let shown = pages[key], !shown.items.isEmpty {
+            fresh.items = shown.items
+            fresh.seen = shown.seen
+            fresh.kept = true
+        }
+        pages[key] = fresh
         await load(section, refresh: true)
     }
 
@@ -533,8 +555,9 @@ final class TGNews: ObservableObject {
             guard current(), asking[key] == asked else { return }
             if error is CancellationError || Task.isCancelled { return }
             if !again {
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
-                guard current(), asking[key] == asked else { return }
+                // Cancelled meanwhile (the screen closed or opened again): no retry; the defer lets it ask again.
+                do { try await Task.sleep(nanoseconds: 1_200_000_000) } catch { return }
+                guard current(), asking[key] == asked, !Task.isCancelled else { return }
                 return await load(source, again: true, refresh: refresh)
             }
             guard var page = pages[key] else { return }
@@ -691,12 +714,19 @@ final class TGNews: ObservableObject {
     /// The date and time it was posted, in the app's language.
     func date(_ post: TGNewsPost) -> String {
         guard post.date > 0 else { return "" }
-        let formatter = DateFormatter()
-        formatter.locale = TGJoined.locale(store.language)
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter.string(from: Date(timeIntervalSince1970: post.date))
+        // 5.0: one formatter per language, not one per post on every redraw of the feed.
+        if dateFormatter?.language != store.language {
+            let formatter = DateFormatter()
+            formatter.locale = TGJoined.locale(store.language)
+            formatter.dateStyle = .medium
+            formatter.timeStyle = .short
+            dateFormatter = (store.language, formatter)
+        }
+        dateFormatter?.formatter.timeZone = .current
+        return dateFormatter?.formatter.string(from: Date(timeIntervalSince1970: post.date)) ?? ""
     }
+
+    private var dateFormatter: (language: String, formatter: DateFormatter)?
 
     /// «Mostrar en Apple TV»: only on iOS, for a post with text that may be shared.
     func canShowOnTV(_ post: TGNewsPost) -> Bool {

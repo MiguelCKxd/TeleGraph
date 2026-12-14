@@ -50,7 +50,16 @@ struct TGChatRoute: View {
     }
 
     var body: some View {
-        if forums.isForum(chats.chat(seed.id) ?? seed) {
+        if store.stage != .ready {
+            // 5.0: opened from the saved chats while the core still connects: the chat appears once it is ready.
+            VStack(spacing: 12) {
+                ProgressView().tint(store.theme.muted)
+                Text(store.t("Conectando...")).font(store.theme.font(.footnote)).foregroundStyle(store.theme.muted)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(store.theme.background.ignoresSafeArea())
+            .navigationTitle(seed.name)
+        } else if forums.isForum(chats.chat(seed.id) ?? seed) {
             if modern { TGModernForumScreen(store: store, chats: chats, seed: seed) } else { TGForumScreen(store: store, chats: chats, seed: seed) }
         } else {
             if modern { TGModernChatScreen(store: store, chats: chats, seed: seed) } else { TGChatScreen(store: store, chats: chats, seed: seed) }
@@ -79,9 +88,11 @@ private let tgSwipeLabels = ["menu": "Menú del chat", "read": "Marcar como leí
 struct TGHomeView: View {
     @ObservedObject var store: TGStore
     @ObservedObject var chats: TGChatList
-    @ObservedObject var downloads: TGDownloads
-    @ObservedObject var contacts: TGContacts
-    @ObservedObject var sharing: TGSharing
+    // 5.0: observed only by the small layers that show them (`TGHomeDownloads`, `TGHomeForms`): a download's
+    // progress or a form opening no longer redraws the whole home.
+    let downloads: TGDownloads
+    let contacts: TGContacts
+    let sharing: TGSharing
     @Environment(\.tgTheme) private var theme
     @StateObject private var router = TGHomeRouter()
     @State private var composing = false
@@ -142,16 +153,10 @@ struct TGHomeView: View {
         }
         // Phase 3p: «Diseños» of Settings leads back to Settings in the new design.
         .onAppear { if let route = store.reopened(store.theme.design) { router.show(route) } }
-        .overlay(alignment: .top) {
-            // Clear of the header above and of the composer or the floating button below.
-            TGDownloadIndicator(store: store, downloads: downloads)
-                .padding(.top, theme.emLength(3.6)).padding(.bottom, theme.emLength(3.4))
-        }
-        .animation(theme.spring, value: downloads.latest?.id)
+        .modifier(TGHomeDownloads(store: store, downloads: downloads, modern: false))
         .sheet(item: $chats.actionSheet) { request in
             TGChatActionSheet(store: store, chats: chats, request: request, modern: false)
         }
-        .sheet(isPresented: $downloads.showing) { TGDownloadsSheet(store: store, downloads: downloads) }
         .sheet(isPresented: $composing, onDismiss: {
             if let chat = found { router.open(chat) }
             found = nil
@@ -161,17 +166,7 @@ struct TGHomeView: View {
                 composing = false
             }
         }
-        // The forms of the contacts and of new groups; what they create or find opens once they have gone.
-        .sheet(item: $contacts.form, onDismiss: {
-            if let route = contacts.opening { router.go(route) }
-            contacts.opening = nil
-        }) { form in
-            TGContactFormSheet(store: store, contacts: contacts, form: form, modern: false)
-        }
-        // The chat that receives forwarded messages or contact cards (phase 3c).
-        .sheet(item: $sharing.request, onDismiss: { sharing.cancel() }) { request in
-            TGShareSheet(store: store, chats: chats, sharing: sharing, request: request, modern: false)
-        }
+        .modifier(TGHomeForms(store: store, chats: chats, contacts: contacts, sharing: sharing, modern: false) { router.go($0) })
         // Phase 3k: a secret chat's key and exporting a chat, over any screen; a secret chat closed there
         // takes its screens with it.
         .tgSecretExportSheets(store, modern: false) { peer in router.remove(peer: peer) }
@@ -182,6 +177,68 @@ struct TGHomeView: View {
         .overlay { TGCallLayer(store: store, modern: false) }
         .tgCallSheets(store, modern: false) { chat in router.go(.profile(chat)) }
         .onChange(of: chats.account) { router.reset() }
+    }
+}
+
+/// 5.0: content built only when SwiftUI draws it (a menu when it opens, VoiceOver's actions when asked), not when
+/// the view that carries it is built.
+struct TGDeferred<Content: View>: View {
+    let content: () -> Content
+    init(@ViewBuilder _ content: @escaping () -> Content) { self.content = content }
+    var body: some View { content() }
+}
+
+/// 5.0: the download indicator and the downloads sheet, observing the downloads on their own, so a download's
+/// progress redraws them and not the whole home under them.
+@available(iOS 17.0, *)
+struct TGHomeDownloads: ViewModifier {
+    let store: TGStore
+    @ObservedObject var downloads: TGDownloads
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .top) {
+                Group {
+                    // Clear of the header above and of the composer, the floating button or the tab bar below.
+                    if modern {
+                        TGDownloadIndicator(store: store, downloads: downloads, modern: true).padding(.top, 52).padding(.bottom, 64)
+                    } else {
+                        TGDownloadIndicator(store: store, downloads: downloads)
+                            .padding(.top, theme.emLength(3.6)).padding(.bottom, theme.emLength(3.4))
+                    }
+                }
+                .animation(theme.spring, value: downloads.latest?.id)
+            }
+            .sheet(isPresented: $downloads.showing) {
+                if modern { TGModernDownloadsSheet(store: store, downloads: downloads) } else { TGDownloadsSheet(store: store, downloads: downloads) }
+            }
+    }
+}
+
+/// 5.0: the forms of the contacts and of new groups, and the chat that receives forwarded messages or contact cards
+/// (phase 3c), observing their own models. What a form creates or finds opens once it has gone.
+@available(iOS 17.0, *)
+struct TGHomeForms: ViewModifier {
+    let store: TGStore
+    let chats: TGChatList
+    @ObservedObject var contacts: TGContacts
+    @ObservedObject var sharing: TGSharing
+    let modern: Bool
+    let go: (TGRoute) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $contacts.form, onDismiss: {
+                if let route = contacts.opening { go(route) }
+                contacts.opening = nil
+            }) { form in
+                TGContactFormSheet(store: store, contacts: contacts, form: form, modern: modern)
+            }
+            .sheet(item: $sharing.request, onDismiss: { sharing.cancel() }) { request in
+                TGShareSheet(store: store, chats: chats, sharing: sharing, request: request, modern: modern)
+            }
     }
 }
 
@@ -391,6 +448,11 @@ struct TGChatListView: View {
         .scrollDismissesKeyboard(.immediately)
         .environment(\.editMode, $editing)
         .environment(\.defaultMinListRowHeight, 1)
+        // A new folder replaces the rows at once: animating them made both folders' rows slide over each other.
+        // Only the folder frame slides; a chat moving within the same folder still animates.
+        .transaction(value: chats.folder) { $0.animation = nil }
+        // The first rows (launch, another account, the lock opening) appear in place instead of springing in.
+        .transaction(value: rows.isEmpty) { $0.animation = nil }
         .animation(theme.spring, value: rows.map(\.id))
         .refreshable { await chats.refresh() }
         .task(id: archive ? nil : chats.folder) { if !archive { await unjoined.load(store, chats: chats) } }
@@ -423,6 +485,10 @@ struct TGChatListView: View {
                 menu = TGMenuRequest(chat: chat)
             } onPressingChanged: { pressing in
                 pressed = pressing && !editing.isEditing ? chat.id : nil
+            }
+            .tgSecondaryClick {
+                guard !editing.isEditing else { return }
+                menu = TGMenuRequest(chat: chat)
             }
             .plainRow(theme)
             .moveDisabled(!chat.pinned || searching)
@@ -769,7 +835,15 @@ struct TGChatAvatar: View {
     }()
     private static var loading: [NSString: Task<UIImage?, Never>] = [:]
 
-    static func key(_ url: URL, side: CGFloat) -> NSString { "\(url.absoluteString)#\(Int(side.rounded()))" as NSString }
+    /// The picture's path and query without the server's port and token, which change when iOS restarts the
+    /// local server: the pictures already shown stay on screen instead of loading again.
+    static func key(_ url: URL, side: CGFloat) -> NSString {
+        var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let kept = parts?.queryItems?.filter { $0.name != "t" }
+        parts?.queryItems = kept
+        let place = (parts?.path ?? url.path) + "?" + (parts?.percentEncodedQuery ?? "")
+        return "\(place)#\(Int(side.rounded()))" as NSString
+    }
 
     static func cached(_ url: URL, side: CGFloat) -> UIImage? { pictures.object(forKey: key(url, side: side)) }
 
@@ -804,6 +878,10 @@ struct TGChatAvatar: View {
 struct TGCachedImage<Placeholder: View>: View {
     let url: URL
     let side: CGFloat
+    /// 5.0: fitted inside its box instead of filling it.
+    var fit = false
+    /// 5.0: a picture that was not in memory fades in (one that was shows at once).
+    var fade: Animation?
     @ViewBuilder let placeholder: () -> Placeholder
     @State private var loaded: UIImage?
     @Environment(\.displayScale) private var scale
@@ -811,13 +889,15 @@ struct TGCachedImage<Placeholder: View>: View {
     var body: some View {
         Group {
             if let image = loaded ?? TGPictureCache.cached(url, side: side) {
-                Image(uiImage: image).resizable().scaledToFill()
+                if fit { Image(uiImage: image).resizable().scaledToFit() } else { Image(uiImage: image).resizable().scaledToFill() }
             } else {
                 placeholder()
             }
         }
         .task(id: TGPictureCache.key(url, side: side)) {
-            loaded = await TGPictureCache.load(url, side: side, scale: scale)
+            if TGPictureCache.cached(url, side: side) != nil { loaded = TGPictureCache.cached(url, side: side); return }
+            let image = await TGPictureCache.load(url, side: side, scale: scale)
+            withAnimation(fade) { loaded = image }
         }
     }
 }
@@ -1173,11 +1253,18 @@ enum TGChatTime {
         return date.formatted(.dateTime.day(.twoDigits).month(.twoDigits).year(.twoDigits))
     }
 
-    static func clock(_ seconds: Double?) -> String {
-        guard let seconds, seconds > 0 else { return "" }
+    /// 5.0: one formatter for every row (making one per row on every redraw of the list cost more than the row).
+    /// It follows the device's time zone, as a formatter made each time did.
+    nonisolated(unsafe) private static let hours: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm"
-        return formatter.string(from: Date(timeIntervalSince1970: seconds))
+        return formatter
+    }()
+
+    static func clock(_ seconds: Double?) -> String {
+        guard let seconds, seconds > 0 else { return "" }
+        hours.timeZone = .current
+        return hours.string(from: Date(timeIntervalSince1970: seconds))
     }
 }
 
@@ -1197,8 +1284,6 @@ struct TGChatSelectionBar: View {
     let visible: [TGChat]
     let modern: Bool
     @Environment(\.tgTheme) private var theme
-    @State private var deleting: TGChatActionRequest?
-    @State private var busy = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1212,136 +1297,17 @@ struct TGChatSelectionBar: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
         .background(theme.bar)
-        .disabled(busy)
-        .confirmationDialog(store.t("Delete chat") + " (\(deleting?.peers.count ?? 0))?",
-                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                            titleVisibility: .visible, presenting: deleting) { request in
-            Button(store.t("Delete chat"), role: .destructive) { batch(request, "delete", true) }
-            Button(store.t("Volver"), role: .cancel) {}
-        }
     }
 
     @ViewBuilder private var commands: some View {
         command("Select all") { chats.selection = Set(visible.map(\.id)) }
         command("Desmarcar todos") { chats.selection.removeAll() }
-        if modern && theme.systemMenus {
-            if busy { ProgressView() }
-            else if let request = chats.request(.selection(visible: visible.map(\.id)), peers: chats.selection.sorted()) {
-                Menu {
-                    if case let .selection(ids) = request.kind {
-                        Button {
-                            if chats.valid(request) { chats.selection = Set(ids) }
-                        } label: { Label(store.t("Select all"), systemImage: "checkmark.circle") }
-                    }
-                    ForEach(tgChatBatchOptions, id: \.0) { option in
-                        Button { batch(request, option.0, true) } label: { Label(store.t(option.1), systemImage: option.3) }
-                        Button { batch(request, option.0, false) } label: { Label(store.t(option.2), systemImage: option.4) }
-                    }
-                    Button { chats.present(request) } label: { Label(store.t("Add to folder"), systemImage: "folder.badge.plus") }
-                    Divider()
-                    Button(role: .destructive) {
-                        if chats.valid(request) { deleting = request }
-                    } label: { Label(store.t("Delete chat"), systemImage: "trash") }
-                } label: { Text(store.t("Actions")) }
-                .menuOrder(.fixed)
-                .buttonStyle(.bordered)
-            }
-        } else {
-            command("Actions") { chats.present(chats.request(.selection(visible: visible.map(\.id)), peers: chats.selection.sorted())) }
-        }
-    }
-
-    private func batch(_ request: TGChatActionRequest, _ action: String, _ value: Bool) {
-        guard !busy, chats.valid(request) else { return }
-        busy = true
-        Task {
-            defer { busy = false }
-            guard await chats.batch(request, action: action, value: .bool(value)), chats.valid(request) else { return }
-            chats.selection.subtract(request.peers)
-        }
+        command("Actions") { chats.present(chats.request(.selection(visible: visible.map(\.id)), peers: chats.selection.sorted())) }
     }
 
     @ViewBuilder private func command(_ key: String, _ action: @escaping () -> Void) -> some View {
         if modern { Button(store.t(key), action: action).buttonStyle(.bordered) }
         else { TGButton(store.t(key), action: action) }
-    }
-}
-
-@available(iOS 17.0, *)
-struct TGModernFolderAssignment: View {
-    @ObservedObject var store: TGStore
-    @ObservedObject var chats: TGChatList
-    let request: TGChatActionRequest
-    private enum Phase { case loading, choosing, applying }
-    @State private var phase = Phase.loading
-    @State private var showing = false
-    @State private var folders: [TGFolder]?
-    @State private var attempt = 0
-    @State private var problem: String?
-
-    private var current: Bool { chats.valid(request) && chats.actionSheet?.id == request.id }
-
-    var body: some View {
-        ZStack {
-            if phase != .choosing {
-                Color.black.opacity(0.1).ignoresSafeArea()
-                VStack {
-                    ProgressView(store.t("Add to folder"))
-                    if phase == .loading { Button(store.t("Cancelar")) { close() } }
-                }
-                .padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-            }
-            Color.clear.frame(width: 1, height: 1)
-                .confirmationDialog(store.t("Add to folder"), isPresented: $showing, titleVisibility: .visible) {
-                    if let folders {
-                        ForEach(folders) { folder in
-                            let inside = request.peers.count == 1 && folder.chats.contains(request.peers[0])
-                            Button((inside ? "✓ " : "") + folder.title) { assign(folder) }
-                        }
-                    } else {
-                        Button(store.t("Reintentar")) { phase = .loading; attempt += 1 }
-                    }
-                    Button(store.t("Cancelar"), role: .cancel) {}
-                } message: {
-                    if let problem {
-                        Text(problem)
-                    } else if folders?.isEmpty == true {
-                        Text(store.t("No folders yet. Create one in Folders."))
-                    }
-                }
-        }
-        .task(id: attempt) {
-            let result = await chats.loadMembership(request)
-            guard !Task.isCancelled, current else { return }
-            folders = result
-            problem = result == nil ? (store.toast ?? store.t("Error")) : nil
-            phase = .choosing
-            showing = true
-        }
-        .onChange(of: showing) { _, visible in
-            if !visible, phase == .choosing { close() }
-        }
-    }
-
-    private func close() {
-        if chats.actionSheet?.id == request.id { chats.actionSheet = nil }
-    }
-
-    private func assign(_ folder: TGFolder) {
-        guard current, phase == .choosing else { return }
-        phase = .applying
-        Task {
-            let success = await chats.applyFolder(folder, request: request)
-            guard current else { return }
-            if success {
-                if case .selection = request.kind { chats.selection.subtract(request.peers) }
-                close()
-            } else {
-                problem = store.toast ?? store.t("Error")
-                phase = .choosing
-                showing = true
-            }
-        }
     }
 }
 
@@ -1557,7 +1523,11 @@ struct TGScrollableChatMenu<Content: View>: View {
         .padding(.vertical, theme.emLength(0.6))
         .tgTopLine(theme.text)
         .tgPanelEffects(theme, theme.menuShape)
-        .presentationDetents([.medium, .large])
+        // 5.0: half the screen at most, as an iOS menu: dragging it no longer took it over the whole screen, where
+        // nothing was left outside it to tap and close it. Its items scroll inside.
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.hidden)
+        .presentationContentInteraction(.scrolls)
         .presentationBackground(theme.fill(theme.panel))
         .presentationCornerRadius(theme.menuRadius)
     }

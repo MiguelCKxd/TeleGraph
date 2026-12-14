@@ -25,8 +25,7 @@ private struct TGCommunitySheets: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .tgChoiceSheet(store, item: $community.sheet, modern: modern, onDismiss: community.sheetGone,
-                           choices: { $0.choices(store, community) }) { sheet in
+            .tgChoiceSheet(store, item: $community.sheet, modern: modern, onDismiss: community.sheetGone) { sheet in
                 TGCommunitySheetView(store: store, community: community, modern: modern, sheet: sheet)
             }
             // «Clásico» asks in TeleGraph's sheet, «Moderno» in the system's dialog.
@@ -151,9 +150,15 @@ private struct TGCommunityChoices: View {
             NavigationStack {
                 List {
                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                        Button((item.chosen ? "✓ " : "") + item.text, role: item.danger ? .destructive : nil) { community.then(item.work) }
-                            .foregroundStyle(item.danger ? theme.danger : theme.text)
-                            .accessibilityAddTraits(item.chosen ? .isSelected : [])
+                        Button(role: item.danger ? .destructive : nil) { community.then(item.work) } label: {
+                            HStack {
+                                Text(item.text).frame(maxWidth: .infinity, alignment: .leading)
+                                if item.chosen { Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(theme.controlStrong) }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .foregroundStyle(item.danger ? theme.danger : theme.text)
+                        .accessibilityAddTraits(item.chosen ? .isSelected : [])
                     }
                     .listRowBackground(Rectangle().fill(theme.fill(theme.panel)))
                 }
@@ -276,20 +281,11 @@ private struct TGCommunityRightsForm: View {
                     .onChange(of: title2) { _, value in if value.count > 16 { title2 = String(value.prefix(16)) } }
             }
             if !durations.isEmpty {
-                if modern && theme.systemMenus {
-                    Picker(store.t("Duration"), selection: $duration) {
-                        ForEach(durations, id: \.self) { choice in
-                            Text(choice.label).tag(Optional(choice.value))
-                        }
-                    }
-                    .pickerStyle(.menu)
-                } else {
-                    Text(store.t("Duration")).font(modern ? theme.font(.footnote) : theme.ems(0.9))
-                        .foregroundStyle(modern ? theme.secondary : theme.muted)
-                    TGFlow(spacing: modern ? 8 : theme.emLength(0.3)) {
-                        ForEach(durations, id: \.self) { choice in
-                            TGCommunityChip(text: choice.label, selected: duration == choice.value, modern: modern) { duration = choice.value }
-                        }
+                Text(store.t("Duration")).font(modern ? theme.font(.footnote) : theme.ems(0.9))
+                    .foregroundStyle(modern ? theme.secondary : theme.muted)
+                TGFlow(spacing: modern ? 8 : theme.emLength(0.3)) {
+                    ForEach(durations, id: \.self) { choice in
+                        TGCommunityChip(text: choice.label, selected: duration == choice.value, modern: modern) { duration = choice.value }
                     }
                 }
             }

@@ -1,36 +1,36 @@
 {
-  "version": "4.3.0",
-  "public_core_source": "b07a7a3dc0208369dead491d3ffee343b8139c90",
-  "core_tree": "a6ba5cf33dbaa4bb10bcf545851923826306ac9d",
+  "version": "5.0.0",
+  "public_core_source": "f020634be3b6810b87d90ba862a178d860d42c64",
+  "core_tree": "ae2b973659c33b8da04a984599096c79e1c50d33",
   "tvos_sources": {
-    "branch": "apple-v4.0.0-build1",
-    "commit": "bc2d61b185a8c6f7ca2ed9cb3b1ea1591521119a",
+    "branch": "apple-v5.0.0-build2",
+    "commit": "90651ebfd34d60220d01948c09d357d8cda34798",
     "directory": "tv",
-    "tree": "e15f3219a67d747308355d3aa1635dec541290b4"
+    "tree": "c300fd8fa1a3aaab166f902fa13d7cbc455f8764"
   },
   "sources": {
     "desktop": "f630df14b1248e9b90f73757a875c5e441e77ffa",
     "linux": "ca8222b4435bbbaaae0398cd87cb23996b2c0a4e",
-    "android-wear": "fa00941372bdf6c8ad69f19159fc527e96c5ea2c",
-    "apple": "f66dbb36848b2dad808aa1a3603c63b6ad996e4b"
+    "android-wear": "068d0887b20998fb1268e19c65e8e15d02d0c1c3",
+    "apple": "90651ebfd34d60220d01948c09d357d8cda34798"
   },
   "source_branches": {
     "desktop": "escritorio-v3.5.1-build1",
     "linux": "linux-v3.5.1-build1",
-    "android-wear": "movil-v4.3.0-build1",
-    "apple": "apple-v4.3.0-build1"
+    "android-wear": "movil-v5.0.0-build2",
+    "apple": "apple-v5.0.0-build2"
   },
   "platform_builds": {
-    "ios_ipados_watchos_notification_extension": 1,
-    "android_wearos": 1
+    "ios_ipados_watchos_notification_extension": 2,
+    "android_wearos": 2
   },
-  "public_core_branch": "nucleo-movil-v4.3.0-build1",
+  "public_core_branch": "nucleo-movil-v5.0.0-build2",
   "desktop_and_linux": {
     "version": "3.5.1",
     "build": 1
   },
   "tvos": {
-    "version": "4.0.0",
+    "version": "5.0.0",
     "build": 1
   }
 }

@@ -164,16 +164,6 @@ private fun TGMiniPopup(page: TGMiniPage, data: JSONObject) {
         }
         Text(data.optString("message"), style = theme.style(TGTextStyle.BODY))
     }
-    if (theme.systemMenus) {
-        // Selection and outside dismissal have different payloads. Emit exactly one of them.
-        TGSystemDialog(page.title, { page.dismissPopup(null) }) {
-            TGSystemList(listOfNotNull(
-                data.optString("title").take(64).takeIf { it.isNotBlank() }?.let { TGSystemItem(it, enabled = false) {} },
-                TGSystemItem(data.optString("message"), enabled = false) {}
-            ) + options, Modifier.fillMaxWidth())
-        }
-        return
-    }
     TGModernMaterial {
         AlertDialog(onDismissRequest = { page.dismissPopup(null) }, containerColor = theme.panel,
             shape = RoundedCornerShape(if (theme.modern) 24.dp else theme.menuRadius.dp),

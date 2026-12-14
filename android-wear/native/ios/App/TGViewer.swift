@@ -551,7 +551,8 @@ struct TGViewerPhoto: View {
                     case .success(let image): image.resizable().scaledToFit()
                     default:
                         if store.inlineMedia {
-                            AsyncImage(url: thumb) { phase in phase.image?.resizable().scaledToFit() }
+                            // 5.0: the thumbnail the grid or the chat just showed, from memory at once.
+                            TGCachedImage(url: thumb, side: 160, fit: true) { Color.clear }
                         }
                         if phase.error != nil { Color.clear.onAppear { failed = true } }
                         else { ProgressView().tint(.white) }

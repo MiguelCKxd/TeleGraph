@@ -575,10 +575,9 @@ internal fun TGGalleryTile(store: TGStore, record: TGGalleryWallpaper, modern: B
 private fun TGWallpaperChoices(store: TGStore, modern: Boolean, title: String, items: List<Pair<String, suspend () -> Unit>>,
                                onGone: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val system = modern && LocalTGTheme.current.systemMenus
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = !modern)
     val then: (suspend () -> Unit) -> Unit = { work ->
-        if (system) store.launch(work) else scope.launch { sheet.hide() }.invokeOnCompletion {
+        scope.launch { sheet.hide() }.invokeOnCompletion {
             onGone()
             store.launch(work)
         }

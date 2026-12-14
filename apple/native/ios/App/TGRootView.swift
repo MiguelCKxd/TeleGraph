@@ -18,7 +18,7 @@ public struct TGRootView: View {
         switch store.stage {
         case .chooseAccount: return .chooser
         case .ready: return .ready
-        case .loading: return .starting
+        case .loading: return store.cachedStart ? .ready : .starting
         default: return .login
         }
     }

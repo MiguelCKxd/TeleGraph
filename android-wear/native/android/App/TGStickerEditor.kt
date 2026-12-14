@@ -24,7 +24,7 @@ internal class StickerStudio(
     val client = store.client.forAccount(tool.account)
     private val origin = store.conversation.state.value
     private val revision = store.state.value.revision
-    val source = client.resource("/media", buildMap {
+    val source get() = client.resource("/media", buildMap {
         put("peer", tool.peer.toString())
         put("id", tool.photo.id.toString())
         put("thumb", "0")
@@ -81,7 +81,8 @@ internal fun TGStickerEditor(store: TGStore, tool: TGMessageTool.CreateSticker, 
         LaunchedEffect(tool) { if (store.conversation.state.value.tool == tool) close() }
         return
     }
-    PhotoEditor(store, sticker.source, close, null, "original", 0, sticker = sticker)
+    val source = remember(sticker, LocalTGResourceKey.current) { sticker.source }
+    PhotoEditor(store, source, close, null, "original", 0, sticker = sticker)
 }
 
 @Composable

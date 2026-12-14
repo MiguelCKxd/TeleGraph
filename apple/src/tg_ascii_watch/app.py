@@ -63,6 +63,28 @@ def chat_rows(chats):
     return rows
 
 
+def restore_chat_scroll(app, position):
+    """Wait for layout, never pull a reader back after a scroll or a page change."""
+    page = app.main_window.content
+    expected = page.vertical_position
+
+    def restore():
+        nonlocal expected
+        if app.main_window.content is not page or app.screen != 'chat':
+            return
+        try:
+            if page.vertical_position != expected:
+                return
+            target = page.max_vertical_position if position is None else min(position, page.max_vertical_position)
+            if target != expected:
+                page.vertical_position = target
+                expected = page.vertical_position
+        except (RuntimeError, ValueError):
+            pass  # The Android widget has already detached.
+
+    app._scroll_callbacks = (app.loop.call_later(0.25, restore), app.loop.call_later(0.8, restore))
+
+
 class Events(queue.Queue):
     """A core subscriber: events reach the app's (UI) loop."""
 
@@ -103,7 +125,18 @@ class Events(queue.Queue):
         self.app.loop.call_soon_threadsafe(self.drain)
 
     def drain(self):
-        # A single UI wakeup, with small batches so touch input can run too.
+        # Apply every event, but update the visible page only once per UI turn.
+        redraw = None
+        list_page = None
+
+        def request_chat(scroll_to_latest=True):
+            nonlocal redraw
+            redraw = (self.app.navigation, scroll_to_latest)
+
+        def request_list():
+            nonlocal list_page
+            list_page = (self.app.navigation, self.app.active_account)
+
         try:
             for _ in range(20):
                 try:
@@ -114,7 +147,15 @@ class Events(queue.Queue):
                     self.app.core.loop.call_soon_threadsafe(self.app.core.subscribers.add, self)
                     self.app.resync_events()
                 else:
-                    self.app.on_event(json.loads(data))
+                    self.app.on_event(json.loads(data), redraw_chat=request_chat, redraw_list=request_list)
+            if list_page:
+                self.app.refresh_chat_list(list_page)
+            if (redraw and redraw[0] == self.app.navigation and self.app.screen == 'chat'
+                    and not self.app.core.locked):
+                if getattr(self.app, '_hidden', False):
+                    self.app._pending_redraw = redraw
+                else:
+                    self.app.show_chat(scroll_to_latest=redraw[1])
         finally:
             with self.mutex:
                 pending = bool(self._qsize())
@@ -281,7 +322,7 @@ class TgAsciiWatch(toga.App):
                   self.button(tr('Unlock'), lambda: self.run('unlock', pin=field.value or '')))
         self.screen = 'locked'
 
-    def on_event(self, packet):
+    def on_event(self, packet, redraw_chat=None, redraw_list=None):
         kind, data = packet.get('type'), packet.get('data')
         if kind == 'lock':
             if data:
@@ -321,36 +362,38 @@ class TgAsciiWatch(toga.App):
         elif kind == 'qr' and self.stage == 'qr':
             self.show_qr(data['url'])
         elif kind == 'chats':
-            self.update_chat_list(data)
+            self.update_chat_list(data, redraw_list)
         elif kind == 'chat':
             index = next((i for i, c in enumerate(self.chats) if c['id'] == data['id']), 0)
             chats = [chat for chat in self.chats if chat['id'] != data['id']]
             if not data.get('archived'):
                 pinned = sum(1 for chat in chats if chat.get('pinned'))
                 chats.insert(index if data.get('pinned') else pinned, data)
-            self.update_chat_list(chats)
+            self.update_chat_list(chats, redraw_list)
         elif kind == 'message' and self.screen == 'chat' and data['peer'] == self.open_peer:
             message = data.get('message')
             if message and (not self.topic or message.get('topic_id') == self.topic['id']) and not any(item['id'] == message['id'] for item in self.messages):
                 self.messages.append(data['message'])
                 del self.messages[:-KEEP]
-                self.show_chat()
+                (redraw_chat or self.show_chat)()
         elif kind == 'history' and self.screen == 'chat' and not self.topic and data['peer'] == self.open_peer:
             latest = data['messages'][-KEEP:]
             oldest = latest[0]['id'] if latest else None
             # Earlier pages loaded on the watch stay above the refreshed latest page.
             earlier = [m for m in self.messages if oldest is not None and m['id'] < oldest]
-            self.messages = (earlier + latest)[-KEEP:]
-            self.history_loaded, self.chat_error = True, ''
-            self.show_chat(scroll_to_latest=not earlier)
+            merged = (earlier + latest)[-KEEP:]
+            changed = merged != self.messages or not self.history_loaded or self.chat_error
+            self.messages, self.history_loaded, self.chat_error = merged, True, ''
+            if changed:
+                (redraw_chat or self.show_chat)(scroll_to_latest=not earlier)
         elif kind == 'history_error' and self.screen == 'chat' and not self.topic and data.get('peer') == self.open_peer:
             if not self.messages:
                 self.chat_error = data.get('error') or tr('Could not load this chat.')
-                self.show_chat()
+                (redraw_chat or self.show_chat)()
         elif kind == 'forum_topics' and self.screen == 'topics' and self.forum_chat and data.get('peer') == self.open_peer:
             self.open_topics(self.forum_chat)
         elif kind == 'connection' and self.screen == 'chats':
-            self.show_chats()
+            (redraw_list or self.show_chats)()
         elif kind == 'toast':
             self.toast(data.get('text', ''))
 
@@ -399,7 +442,13 @@ class TgAsciiWatch(toga.App):
 
     # -- layout helpers --------------------------------------------------------------
     def page(self, *children, scroll=True):
+        for callback in getattr(self, '_scroll_callbacks', ()):
+            callback.cancel()
+        self._scroll_callbacks = ()
+        self._pending_redraw = None
+        self._pending_list = self._list_widgets = None
         self._list_context = None
+        self._chat_pictures = {}
         box = toga.Box(children=list(children),
                        style=Pack(direction='column', background_color=self.colour(BG), margin=(TOP, SIDE, TOP + 10, SIDE)))
         content = toga.ScrollContainer(content=box, horizontal=False, style=Pack(background_color=self.colour(BG), flex=1)) if scroll else box
@@ -434,9 +483,6 @@ class TgAsciiWatch(toga.App):
                                              style=self.text_style(size, color, bold, margin_bottom=4, **extra)), bold)
 
     def button(self, text, action, color=FG, size=11):
-        # A button is as wide as its text plus Material's side padding, so long captions
-        # ("Entrar con código QR") ran past the edge of the round screen.
-        caption = round_wrap(text, size * self.look.get('scale', 1), BUTTON_INSET)
         widget = toga.Button(text, on_press=lambda widget: action(),
                              style=self.text_style(size, color, margin_bottom=5))
         widget.style.background_color = self.colour(PANEL)
@@ -444,6 +490,12 @@ class TgAsciiWatch(toga.App):
             widget._impl.native.setAllCaps(False)  # Material buttons are upper case by default.
         except Exception:
             pass
+        self.wrap_button(widget, text, size)
+        return self.system_family(widget)
+
+    def wrap_button(self, widget, text, size):
+        # Use the same round-screen width for a new button and a changed unread count.
+        caption = round_wrap(text, size * self.look.get('scale', 1), BUTTON_INSET)
         if caption != text:
             try:
                 # toga.Button drops everything after a line break, and Wear OS's button style
@@ -453,7 +505,6 @@ class TgAsciiWatch(toga.App):
                 widget.refresh()
             except Exception:
                 pass
-        return self.system_family(widget)
 
     def text_input(self, *, password=False, size=12, margin_bottom=6, **kwargs):
         from android.content.res import ColorStateList
@@ -541,14 +592,48 @@ class TgAsciiWatch(toga.App):
 
     def chat_list_context(self):
         from tg_ascii.i18n import get_language
-        return (self.active_account, self.core.connection, self.display_name,
-                get_language(), self.colour(STRONG))
+        presentation = (self.active_account, self.display_name, get_language(), self.colour(STRONG))
+        offline = self.core.connection in ('offline', 'reconnecting') or self.stage != 'ready'
+        return presentation, offline
 
-    def update_chat_list(self, chats):
+    def update_chat_list(self, chats, redraw=None):
         previous, self.chats = self.chats, chats
-        if self.screen == 'chats' and (self._list_context != self.chat_list_context()
-                                       or chat_rows(previous) != chat_rows(chats)):
+        if self.screen != 'chats':
+            return
+        if redraw:
+            redraw()
+        elif self._list_context != self.chat_list_context() or chat_rows(previous) != chat_rows(chats):
             self.show_chats()
+
+    def refresh_chat_list(self, page):
+        if (self.screen != 'chats' or self.core.locked or page != (self.navigation, self.active_account)
+                or not self._list_widgets):
+            return
+        if getattr(self, '_hidden', False):
+            self._pending_list = page
+            return
+        # Keep the ScrollContainer and its native scroll position when the same chats are shown.
+        context = self.chat_list_context()
+        title, buttons, previous = self._list_widgets
+        rows = chat_rows(self.chats)
+        if context == self._list_context and rows == previous:
+            return
+        presentation, offline = context
+        if (not rows or presentation != self._list_context[0]
+                or [row[0] for row in rows] != [row[0] for row in previous]):
+            self.show_chats()
+            return
+        if self._list_context[1] != offline:
+            title.text = round_wrap(self.display_name + ('  ○' if offline else ''), 13 * self.look.get('scale', 1))
+        for button, old, row in zip(buttons, previous, rows):
+            if old != row:
+                _, text, unread = row
+                button.text = text
+                self.wrap_button(button, text, 11)
+                if old[2] != unread:
+                    button.style.color = self.colour(STRONG if unread else FG)
+        self._list_widgets = title, buttons, rows
+        self._list_context = context
 
     def open_list_chat(self, account, ident):
         if self.stage != 'ready':
@@ -563,9 +648,10 @@ class TgAsciiWatch(toga.App):
 
     def show_chats(self):
         self.screen = 'chats'
-        offline = self.core.connection in ('offline', 'reconnecting') or self.stage != 'ready'
-        children = [self.logo_row(),
-                    self.label(self.display_name + ('  ○' if offline else ''), 13, STRONG, True, text_align='center'),
+        context = self.chat_list_context()
+        offline = context[1]
+        heading = self.label(self.display_name + ('  ○' if offline else ''), 13, STRONG, True, text_align='center')
+        children = [self.logo_row(), heading,
                     self.button(tr('Noticias'), self.open_news),
                     self.button(tr('Stories'), self.open_stories),
                     self.button(tr('App logos'), self.show_logos),
@@ -573,11 +659,12 @@ class TgAsciiWatch(toga.App):
         if not self.chats:
             children.append(self.label(tr('Cargando...') if not offline else tr('Sin conexion'), 10, MUTED, text_align='center'))
         owner = self.active_account
-        for ident, title, unread in chat_rows(self.chats):
-            children.append(self.button(title, lambda ident=ident: self.open_list_chat(owner, ident),
-                                        color=STRONG if unread else FG))
-        self.page(*children)
-        self._list_context = self.chat_list_context()
+        rows = chat_rows(self.chats)
+        buttons = [self.button(title, lambda ident=ident: self.open_list_chat(owner, ident),
+                               color=STRONG if unread else FG) for ident, title, unread in rows]
+        self.page(*children, *buttons)
+        self._list_widgets = heading, buttons, rows
+        self._list_context = context
 
     def news_control(self, widget, text, lines=None):
         # Android's intrinsic width for a long caption may be wider than a round screen.
@@ -1019,23 +1106,34 @@ class TgAsciiWatch(toga.App):
             text = f'[{kind}] {text}'.strip()
         return text
 
-    def sender_picture(self, message):
+    def sender_picture(self, message, pictures):
+        """One bitmap and one core lookup per sender on the current page."""
         from tg_ascii.default_avatar import path as default_path
         uid = int(message['sender_id'])
-        owner, peer = self.core.account, self.open_peer
-        initials = default_path(self.core.root / 'watch-placeholders', uid, message.get('sender') or '', 48,
-                                color=message.get('color'))
-        picture = toga.ImageView(toga.Image(str(initials)), style=Pack(width=24, height=24))
-        async def load():
-            future = asyncio.run_coroutine_threadsafe(self.core.avatar_file(uid), self.core.loop)
-            try:
-                path = await asyncio.wrap_future(future)
-                if path and self.core.account == owner and self.open_peer == peer and not self.core.locked:
-                    picture.image = toga.Image(str(path))
-            except (ValueError, OSError, RuntimeError):
-                pass
-        self.loop.create_task(load())
+        if uid not in pictures:
+            initials = default_path(self.core.root / 'watch-placeholders', uid, message.get('sender') or '', 48,
+                                    color=message.get('color'))
+            pictures[uid] = (toga.Image(str(initials)), [])
+        image, views = pictures[uid]
+        picture = toga.ImageView(image, style=Pack(width=24, height=24))
+        views.append(picture)
         return picture
+
+    async def load_sender(self, uid, owner, peer, page):
+        # Do not keep old widgets alive across a network wait.
+        def current():
+            return (self._picture_page is page and self.screen == 'chat' and self.core.account == owner
+                    and self.open_peer == peer and not self.core.locked and uid in self._chat_pictures)
+        if not current():
+            return
+        try:
+            path = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(self.core.avatar_file(uid), self.core.loop))
+            if path and current():
+                image = toga.Image(str(path))
+                for picture in self._chat_pictures[uid][1]:
+                    picture.image = image
+        except (ValueError, OSError, RuntimeError):
+            pass
 
     def show_dates(self, message):
         owner, peer = self.core.account, self.open_peer
@@ -1108,6 +1206,7 @@ class TgAsciiWatch(toga.App):
             children.append(self.button(tr('Cargando...') if getattr(self, 'loading_older', False)
                                         else tr('Older messages'), self.load_older, color=MUTED, size=10))
         translatable = []
+        pictures = {}
         visible = self.messages
         def join(first, second):
             if self.open_kind != 'group' or not first or not second or first.get('service') or second.get('service'):
@@ -1142,7 +1241,7 @@ class TgAsciiWatch(toga.App):
             background = self.colour(PANEL if bubbles else BG)
             column = toga.Box(children=pieces, style=Pack(direction='column', flex=1, background_color=background, padding=4))
             if self.open_kind == 'group' and not message.get('out') and last and message.get('sender_id') is not None:
-                children.append(toga.Box(children=[self.sender_picture(message), column], style=Pack(
+                children.append(toga.Box(children=[self.sender_picture(message, pictures), column], style=Pack(
                     direction='row', align_items='end', background_color=background, margin_bottom=3)))
             else:
                 children.append(column)
@@ -1159,16 +1258,10 @@ class TgAsciiWatch(toga.App):
         elif self.chat_ready:
             children.append(self.label(tr('Este chat es de solo lectura.'), 10, MUTED))
         box = self.page(*children)
-        # Newest messages at the bottom: scroll there once laid out.
-        content = self.main_window.content
-
-        def to_bottom():
-            try:
-                content.vertical_position = content.max_vertical_position if scroll_to_latest else position
-            except Exception:
-                pass
-        self.loop.call_later(0.25, to_bottom)
-        self.loop.call_later(0.8, to_bottom)
+        self._chat_pictures, self._picture_page = pictures, object()
+        for uid in pictures:
+            self.loop.create_task(self.load_sender(uid, self.core.account, self.open_peer, self._picture_page))
+        restore_chat_scroll(self, None if scroll_to_latest else position)
         return box
 
     def load_older(self):
@@ -1387,6 +1480,15 @@ class TgAsciiWatch(toga.App):
         self.show_chats()
 
     # -- Android chrome and the back gesture (swipe right on Wear OS) --------------------------
+    def resume_display(self):
+        self._hidden = False
+        page, self._pending_list = getattr(self, '_pending_list', None), None
+        if page:
+            self.refresh_chat_list(page)
+        redraw, self._pending_redraw = getattr(self, '_pending_redraw', None), None
+        if redraw and redraw[0] == self.navigation and self.screen == 'chat' and not self.core.locked:
+            self.show_chat(scroll_to_latest=redraw[1])
+
     def adapt_chrome(self):
         try:
             activity = self._impl.native
@@ -1407,8 +1509,10 @@ class TgAsciiWatch(toga.App):
             from tg_ascii_mobile.wear_sync import PACKAGE, watch_listener
             def visible(widget=None, **kwargs):
                 asyncio.run_coroutine_threadsafe(self.core.api_app_visible(), self.core.loop)
+                self.resume_display()
 
             def hidden(widget=None, **kwargs):
+                self._hidden = True
                 asyncio.run_coroutine_threadsafe(self.core.api_app_hidden(), self.core.loop)
 
             self.main_window.on_show = visible

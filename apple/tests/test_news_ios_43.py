@@ -43,9 +43,11 @@ import Foundation
 ''' + section(client, 'public enum JSONValue:', 'public enum TGClientError') + '''
 struct TGSettingQuestion {}
 enum TGHaptics { static func select() {} }
+enum TGStage { case loading, ready }
 @MainActor final class TGStore {
     let client = TGClient()
     var account: String? = "A"
+    var stage = TGStage.ready
     var locked = false
     var toast: String?
     func t(_ key: String) -> String { key }

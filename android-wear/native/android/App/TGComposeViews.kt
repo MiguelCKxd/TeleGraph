@@ -119,7 +119,6 @@ import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
-import java.util.Locale
 import java.util.TimeZone
 
 // ---- a form in a sheet
@@ -675,13 +674,7 @@ private fun TGComposeAISheet(store: TGStore, chat: TGChat, modern: Boolean, clos
             store.t("Add emojis") to { run("emojify", model.interfaceLanguage) },
             store.t("Translation") to { languages = true })
             .plus(if (input.editing == null) listOf(store.t("Writing style") to { writing = TGAIOptions() }) else emptyList())
-        if (modern && theme.systemMenus) {
-            // Translation opens a second list, so choosing a row must not dispose the draft.
-            TGSystemDialog(title, close, cancel = store.t("Cancelar")) {
-                TGSystemList(choices.map { (text, work) -> TGSystemItem(text, action = work) },
-                    Modifier.fillMaxWidth().tgSheetCap(0.7f))
-            }
-        } else TGToolChoices(store, sheet, modern, title, choices, close, close)
+        TGToolChoices(store, sheet, modern, title, choices, close, close)
         return
     }
     val body: @Composable ColumnScope.() -> Unit = {
@@ -701,10 +694,7 @@ private fun TGComposeAISheet(store: TGStore, chat: TGChat, modern: Boolean, clos
                     store.showToast(store.t("Copiado."))
                 }
             }
-            if (modern && theme.systemMenus) {
-                TGSystemList(listOf(TGSystemItem(store.t("Use in draft"), action = apply),
-                    TGSystemItem(store.t("Copy"), action = copy)), Modifier.fillMaxWidth())
-            } else if (modern) {
+            if (modern) {
                 // The same rows as the sheet's choices (TGToolChoices), in the theme's font.
                 Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
                     listOf(store.t("Use in draft") to apply, store.t("Copy") to copy).forEach { (text, action) ->
@@ -720,11 +710,7 @@ private fun TGComposeAISheet(store: TGStore, chat: TGChat, modern: Boolean, clos
         }
         if (!modern) TGSheetItem(store.t("Cancelar"), onClick = close)
     }
-    if (modern && theme.systemMenus) {
-        TGSystemDialog(title, close, cancel = store.t("Cancelar")) {
-            Column(Modifier.fillMaxWidth().tgSheetCap(0.8f), content = body)
-        }
-    } else if (modern) TGToolModernSheet(sheet, title, store.t("Cancelar"), close, close, content = body)
+    if (modern) TGToolModernSheet(sheet, title, store.t("Cancelar"), close, close, content = body)
     else TGSheet(close, sheet, title, content = body)
 }
 
@@ -997,11 +983,7 @@ internal fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Uni
                 }
             }
             deleting?.let { message ->
-                if (theme.systemMenus) {
-                    TGSystemActions(store.t("Delete") + "?", { deleting = null },
-                        listOf(TGSystemItem(store.t("Delete"), danger = true) { act(message, false) }),
-                        cancel = store.t("Cancelar"), note = message.quote().take(120))
-                } else AlertDialog(onDismissRequest = { deleting = null }, containerColor = theme.fill(theme.panel),
+                AlertDialog(onDismissRequest = { deleting = null }, containerColor = theme.fill(theme.panel),
                     title = { Text(store.t("Delete") + "?", style = theme.style(TGTextStyle.BODY, bold = true, color = theme.strong)) },
                     text = { TGInlineLabel(store, message.quote().take(120), message.emoji, style = theme.style(TGTextStyle.BODY)) },
                     confirmButton = { TextButton({ act(message, false) }) { Text(store.t("Delete"), color = theme.danger) } },
@@ -1142,9 +1124,6 @@ internal fun TGPollBox(store: TGStore, peer: Long, message: TGMessage, poll: TGP
                 TGChoice(store.t("Close poll"), danger = true, action = shut),
                 TGChoice(store.t("Cancelar")) {},
             ))
-        } else if (theme.systemMenus) {
-            TGSystemActions(store.t("Close poll") + "?", { closing = false },
-                listOf(TGSystemItem(store.t("Close poll"), danger = true, action = shut)), cancel = store.t("Cancelar"))
         } else TGModernMaterial {
             AlertDialog(onDismissRequest = { closing = false }, containerColor = theme.fill(theme.panel),
                 title = { Text(store.t("Close poll") + "?", style = theme.style(TGTextStyle.BODY, bold = true, color = theme.strong)) },

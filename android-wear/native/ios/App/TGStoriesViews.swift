@@ -321,7 +321,7 @@ private struct TGStorySheetsModifier: ViewModifier {
                 let work = next
                 next = nil
                 work?()
-            }, choices: { $0.reportChoices(store, stories) }) { sheet in
+            }) { sheet in
                 TGStorySheetView(store: store, stories: stories, sheet: sheet, modern: modern, openChat: openChat ?? { navigate(.chat($0)) }) { work in
                     next = work
                     stories.sheet = nil
@@ -580,6 +580,29 @@ struct TGStoryAction {
 // MARK: the viewer
 
 /// The stories over everything: one person's at a time, the next person's coming round as a cube's face.
+/// 5.0: how far the story showing has gone (0…1), read only by its bar.
+@available(iOS 17.0, *)
+@Observable @MainActor final class TGStoryClock {
+    var progress: Double = 0
+}
+
+/// One story's bar: full or empty (`fixed`), or following the clock while it is the one showing.
+@available(iOS 17.0, *)
+private struct TGStoryBar: View {
+    let clock: TGStoryClock
+    let fixed: Double?
+
+    var body: some View {
+        GeometryReader { box in
+            let fill = fixed ?? clock.progress
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.35))
+                Capsule().fill(.white).frame(width: box.size.width * fill)
+            }
+        }
+    }
+}
+
 @available(iOS 17.0, *)
 struct TGStoryViewer: View {
     @ObservedObject var store: TGStore
@@ -590,7 +613,9 @@ struct TGStoryViewer: View {
     /// «❚❚» or the reply field paused it; holding a finger pauses it too.
     @State private var paused = false
     @State private var holding = false
-    @State private var progress: Double = 0
+    /// 5.0: the photo's clock and the video's time move 20 times a second; only the bars read them (`TGStoryBar`),
+    /// so the rest of the viewer (both faces of the cube) no longer redraws with every step.
+    @State private var clock = TGStoryClock()
     @State private var ready = false
     @State private var shown = false
     @State private var drag: CGSize = .zero
@@ -696,7 +721,7 @@ struct TGStoryViewer: View {
             }
         }
         .onChange(of: key, initial: true) {
-            progress = 0
+            clock.progress = 0
             ready = false
             reply = ""
         }
@@ -710,8 +735,8 @@ struct TGStoryViewer: View {
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: UInt64(step * 1_000_000_000))
             guard !Task.isCancelled else { return }
-            progress = min(1, progress + step / tgStoryPhotoSeconds)
-            if progress >= 1 { return stories.move(1) }
+            clock.progress = min(1, clock.progress + step / tgStoryPhotoSeconds)
+            if clock.progress >= 1 { return stories.move(1) }
         }
     }
 
@@ -744,7 +769,7 @@ struct TGStoryViewer: View {
                                  ready = true
                                  stories.read(group, story)
                              },
-                             progress: { value in if active { progress = value } },
+                             progress: { value in if active { clock.progress = value } },
                              ended: { if active { stories.move(1) } })
                     .id("\(group.peer)/\(story.id)")
                     .accessibilityLabel(story.caption.isEmpty ? stories.name(group) : story.caption)
@@ -847,14 +872,8 @@ struct TGStoryViewer: View {
     private func bars(_ group: TGStoryGroup, _ at: Int, active: Bool) -> some View {
         HStack(spacing: 3) {
             ForEach(Array(group.stories.enumerated()), id: \.element.id) { index, _ in
-                GeometryReader { box in
-                    let fill = index < at ? 1 : index == at ? (active ? progress : 1) : 0
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(.white.opacity(0.35))
-                        Capsule().fill(.white).frame(width: box.size.width * fill)
-                    }
-                }
-                .frame(height: modern ? 2.5 : 2)
+                TGStoryBar(clock: clock, fixed: index < at ? 1 : index == at ? (active ? nil : 1) : 0)
+                    .frame(height: modern ? 2.5 : 2)
             }
         }
         .accessibilityHidden(true)

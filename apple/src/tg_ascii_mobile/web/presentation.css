@@ -44,7 +44,7 @@ html[data-no-bubble-border] .bubbles .msg:not(.service) { border-color: transpar
 .bubbles .msg { max-width: var(--ui-bubble-width, 88%); }
 .app-navigation { display: flex; flex: none; gap: .25em; align-items: center; justify-content: space-around;
   padding: .35em .35em max(.35em, var(--bottom)); border-top: 1px solid var(--ui-line, var(--line)); }
-.app-navigation button { flex: 1; border: 0; background: none; color: var(--ui-secondary, var(--muted));
+.app-navigation button { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; flex: 1; border: 0; background: none; color: var(--ui-secondary, var(--muted));
   display: grid; justify-items: center; gap: .15em; min-height: 44px; font-size: .68em; cursor: pointer; }
 .app-navigation button[aria-current=page] { color: var(--accent, var(--strong)); }
 .presentation-settings select { max-width: 55%; }

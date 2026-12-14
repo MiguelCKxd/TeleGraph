@@ -748,9 +748,7 @@ private struct TGSettingsSheets: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .tgChoiceSheet(store, item: $settings.sheet, modern: modern, onDismiss: settings.sheetGone, choices: { sheet in
-                TGSettingsSheetView(store: store, settings: settings, modern: modern, sheet: sheet, open: open).choices
-            }) { sheet in
+            .tgChoiceSheet(store, item: $settings.sheet, modern: modern, onDismiss: settings.sheetGone) { sheet in
                 TGSettingsSheetView(store: store, settings: settings, modern: modern, sheet: sheet, open: open)
             }
             .tgSettingQuestion(store, modern: modern, question: $settings.question)
@@ -1385,14 +1383,7 @@ struct TGSettingRadio: View {
             if !label.isEmpty {
                 Text(label).font(modern ? theme.font(.footnote) : theme.ems(0.85)).foregroundStyle(modern ? theme.secondary : theme.muted)
             }
-            if modern && theme.systemMenus {
-                Picker(label, selection: $chosen) {
-                    ForEach(options, id: \.value) { option in Text(option.label).tag(option.value) }
-                }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .tint(theme.controlStrong)
-            } else if modern {
+            if modern {
                 VStack(spacing: 0) {
                     ForEach(Array(options.enumerated()), id: \.offset) { index, option in
                         if index > 0 { Rectangle().fill(theme.line).frame(height: 0.5).padding(.leading, 14) }
@@ -1441,10 +1432,7 @@ private struct TGNotificationSheets: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .tgChoiceSheet(store, item: $notifications.sheet, modern: modern, onDismiss: notifications.sheetGone, choices: { sheet in
-                let view = TGNotificationSheetView(store: store, model: notifications, modern: modern, sheet: sheet)
-                return view.needsSearch ? nil : view.choices
-            }) { sheet in
+            .tgChoiceSheet(store, item: $notifications.sheet, modern: modern, onDismiss: notifications.sheetGone) { sheet in
                 TGNotificationSheetView(store: store, model: notifications, modern: modern, sheet: sheet)
             }
             .tgSettingQuestion(store, modern: modern, question: $notifications.question)

@@ -487,10 +487,7 @@ internal fun rememberScanPerson(store: TGStore): () -> Unit {
     val links = androidx.compose.ui.platform.LocalUriHandler.current
     var question by remember { mutableStateOf<Pair<String, suspend () -> Unit>?>(null) }
     question?.let { (text, action) ->
-        if (LocalTGTheme.current.systemMenus) TGSystemActions(text, { question = null }, listOf(
-            TGSystemItem(store.t("Confirm")) { scope.launch { action() } }
-        ), store.t("Cancelar"))
-        else androidx.compose.material3.AlertDialog({ question = null },
+        androidx.compose.material3.AlertDialog({ question = null },
             text = { Text(text) },
             confirmButton = { TextButton({ question = null; scope.launch { action() } }) { Text(store.t("Confirm")) } },
             dismissButton = { TextButton({ question = null }) { Text(store.t("Cancelar")) } })
@@ -608,10 +605,7 @@ fun TGQRScreen(store: TGStore, request: TGQRRequest, modern: Boolean, close: () 
                 })
         }
         question?.let { (text, action) ->
-            if (LocalTGTheme.current.systemMenus) TGSystemActions(text, { question = null }, listOf(
-                TGSystemItem(t("Confirm")) { scope.launch { action() } }
-            ), t("Cancelar"))
-            else androidx.compose.material3.AlertDialog({ question = null },
+            androidx.compose.material3.AlertDialog({ question = null },
                 text = { Text(text) },
                 confirmButton = { TextButton({ question = null; scope.launch { action() } }) { Text(t("Confirm")) } },
                 dismissButton = { TextButton({ question = null }) { Text(t("Cancelar")) } })

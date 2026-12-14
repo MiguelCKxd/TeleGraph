@@ -275,22 +275,25 @@ public final class TGChatList: ObservableObject {
 
     /// The account these chats belong to; nil when nothing is loaded.
     @Published public private(set) var account: String?
-    @Published public private(set) var chats: [TGChat] = []
+    @Published public private(set) var chats: [TGChat] = [] { didSet { rowsRevision &+= 1 } }
     @Published public private(set) var loaded = false
     /// The archive, once opened (nil: not loaded).
-    @Published public private(set) var archived: [TGChat]?
-    @Published public private(set) var folders: [TGFolder] = []
+    @Published public private(set) var archived: [TGChat]? { didSet { rowsRevision &+= 1 } }
+    @Published public private(set) var folders: [TGFolder] = [] { didSet { rowsRevision &+= 1 } }
     /// The folder tab chosen (nil: all chats).
-    @Published public var folder: Int64?
+    @Published public var folder: Int64? { didSet { rowsRevision &+= 1 } }
+    /// The peers where someone is typing. 5.0: published only when it starts or stops; each new event only
+    /// moves the deadline, which no screen reads, so a busy group no longer redraws the list several times a second.
+    @Published public private(set) var typing = Set<Int64>()
     /// Peer → until when someone is typing there.
-    @Published public private(set) var typing: [Int64: Date] = [:]
+    private var typingUntil: [Int64: Date] = [:]
     /// 4.0.1: peer → what is being done there (chat_activity.py's codes: typing, voice, photo…).
     @Published public private(set) var actions: [Int64: String] = [:]
-    @Published public private(set) var query = ""
+    @Published public private(set) var query = "" { didSet { rowsRevision &+= 1 } }
     /// Telegram's answer for `query` (2 letters or more), nil while it is on its way.
     @Published public private(set) var global: TGSearchResults?
     @Published public private(set) var searching = false
-    @Published public private(set) var localPins = false
+    @Published public private(set) var localPins = false { didSet { rowsRevision &+= 1 } }
 
     @Published var selection = Set<Int64>()
     @Published var actionSheet: TGChatActionRequest?
@@ -306,20 +309,33 @@ public final class TGChatList: ObservableObject {
     private var api: TGClient { store.client }
 
     /// The account whose list should be shown now, or nil (signed out, locked, not ready).
-    private var wanted: String? { store.stage == .ready && !store.locked ? store.account : nil }
+    private var wanted: String? { store.home ? store.account : nil }
+    /// 5.0: the list came from the saved chats while the core connected: asked again once it is ready.
+    private var provisional = false
 
     private func current(_ account: String) -> Bool { wanted == account && self.account == account }
 
     /// Follows the store: loads the list of a new account, forgets it when locked or signed out.
     func follow() {
-        localPins = store.settings["local_pins"]?.bool ?? false
+        let pins = store.settings["local_pins"]?.bool ?? false
+        if localPins != pins { localPins = pins }
         guard let account = wanted else {
             if self.account != nil { clear() }
             return
         }
-        if self.account == account, loaded || loading != nil { return }
+        if self.account == account, loaded || loading != nil {
+            guard provisional, store.stage == .ready else { return }
+            provisional = false
+            loading?.cancel()
+            loading = Task { [weak self] in
+                await self?.load(account)
+                self?.loading = nil
+            }
+            return
+        }
         clear()
         self.account = account
+        provisional = store.stage != .ready
         loading = Task { [weak self] in
             await self?.load(account)
             self?.loading = nil
@@ -329,6 +345,7 @@ public final class TGChatList: ObservableObject {
     func clear() {
         loading?.cancel()
         loading = nil
+        provisional = false
         searchTask?.cancel()
         selection = []
         actionSheet = nil
@@ -338,7 +355,8 @@ public final class TGChatList: ObservableObject {
         archived = nil
         folders = []
         folder = nil
-        typing = [:]
+        typing = []
+        typingUntil = [:]
         actions = [:]
         query = ""
         global = nil
@@ -351,12 +369,17 @@ public final class TGChatList: ObservableObject {
     }
 
     private func load(_ account: String) async {
+        // 5.0: the folders the core already keeps come in the same update as the chats, so the folder bar is
+        // there with the first rows instead of appearing after them and pushing them down. Telegram's copy follows.
+        async let kept = try? api.folders(refresh: .bool(false), account: .string(account))
         let rows = try? await api.chats()
+        let known = await kept
         guard current(account) else { return }
         if let rows, rows.array != nil {
             chats = TGChat.list(rows).map(store.peerPalette.apply)
             loaded = true
         }
+        if folders.isEmpty, let known, known.array != nil { adoptFolders(TGFolder.list(known)) }
         await refreshFolders(account, refresh: true)
     }
 
@@ -364,7 +387,11 @@ public final class TGChatList: ObservableObject {
         foldersAt = Date()
         guard let value = try? await api.folders(refresh: .bool(refresh), account: .string(account)), current(account),
               value.array != nil else { return }
-        folders = TGFolder.list(value)
+        adoptFolders(TGFolder.list(value))
+    }
+
+    private func adoptFolders(_ list: [TGFolder]) {
+        if list != folders { folders = list }
         if let folder, !folders.contains(where: { $0.id == folder }) { self.folder = nil }
     }
 
@@ -419,16 +446,19 @@ public final class TGChatList: ObservableObject {
             guard let peer = event.data["peer"]?.int else { return true }
             let active = !(event.data["status"]?.string ?? "").isEmpty
             if active {
-                let until = Date().addingTimeInterval(6)
-                typing[peer] = until
+                typingUntil[peer] = Date().addingTimeInterval(6)
+                if !typing.contains(peer) { typing.insert(peer) }
                 let action = event.data["action"]?.string ?? actions[peer] ?? "typing"
                 if actions[peer] != action { actions[peer] = action }
                 Task { [weak self] in
                     try? await Task.sleep(nanoseconds: 6_000_000_000)
-                    if let self, let deadline = self.typing[peer], deadline <= Date() { self.typing[peer] = nil }
+                    guard let self, let deadline = self.typingUntil[peer], deadline <= Date() else { return }
+                    self.typingUntil[peer] = nil
+                    self.typing.remove(peer)
                 }
             } else {
-                typing[peer] = nil
+                typingUntil[peer] = nil
+                if typing.contains(peer) { typing.remove(peer) }
             }
         }
         return true
@@ -437,7 +467,21 @@ public final class TGChatList: ObservableObject {
     // MARK: what the screen reads
 
     /// The rows of the main list or the archive: folder, folder pins and the search filter.
+    /// 5.0: what `rows` answered last, and for what. A list's body asks for its rows several times per redraw
+    /// (and once per pinned row); filtering and sorting them again each time was most of a redraw's cost.
+    private var rowsRevision = 0
+    private var rowsMemo: (archive: Bool, search: String?, revision: Int, rows: [TGChat])?
+
     public func rows(archive: Bool = false, search: String? = nil) -> [TGChat] {
+        if let memo = rowsMemo, memo.archive == archive, memo.search == search, memo.revision == rowsRevision {
+            return memo.rows
+        }
+        let rows = computeRows(archive: archive, search: search)
+        rowsMemo = (archive, search, rowsRevision, rows)
+        return rows
+    }
+
+    private func computeRows(archive: Bool, search: String?) -> [TGChat] {
         var source = archive ? archived ?? [] : chats
         if !archive, let folder = folders.first(where: { $0.id == self.folder }) {
             source = source.filter { folder.chats.contains($0.id) }
@@ -460,7 +504,7 @@ public final class TGChatList: ObservableObject {
     /// 4.0.1: the chats with something unread and the sound on, for the «Chats» tab.
     public var unreadChats: Int { chats.lazy.filter { $0.hasUnread && !$0.muted }.count }
 
-    public func isTyping(_ peer: Int64) -> Bool { (typing[peer] ?? .distantPast) > Date() }
+    public func isTyping(_ peer: Int64) -> Bool { typing.contains(peer) && (typingUntil[peer] ?? .distantPast) > Date() }
 
     /// 4.0.1: what someone is doing in `peer` right now, as the list says it («escribiendo…»), or nil.
     public func activity(_ peer: Int64, _ t: (String) -> String) -> String? {

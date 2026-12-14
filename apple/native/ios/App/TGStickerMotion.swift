@@ -54,6 +54,14 @@ enum TGStickerMotion {
     }
     private static var active = 0
 
+    /// A loop already decoded, at once: a view coming back into sight draws it in its first frame.
+    static func cached(_ url: URL, size: Int) -> Loop? {
+        cache.object(forKey: "\(url.absoluteString)@\(size)" as NSString)
+    }
+
+    /// Known to have no animation (a still sticker or emoji): its fallback is what stays.
+    static func isStill(_ url: URL) -> Bool { still.object(forKey: url as NSURL) != nil }
+
     static func load(_ url: URL, size: Int) async -> Loop? {
         let key = "\(url.absoluteString)@\(size)"
         if let result = cache.object(forKey: key as NSString) { return result }
@@ -162,9 +170,12 @@ struct TGStickerFrames<Content: View>: View {
 
     var body: some View {
         let source = phase == .active && !theme.reduceMotion ? url.map { Source(url: $0, size: size) } : nil
+        // A loop decoded before is drawn in the first frame (scrolled back into view, the chat opened again),
+        // never its fallback first: that one is often another size, and the row jumped twice.
+        let current = loaded.flatMap { $0.0 == source ? $0.1 : nil }
+            ?? source.flatMap { TGStickerMotion.cached($0.url, size: $0.size) }
         Group {
-            if let loaded, loaded.0 == source {
-                let loop = loaded.1
+            if let loop = current {
                 TimelineView(.periodic(from: .now, by: max(0.032, loop.duration / Double(loop.images.count)))) { clock in
                     content(loop.frame(at: clock.date.timeIntervalSinceReferenceDate))
                 }
@@ -173,11 +184,17 @@ struct TGStickerFrames<Content: View>: View {
             }
         }
         .task(id: source) {
-            loaded = nil
-            guard let source, let loop = await TGStickerMotion.load(source.url, size: source.size),
-                  !Task.isCancelled else { return }
+            guard let source else { loaded = nil; return }
+            if loaded?.0 == source { return }
+            if let known = TGStickerMotion.cached(source.url, size: source.size) {
+                loaded = (source, known)
+                return
+            }
+            guard let loop = await TGStickerMotion.load(source.url, size: source.size), !Task.isCancelled else { return }
             loaded = (source, loop)
         }
+        // Out of sight it lets the cache decide what stays (a long chat of stickers would hold every loop it
+        // passed); back in sight the cache gives it at once.
         .onDisappear { loaded = nil }
     }
 }

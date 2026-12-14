@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.*
@@ -399,14 +400,10 @@ private fun QualityMenu(store: TGStore, quality: String, set: (String) -> Unit) 
     var menu by remember { mutableStateOf(false) }
     Box {
         PhotoButton(if (quality == "original") store.t("Original") else "HD", quality != "sd") { menu = true }
-        if (LocalTGTheme.current.systemMenus) {
-            TGSystemPopup(menu, { menu = false }, TGAttachment.QUALITIES.map { (value, label) ->
-                TGSystemItem(store.t(label), checked = value == quality) { set(value) }
-            }, Modifier.matchParentSize())
-        } else DropdownMenu(menu, { menu = false }) {
+        DropdownMenu(menu, { menu = false }) {
             TGAttachment.QUALITIES.forEach { (key, name) ->
-                DropdownMenuItem({ Text(store.t(name), color = if (key == quality) photoBlue else Color.White) },
-                    { menu = false; set(key) })
+                DropdownMenuItem({ Text(store.t(name)) }, { menu = false; set(key) },
+                    trailingIcon = if (key == quality) ({ Icon(Icons.Filled.Check, null, tint = photoBlue) }) else null)
             }
         }
     }

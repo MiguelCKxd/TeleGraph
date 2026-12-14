@@ -145,8 +145,11 @@ struct TGMenuGeometry {
         let menuWidth = min(actions.width, bounds.width)
         bubble = CGRect(x: x(width), y: top, width: width, height: height)
         bar = CGRect(x: x(barWidth), y: top - gap - barHeight, width: barWidth, height: barHeight)
+        // 5.0: «Clásico»'s own menu stops at a little over half the screen instead of reaching its foot; the rest of
+        // its actions scroll inside it (the system menu sizes itself).
+        let tallest = whole ? CGFloat.greatestFiniteMagnitude : max(minimum, room * 0.55)
         menu = CGRect(x: x(menuWidth), y: top + height + gap, width: menuWidth,
-                      height: min(actions.height, max(0, last - top - height)))
+                      height: min(actions.height, max(0, last - top - height), tallest))
         scale = factor
     }
 }
@@ -906,3 +909,70 @@ extension TGMessageMenuHost {
     }
 }
 
+
+// MARK: Right click
+
+@available(iOS 17.0, *)
+extension View {
+    /// 5.0: on a Mac a right click opens what holding opens: «Clásico»'s own menus, which have no system context
+    /// menu to answer it. Elsewhere nothing changes.
+    func tgSecondaryClick(_ action: @escaping () -> Void) -> some View {
+        modifier(TGSecondaryClickTarget(action: action))
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGSecondaryClickTarget: ViewModifier {
+    let action: () -> Void
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        if TGSecondaryClicks.enabled {
+            content
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                    TGSecondaryClicks.shared.set(id, frame: frame, action: action)
+                }
+                .onDisappear { TGSecondaryClicks.shared.remove(id) }
+        } else {
+            content
+        }
+    }
+}
+
+/// The places that answer a right click, by their frame in the window. On a Mac a right click reaches the app only as
+/// a context menu request, so each window carries one context menu interaction: it hands the click to the smallest
+/// place under the pointer (a bubble before the list around it) and asks for no system menu. Views with their own
+/// context menu («Moderno») sit deeper and answer first.
+@MainActor
+final class TGSecondaryClicks: NSObject, UIContextMenuInteractionDelegate {
+    static let enabled = ProcessInfo.processInfo.isiOSAppOnMac || ProcessInfo.processInfo.isMacCatalystApp
+    static let shared = TGSecondaryClicks()
+    private var targets: [UUID: (frame: CGRect, action: () -> Void)] = [:]
+    private var windows: [ObjectIdentifier] = []
+
+    func set(_ id: UUID, frame: CGRect, action: @escaping () -> Void) {
+        targets[id] = (frame, action)
+        install()
+    }
+
+    func remove(_ id: UUID) { targets[id] = nil }
+
+    private func install() {
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            for window in scene.windows where !windows.contains(ObjectIdentifier(window)) {
+                windows.append(ObjectIdentifier(window))
+                window.addInteraction(UIContextMenuInteraction(delegate: self))
+            }
+        }
+    }
+
+    nonisolated func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                            configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        MainActor.assumeIsolated {
+            let under = targets.values.filter { $0.frame.contains(location) }
+            let target = under.min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
+            if let target { DispatchQueue.main.async(execute: target.action) }
+        }
+        return nil
+    }
+}

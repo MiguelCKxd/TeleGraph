@@ -344,17 +344,6 @@ private fun PhotoWordsField(store: TGStore, studio: PhotoStudio, format: PhotoLe
  * The popup consumes an outside tap without leaving a stray brush stroke. */
 @Composable
 internal fun PhotoObjectMenu(store: TGStore, studio: PhotoStudio, selection: PhotoSelection) {
-    if (LocalTGTheme.current.systemMenus) {
-        val bounds = selection.screen
-        val dimensions = LocalDensity.current
-        TGSystemPopup(true, { studio.objectMenu = false }, listOf(
-            TGSystemItem(store.t("Delete"), danger = true) { studio.remove() },
-            TGSystemItem(store.t("Editar")) { studio.editText(studio.selected) },
-            TGSystemItem(store.t("Duplicate")) { studio.duplicate() },
-        ), Modifier.absoluteOffset { IntOffset(bounds.centerX().roundToInt(), bounds.top.roundToInt()) }
-            .height(with(dimensions) { bounds.height().coerceAtLeast(1f).toDp() }))
-        return
-    }
     val gap = with(LocalDensity.current) { 8.dp.roundToPx() }
     val provider = remember(selection, gap) {
         object : PopupPositionProvider {
@@ -422,13 +411,7 @@ internal fun PhotoDrawingControls(store: TGStore, studio: PhotoStudio) {
                 PhotoButton(store.t("Font"), symbol = "Aa") { menu = true }
                 val labels = listOf("Roboto", "Noto Serif", "Roboto Mono", "Cursive", "Casual", "Roboto Condensed",
                     "Roboto Thin", "Roboto Black")
-                if (LocalTGTheme.current.systemMenus) {
-                    TGSystemPopup(menu, { menu = false }, fonts.mapIndexed { index, key ->
-                        TGSystemItem(labels[index], checked = format.font == key, fontFamily = key) {
-                            studio.write(format.copy(font = key))
-                        }
-                    }, Modifier.matchParentSize())
-                } else DropdownMenu(menu, { menu = false }) {
+                DropdownMenu(menu, { menu = false }) {
                     fonts.forEachIndexed { index, key ->
                         val family = FontFamily(android.graphics.Typeface.create(key, android.graphics.Typeface.BOLD))
                         val name = labels[index]

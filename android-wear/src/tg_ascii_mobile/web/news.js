@@ -13,7 +13,7 @@ window.tgNews = (() => {
     'No se pudieron cargar las noticias.', 'Abrir enlace externo', 'Actualizar'];
   // Page objects, cached rows and actions belong to exactly one account visit.
   let visit = null, selected = 'added';
-  let preferences = null, pendingHide = null, settingsPanel = null, writes = Promise.resolve();
+  let preferences = null, pendingHide = null, settingsPanel = null, writer = null, writes = Promise.resolve();
   const identity = () => ({account: state.account, revision: state.accountRevision});
   const current = owner => owner && state.account === owner.account && state.accountRevision === owner.revision &&
     state.stage === 'ready' && !state.locked && WINDOW_CHAT === null;
@@ -39,6 +39,10 @@ window.tgNews = (() => {
     selected = preferences?.section || 'added';
   }
   function sync() {
+    if (writer && !current(writer)) {
+      writer = null;
+      writes = Promise.resolve(); // A disconnected account must not block a different account.
+    }
     if (visit && !eligible()) close();
     if (!current(preferences)) preferences = null;
     if (settingsPanel && !current(settingsPanel.owner)) closeSheet(true);
@@ -49,6 +53,8 @@ window.tgNews = (() => {
   }
   function write(owner, changes) {
     // Preserve the order of quick tab/zoom changes, even when the network is slow.
+    if (!current(owner)) return Promise.resolve(null);
+    writer = identity();
     const queued = writes.then(async () => {
       if (!current(owner)) return null;
       NO_RETRY.add('news_update');
@@ -78,7 +84,12 @@ window.tgNews = (() => {
     selected = section;
     render();
     visit.pages.get(section)?.tabs.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
-    if (persist) write(owner, {section}).catch(error => problem(owner, error));
+    if (persist) {
+      const intent = owner.selection = {};
+      write(owner, {section}).catch(error => problem(owner, error)).finally(() => {
+        if (owner.selection === intent) owner.selection = null;
+      });
+    }
   }
   function setStatus(p, text, action, detail) {
     p.status.textContent = text ? t(text) + (detail ? '\n' + detail : '') : '';
@@ -109,7 +120,7 @@ window.tgNews = (() => {
   function menu(p) {
     if (!live(p)) return;
     sheet(t('Noticias'), [
-      [t('Reload feed'), () => refresh(p)],
+      [t('Reload feed'), () => refresh(p, true, true)],
       [t('Mark all as read'), async () => {
         if (!live(p)) return;
         try {
@@ -250,15 +261,19 @@ window.tgNews = (() => {
     if (!live(p) || p.query === query) return;
     refresh(p, false);
   }
-  function refresh(p, reload = true) {
-    if (!live(p)) return;
-    // Keep the search control mounted so the soft keyboard and composition stay in place.
-    pause(p);
+  function clearPosts(p) {
+    p.observer?.disconnect();
     p.rows.clear();
     p.seen.clear();
     p.adTargets.clear();
     p.viewed.clear();
     p.feed.replaceChildren();
+  }
+  function refresh(p, reload = true, keep = false) {
+    if (!live(p)) return;
+    pause(p);
+    // Keep the current edition during a manual refresh, never across a search or a filter change.
+    if (!keep || p.query !== p.search.value.trim()) clearPosts(p);
     Object.assign(p,{ads:[],cursor:null,tried:false,interrupted:false,retried:false,dirty:false,
       morePages:true,first:true,refresh:reload,query:p.search.value.trim()});
     p.scroll.scrollTop = 0;
@@ -272,7 +287,8 @@ window.tgNews = (() => {
   }
   function settingsChanged(data) {
     if (!data || (data.account && data.account !== state.account) || !current(identity())) return;
-    const previous = preferences;
+    const previous = {folder_ids:[],include_archived:true,translate_to:'',skip_languages:[],...preferences};
+    if (visit?.selection) data = {...data, section:selected};
     preferences = {...preferences, ...data, ...identity()};
     settingsPanel?.update(data);
     if (!eligible()) return;
@@ -834,10 +850,8 @@ window.tgNews = (() => {
       const result = await api('news_page',args,request.signal);
       if (p.request !== request || !live(p)) return;
       p.retried = false;
-      if (p.first && p.rows.size) {
-        p.rows.clear();
-        p.seen.clear();
-        p.feed.replaceChildren();
+      if (p.first && p.feed.childElementCount) {
+        clearPosts(p);
         if (pendingHide?.page === p) p.feed.append(pendingHide.prompt);
       }
       if (result?.status !== 'ok') {

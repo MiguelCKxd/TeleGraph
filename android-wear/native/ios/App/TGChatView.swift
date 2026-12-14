@@ -136,7 +136,8 @@ struct TGConversationList<Row: View>: View {
                 }
                 settled = true
             }
-            .task(id: settled && topInView && !going) {
+            // While the chat opens on the messages it showed last time, `older()` waits for the first page.
+            .task(id: settled && topInView && !going && !conversation.loading) {
                 await earlier()
             }
             .onChange(of: conversation.messages.first?.id) { previous, current in
@@ -703,7 +704,7 @@ struct TGChatScreen: View {
             Group {
                 if !mine || (conversation.loading && conversation.messages.isEmpty) {
                     TGEmpty(text: store.t("Cargando..."), busy: true).frame(maxHeight: .infinity)
-                } else if conversation.rows.isEmpty {
+                } else if conversation.rowsEmpty {
                     TGEmpty(text: store.t("No hay mensajes en este chat.")).frame(maxHeight: .infinity)
                 } else {
                     TGConversationList(conversation: conversation, spacing: theme.emLength(0.45),
@@ -713,12 +714,15 @@ struct TGChatScreen: View {
                             if let chosen = conversation.selection {
                                 // While choosing: «☐ » / «☑ » before each message, and a tap chooses it.
                                 let picked = message.albumIDs.allSatisfy(chosen.contains)
+                                let shown = message.albumCarrier
                                 HStack(alignment: .top, spacing: 0) {
                                     if !message.service {
                                         Text(picked ? "☑ " : "☐ ").font(theme.ems(1.1)).foregroundStyle(picked ? theme.strong : theme.muted)
                                     }
                                     TGChatMessageView(store: store, chat: chat, message: message,
                                                       replied: conversation.message(message.replyTo),
+                                                      translation: conversation.translation(shown),
+                                                      showsOriginal: conversation.originals.contains(shown.id),
                                                       picked: chosen, pick: { conversation.toggleSelected([$0]) })
                                         .allowsHitTesting(message.visualAlbum)
                                 }
@@ -727,7 +731,10 @@ struct TGChatScreen: View {
                                 .onTapGesture { conversation.toggleSelected(message.albumIDs) }
                                 .accessibilityAddTraits(picked ? [.isButton, .isSelected] : .isButton)
                             } else {
+                                let shown = message.albumCarrier
                                 TGChatMessageView(store: store, chat: chat, message: message, replied: conversation.message(message.replyTo),
+                                                  translation: conversation.translation(shown),
+                                                  showsOriginal: conversation.originals.contains(shown.id),
                                                   menu: { messageMenu.open(message.id) },
                                                   quickReact: { react(message, conversation.doubleTapReaction) },
                                                   react: { react(message, $0) }, view: { view(message) }, viewItem: { view($0) },
@@ -798,6 +805,14 @@ struct TGChatScreen: View {
     }
 }
 
+extension TGChat {
+    /// What a message's row reads of its chat: who wrote it, the colours and the kind of chat. Its unread count,
+    /// preview, date, draft and status change all the time and redrew every message with them.
+    func drawsMessagesAs(_ other: TGChat) -> Bool {
+        id == other.id && name == other.name && kind == other.kind && peerStyle == other.peerStyle
+    }
+}
+
 /// A message (`.msg`), as app.js's messageNode draws it.
 @available(iOS 17.0, *)
 struct TGChatMessageView: View, Equatable {
@@ -805,13 +820,17 @@ struct TGChatMessageView: View, Equatable {
     // the live conversation and store. Their observed and environment values
     // still invalidate the row directly, even when its messages didn't change.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.message == rhs.message && lhs.replied == rhs.replied && lhs.chat == rhs.chat
+        lhs.message == rhs.message && lhs.replied == rhs.replied && lhs.chat.drawsMessagesAs(rhs.chat)
+            && lhs.translation == rhs.translation && lhs.showsOriginal == rhs.showsOriginal
     }
 
     @ObservedObject var store: TGStore
     let chat: TGChat
     let message: TGMessage
     let replied: TGMessage?
+    /// Phase 3l: its words' translation while the chat is translated, and «Mostrar original» (the album's text).
+    var translation: TGTranslation?
+    var showsOriginal = false
     var menu: (() -> Void)?
     var quickReact: () -> Void = {}
     var react: (String) -> Void = { _ in }
@@ -837,6 +856,7 @@ struct TGChatMessageView: View, Equatable {
             }
             .tgMenuTarget()
             .onLongPressGesture { menu?() }
+            .tgSecondaryClick { menu?() }
             .frame(maxWidth: .infinity).padding(.vertical, theme.emLength(0.2))
         } else {
             if theme.bubbles {
@@ -904,14 +924,14 @@ struct TGChatMessageView: View, Equatable {
             if let poll = message.poll {
                 TGPollBox(store: store, peer: chat.id, message: message, poll: poll, modern: false, ink: ink,
                           quiet: ink?.opacity(0.75))
-            } else if !store.asciiText, shown.emoji.isEmpty, shown.formats.isEmpty, shown.body.tgSingleEmoji,
-                      store.conversation.translation(shown) == nil {
+            } else if !store.asciiText, shown.emoji.isEmpty, shown.formats.isEmpty, shown.body.tgSingleEmoji, translation == nil {
                 TGReactionEmoji(store: store, value: shown.body, font: .largeTitle, side: 48)
                     .frame(width: 48, height: 48)
             } else if !shown.body.isEmpty {
                 // Phase 3i: its formatting, links and quotes.
                 // Phase 3l: or its translation, while the chat is translated.
-                TGMessageBody(store: store, conversation: store.conversation, message: shown, font: theme.messageFont, ink: ink ?? theme.text,
+                TGMessageBody(store: store, conversation: store.conversation, message: shown, translation: translation,
+                              original: showsOriginal, font: theme.messageFont, ink: ink ?? theme.text,
                               linkColor: theme.chatLink(out: message.out, fallback: ink ?? theme.strong), quiet: ink?.opacity(0.75) ?? theme.muted, modern: false, quoteStyle: author)
                     .textSelection(.disabled)
             }
@@ -957,6 +977,10 @@ struct TGChatMessageView: View, Equatable {
             TGHaptics.tap()
             TGAlbumTile.pressed = nil  // pressed outside the album's pictures
             menu()
+        }
+        .tgSecondaryClick {
+            TGAlbumTile.pressed = nil
+            menu?()
         }
         // A poll's answers, «Read article», a bot's buttons and «Comments» stay buttons of their own.
         .accessibilityElement(children: message.ownButtons ? .contain : .combine)
@@ -1042,13 +1066,24 @@ extension TGPending {
     @MainActor
     func note(_ store: TGStore) -> String {
         let clock = created.map { seconds -> String in
-            let formatter = DateFormatter()
-            formatter.locale = TGJoined.locale(store.language)
-            formatter.dateStyle = .none
-            formatter.timeStyle = .short
-            return formatter.string(from: Date(timeIntervalSince1970: seconds)) + " · "
+            Self.clock(store.language).string(from: Date(timeIntervalSince1970: seconds)) + " · "
         } ?? ""
         return clock + (failed ? store.t("No enviado") + (error.isEmpty ? "" : ": " + error) : store.t("Pendiente de envio"))
+    }
+
+    /// One formatter per language: a new one for each row and each drawing was most of the row's cost.
+    @MainActor private static var clocks: [String: DateFormatter] = [:]
+
+    @available(iOS 17.0, *)
+    @MainActor
+    private static func clock(_ language: String) -> DateFormatter {
+        if let known = clocks[language] { return known }
+        let formatter = DateFormatter()
+        formatter.locale = TGJoined.locale(language)
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        clocks[language] = formatter
+        return formatter
     }
 }
 
@@ -1168,7 +1203,8 @@ struct TGChatComposer: View {
             .padding(.vertical, theme.emLength(0.45))
             .frame(minHeight: theme.presentation.buttonHeight)
             .background(theme.fill(theme.panel), in: theme.buttonShape)
-            .overlay(theme.buttonShape.stroke(focused ? theme.text : theme.line, lineWidth: 1))
+            .overlay(theme.buttonShape.stroke(focused ? theme.text : theme.line, lineWidth: 1)
+                .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.18), value: focused))
             .accessibilityLabel(store.t("Escribe un mensaje"))
     }
 
@@ -1214,7 +1250,8 @@ struct TGChatComposer: View {
                         if conversation.editing != nil { conversation.cancelEditing() } else { conversation.reply(nil) }
                     }
                 }
-                .transition(.opacity)
+                // Only this line fades: animating the whole composer fought the keyboard rising with it.
+                .transition(.opacity.animation(theme.spring))
             }
             // Phase 4b: with the accessibility text sizes the field takes the whole width and its buttons go under it,
             // as large as a bar's at most («Es…» and a «[ > ]» in two lines left no room to write).
@@ -1240,7 +1277,6 @@ struct TGChatComposer: View {
         }
         .padding(theme.emLength(0.4))
         .tgTopLine(theme.line)
-        .animation(theme.spring, value: target?.id)
         .modifier(TGComposerText(conversation: conversation, text: $text, focus: $focused))
         .modifier(TGKeyboardDismiss(store: store, focused: $focused, modern: false))
         .sheet(isPresented: $attachMenu, onDismiss: {

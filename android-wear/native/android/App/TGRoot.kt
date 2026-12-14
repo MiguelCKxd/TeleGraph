@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.exclude
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -35,6 +37,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -95,6 +98,9 @@ private fun rememberHostInsets(): WindowInsets {
 
 private enum class Screen { STARTING, LOCK, CHOOSER, LOGIN, READY }
 
+/** Only readers of local resources need to rebuild their addresses on a server change. */
+internal val LocalTGResourceKey = compositionLocalOf<Any?> { null }
+
 private fun screenOf(state: TGState): Screen = when {
     !state.started -> Screen.STARTING
     state.locked -> Screen.LOCK
@@ -106,6 +112,7 @@ private fun screenOf(state: TGState): Screen = when {
 
 @Composable
 fun TGRoot(store: TGStore) {
+    TGImageMemory()
     val state by store.state.collectAsState()
     val theme = remember(state.look) { TGTheme.from(state.look) }
     DisposableEffect(store) {
@@ -166,6 +173,7 @@ fun TGRoot(store: TGStore) {
     }
     CompositionLocalProvider(
         LocalUriHandler provides links,
+        LocalTGResourceKey provides state.resourceKey,
         LocalTGMiniApps provides miniApps,
         LocalTGTheme provides theme,
         // «Vibración» off: the screens' haptic taps go nowhere.
@@ -193,20 +201,26 @@ fun TGRoot(store: TGStore) {
                 label = "screen",
             ) { screen ->
                 // «Diseños»: «Moderno» draws the system's pieces (TGModern*.kt), «Clásico» TeleGraph's own.
-                if (theme.modern) when (screen) {
+                if (screen == Screen.STARTING && state.started && state.stage == TGStage.LOADING && !state.locked &&
+                    state.cachedChats && state.startupRows.isNotEmpty()) {
+                    key(state.revision) { TGStartupList(store, state) }
+                } else if (theme.modern) when (screen) {
                     Screen.STARTING -> TGModernStartingView(store)
                     Screen.LOCK -> TGModernLockView(store, state)
                     Screen.CHOOSER -> TGModernChooserView(store, state)
                     Screen.LOGIN -> TGModernLoginView(store, state)
-                    Screen.READY -> TGModernHome(store, state)
+                    // READY can change owners without a login screen in between. Keep navigation
+                    // across a port change, but never carry another account's sheets or selection.
+                    Screen.READY -> key(state.account) { TGModernHome(store, state) }
                 } else when (screen) {
                     Screen.STARTING -> TGStartingView(store)
                     Screen.LOCK -> TGLockView(store, state)
                     Screen.CHOOSER -> TGChooserView(store, state)
                     Screen.LOGIN -> TGLoginView(store, state)
-                    Screen.READY -> TGHome(store, state)
+                    Screen.READY -> key(state.account) { TGHome(store, state) }
                 }
             }
+            if (!state.started) return@Box
             if (theme.modern) TGModernToast(store, state.toast, Modifier.align(Alignment.TopCenter))
             else TGToast(store, state.toast, Modifier.align(Alignment.BottomCenter))
             // Phase 3w: a new message while the app is open, over every screen of the app in use.
@@ -217,6 +231,29 @@ fun TGRoot(store: TGStore) {
             val qrCode by store.qrCode.collectAsState()
             qrCode?.let { request -> key(request.id) { TGQRScreen(store, request, theme.modern) { store.qrCode.value = null } } }
             if (screenOf(state) == Screen.READY) TGMiniAppHost(miniApps)
+        }
+    }
+}
+
+/** Same rows as the live list, without swipe, pull-to-refresh, menus or calls to open or mark read. */
+@Composable
+private fun TGStartupList(store: TGStore, state: TGState) {
+    val theme = LocalTGTheme.current
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().background(theme.bar).padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(store.t("Conectando..."), style = theme.style(TGTextStyle.BODY, color = theme.title))
+            TGSpinner(theme.muted)
+        }
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(state.startupRows, key = { it.id }) { row ->
+                val selected = row.id == state.startupPeer
+                val tap = Modifier.clickable(onClickLabel = store.t("Abrir chat")) {
+                    store.selectStartupChat(state.revision, row.id)
+                }
+                if (theme.modern) TGModernChatRowView(store, row, false, tap, selected = selected)
+                else TGChatRowView(store, row, false, tap, pressed = selected)
+            }
         }
     }
 }

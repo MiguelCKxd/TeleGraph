@@ -283,3 +283,38 @@ class VideoRangeTests(IsolatedAsyncioTestCase):
             await self.server.video_ranges.block(source, 1)
         self.assertFalse(self.server.video_ranges.blocks)
         self.assertFalse(self.server.video_ranges.views)
+
+    async def test_partial_range_retries_same_block_once_without_caching_short_bytes(self):
+        original = self.client.iter_download
+
+        def interrupted(item, **kwargs):
+            iterator = original(item, **kwargs)
+            if len(self.client.iterators) == 1:
+                iterator.__anext__ = AsyncMock(return_value=b'incomplete')
+            return iterator
+
+        self.client.iter_download = interrupted
+        _, body = await self.request('0-12')
+        self.assertEqual(body, data(0, 13))
+        self.assertEqual([it.offset for it in self.client.iterators], [0, 0])
+        self.assertTrue(all(it.closed for it in self.client.iterators))
+        await self.request('4-8')
+        self.assertEqual(len(self.client.iterators), 2)
+        self.core.media_file.assert_not_awaited()
+
+    async def test_persistent_range_reset_is_bounded_and_releases_slots(self):
+        original = self.client.iter_download
+
+        def broken(item, **kwargs):
+            iterator = original(item, **kwargs)
+            iterator.__anext__ = AsyncMock(side_effect=ConnectionResetError())
+            return iterator
+
+        self.client.iter_download = broken
+        ranges = self.server.video_ranges
+        source = await ranges.source(42, 8, 'fixture')
+        with self.assertRaises(ConnectionError):
+            await ranges.block(source, 0)
+        self.assertEqual(len(self.client.iterators), 2)
+        self.assertTrue(all(it.closed for it in self.client.iterators))
+        self.assertFalse(ranges.blocks or ranges.pending or ranges.waiters)

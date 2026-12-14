@@ -12,16 +12,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 
 import android.content.Context
-import android.graphics.BitmapFactory
-import android.util.LruCache
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
-import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -51,16 +47,16 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.text.BasicTextField
@@ -117,7 +113,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -140,9 +135,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -172,11 +165,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -185,8 +175,6 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 
 /** Where the stack can go from the list. */
 sealed interface TGModernRoute {
@@ -229,10 +217,7 @@ private val TGModernRoute.peer: Long?
 
 /** One screen over the list: it slides in, and out again when it is closed or swiped back. */
 @Stable
-private class TGModernLayer(val id: Int, val route: TGModernRoute, val from: Rect? = null) {
-    val shift = Animatable(1f)
-    var closing by mutableStateOf(false)
-}
+private class TGModernLayer(val id: Int, val route: TGModernRoute, val from: Rect? = null) : TGLayerMotion()
 
 private val RowHeight = 76.dp
 
@@ -257,10 +242,8 @@ fun TGModernHome(store: TGStore, state: TGState) {
     val chats by store.chats.state.collectAsState()
     val contacts by store.contacts.state.collectAsState()
     val forums by store.forums.state.collectAsState()
-    val scope = rememberCoroutineScope()
     val layers = remember { mutableStateListOf<TGModernLayer>() }
     var next by remember { mutableIntStateOf(0) }
-    var back by remember { mutableFloatStateOf(0f) }
     var searching by remember { mutableStateOf(false) }
     var composing by remember { mutableStateOf(false) }
     // Phase 4a: the list and the conversation side by side (TGWide.kt), as the workspace measured it.
@@ -294,6 +277,9 @@ fun TGModernHome(store: TGStore, state: TGState) {
         // Phase 3p: «Diseños» of Settings leads back to Settings in the new design.
         store.reopened("modern")?.let { open(TGModernRoute.Settings(it)) }
     }
+    LaunchedEffect(state.startupPeer, chats.loaded, chats.account) {
+        store.takeStartupChat()?.let { open(TGModernRoute.Chat(it)) }
+    }
     // Phase 3w: a tapped notice (or notification) opens its chat in place of what was on screen (app.js
     // openChat), once the list is the notice's account.
     val notices by store.notices.state.collectAsState()
@@ -312,15 +298,7 @@ fun TGModernHome(store: TGStore, state: TGState) {
     // The system's back gesture drags the top screen with the finger (Android 14+ shows it live).
     // 4.0.1: back on another tab's base goes to the chats, as Telegram.
     BackHandler(enabled = layers.isEmpty() && !searching && shownTab != TGTab.Chats) { tab = TGTab.Chats }
-    PredictiveBackHandler(enabled = layers.any { !it.closing }) { progress ->
-        try {
-            progress.collect { back = it.progress }
-            close()
-        } catch (error: CancellationException) {
-            scope.launch { animate(back, 0f, animationSpec = theme.spring()) { value, _ -> back = value } }
-            throw error
-        }
-    }
+    TGBackGesture(layers)
 
     TGWindowWorkspace(store, modern = true, openMain = { open(TGModernRoute.Chat(it)) }) {
       CompositionLocalProvider(LocalTGHero provides hero) {
@@ -329,7 +307,6 @@ fun TGModernHome(store: TGStore, state: TGState) {
         val nowWide = LocalTGWindowWide.current &&
             !(tgListCoversAll(windows.sideWidth, viewport, tgTextScale()) && layers.any { it.route.beside })
         SideEffect { wide = nowWide }
-        val top = layers.lastOrNull()
         // The newest chat screen holds the conversation; one under it waits until it has gone.
         val talking = layers.lastOrNull {
             it.route is TGModernRoute.Chat || it.route is TGModernRoute.Topic || it.route is TGModernRoute.Comments
@@ -375,17 +352,12 @@ fun TGModernHome(store: TGStore, state: TGState) {
         val stack: @Composable (List<TGModernLayer>, (TGModernRoute) -> Unit, () -> Unit, @Composable () -> Unit) -> Unit =
             { pane, go, shut, base ->
                 val paneTop = pane.lastOrNull()
-                val drag = if (paneTop != null && paneTop === top) back else 0f
-                val cover = paneTop?.let { 1f - max(it.shift.value, drag) }?.coerceIn(0f, 1f) ?: 0f
-                // Phase 4b: what a screen covers whole is out of TalkBack's reach (it read the list's rows under the chat).
-                // 4.0.1: under a card that grows from its row the base stays in place.
-                val slide = if (paneTop?.from == null) 0.22f else 0f
-                Box(Modifier.fillMaxSize().graphicsLayer { translationX = -size.width * slide * cover }.tgCovered(cover >= 1f)) { base() }
-                if (cover > 0f) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f * cover)))
+                // A contact card grows from its row without shifting the list.
+                TGPaneBase(paneTop, if (paneTop?.from == null) 0.22f else 0f, base)
                 pane.forEach { layer ->
                     key(layer.id) {
-                        TGModernLayerView(layer, if (layer === top) back else 0f, onGone = { layers.remove(layer); back = 0f },
-                            covered = cover >= 1f && layer !== paneTop) {
+                        TGModernLayerView(layer, onGone = { layers.remove(layer) },
+                            covered = paneTop?.covered == true && layer !== paneTop) {
                             CompositionLocalProvider(LocalTGChatActive provides (layer.id == talking)) { screen(layer.route, go, shut) }
                         }
                     }
@@ -491,17 +463,10 @@ fun TGModernHome(store: TGStore, state: TGState) {
 }
 
 @Composable
-private fun TGModernLayerView(layer: TGModernLayer, back: Float, onGone: () -> Unit, covered: Boolean = false,
+private fun TGModernLayerView(layer: TGModernLayer, onGone: () -> Unit, covered: Boolean = false,
                         content: @Composable () -> Unit) {
     val theme = LocalTGTheme.current
-    LaunchedEffect(layer.closing) {
-        if (!layer.closing) layer.shift.animateTo(0f, theme.spring())
-        else {
-            layer.shift.snapTo(max(layer.shift.value, back))
-            layer.shift.animateTo(1f, theme.spring())
-            onGone()
-        }
-    }
+    layer.Animate(onGone)
     var origin by remember { mutableStateOf(Offset.Zero) }
     val from = layer.from
     Box(
@@ -509,7 +474,7 @@ private fun TGModernLayerView(layer: TGModernLayer, back: Float, onGone: () -> U
             .fillMaxSize()
             .onGloballyPositioned { origin = it.positionInRoot() }
             .graphicsLayer {
-                val gone = max(layer.shift.value, back)
+                val gone = layer.gone
                 if (from == null || size.width <= 0f) {
                     translationX = size.width * gone
                 } else {
@@ -540,13 +505,7 @@ private fun TGModernLayerView(layer: TGModernLayer, back: Float, onGone: () -> U
             .tgCovered(covered)
     ) {
         content()
-        // 4.3 (point 16): once it starts to go (back pressed or the back gesture begun), the screen takes no more
-        // touches; if the gesture is abandoned, it takes them again.
-        if (layer.closing || back > 0f) {
-            Box(Modifier.matchParentSize().pointerInput(Unit) {
-                awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
-            })
-        }
+        TGLeavingShield(layer)
     }
 }
 
@@ -586,8 +545,6 @@ fun TGModernChatListScreen(
     // 4.0.1: «Modo transparente»: the bar, the search and the folders float as one island of glass over the rows,
     // which scroll under it (their first padding is its height).
     val glass = theme.transparent
-    val density = LocalDensity.current
-    var headerHeight by remember { mutableStateOf(0.dp) }
     val ids = listOf<Long?>(null) + chats.folders.map { it.id }
     val paged = !archive && chats.folders.isNotEmpty() && !searching
     val pager = rememberPagerState(initialPage = ids.indexOf(chats.folder).coerceAtLeast(0)) { ids.size }
@@ -597,7 +554,7 @@ fun TGModernChatListScreen(
             onSearching = { value -> onSearching(value); if (!value) { store.chats.rememberSearch(query, section); changeQuery("") } },
             open = open, compose = compose)
         chats.account?.let { account ->
-            TGSelectionBar(store, selection, chats.rows(archive), account, modern = true)
+            TGSelectionBar(store, selection, { chats.rows(archive) }, account, modern = true)
             if (searching && query.isEmpty()) TGRecentChatSearch(store, account, section, modern = true, search = changeQuery,
                 modifier = Modifier.padding(horizontal = 16.dp)) { openResult(TGModernRoute.Chat(it)) }
         }
@@ -631,11 +588,12 @@ fun TGModernChatListScreen(
             }
         }
     }
-    val rows: @Composable () -> Unit = {
-        CompositionLocalProvider(LocalTGTopInset provides (if (glass) headerHeight else 0.dp)) {
-            if (paged) {
-                HorizontalPager(pager, Modifier.fillMaxSize(), key = { ids.getOrNull(it) ?: -1L }, beyondViewportPageCount = 1) { page ->
-                    TGModernChatRows(store, state, chats, chats.rows(folderId = ids.getOrNull(page)), archive, ::openResult, selection) { menuFor = it }
+    val rows: @Composable (Dp) -> Unit = { inset ->
+        CompositionLocalProvider(LocalTGTopInset provides inset) {
+            // Preserve the «All» page when folders arrive after the first chats.
+            if (!archive && !searching) {
+                TGFolderPages(pager, ids) { page ->
+                    TGModernChatRows(store, state, chats, chats.pageRows(ids.getOrNull(page)), archive, ::openResult, selection) { menuFor = it }
                 }
             } else {
                 TGModernChatRows(store, state, chats, chats.rows(archive = archive), archive, ::openResult, selection) { menuFor = it }
@@ -644,18 +602,26 @@ fun TGModernChatListScreen(
     }
     if (glass) {
         val backdrop = rememberTGGlassBackdrop()
-        Box(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize().tgGlassSource(backdrop)) { rows() }
-            Column(
-                Modifier.padding(horizontal = 10.dp, vertical = 6.dp).fillMaxWidth()
-                    .tgGlass(theme, RoundedCornerShape(26.dp), backdrop)
-                    .onSizeChanged { headerHeight = with(density) { it.height.toDp() } + 12.dp },
-            ) { header() }
+        // Measure the floating island before its list, but still draw the list first.
+        // The very first frame then has the same inset as every subsequent frame.
+        SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
+            val island = subcompose("header") {
+                Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp).fillMaxWidth()
+                    .tgGlass(theme, RoundedCornerShape(26.dp), backdrop)) { header() }
+            }.single().measure(constraints.copy(minHeight = 0))
+            val top = (island.height - 2 * 6.dp.roundToPx()).coerceAtLeast(0).toDp() + 12.dp
+            val list = subcompose("rows") {
+                Box(Modifier.fillMaxSize().tgGlassSource(backdrop)) { rows(top) }
+            }.single().measure(constraints)
+            layout(list.width, list.height) {
+                list.place(0, 0)
+                island.place(0, 0)
+            }
         }
     } else {
         Column(Modifier.fillMaxSize()) {
             header()
-            rows()
+            rows(0.dp)
         }
     }
     menuFor?.let { chat -> TGModernChatMenu(store, chat, archive, onDismiss = { menuFor = null }, open = open, select = { selection.toggle(chat.id) },
@@ -746,65 +712,63 @@ private fun TGModernListBar(
             Box {
                 IconButton({ menu = true; designs = false }) { Icon(Icons.Filled.MoreVert, store.t("More options"), tint = theme.controlStrong) }
                 TGModernMaterial {
-                    androidx.compose.runtime.key(theme.systemMenus && designs) {
-                        TGActionDropdown(menu, { menu = false }, containerColor = theme.fill(theme.panel), shape = theme.modernFieldShape,
-                            modifier = Modifier.tgPanelEffects(theme, theme.modernFieldShape)) {
-                          if (designs) {
-                            // «Diseños»: the designs as choices, the one in use with a check.
-                            item(store.t("Diseños"), Icons.AutoMirrored.Filled.ArrowBack) { designs = false; menu = true }
-                            divider()
-                            TGDesign.BUILTIN.forEach { design ->
-                                item(store.t(design.name), if (design.id == theme.design) Icons.Filled.Check else null) {
-                                    menu = false
-                                    if (design.id != theme.design) scope.launch { store.setDesign(design.id) }
-                                }
-                            }
-                          } else {
-                            // Without the floating button («Botón flotante» off) and without the compose icon.
-                            if (!theme.floatingButton && theme.presentation.primaryAction != "compose") {
-                                item(store.t("Nuevo chat"), Icons.Filled.Create) { menu = false; compose() }
-                            }
-                            // 4.0.1: what the bottom tabs already open leaves the menu.
-                            val tabs = TGTab.shown(store, theme)
-                            if (TGTab.Contacts !in tabs) {
-                                item(store.t("Contactos"), Icons.Filled.Person) { menu = false; open(TGModernRoute.Contacts) }
-                            }
-                            item(store.t("Nuevo grupo"), TGModernIcons.Group) {
+                    TGActionDropdown(menu, { menu = false }, containerColor = theme.fill(theme.panel), shape = theme.modernFieldShape,
+                        modifier = Modifier.tgPanelEffects(theme, theme.modernFieldShape)) {
+                      if (designs) {
+                        // «Diseños»: the designs as choices, the one in use with a check.
+                        item(store.t("Diseños"), Icons.AutoMirrored.Filled.ArrowBack) { designs = false; menu = true }
+                        divider()
+                        TGDesign.BUILTIN.forEach { design ->
+                            item(store.t(design.name), if (design.id == theme.design) Icons.Filled.Check else null) {
                                 menu = false
-                                store.contacts.show(TGContactForm.Community(channel = false))
+                                if (design.id != theme.design) scope.launch { store.setDesign(design.id) }
                             }
-                            item(store.t("New channel"), TGModernIcons.Channel) {
-                                menu = false
-                                store.contacts.show(TGContactForm.Community(channel = true))
-                            }
-                            item(store.t("Archivados"), TGModernIcons.Archive) { menu = false; open(TGModernRoute.Archive) }
-                            // 4.2: with every tab hidden the bar is gone, so they come back from here (only when one is hidden).
-                            if (theme.tabBar && TGHiddenTabs.names.isNotEmpty()) {
-                                item(store.t("Show hidden tabs"), TGModernIcons.Eye) { menu = false; TGHiddenTabs.set(emptySet()) }
-                            }
-                            item(store.t("Windows"), TGModernIcons.Chat) { menu = false; store.windows.listing(true) }
-                            if (TGTab.News !in tabs) {
-                                item(store.t("Noticias"), TGModernIcons.News) { menu = false; open(TGModernRoute.News) }
-                            }
-                            if (store.calls.historyOn && TGTab.Calls !in tabs) {
-                                item(store.t("Calls"), TGModernIcons.Call) { menu = false; open(TGModernRoute.Calls) }
-                            }
-                            if ("stories" !in state.featuresOff && TGTab.Stories !in tabs) {
-                                item(store.t("Stories"), TGModernIcons.Stories) { menu = false; open(TGModernRoute.Stories) }
-                            }
-                            item(store.t("Descargas"), TGModernIcons.Download) { menu = false; store.downloads.show() }
-                            item(store.t("Saved Messages"), TGModernIcons.Bookmark) {
-                                menu = false
-                                scope.launch { store.chats.savedMessages()?.let { open(TGModernRoute.Chat(it)) } }
-                            }
-                            item(store.t("Reconnect"), Icons.Filled.Refresh) { menu = false; scope.launch { store.chats.reconnect() } }
-                            divider()
-                            if (TGTab.Settings !in tabs) {
-                                item(store.t("Ajustes"), Icons.Filled.Settings) { menu = false; open(TGModernRoute.Settings()) }
-                            }
-                            item(store.t("Diseños"), TGModernIcons.Palette) { designs = true; menu = true }
-                          }
                         }
+                      } else {
+                        // Without the floating button («Botón flotante» off) and without the compose icon.
+                        if (!theme.floatingButton && theme.presentation.primaryAction != "compose") {
+                            item(store.t("Nuevo chat"), Icons.Filled.Create) { menu = false; compose() }
+                        }
+                        // 4.0.1: what the bottom tabs already open leaves the menu.
+                        val tabs = TGTab.shown(store, theme)
+                        if (TGTab.Contacts !in tabs) {
+                            item(store.t("Contactos"), Icons.Filled.Person) { menu = false; open(TGModernRoute.Contacts) }
+                        }
+                        item(store.t("Nuevo grupo"), TGModernIcons.Group) {
+                            menu = false
+                            store.contacts.show(TGContactForm.Community(channel = false))
+                        }
+                        item(store.t("New channel"), TGModernIcons.Channel) {
+                            menu = false
+                            store.contacts.show(TGContactForm.Community(channel = true))
+                        }
+                        item(store.t("Archivados"), TGModernIcons.Archive) { menu = false; open(TGModernRoute.Archive) }
+                        // 4.2: with every tab hidden the bar is gone, so they come back from here (only when one is hidden).
+                        if (theme.tabBar && TGHiddenTabs.names.isNotEmpty()) {
+                            item(store.t("Show hidden tabs"), TGModernIcons.Eye) { menu = false; TGHiddenTabs.set(emptySet()) }
+                        }
+                        item(store.t("Windows"), TGModernIcons.Chat) { menu = false; store.windows.listing(true) }
+                        if (TGTab.News !in tabs) {
+                            item(store.t("Noticias"), TGModernIcons.News) { menu = false; open(TGModernRoute.News) }
+                        }
+                        if (store.calls.historyOn && TGTab.Calls !in tabs) {
+                            item(store.t("Calls"), TGModernIcons.Call) { menu = false; open(TGModernRoute.Calls) }
+                        }
+                        if ("stories" !in state.featuresOff && TGTab.Stories !in tabs) {
+                            item(store.t("Stories"), TGModernIcons.Stories) { menu = false; open(TGModernRoute.Stories) }
+                        }
+                        item(store.t("Descargas"), TGModernIcons.Download) { menu = false; store.downloads.show() }
+                        item(store.t("Saved Messages"), TGModernIcons.Bookmark) {
+                            menu = false
+                            scope.launch { store.chats.savedMessages()?.let { open(TGModernRoute.Chat(it)) } }
+                        }
+                        item(store.t("Reconnect"), Icons.Filled.Refresh) { menu = false; scope.launch { store.chats.reconnect() } }
+                        divider()
+                        if (TGTab.Settings !in tabs) {
+                            item(store.t("Ajustes"), Icons.Filled.Settings) { menu = false; open(TGModernRoute.Settings()) }
+                        }
+                        item(store.t("Diseños"), TGModernIcons.Palette) { designs = true; menu = true }
+                      }
                     }
                 }
             }
@@ -813,14 +777,18 @@ private fun TGModernListBar(
 }
 
 @Composable
-internal fun TGModernMenuItem(text: String, icon: ImageVector?, danger: Boolean = false, action: () -> Unit) {
+internal fun TGModernMenuItem(text: String, icon: ImageVector?, danger: Boolean = false, checked: Boolean = false,
+                              enabled: Boolean = true, iconSlot: Boolean = true, action: () -> Unit) {
     val theme = LocalTGTheme.current
     DropdownMenuItem(
         text = { Text(text, style = theme.style(TGTextStyle.BODY, color = if (danger) theme.danger else theme.text)) },
-        leadingIcon = {
+        leadingIcon = if (icon == null && !iconSlot) null else ({
             if (icon != null) Icon(icon, null, tint = if (danger) theme.danger else theme.muted, modifier = Modifier.size(20.dp))
             else Box(Modifier.size(20.dp))
-        },
+        }),
+        // 5.0: the chosen option carries Material's check at the end, as every Android menu does.
+        trailingIcon = if (checked) ({ Icon(Icons.Filled.Check, null, tint = theme.strong, modifier = Modifier.size(20.dp)) }) else null,
+        enabled = enabled,
         onClick = action,
     )
 }
@@ -856,8 +824,8 @@ private fun TGModernChatRows(
     var dragging by remember { mutableStateOf<Long?>(null) }
     var offset by remember { mutableFloatStateOf(0f) }
     val searching = chats.query.isNotBlank()
-    val pinned = rows.takeWhile { it.pinned }.size
-    val from = rows.indexOfFirst { it.id == dragging }
+    val pinned = rows.indexOfFirst { !it.pinned }.let { if (it < 0) rows.size else it }
+    val from = dragging?.let { peer -> rows.indexOfFirst { it.id == peer } } ?: -1
     val steps = if (from < 0) 0 else (offset / rowPx).roundToInt().coerceIn(-from, max(0, pinned - 1 - from))
     // While a pinned chat is carried, the others make room for it at once.
     val shown = if (dragging != null && from >= 0) TGChats.reordered(rows, dragging!!, steps) else rows
@@ -1218,33 +1186,11 @@ internal fun TGModernTick(store: TGStore, status: String) {
     Spacer(Modifier.size(4.dp))
 }
 
-/** Photos already shown, so rows that scroll back in do not ask the core again. */
-private val avatarCache = LruCache<String, ImageBitmap>(160)
-
 /** The chat's photo (/avatar) over its initials on Telegram's gradient while it loads or when there is none. */
 @Composable
 fun TGModernChatAvatar(store: TGStore, chat: TGChat, size: Dp, online: Boolean = false) {
     val (top, bottom) = TGChat.PALETTE[chat.palette]
-    // 4.2: only the account: a photo does not draw again with every change of the store (a toast, the connection).
-    val account = remember(store) { store.state.map { it.account }.distinctUntilChanged() }.collectAsState(store.state.value.account).value
-    val url = if (chat.photo != null && account != null && !chat.isSelf)
-        store.client.resource("/avatar", mapOf("peer" to chat.id.toString(), "account_key" to account, "p" to chat.photo)) else null
-    val photo by produceState(url?.let { avatarCache.get(it) }, url) {
-        if (url == null || value != null) return@produceState
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                (java.net.URI(url).toURL().openConnection() as java.net.HttpURLConnection).run {
-                    connectTimeout = 5_000
-                    readTimeout = 15_000
-                    try {
-                        if (responseCode == 200) inputStream.use { BitmapFactory.decodeStream(it) }?.asImageBitmap() else null
-                    } finally {
-                        disconnect()
-                    }
-                }
-            }.getOrNull()
-        }?.also { avatarCache.put(url, it) }
-    }
+    val photo = if (chat.isSelf) null else rememberTGAvatar(store, chat)
     Box(Modifier.size(size)) {
         Box(
             Modifier.size(size).clip(CircleShape).background(Brush.verticalGradient(listOf(TGTheme.hex(top), TGTheme.hex(bottom)))),
@@ -1254,7 +1200,7 @@ fun TGModernChatAvatar(store: TGStore, chat: TGChat, size: Dp, online: Boolean =
             when {
                 chat.isSelf -> Icon(TGModernIcons.Bookmark, null, tint = Color.White, modifier = Modifier.size(size * 0.45f))
                 image != null -> Image(image, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                else -> Text(chat.initials, color = Color.White, fontSize = with(LocalDensity.current) { (size * 0.36f).toSp() },
+                else -> Text(remember(chat.name) { chat.initials }, color = Color.White, fontSize = with(LocalDensity.current) { (size * 0.36f).toSp() },
                     fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
             }
         }
@@ -1274,15 +1220,11 @@ private fun TGModernChatMenu(store: TGStore, chat: TGChat, archive: Boolean, onD
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var muting by remember { mutableStateOf(false) }
     fun afterDismiss(action: () -> Unit) {
-        if (theme.systemMenus) { onDismiss(); action() }
-        else scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); action() }
+        scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); action() }
     }
     val finish: (suspend () -> Unit) -> Unit = { work ->
-        if (theme.systemMenus) { onDismiss(); store.launch(work) }
-        else {
-            scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss() }
-            scope.launch { work() }
-        }
+        scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss() }
+        scope.launch { work() }
     }
     fun actions(durations: Boolean) = TGMenuEntries().apply {
         if (durations) {
@@ -1348,31 +1290,23 @@ private fun TGModernChatMenu(store: TGStore, chat: TGChat, archive: Boolean, onD
         }
         TGModernBubble(chat.preview, chat.out, chat.date, Modifier.padding(vertical = 12.dp), store, chat.previewEmoji)
     }
-    if (theme.systemMenus) {
-        TGSystemDialog(null, onDismiss) {
-            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().background(theme.panel)) {
-                val previewHeight = maxHeight * 0.4f
-                Column {
-                    Column(Modifier.heightIn(max = previewHeight).verticalScroll(rememberScrollState()).padding(16.dp)) {
-                        preview()
-                    }
-                    TGSystemList(actions(muting), Modifier.fillMaxWidth())
-                }
-            }
-        }
-        return
-    }
     TGModernMaterial {
         ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = theme.fill(theme.panel),
             shape = theme.modernSheetShape,
             dragHandle = { BottomSheetDefaults.DragHandle(color = theme.muted) }) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                preview()
-                AnimatedContent(muting, transitionSpec = { fadeIn(theme.spring()) togetherWith fadeOut(theme.spring()) },
-                    label = "menu") { durations ->
-                    Column {
-                        actions(durations).forEach { option ->
-                            TGModernSheetAction(option.text, requireNotNull(option.icon), option.danger, option.action)
+            // Reserve room for dismissal after the sheet has measured its handle and insets.
+            BoxWithConstraints {
+                val outside = (LocalConfiguration.current.screenHeightDp * 0.5f).dp
+                val limit = (maxHeight - outside).coerceAtLeast(48.dp)
+                Column(Modifier.heightIn(max = limit).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    preview()
+                    AnimatedContent(muting, transitionSpec = { fadeIn(theme.spring()) togetherWith fadeOut(theme.spring()) },
+                        label = "menu") { durations ->
+                        Column {
+                            actions(durations).forEach { option ->
+                                TGModernSheetAction(option.text, requireNotNull(option.icon), option.danger, option.action)
+                            }
                         }
                     }
                 }

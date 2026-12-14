@@ -55,7 +55,6 @@ NOTICES = ROOT / 'native' / 'android' / 'App' / 'TGNotices.kt'
 SETTINGS_LOOK = ROOT / 'native' / 'android' / 'App' / 'TGSettingsLook.kt'
 KOTLIN_MAIN = r'''
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -164,7 +163,9 @@ fun checkPeerStyles(store: TGStore, sent: TGMessage, target: Long) {
 
 fun main(args: Array<String>): Unit = runBlocking {
     val haptics = JSONArray()
-    val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    // Like TGNativeRoot's MainScope, deliver events on the UI caller's thread.
+    // A draft echo must not run halfway through the synchronous close of a chat.
+    val scope = CoroutineScope(coroutineContext + SupervisorJob())
     val store = TGStore(TGClient(args[0].toInt(), args[1]), scope, locale = { "es" }, haptic = { haptics.put(it.name) })
     suspend fun until(what: (TGState) -> Boolean): TGState = withTimeout(10_000) { store.state.first(what) }
     val report = JSONObject()
@@ -392,9 +393,45 @@ fun main(args: Array<String>): Unit = runBlocking {
     floatingWindows(store, forum, report)
     composeAndCompanions(store, report) { ask(it) }
     lockAndRestore(store, report) { ask(it) }
+    cachedStartup(store) { ask(it) }
     report.put("haptics", haptics)
     println(report)
     Runtime.getRuntime().halt(0)
+}
+
+/** A cached row can only queue a selection for the matching live account. */
+suspend fun cachedStartup(store: TGStore, ask: (String) -> Unit) {
+    suspend fun until(test: (TGState) -> Boolean) = withTimeout(8000) { store.state.first(test) }
+    suspend fun select(): Int {
+        ask("test_cache_account")
+        val list = until { it.cachedChats && it.account == "account" && it.startupRows.any { chat -> chat.id == 201L } }
+        check(list.startupRows.all { it.photo == null && !it.online && it.emojiStatus == null })
+        store.selectStartupChat(list.revision, 201L)
+        check(store.state.value.startupPeer == 201L && store.takeStartupChat() == null)
+        return list.revision
+    }
+    fun cleared(now: TGState) = check(!now.cachedChats && now.startupRows.isEmpty() && now.startupPeer == null)
+
+    val old = select()
+    ask("lock")
+    cleared(until { it.locked })
+    select()
+    ask("test_cache_work")
+    check(until { it.account == "work" && it.startupRows.isNotEmpty() }.startupPeer == null)
+    store.selectStartupChat(old, 201L)
+    check(store.state.value.startupPeer == null)
+    select()
+    ask("test_cache_error")
+    cleared(until { it.stage == TGStage.ERROR })
+    select()
+    ask("test_cache_revoked")
+    cleared(until { !it.cachedChats })
+    select()
+    ask("ready")
+    check(until { it.stage == TGStage.READY }.startupRows.isEmpty())
+    withTimeout(8000) { store.chats.state.first { it.loaded && it.account == "account" } }
+    check(store.takeStartupChat()?.id == 201L)
+    check(store.takeStartupChat() == null)
 }
 
 /** Phase 3e: a forum's topics (pages, search, creating, pinning, deleting) and the conversation of each
@@ -1986,6 +2023,8 @@ suspend fun news(store: TGStore, report: JSONObject) {
     model.openAd(ad) { opened = it }
     val question = model.state.value.question!!
     check(opened == null && question.text == store.t("Abrir enlace externo") + "\nhttps://telegram.org/")
+    // Simulate confirmation after the preview has observed the impression.
+    check(store.client.call("test_ad_seen", emptyMap()) == true)
     question.action()
     model.answered()
     model.choose("for_you")
@@ -2292,42 +2331,327 @@ class WindowPreview(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((draft['text'], draft['reply']), ('Para Carmen', 32))
 
 
+KOTLIN_RECONNECT = r'''
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import org.json.JSONObject
+import org.tgas.nativeui.*
+
+fun main(args: Array<String>) = runBlocking {
+    val scope = CoroutineScope(coroutineContext + SupervisorJob())
+    val client = TGClient(args[0].toInt(), "first")
+    val scoped = client.forAccount("account")
+    val store = TGStore(client, scope)
+    val next = args[1].toInt()
+    suspend fun signal(name: String) = client.call(name, emptyMap())
+    try {
+        withTimeout(10_000) {
+            store.start()
+            val original = store.state.first { it.started && it.account == "account" }
+            store.chats.state.first { it.loaded && it.folders.isNotEmpty() }
+            store.chats.selectFolder(2)
+            store.conversation.open(201)
+            val chat = store.conversation.state.first { !it.loading && it.messages.isNotEmpty() }
+            store.conversation.edited("texto 🚀")
+            store.folderLink.value = "test"
+
+            // Even a reply already in flight must not be adopted after the port changes.
+            val late = async { signal("hold") }
+            val window = launch { store.windows.open(store.chats.state.value.chat(203)!!) }
+            signal("started")
+            val pending = store.windows.state.value.items.single()
+            check(pending.busy)
+            store.reconnect(next, "second")
+            store.state.first { it.version == "second" }
+            store.chats.state.first { it.chat(201)?.name == "actualizado" }
+            check(store.chats.state.value.folder == 2L)
+            check(store.state.value.revision == original.revision)
+            check(store.state.value.resourceKey !== original.resourceKey)
+            val kept = store.conversation.state.value
+            check(kept.peer == 201L && kept.messages == chat.messages && kept.composerText == "texto 🚀")
+            check(store.folderLink.value == "test")
+            check(scoped.forAccount("work") === scoped)
+            check(scoped.resource("/media", emptyMap()) ==
+                "http://127.0.0.1:$next/media?t=second&window_account=account")
+            check((scoped.api.state() as JSONObject).getString("version") == "second")
+            signal("release")
+            late.join()
+            window.join()
+            val recovered = store.windows.state.first { it.items.singleOrNull()?.opened == true }.items.single()
+            check(!recovered.busy && recovered.token == pending.token && recovered.peer == 203L)
+            check(late.isCancelled && !store.state.value.locked)
+            store.state.first { it.connection == "new-events" }
+
+            // Only an unfinished open may be repeated, with its preview flag and input intact.
+            store.conversation.previewNext = 202L
+            store.conversation.open(202)
+            signal("opening")
+            store.conversation.edited("a medio abrir")
+            store.reconnect(next, "resumed")
+            val resumed = store.conversation.state.first { it.peer == 202L && !it.loading }
+            check(resumed.preview && resumed.messages.isNotEmpty() && resumed.composerText == "a medio abrir")
+
+            // The core accepted the message but its delivery event fell between listeners.
+            store.conversation.endPreview()
+            store.conversation.state.first { !it.preview }
+            val sending = launch { store.conversation.submit() }
+            store.windows.edit(203, "desde la ventana")
+            val sendingWindow = launch { store.windows.send(203) }
+            store.conversation.state.first { it.pending.isNotEmpty() }
+            signal("accepted")
+            val replacement = args[2].toInt()
+            store.reconnect(replacement, "sent")
+            store.state.first { it.version == "sent" }
+            // A window skips the refresh while it still awaits its callOnce response.
+            store.synchronize(reconnecting = true)
+            signal("finish_send")
+            sending.join()
+            sendingWindow.join()
+            val delivered = store.conversation.state.first { it.pending.isEmpty() }
+            check(delivered.messages.count { it.text == "a medio abrir" } == 1 && delivered.composerText.isEmpty())
+            val confirmed = store.windows.state.first { state ->
+                state.items.singleOrNull()?.let { !it.sending && it.draft.text.isEmpty() &&
+                    it.messages.count { m -> m.text == "desde la ventana" } == 1 } == true
+            }
+            check(confirmed.items.single().token == pending.token)
+
+            // The very first outbox event may also be lost. There is no local bubble to rely on.
+            store.conversation.edited("sin eco")
+            val silent = launch { store.conversation.submit() }
+            // An unresponsive state endpoint must not leave the previous account on screen
+            // until the transport's read timeout. Release it only after the store hides the UI.
+            signal("stall")
+            store.reconnect(replacement, "checking")
+            signal("checking_started")
+            withTimeout(3_000) { store.state.first { !it.started } }
+            signal("checked")
+            silent.join()
+            store.state.first { it.started && it.version == "checking" }
+            val restored = store.conversation.state.first { state -> state.messages.count { it.text == "sin eco" } == 1 }
+            check(restored.peer == 202L && restored.pending.isEmpty() && restored.composerText.isEmpty())
+
+            // Same port, new token, different owner. A scoped client cannot follow that owner.
+            signal("rotate")
+            store.reconnect(replacement, "third")
+            val blocked = runCatching { signal("wrong_owner") }.exceptionOrNull()
+            check(blocked is TGClientError.Refused && blocked.status == 403)
+            store.state.first { it.account == "work" }
+            check(store.conversation.state.value.peer == null && store.folderLink.value == null)
+            check(store.windows.state.value.items.isEmpty())
+            check(store.chats.state.value.account == "work")
+            check((scoped.api.state() as JSONObject).isNull("account"))
+            signal("lock")
+            store.state.first { it.locked }
+            check(store.chats.state.value.account == null && store.chats.state.value.chats.isEmpty())
+
+            // A stalled event subscription and failed first snapshots cannot expose the old owner.
+            store.reconnect(args[0].toInt(), "last")
+            store.state.first { !it.started }
+            val locked = store.state.first { it.started && it.version == "last" }
+            check(locked.locked && locked.account == null && store.chats.state.value.chats.isEmpty())
+        }
+    } finally {
+        store.stop()
+        scope.cancel()
+    }
+}
+'''
+
+
 class AndroidStore(unittest.IsolatedAsyncioTestCase):
+    async def compile_store(self, folder, program):
+        main = Path(folder) / 'Main.kt'
+        main.write_text(program, 'utf-8')
+        # The store holds this value, but its source file also hosts the Compose
+        # screen. Compile the actual declaration for the headless JVM test.
+        qr = Path(folder) / 'QRRequest.kt'
+        request = next(line for line in (STORE.parent / 'TGQRCode.kt').read_text('utf-8').splitlines()
+                       if line.startswith('data class TGQRRequest('))
+        qr.write_text('package org.tgas.nativeui\nimport java.util.UUID\n' + request + '\n', 'utf-8')
+        # The reaction list's data class is also in a Compose file (4.3).
+        reactor = Path(folder) / 'TGReactor.kt'
+        screen = (STORE.parent / 'TGReactors.kt').read_text('utf-8')
+        model = screen[screen.index('data class TGReactor('):screen.index('/** When someone reacted')]
+        reactor.write_text('package org.tgas.nativeui\nimport org.json.JSONObject\n' + model, 'utf-8')
+        sources = (STORE, CHATS, CONVERSATION, DOWNLOADS, CONTACTS, SHARE, ATTACH, FORUM, STICKERS,
+                   RICH_TEXT, SECRET, WALLPAPERS, COMMUNITY, SETTINGS, SETTINGS_ACCOUNT,
+                   SETTINGS_AUTO_SAVE, SETTINGS_EXCEPTIONS, DEVICES,
+                   SETTINGS_LOOK, STORIES, NEWS, CALLS, NOTICES, WINDOWS, qr, reactor, main)
+        return await asyncio.to_thread(native.build_kotlin, Path(folder) / 'classes', sources)
+
+    @unittest.skipUnless(native.kotlin_toolchain(), 'Kotlin compiler not in the Gradle cache')
+    async def test_store_reconnects_without_reopening_the_conversation(self):
+        old, new = preview.PreviewCore('first'), preview.PreviewCore('second')
+        old.command('ready')
+        new.command('ready')
+        started, loading_window, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        closed, opening, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        stalled = asyncio.Event()
+        delivered, window_delivered, finish_send = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        checking, checked = asyncio.Event(), asyncio.Event()
+        no_echo = asyncio.Event()
+        failures = 0
+        previous, current = old.call, new.call
+        requests = []
+        emit = new.emit
+
+        def drop_delivery(kind, data):
+            if kind == 'outbox' and new.token == 'sent':
+                return
+            if kind == 'message' and data['message']['text'] == 'sin eco':
+                no_echo.set()
+                return
+            if kind == 'outbox' and new.token == 'resumed' and not new.outbox.get(202):
+                return
+            if kind == 'message' and data['message']['text'] == 'a medio abrir':
+                delivered.set()
+                return
+            if kind == 'message' and data['message']['text'] == 'desde la ventana':
+                window_delivered.set()
+                return
+            emit(kind, data)
+
+        new.emit = drop_delivery
+
+        async def first(name, params):
+            nonlocal failures
+            if name == 'state' and old.token == 'last':
+                if failures < 3:
+                    failures += 1
+                    raise ValueError('restarting')
+                return dict(await previous(name, params), version='last')
+            if name in ('hold', 'window_open'):
+                (started if name == 'hold' else loading_window).set()
+                await release.wait()
+                return 'late'
+            if name == 'started':
+                await started.wait()
+                await loading_window.wait()
+                return True
+            return await previous(name, params)
+
+        async def second(name, params):
+            if name == 'stall':
+                await no_echo.wait()
+                new.token = 'checking'
+                return True
+            if name == 'state' and new.token == 'checking':
+                checking.set()
+                await checked.wait()
+            if name == 'checking_started':
+                await checking.wait()
+                return True
+            if name == 'checked':
+                checked.set()
+                return True
+            if name == 'release':
+                old.command('lock')
+                release.set()
+                new.emit('connection', 'new-events')
+                return True
+            if name == 'opening':
+                await closed.wait()
+                await opening.wait()
+                new.token = 'resumed'
+                return True
+            if name == 'rotate':
+                new.account, new.token = 'work', 'third'
+                return True
+            if name in ('send', 'window_send'):
+                requests.append((name, params['peer'], params['text']))
+                sent = await current(name, params)
+                await (checked if params['text'] == 'sin eco' else finish_send).wait()
+                return sent
+            if name == 'accepted':
+                await delivered.wait()
+                await window_delivered.wait()
+                new.token = 'sent'
+                return True
+            if name == 'finish_send':
+                finish_send.set()
+                return True
+            if name == 'lock':
+                old.token = 'last'
+                new.command('lock')
+                return True
+            if name in ('open', 'close', 'hold', 'wrong_owner'):
+                requests.append((name, params.get('peer'), params.get('read')))
+            if name == 'close':
+                closed.set()
+            if name == 'draft' and params['account'] != new.account:
+                requests.append(('wrong_owner', params.get('peer'), None))
+            if name == 'open' and params['peer'] == 202:
+                if new.token == 'second':
+                    opening.set()
+                    await finish.wait()
+                    return {'messages': []}
+                finish.set()
+            answer = await current(name, params)
+            if name == 'state':
+                return dict(answer, version=new.token)
+            if name == 'chats':
+                return [dict(row, name='actualizado') if row['id'] == 201 else row for row in answer]
+            return answer
+
+        old.call, new.call = first, second
+        servers = Server(old), Server(new), Server(new)
+        events = servers[0].events
+
+        async def hold_events(writer, headers, query):
+            if old.token == 'last':
+                await stalled.wait()
+                return
+            await events(writer, headers, query)
+
+        servers[0].events = hold_events
+        with tempfile.TemporaryDirectory() as folder:
+            classpath = await self.compile_store(folder, KOTLIN_RECONNECT)
+            try:
+                ports = [str(await server.start()) for server in servers]
+                process = await asyncio.create_subprocess_exec(
+                    native.kotlin_toolchain()[0], '-cp', classpath, 'MainKt', *ports,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                _, err = await asyncio.wait_for(process.communicate(), 25)
+            finally:
+                release.set()
+                finish.set()
+                finish_send.set()
+                checked.set()
+                stalled.set()
+                for server in servers:
+                    server.server.close()
+        self.assertEqual(process.returncode, 0, err.decode())
+        self.assertCountEqual(requests, [('close', 201, None), ('open', 202, False), ('open', 202, False),
+                                         ('send', 202, 'a medio abrir'), ('open', 202, True),
+                                         ('window_send', 203, 'desde la ventana'),
+                                         ('send', 202, 'sin eco'), ('open', 202, True)])
+
     @unittest.skipUnless(native.kotlin_toolchain(), 'Kotlin compiler not in the Gradle cache')
     async def test_store_signs_in_against_the_server(self):
         with tempfile.TemporaryDirectory() as folder:
-            main = Path(folder) / 'Main.kt'
-            main.write_text(KOTLIN_MAIN, 'utf-8')
-            # The store holds this value, but its source file also hosts the Compose
-            # screen. Compile the actual declaration for the headless JVM test.
-            qr = Path(folder) / 'QRRequest.kt'
-            request = next(line for line in (STORE.parent / 'TGQRCode.kt').read_text('utf-8').splitlines()
-                           if line.startswith('data class TGQRRequest('))
-            qr.write_text('package org.tgas.nativeui\nimport java.util.UUID\n' + request + '\n', 'utf-8')
-            # The reaction list's data class is also in a Compose file (4.3).
-            reactor = Path(folder) / 'TGReactor.kt'
-            screen = (STORE.parent / 'TGReactors.kt').read_text('utf-8')
-            model = screen[screen.index('data class TGReactor('):screen.index('/** When someone reacted')]
-            reactor.write_text('package org.tgas.nativeui\nimport org.json.JSONObject\n' + model, 'utf-8')
-            classpath = await asyncio.to_thread(native.build_kotlin, Path(folder) / 'classes',
-                                                (STORE, CHATS, CONVERSATION, DOWNLOADS, CONTACTS, SHARE, ATTACH, FORUM, STICKERS,
-                                                 RICH_TEXT, SECRET, WALLPAPERS, COMMUNITY, SETTINGS, SETTINGS_ACCOUNT,
-                                                 SETTINGS_AUTO_SAVE, SETTINGS_EXCEPTIONS, DEVICES,
-                                                 SETTINGS_LOOK, STORIES, NEWS, CALLS, NOTICES, WINDOWS, qr, reactor, main))
+            classpath = await self.compile_store(folder, KOTLIN_MAIN)
             core = preview.PreviewCore('store-test')
             # A slow close must finish before the same peer can be reopened.
             # Otherwise the real core can clear the newly opened chat, even
             # when the two photos eventually return through a draft event.
             call = core.call
             ordering = []
+            ad_seen = asyncio.Event()
 
             async def delay_close(name, params):
+                if name == 'test_ad_seen':
+                    return await asyncio.wait_for(ad_seen.wait(), 10)
+                if name == 'chats' and core.stage == 'loading':
+                    return core.chats
                 if str(params.get('peer')) == '201' and name in ('close', 'open'):
                     if name == 'close':
                         ordering.append('closing')
                         await asyncio.sleep(.05)
                     ordering.append(name)
-                return await call(name, params)
+                result = await call(name, params)
+                if name == 'news_ad_event' and params.get('clicked') is False:
+                    ad_seen.set()
+                return result
 
             core.call = delay_close
             core.story_call = AsyncMock(wraps=core.story_call)
@@ -2343,7 +2667,14 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
                 async def talk():
                     while line := await process.stdout.readline():
                         text = line.decode().strip()
-                        if text.startswith('ASK '):
+                        if text.startswith('ASK test_cache_'):
+                            command = text.split('test_cache_', 1)[1]
+                            core.account = 'work' if command == 'work' else 'account'
+                            core.locked = False
+                            core.error = ''
+                            core.stage = 'error' if command == 'error' else 'loading'
+                            core.emit('stage', dict(core.snapshot(), cached_chats=command != 'revoked'))
+                        elif text.startswith('ASK '):
                             core.command(text[4:])
                         else:
                             lines.append(text)

@@ -1,4 +1,4 @@
-"""4.2 (Claude's points): chat folders, the QR codes of people and of the account, and the QR scanner.
+"""4.2: chat folders, the QR codes of people and of the account, and the QR scanner.
 
 One row per key, in the order of ``KEYS``. A key a desktop catalogue already translates keeps that text.
 The JSON language packs (locales/) carry the same keys.

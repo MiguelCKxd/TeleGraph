@@ -55,6 +55,7 @@ final class TGNoteSession {
     var seekPosition: Double?
     var problem: String?
     var camera: TGNoteCamera?
+    fileprivate var finder: TGNoteFinder?
     private var clips: [TGNoteClip] = [] {
         didSet { duration = clips.reduce(0) { $0 + $1.duration } }
     }
@@ -93,7 +94,6 @@ final class TGNoteSession {
         folder = path
         peer = chat.peer; owner = account; reply = chat.replyTo; topic = chat.topic?.id; thread = chat.threadRoot
         locked = lock
-        camera = TGNoteCamera()
         phase = .preparing
         work = Task {
             let video = await AVCaptureDevice.requestAccess(for: .video)
@@ -105,6 +105,9 @@ final class TGNoteSession {
                 cancel()
                 return
             }
+            let camera = TGNoteCamera()
+            self.camera = camera
+            finder = TGNoteFinder(session: camera.session)
             record(store)
         }
     }
@@ -316,9 +319,16 @@ final class TGNoteSession {
         guard active else { return }
         work?.cancel(); work = nil
         thumbs?.cancel(); thumbs = nil
-        camera?.close(); camera = nil
+        if let camera {
+            camera.close { [folder, finder] in
+                // Keep the preview connected and the directory alive until the writer has closed.
+                withExtendedLifetime(finder) {
+                    if let folder { try? FileManager.default.removeItem(at: folder) }
+                }
+            }
+        } else if let folder { try? FileManager.default.removeItem(at: folder) }
+        camera = nil; finder = nil
         preview?.pause(); preview = nil; playing = false
-        if let folder { try? FileManager.default.removeItem(at: folder) }
         folder = nil; owner = nil; peer = nil
         phase = .idle; began = nil; problem = nil
         front = true; flash = false; muted = false; locked = false
@@ -336,9 +346,7 @@ struct TGNoteControl: View {
     @Environment(\.tgTheme) private var theme
     @Environment(TGNoteSession.self) private var recording
     @AppStorage("chat_video_note") private var video = false
-    @State private var hold: Task<Void, Never>?
     @State private var held = false
-    @GestureState private var pressing = false
     private var camera: Bool { video && !secret }
 
     private func switchMode() {
@@ -359,35 +367,26 @@ struct TGNoteControl: View {
             }
         }
         .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
-            .updating($pressing) { _, state, _ in state = true }
-            .onChanged { value in
-                if hold == nil {
+        // 5.0: a UIKit press, not a SwiftUI drag: the camera's overlay appears over this button while the finger is
+        // still down, and SwiftUI cancelled its gesture then (the note stopped before a second). A UIKit recogniser
+        // keeps the touch it began with whatever is drawn over it; only the system (a call, an alert) cancels it.
+        .overlay {
+            TGHoldRecognizer(delay: 0.24) { phase, translation in
+                switch phase {
+                case .tap: switchMode()
+                case .began:
+                    held = true
+                    if camera { recording.begin(store, lock: false) } else { voice() }
+                case .moved: if held && camera { recording.drag(translation) }
+                case .ended:
+                    if held && camera { recording.released() }
                     held = false
-                    hold = Task {
-                        do { try await Task.sleep(for: .milliseconds(240)) } catch { return }
-                        held = true
-                        if camera { recording.begin(store, lock: false) } else { voice() }
-                    }
+                case .cancelled:
+                    if held && camera && !recording.locked { recording.cancel() }
+                    held = false
                 }
-                if held && camera { recording.drag(value.translation) }
-            }
-            .onEnded { _ in
-                hold?.cancel(); hold = nil
-                if !held { switchMode() } else if camera { recording.released() }
-            })
-        .onChange(of: pressing) { _, down in
-            // 4.3: the press can end before `onEnded` runs (SwiftUI resets the gesture state first). Waiting one turn
-            // lets a normal release send the note; only a press the system cancels (a call, a sheet) still discards it.
-            guard !down else { return }
-            DispatchQueue.main.async {
-                guard let hold else { return }
-                hold.cancel()
-                self.hold = nil
-                if !recording.locked { recording.cancel() }
             }
         }
-        .onDisappear { hold?.cancel(); hold = nil }
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel(store.t(camera ? "Video message" : "Voice message"))
         .accessibilityHint(store.t("Hold to record"))
@@ -399,20 +398,67 @@ struct TGNoteControl: View {
     }
 }
 
+/// 5.0: a tap, or a press held `delay` seconds and then dragged, as UIKit tracks it: the touch stays with the
+/// view it began on even when another view is put over it (the video note's camera).
+@available(iOS 17.0, *)
+private struct TGHoldRecognizer: UIViewRepresentable {
+    enum Phase { case tap, began, moved, ended, cancelled }
+    let delay: Double
+    let action: (Phase, CGSize) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        let press = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.press(_:)))
+        press.minimumPressDuration = delay
+        press.allowableMovement = 10
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tap(_:)))
+        tap.require(toFail: press)
+        view.addGestureRecognizer(press)
+        view.addGestureRecognizer(tap)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) { context.coordinator.action = action }
+
+    @MainActor final class Coordinator: NSObject {
+        var action: ((Phase, CGSize) -> Void)?
+        private var origin = CGPoint.zero
+
+        @objc func tap(_ recognizer: UITapGestureRecognizer) {
+            if recognizer.state == .ended { action?(.tap, .zero) }
+        }
+
+        @objc func press(_ recognizer: UILongPressGestureRecognizer) {
+            let point = recognizer.location(in: nil)
+            let moved = CGSize(width: point.x - origin.x, height: point.y - origin.y)
+            switch recognizer.state {
+            case .began: origin = point; action?(.began, .zero)
+            case .changed: action?(.moved, moved)
+            case .ended: action?(.ended, moved)
+            case .cancelled, .failed: action?(.cancelled, moved)
+            default: break
+            }
+        }
+    }
+}
+
 @available(iOS 17.0, *)
 private struct TGNoteFinder: UIViewRepresentable {
-    let session: AVCaptureSession
+    private let view: Finder
     final class Finder: UIView {
         override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
     }
-    func makeUIView(context: Context) -> Finder {
-        let view = Finder()
+    init(session: AVCaptureSession) {
+        view = Finder()
         if let layer = view.layer as? AVCaptureVideoPreviewLayer {
             layer.session = session
             layer.videoGravity = .resizeAspectFill
         }
-        return view
     }
+    func makeUIView(context: Context) -> Finder { view }
     func updateUIView(_ uiView: Finder, context: Context) {}
 }
 
@@ -452,8 +498,8 @@ struct TGNoteOverlay: View {
                             .background(.black.opacity(0.6), in: Circle()).padding(.bottom, 16)
                     }
                 }
-            } else if note.phase == .capturing, let camera = note.camera {
-                TGNoteFinder(session: camera.session).clipShape(Circle())
+            } else if note.phase == .capturing, let finder = note.finder {
+                finder.clipShape(Circle())
             } else if note.phase != .reviewing { ProgressView().tint(.white) }
             TimelineView(.animation(minimumInterval: 1.0 / 30, paused: note.phase != .capturing && !note.playing)) { tick in
                 let paused = !note.playing && note.preview != nil ? note.seekPosition : nil

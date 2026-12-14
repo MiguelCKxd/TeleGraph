@@ -1,9 +1,9 @@
-"""Drop the desktop-only (Tk) modules from the mobile copy of the shared core.
+"""Drop the desktop-only modules from the mobile copy of the shared core.
 
 Android and iOS Python have no tkinter, so a module that imports it when it is
 loaded, or loads such a module itself, can never run on a phone or a watch.
-They only made the app bigger. The list is computed from the code each time,
-so it follows the desktop repository.
+The Tk dependency closure is computed each time. Standalone desktop helpers
+are excluded separately, without removing any of their callers transitively.
 
 Usage: prune_core.py SRC/tg_ascii   (prints how many modules were removed)
 """
@@ -14,6 +14,16 @@ import sys
 TK = ('tkinter', '_tkinter')
 # Replaced on mobile by a shim (tg_ascii_mobile.core._install_window_shim).
 SHIMMED = {'interface_windows'}
+
+# The standalone desktop launcher, tray, OS integrations, Tk/PyInstaller
+# utilities and build-time dialect generator. The mobile entry points use
+# native integrations instead. Tests also check function-local imports.
+DESKTOP_TOOLS = frozenset({
+    '__main__', 'appearance', 'background', 'decode_pool', 'device_contacts',
+    'instance', 'launcher_names', 'linux_runtime', 'native_auth', 'native_emoji',
+    'notifications', 'saved_windows', 'translations_playful', 'updater',
+    'windows_drop', 'windows_launcher',
+})
 
 
 def module_imports(path, modules):
@@ -54,7 +64,7 @@ def desktop_only(package):
             if name not in dead and needed & (dead - SHIMMED):
                 dead.add(name)
                 changed = True
-    return dead
+    return dead.union(DESKTOP_TOOLS.intersection(modules))
 
 
 def main(package):

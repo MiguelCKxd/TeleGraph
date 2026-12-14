@@ -9,6 +9,9 @@ import android.content.Context
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
 import android.util.LruCache
 import android.view.Gravity
 import android.view.MotionEvent
@@ -119,6 +122,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -495,12 +499,7 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
                             TGViewerControl("✎", Icons.Filled.Edit, store.t("Editar"), modern) {
                                 if (own) asking = true else { replacing = false; editing = photo }
                             }
-                            if (modern && theme.systemMenus) {
-                                TGSystemPopup(asking, { asking = false }, listOf(
-                                    TGSystemItem(store.t("Replace it in the message")) { replacing = true; editing = photo },
-                                    TGSystemItem(store.t("Send it as a new photo")) { replacing = false; editing = photo },
-                                ), Modifier.matchParentSize())
-                            } else TGModernMaterial {
+                            TGModernMaterial {
                                 DropdownMenu(asking, { asking = false }, containerColor = theme.fill(theme.panel)) {
                                     listOf("Replace it in the message" to true, "Send it as a new photo" to false).forEach { (label, inPlace) ->
                                         DropdownMenuItem({ Text(store.t(label), style = theme.style(TGTextStyle.BODY, color = theme.control)) },
@@ -513,12 +512,7 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
                     if (canExport) {
                         Box {
                             TGViewerControl("↓", TGModernIcons.Download, store.t("Save"), modern) { saving = true }
-                            if (modern && theme.systemMenus) {
-                                TGSystemPopup(saving, { saving = false }, listOf(
-                                    TGSystemItem(store.t("Guardar en archivos")) { export("save") },
-                                    TGSystemItem(store.t("Guardar en galería")) { export("save_gallery") },
-                                ), Modifier.matchParentSize())
-                            } else TGModernMaterial {
+                            TGModernMaterial {
                                 DropdownMenu(saving, { saving = false }, containerColor = theme.fill(theme.panel)) {
                                     listOf("Guardar en archivos" to "save", "Guardar en galería" to "save_gallery").forEach { (label, action) ->
                                         DropdownMenuItem({ Text(store.t(label), style = theme.style(TGTextStyle.BODY, color = theme.control)) },
@@ -740,9 +734,8 @@ private fun TGViewerProblem(store: TGStore, retry: () -> Unit, external: (() -> 
 private fun TGViewerVideo(store: TGStore, url: String, poster: String?, active: Boolean, loop: Boolean,
                           external: (() -> Unit)?, toggle: () -> Unit) {
     var broken by remember(url) { mutableStateOf(false) }
-    var ready by remember(url) { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
-    LaunchedEffect(active) { if (!active) ready = false }
+    var ready by remember(url, active, attempt) { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { toggle() }) }, contentAlignment = Alignment.Center) {
         if ((!ready || broken) && poster != null) {
             viewerThumb(poster)?.let { Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
@@ -757,7 +750,7 @@ private fun TGViewerVideo(store: TGStore, url: String, poster: String?, active: 
             }
             if (!ready) CircularProgressIndicator(Modifier.size(32.dp), color = Color.White, strokeWidth = 2.dp)
         }
-        if (broken) TGViewerProblem(store, retry = { broken = false; ready = false; attempt++ }, external = external)
+        if (broken) TGViewerProblem(store, retry = { broken = false; attempt++ }, external = external)
     }
 }
 
@@ -769,8 +762,13 @@ private class TGVideoView(context: Context, private val uri: Uri, private val lo
     : FrameLayout(context), TextureView.SurfaceTextureListener, MediaController.MediaPlayerControl {
     private val texture = TextureView(context)
     private val controller = if (loop) null else MediaController(context)
-    private var player: MediaPlayer? = null
-    private var surface: Surface? = null
+    private val ui = Handler(Looper.getMainLooper())
+    private var session: Session? = null
+    private var duration = 0
+    private var position = 0
+    private var audioSession = 0
+    private var playing = false
+    private var showRequested = false
     private var prepared = false
     private var foreground = true
     private var resumeWhenVisible = true
@@ -779,14 +777,18 @@ private class TGVideoView(context: Context, private val uri: Uri, private val lo
         when (event) {
             Lifecycle.Event.ON_START -> {
                 foreground = true
-                if (prepared && resumeWhenVisible) player?.start()
+                if (prepared && resumeWhenVisible) start()
             }
             Lifecycle.Event.ON_STOP -> {
                 foreground = false
+                showRequested = false
                 controller?.hide()
                 if (prepared) {
-                    resumeWhenVisible = isPlaying()
-                    if (resumeWhenVisible) player?.pause()
+                    resumeWhenVisible = playing
+                    if (playing) {
+                        playing = false
+                        session?.command { pause() }
+                    }
                 }
             }
             else -> Unit
@@ -816,43 +818,156 @@ private class TGVideoView(context: Context, private val uri: Uri, private val lo
         super.onDetachedFromWindow()
     }
 
-    override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
-        val target = Surface(texture).also { surface = it }
-        player = MediaPlayer().apply {
-            setSurface(target)
-            isLooping = loop
-            if (loop) setVolume(0f, 0f)
-            setOnPreparedListener {
-                prepared = true
-                ready()
-                if (foreground && resumeWhenVisible) it.start()
-            }
-            setOnVideoSizeChangedListener { _, w, h -> pictureWidth = w; pictureHeight = h; requestLayout() }
-            setOnBufferingUpdateListener { _, percent -> buffered = percent }
-            setOnErrorListener { _, _, _ -> failed(); true }
-            try {
-                setDataSource(context, uri)
-                prepareAsync()
-            } catch (_: Exception) {
-                failed()
+    // Opening the local HTTP stream and tearing down a decoder can each block for
+    // a frame. Keep the player and all of its callbacks on the same Looper. The
+    // view only accepts results from the session still attached to its texture.
+    private inner class Session(private val target: Surface) {
+        private val thread = HandlerThread("TGViewerVideo").apply { start() }
+        private val worker = Handler(thread.looper)
+        private var player: MediaPlayer? = null
+        private var seekRevision = 0
+        private val drained = CompletableDeferred<Unit>()
+        @Volatile private var closed = false
+
+        private fun report(update: () -> Unit) {
+            ui.post { if (!closed && session === this) update() }
+        }
+
+        fun command(action: MediaPlayer.() -> Unit) {
+            worker.post {
+                if (!closed) try {
+                    player?.action()
+                } catch (_: IllegalStateException) {
+                    report { failed() }
+                }
             }
         }
+
+        fun open() {
+            worker.post {
+                if (closed) return@post
+                try {
+                    val media = MediaPlayer()
+                    player = media
+                    media.setSurface(target)
+                    media.isLooping = loop
+                    if (loop) media.setVolume(0f, 0f)
+                    media.setOnPreparedListener {
+                        val length = it.duration
+                        val audio = it.audioSessionId
+                        val hasPicture = it.videoWidth > 0 && it.videoHeight > 0
+                        report {
+                            duration = length
+                            audioSession = audio
+                            prepared = true
+                            if (!hasPicture) ready()
+                            if (foreground && resumeWhenVisible) start()
+                        }
+                    }
+                    media.setOnInfoListener { _, info, _ ->
+                        // Keep the poster until the decoder has actually rendered a frame.
+                        if (info == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) report { ready() }
+                        false
+                    }
+                    media.setOnVideoSizeChangedListener { _, w, h ->
+                        report {
+                            if (w != pictureWidth || h != pictureHeight) {
+                                pictureWidth = w
+                                pictureHeight = h
+                                requestLayout()
+                            }
+                        }
+                    }
+                    media.setOnBufferingUpdateListener { _, percent -> report { buffered = percent } }
+                    media.setOnCompletionListener { report { playing = false; position = duration } }
+                    media.setOnErrorListener { _, _, _ -> report { failed() }; true }
+                    media.setDataSource(context, uri)
+                    if (!closed) media.prepareAsync()
+                } catch (_: Exception) {
+                    report { failed() }
+                }
+            }
+        }
+
+        fun seek(position: Int) {
+            seekRevision++
+            command { seekTo(position) }
+        }
+
+        fun readPosition(show: Boolean = false) {
+            val revision = seekRevision
+            command {
+                val current = currentPosition
+                report {
+                    if (revision == seekRevision) position = current
+                    if (show && showRequested && foreground && isAttachedToWindow) {
+                        showRequested = false
+                        controller?.show()
+                        ui.postDelayed(progress, 200)
+                    }
+                }
+            }
+        }
+
+        // The view and the decoder may finish in either order. The TextureView
+        // hands us its texture only on destruction. Never abandon the buffer queue
+        // while the player is still returning frames to it.
+        fun releaseTexture(image: SurfaceTexture) {
+            drained.invokeOnCompletion { image.release() }
+        }
+
+        fun close() {
+            if (closed) return
+            closed = true
+            worker.post {
+                try {
+                    player?.release()
+                } finally {
+                    player = null
+                    target.release()
+                    drained.complete(Unit)
+                    thread.quit()
+                }
+            }
+        }
+    }
+
+    override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
+        session = Session(Surface(texture))
+        session?.open()
     }
 
     override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = Unit
     override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
     override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+        val current = session ?: return true
         release()
-        return true
+        session = null
+        current.releaseTexture(texture)
+        return false
     }
 
     fun release() {
+        showRequested = false
         controller?.hide()
-        player?.release()
-        player = null
+        ui.removeCallbacksAndMessages(null)
+        session?.close()
         prepared = false
-        surface?.release()
-        surface = null
+        playing = false
+        duration = 0
+        position = 0
+        audioSession = 0
+        buffered = 0
+    }
+
+    // MediaController reads synchronously on the UI thread. Refresh its position
+    // only while the controls are visible, without a binder call in layout.
+    private val progress = object : Runnable {
+        override fun run() {
+            if (controller?.isShowing != true) return
+            session?.readPosition()
+            ui.postDelayed(this, 200)
+        }
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -867,25 +982,40 @@ private class TGVideoView(context: Context, private val uri: Uri, private val lo
     @android.annotation.SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         // Not consumed: the viewer's own tap (the bars) and drag (closing) still see it.
-        if (event.actionMasked == MotionEvent.ACTION_DOWN && prepared) controller?.let { if (it.isShowing) it.hide() else it.show() }
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && prepared) controller?.let {
+            ui.removeCallbacks(progress)
+            showRequested = !it.isShowing && !showRequested
+            if (showRequested) session?.readPosition(show = true) else it.hide()
+        }
         return false
     }
 
     override fun start() {
         resumeWhenVisible = true
-        if (foreground && prepared) player?.start()
+        if (foreground && prepared) {
+            playing = true
+            session?.command { start() }
+        }
     }
     override fun pause() {
         resumeWhenVisible = false
-        if (prepared) player?.pause()
+        if (prepared) {
+            playing = false
+            session?.command { pause() }
+        }
     }
-    override fun getDuration(): Int = if (prepared) player?.duration ?: 0 else 0
-    override fun getCurrentPosition(): Int = if (prepared) player?.currentPosition ?: 0 else 0
-    override fun seekTo(position: Int) { if (prepared) player?.seekTo(position) }
-    override fun isPlaying(): Boolean = prepared && player?.isPlaying == true
+    override fun getDuration(): Int = duration
+    override fun getCurrentPosition(): Int = position
+    override fun seekTo(position: Int) {
+        if (prepared) {
+            this.position = position
+            session?.seek(position)
+        }
+    }
+    override fun isPlaying(): Boolean = playing
     override fun getBufferPercentage(): Int = buffered
     override fun canPause(): Boolean = true
     override fun canSeekBackward(): Boolean = true
     override fun canSeekForward(): Boolean = true
-    override fun getAudioSessionId(): Int = player?.audioSessionId ?: 0
+    override fun getAudioSessionId(): Int = audioSession
 }

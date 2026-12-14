@@ -1,7 +1,7 @@
 [tool.briefcase]
 project_name = "TG-ASCII"
 bundle = "org.tgas"
-version = "4.3.0"
+version = "5.0.0"
 url = "https://github.com/MiguelCKxd/TeleGraph"
 license.file = "LICENSE"
 author = "TeleGraph"
@@ -22,7 +22,7 @@ requires = ["toga-cocoa~=0.5.7"]
 [tool.briefcase.app.tg_ascii_mobile.iOS]
 requires = ["toga-iOS~=0.5.7"]
 # iPhone, iPad, Watch and notification extension share the candidate build.
-info."CFBundleVersion" = "1"
+info."CFBundleVersion" = "2"
 # Only standard encryption (HTTPS/MTProto via system and Python libraries): exempt, as in TestFlight 3.4–3.5.
 info."ITSAppUsesNonExemptEncryption" = false
 info."NSAppTransportSecurity" = { NSAllowsLocalNetworking = true }

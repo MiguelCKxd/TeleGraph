@@ -377,7 +377,11 @@ final class TGWindows: ObservableObject {
     @Published private(set) var items: [TGWindowChat] = []
     @Published private(set) var layout = "auto"
     @Published var listing = false
-    @Published private(set) var viewport = CGSize(width: 380, height: 600)
+    /// 5.0: only the width is published (it decides one or two columns). The height changes with the keyboard
+    /// and every frame of a resize, and only places new chat windows, so it is read when one opens.
+    @Published private(set) var viewportWidth: CGFloat = 380
+    private var viewportHeight: CGFloat = 600
+    var viewport: CGSize { CGSize(width: viewportWidth, height: viewportHeight) }
     /// Phase 4a: the list's width beside the chat (`side_width`): 0 by default, 1 hidden, else points.
     @Published private(set) var sideWidth: Double = 0
     private var restored: String?
@@ -392,7 +396,11 @@ final class TGWindows: ObservableObject {
 
     var wide: Bool { layout != "single" && viewport.width / textScale >= (layout == "double" ? 560 : 760) }
 
-    func measure(_ size: CGSize) { if size.width > 0, size.height > 0, size != viewport { viewport = size } }
+    func measure(_ size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        viewportHeight = size.height
+        if size.width != viewportWidth { viewportWidth = size.width }
+    }
 
     func measure(text size: DynamicTypeSize) {
         let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))

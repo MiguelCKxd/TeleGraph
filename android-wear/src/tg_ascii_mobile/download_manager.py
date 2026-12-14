@@ -1,6 +1,6 @@
 """Explicit user downloads, independent of the lifetime of an HTTP request.
 
-Transfers stream through the existing backend; retries start at byte zero.
+Transfers use the backend's contiguous checkpoint for resumable documents.
 Only metadata crosses the UI bridge. Each job owns its temporary directory,
 never a shared preview/cache entry or a copy exported by the system.
 """
@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 import time
 import uuid
+from telethon import errors
 from telethon.errors import RPCError
 
 from tg_ascii.flood_control import FLOOD_ERRORS, wait_seconds
@@ -36,6 +37,10 @@ ACTIVE = frozenset(('queued', 'downloading', 'cancelling', 'pausing', 'opening')
 MAX_FLOOD_WAITS = 200
 MAX_FLOOD_SECONDS = 15 * 60
 FLOOD_MARGIN = 0.6
+NETWORK_DELAYS = (.25, .75)
+NETWORK_ERRNOS = {errno.ENETDOWN, errno.ENETRESET, errno.ENETUNREACH, errno.EHOSTUNREACH}
+REFERENCE_ERRORS = (errors.FileReferenceExpiredError, errors.FilerefUpgradeNeededError,
+                    errors.FileReferenceEmptyError)
 # 3.5.1: entries last as long as «Keep histories» says (0 = unlimited);
 # only this many of the newest are listed at once.
 HISTORY_SHOWN = 2000
@@ -204,6 +209,13 @@ def filename(value):
     return name if name not in ('', '.', '..') else 'file'
 
 
+def interrupted(error):
+    # A phone switching networks may report a plain OSError. Never retry
+    # local storage, permission or quota failures as connectivity problems.
+    return (isinstance(error, (ConnectionError, TimeoutError, errors.TimedOutError, errors.ServerError))
+            or isinstance(error, OSError) and error.errno in NETWORK_ERRNOS)
+
+
 def failure(error):
     if isinstance(error, RPCError):
         name = type(error).__name__
@@ -214,8 +226,10 @@ def failure(error):
             return 'unavailable'
     if isinstance(error, PermissionError):
         return 'permission'
-    if isinstance(error, TimeoutError):
+    if isinstance(error, (TimeoutError, errors.TimedOutError)):
         return 'timeout'
+    if isinstance(error, errors.ServerError):
+        return 'network'
     if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT):
         return 'storage_full'
     if isinstance(error, (ConnectionError, OSError)):
@@ -252,6 +266,7 @@ class Download:
     cancel_requested: bool = False
     pause_requested: bool = False
     partial_path: Path | None = None
+    wakeup: asyncio.Event | None = None
 
     def snapshot(self):
         percent = None
@@ -334,7 +349,7 @@ class DownloadManager:
         return job.snapshot()
 
     def launch(self, job, *, resume=False):
-        if resume and job.partial_path is not None and job.partial_path.is_file():
+        if resume and (job.path is not None or job.partial_path is not None and job.partial_path.is_file()):
             job.state, job.error = 'queued', None
         else:
             job.state, job.current, job.total, job.expected, job.error = 'queued', 0, None, None, None
@@ -362,8 +377,19 @@ class DownloadManager:
             if record.get('ttl', 0) or record.get('expires_at'):
                 raise PermissionError('Protected content')
         else:
-            message = await asyncio.wait_for(job.backend.checked_message(job.peer, job.ident), 30)
-            entity = await asyncio.wait_for(job.backend.client.get_entity(job.peer), 30)
+            # Both independent reads are required, before and after transfer.
+            # Do not let a failed check leave its sibling running on logout.
+            checks = (asyncio.create_task(job.backend.checked_message(job.peer, job.ident)),
+                      asyncio.create_task(job.backend.client.get_entity(job.peer)))
+            try:
+                async with asyncio.timeout(30):
+                    message, entity = await asyncio.gather(*checks)
+            except BaseException:
+                for task in checks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*checks, return_exceptions=True)
+                raise
             if (getattr(entity, 'noforwards', False) or getattr(message, 'noforwards', False)
                     or getattr(message, 'protected', False) or has_expiry(message)):
                 raise PermissionError('Protected content')
@@ -395,95 +421,145 @@ class DownloadManager:
         except OSError:
             return None
 
+    async def transfer(self, job):
+        self.check(job)
+        job.state = 'downloading'
+        self.publish(job)
+        message, media = await self.checked_source(job)
+        identity = media_identity(media)
+        if (job.path is not None or job.partial_path is not None) and job.identity != identity:
+            raise LookupError('The attachment changed.')
+        job.identity = identity
+        details = getattr(message, 'file', None)
+        job.name = filename(getattr(details, 'name', None) or getattr(message, 'filename', None)
+                            or getattr(media, 'file_name', None))
+        total = getattr(details, 'size', None) or getattr(message, 'size', None) or getattr(media, 'size', None)
+        if isinstance(total, int) and total > 0:
+            if job.expected and job.expected != total:
+                raise LookupError('The attachment changed.')
+            job.total = job.expected = total
+        if job.path is None or not job.path.is_file():
+            job.path = await self.cached(job, message)
+        if job.path is None:
+            if job.directory is None:
+                job.directory = self.core.root / FOLDER / job.id
+                job.directory.mkdir(parents=True, exist_ok=False, mode=0o700)
+            else:
+                job.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if job.partial_path is None:
+                job.partial_path = job.directory / f'.{job.id}.part'
+            def progress(current, total):
+                self.check(job)
+                if job.state != 'downloading':
+                    raise asyncio.CancelledError()
+                # Absolute bytes of the current attempt, including a
+                # transport retry reset; never add successive callbacks.
+                job.current = max(0, int(current))
+                if job.expected:
+                    # Encrypted files may report padded transport bytes;
+                    # the known final plaintext size stays authoritative.
+                    job.current = min(job.current, job.expected)
+                elif isinstance(total, int) and total > 0:
+                    job.total = total
+                self.publish(job, force=False)
+            kwargs = {'progress': progress, 'quality': 'original'}
+            try:
+                if 'partial_path' in inspect.signature(job.backend.download_media).parameters:
+                    kwargs['partial_path'] = job.partial_path
+            except (TypeError, ValueError):
+                pass
+            path = await job.backend.download_media(media, job.directory / job.name, **kwargs)
+            if not path:
+                raise LookupError('media')
+            job.partial_path = None
+            job.path = Path(path)
+            if not job.path.resolve().is_relative_to(job.directory.resolve()) or job.path.is_symlink():
+                raise PermissionError('Unexpected download path')
+            if job.name == 'file':
+                job.name = job.path.name
+        self.check(job)
+        # Revalidate protection/expiration before exposing a completed
+        # file, including transfers that refreshed their FileReference.
+        _, current_media = await self.checked_source(job)
+        if identity is not None and media_identity(current_media) != identity:
+            raise LookupError('The attachment changed.')
+        size = job.path.stat().st_size
+        if job.expected and size != job.expected:
+            raise OSError('Incomplete download')
+        job.current, job.total = size, size or None
+        job.state = 'ready'
+        self.history.record(job)
+        self.trim(job)
+        self.publish(job)
+
+    def reconnected(self, account, backend):
+        # A foreground wake shortens a transport backoff only. Never skip
+        # FLOOD_WAIT, relaunch a paused job or wake a replaced account.
+        for job in self.jobs.values():
+            if job.account == account and job.backend is backend and job.wakeup is not None:
+                job.wakeup.set()
+
+    @staticmethod
+    def checkpoint(job):
+        if job.partial_path is None:
+            return False
+        try:
+            job.current = job.partial_path.stat().st_size
+        except OSError:
+            return False
+        return job.current > 0 and job.identity is not None
+
     async def run(self, job):
         generation = job.attempt
+        waits = retries = refreshes = 0
         try:
-            async with self.slots:
-                waits = 0
-                while True:
+            while True:
+                try:
+                    async with self.slots:
+                        await self.transfer(job)
+                    return
+                except FLOOD_ERRORS as error:
+                    seconds = wait_seconds(error)
+                    waits += 1
+                    if waits > MAX_FLOOD_WAITS or seconds > MAX_FLOOD_SECONDS:
+                        raise
+                    self.checkpoint(job)
+                    await asyncio.sleep(seconds + FLOOD_MARGIN)
+                except REFERENCE_ERRORS:
+                    # checked_source obtains a fresh reference on the next pass.
+                    if refreshes:
+                        raise
+                    refreshes += 1
+                    self.checkpoint(job)
+                except (OSError, errors.TimedOutError, errors.ServerError) as error:
+                    if not interrupted(error):
+                        raise
+                    if retries < len(NETWORK_DELAYS):
+                        delay = NETWORK_DELAYS[retries]
+                    elif retries == len(NETWORK_DELAYS) and getattr(self.core, 'in_background', False):
+                        # Give the shell a chance to reconnect without holding a
+                        # transfer slot. A missing wake cannot strand the job.
+                        delay = 60
+                    else:
+                        raise
+                    retries += 1
+                    self.checkpoint(job)
+                    job.wakeup = asyncio.Event()
                     try:
-                        self.check(job)
-                        job.state = 'downloading'
-                        self.publish(job)
-                        message, media = await self.checked_source(job)
-                        identity = media_identity(media)
-                        job.identity = identity
-                        details = getattr(message, 'file', None)
-                        job.name = filename(getattr(details, 'name', None) or getattr(message, 'filename', None)
-                                            or getattr(media, 'file_name', None))
-                        total = getattr(details, 'size', None) or getattr(message, 'size', None) or getattr(media, 'size', None)
-                        if isinstance(total, int) and total > 0:
-                            job.total = job.expected = total
-                        if job.path is None or not job.path.is_file():
-                            job.path = await self.cached(job, message)
-                        if job.path is None:
-                            if job.directory is None:
-                                job.directory = self.core.root / FOLDER / job.id
-                                job.directory.mkdir(parents=True, exist_ok=False, mode=0o700)
-                            else:
-                                job.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-                            if job.partial_path is None:
-                                job.partial_path = job.directory / f'.{job.id}.part'
-                            def progress(current, total):
-                                self.check(job)
-                                if job.state != 'downloading':
-                                    raise asyncio.CancelledError()
-                                # Absolute bytes of the current attempt, including a
-                                # transport retry reset; never add successive callbacks.
-                                job.current = max(0, int(current))
-                                if job.expected:
-                                    # Encrypted files may report padded transport bytes;
-                                    # the known final plaintext size stays authoritative.
-                                    job.current = min(job.current, job.expected)
-                                elif isinstance(total, int) and total > 0:
-                                    job.total = total
-                                self.publish(job, force=False)
-                            kwargs = {'progress': progress, 'quality': 'original'}
-                            try:
-                                if 'partial_path' in inspect.signature(job.backend.download_media).parameters:
-                                    kwargs['partial_path'] = job.partial_path
-                            except (TypeError, ValueError):
-                                pass
-                            path = await job.backend.download_media(media, job.directory / job.name, **kwargs)
-                            if not path:
-                                raise LookupError('media')
-                            job.partial_path = None
-                            job.path = Path(path)
-                            if not job.path.resolve().is_relative_to(job.directory.resolve()) or job.path.is_symlink():
-                                raise PermissionError('Unexpected download path')
-                            if job.name == 'file':
-                                job.name = job.path.name
-                        self.check(job)
-                        # Revalidate protection/expiration before exposing a completed
-                        # file, including transfers that refreshed their FileReference.
-                        _, current_media = await self.checked_source(job)
-                        if identity is not None and media_identity(current_media) != identity:
-                            raise LookupError('The attachment changed.')
-                        size = job.path.stat().st_size
-                        if job.expected and size != job.expected:
-                            raise OSError('Incomplete download')
-                        job.current, job.total = size, size or None
-                        job.state = 'ready'
-                        self.history.record(job)
-                        self.trim(job)
-                        self.publish(job)
-                        break
-                    except FLOOD_ERRORS as error:
-                        # Wait as long as Telegram asks and go on from the bytes already
-                        # written (or the finished file), instead of failing the download.
-                        seconds = wait_seconds(error)
-                        waits += 1
-                        if job.attempt != generation or waits > MAX_FLOOD_WAITS or seconds > MAX_FLOOD_SECONDS:
-                            raise
-                        await asyncio.sleep(seconds + FLOOD_MARGIN)
-                        self.check(job)
-                        if job.state != 'downloading':
-                            raise asyncio.CancelledError()
-
+                        async with asyncio.timeout(delay):
+                            await job.wakeup.wait()
+                    except TimeoutError:
+                        pass
+                    finally:
+                        job.wakeup = None
+                self.check(job)
+                if job.attempt != generation or job.state != 'downloading':
+                    raise asyncio.CancelledError()
         except asyncio.CancelledError:
             if job.attempt != generation:
                 return  # A newer attempt owns the job, its directory and its partial file.
             if job.pause_requested:
+                self.checkpoint(job)
                 job.state, job.error = 'paused', None
                 self.publish(job)
             else:
@@ -495,8 +571,12 @@ class DownloadManager:
             if job.attempt != generation:
                 return
             job.state, job.error = 'failed', failure(error)
+            if interrupted(error) and self.checkpoint(job):
+                # Explicit Retry may continue an identified, owned partial.
+                self.trim(job)
+            else:
+                self.cleanup(job)
             self.history.record(job)
-            self.cleanup(job)
             self.publish(job)
 
     def cleanup(self, job):
@@ -600,7 +680,7 @@ class DownloadManager:
         job = self.get(ident, account)
         if job.state in ACTIVE:
             raise ValueError('The download is still active.')
-        if job.state == 'paused':
+        if job.state in ('paused', 'failed'):
             self.cleanup(job)
         self.jobs.pop(job.id, None)
         self.revision += 1
@@ -616,7 +696,7 @@ class DownloadManager:
         if job.state in ('failed', 'cancelled'):
             if sum(item.state in ACTIVE for item in self.jobs.values()) >= self.max_pending:
                 raise ValueError('Download queue is full.')
-            self.launch(job)
+            self.launch(job, resume=True)
         return job.snapshot()
 
     async def open(self, ident, action, account):

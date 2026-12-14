@@ -368,7 +368,7 @@ fun TGChooserView(store: TGStore, state: TGState) {
 @Composable
 fun TGAccountAvatar(store: TGStore, account: TGAccount) {
     val theme = LocalTGTheme.current
-    val photo by produceState<ImageBitmap?>(null, account.key) {
+    val photo by produceState<ImageBitmap?>(null, account.key, LocalTGResourceKey.current) {
         value = withContext(Dispatchers.IO) {
             runCatching {
                 val url = java.net.URI(store.client.resource("/account-avatar", mapOf("account" to account.key))).toURL()

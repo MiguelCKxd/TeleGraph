@@ -292,6 +292,53 @@ def ios_phone_privacy(project, text):
     return text
 
 
+# App Store Connect warning 90626: every SiriKit intent in INIntentsSupported (configure_siri.py) needs
+# example phrases in the development language, in AppIntentVocabulary.plist. Only Siri reads them.
+SIRI_PHRASES = {
+    'INSendMessageIntent': ['Send a message to Ana with TeleGraph', 'Tell Luis I am on my way in TeleGraph'],
+    'INSearchForMessagesIntent': ['Read my new TeleGraph messages', 'Do I have new messages in TeleGraph'],
+    'INSetMessageAttributeIntent': ['Mark my TeleGraph messages as read'],
+}
+
+
+def ios_siri_vocabulary(project, text):
+    """Add en.lproj/AppIntentVocabulary.plist with the Siri example phrases to the phone's bundle."""
+    import plistlib
+
+    folder = project.parent.parent / 'TGASCII' / 'en.lproj'
+    folder.mkdir(parents=True, exist_ok=True)
+    phrases = [{'IntentName': name, 'IntentExamples': examples} for name, examples in SIRI_PHRASES.items()]
+    (folder / 'AppIntentVocabulary.plist').write_bytes(plistlib.dumps({'IntentPhrases': phrases}))
+    group = '50A500000000000000000003'
+    ref = '50A500000000000000000004'
+    resource = '50A500000000000000000005'
+    if resource in text:
+        return text
+    entries = (
+        ('PBXFileReference', f'{ref} /* en */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.xml; '
+         'name = en; path = en.lproj/AppIntentVocabulary.plist; sourceTree = "<group>"; };'),
+        ('PBXBuildFile', f'{resource} /* AppIntentVocabulary.plist in Resources */ = {{isa = PBXBuildFile; '
+         f'fileRef = {group} /* AppIntentVocabulary.plist */; }};'),
+        ('PBXVariantGroup', f'{group} /* AppIntentVocabulary.plist */ = {{\n\t\t\tisa = PBXVariantGroup;\n'
+         f'\t\t\tchildren = (\n\t\t\t\t{ref} /* en */,\n\t\t\t);\n\t\t\tname = AppIntentVocabulary.plist;\n'
+         '\t\t\tsourceTree = "<group>";\n\t\t};'),
+        ('/* InfoPlist.strings */,', f'{group} /* AppIntentVocabulary.plist */,'),
+        ('/* InfoPlist.strings in Resources */,', f'{resource} /* AppIntentVocabulary.plist in Resources */,'),
+    )
+    for anchor, entry in entries:
+        if anchor.startswith('PBX'):
+            anchor = f'/* Begin {anchor} section */'
+            if text.count(anchor) != 1:
+                raise ValueError(f'Missing Xcode section for the Siri vocabulary: {anchor}')
+            text = text.replace(anchor, anchor + '\n\t\t' + entry)
+        else:
+            line = re.compile(r'^([ \t]*)[^\n]*' + re.escape(anchor) + r'$', re.M)
+            text, count = line.subn(lambda m: m[0] + '\n' + m[1] + entry, text)
+            if count != 1:
+                raise ValueError('Could not locate InfoPlist.strings in the phone resources and group')
+    return text
+
+
 def ios_calls_framework(project, text):
     import json
     import plistlib
@@ -499,11 +546,12 @@ if platform == 'android':
                 text = text.replace('<application', f'<uses-feature android:name="{feature}" android:required="false" />\n    <application', 1)
         # The keep-alive service: remoteMessaging, or specialUse in the Google Play build (play_config.py).
         sys.path.insert(0, str(Path(__file__).resolve().parent / 'android'))
-        from play_config import keep_alive_service
+        from play_config import keep_alive_service, keep_alive_source
         text = keep_alive_service(text, STORE == 'play')
         java = build / 'android' / 'gradle' / 'app' / 'src' / 'main' / 'java' / 'org' / 'tgas' / 'keepalive'
         java.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(Path(__file__).with_name('android') / 'KeepAliveService.java', java / 'KeepAliveService.java')
+        source = (Path(__file__).with_name('android') / 'KeepAliveService.java').read_text(encoding='utf-8')
+        (java / 'KeepAliveService.java').write_text(keep_alive_source(source, STORE == 'play'), encoding='utf-8')
         calls = java.parent / 'calls'
         calls.mkdir(exist_ok=True)
         shutil.copyfile(Path(__file__).with_name('android') / 'CallCallbacks.java', calls / 'CallCallbacks.java')
@@ -582,7 +630,14 @@ if platform == 'android':
         target = res / folder.name
         target.mkdir(exist_ok=True)
         for icon in folder.glob('*.png'):
-            shutil.copyfile(icon, target / icon.name)
+            # The default alias uses ic_launcher, copied above. Clean only its unused staging copies.
+            if icon.name in ('ic_launcher_default.png', 'ic_launcher_default_round.png'):
+                (target / icon.name).unlink(missing_ok=True)
+            else:
+                shutil.copyfile(icon, target / icon.name)
+    from launcher_art import android_wordmarks
+    variants = (choice[0] for key, choice in NATIVE_LOGOS.items() if key not in LEGACY)
+    (res / 'values' / 'tg_launcher_paths.xml').write_text(android_wordmarks(variants), encoding='utf-8')
     vectors = res / 'mipmap-anydpi-v21'
     vectors.mkdir(exist_ok=True)
     for key, choice in NATIVE_LOGOS.items():
@@ -718,6 +773,7 @@ elif platform == 'ios':
             from prune_ios_support import clean_incremental_frameworks
             text = clean_incremental_frameworks(text)
         text = ios_phone_privacy(project, text)
+        text = ios_siri_vocabulary(project, text)
         text = ios_release_optimizations(text)
         project.write_text(ios_calls_framework(project, text))
     # ITMS-91061: Apple requires a privacy manifest in every framework that
@@ -816,3 +872,9 @@ elif platform == 'ios':
     from prune_ios_support import prune_ios_support
     print('iOS Python support:', prune_ios_support(build / 'ios' / 'xcode'))
     print('iOS id ->', IOS_ID, VERSION, IOS_BUILD)
+
+# Compile the mobile overlays from this exact Briefcase copy, with fresh imports.
+if platform in ('ios', 'android'):
+    import subprocess
+    subprocess.run([sys.executable, '-I', '-B', str(Path(__file__).with_name('pack_languages.py')),
+                    str(build), platform], check=True)

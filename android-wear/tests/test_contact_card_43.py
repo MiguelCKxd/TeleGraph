@@ -14,7 +14,7 @@ class GrowsFromTheHeaderPhoto(TestCase):
     def test_ios_source_is_outside_the_system_bar(self):
         chat = read('native/ios/App/TGModernChatView.swift')
         # The photo inside the toolbar only reports where it is; the zoom's source is its copy over the chat.
-        self.assertIn('photoFrame = $0', chat)
+        self.assertIn('photoFrame.rect = $0', chat)
         self.assertIn('.overlay(alignment: .topLeading) { photoSource }', chat)
         self.assertIn('tgZoomSource(whole.id, in: hero, true, circle: photoFrame.width)', chat)
         title = chat[chat.index('TGModernChatAvatar(store: store, chat: whole, size: 34)'):][:200]
@@ -38,8 +38,11 @@ class StopsTakingTouchesWhenLeaving(TestCase):
         self.assertIn('.modifier(TGLeavingStopsTouches())', read('native/ios/App/TGModernChatView.swift'))
 
     def test_android(self):
-        listing = read('native/android/App/TGModernChatList.kt')
-        self.assertIn('if (layer.closing || back > 0f) {', listing)
+        motion = read('native/android/App/TGLayerMotion.kt')
+        self.assertIn('val leaving by derivedStateOf { closing || back > 0f }', motion)
+        self.assertIn('if (layer.leaving) {', motion)
+        for name in ('TGChatList.kt', 'TGModernChatList.kt'):
+            self.assertIn('TGLeavingShield(layer)', read('native/android/App/' + name))
 
 
 class StatusOpensItsPack(TestCase):

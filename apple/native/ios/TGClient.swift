@@ -102,15 +102,37 @@ public struct TGEvent: Decodable, Sendable {
 
 /// The connection to the core's local server: 127.0.0.1, a random port and a per-launch token.
 public final class TGClient: @unchecked Sendable {
-    public let base: URL
-    private let token: String
+    /// 5.0: where the core listens. iOS closes the local server in the background and the app starts it again on
+    /// another port; the same client (and the clients bound from it) then follow the new address.
+    private final class Endpoint: @unchecked Sendable {
+        private let lock = NSLock()
+        private var url: URL
+        private var secret: String
+
+        init(port: Int, token: String) {
+            url = URL(string: "http://127.0.0.1:\(port)")!
+            secret = token
+        }
+
+        var base: URL { lock.lock(); defer { lock.unlock() }; return url }
+        var token: String { lock.lock(); defer { lock.unlock() }; return secret }
+
+        func move(port: Int, token: String) {
+            lock.lock(); defer { lock.unlock() }
+            url = URL(string: "http://127.0.0.1:\(port)")!
+            secret = token
+        }
+    }
+
+    private let endpoint: Endpoint
+    public var base: URL { endpoint.base }
+    private var token: String { endpoint.token }
     /// Set for a chat in its own window, bound to one account (X-TG-Window-Account).
     public let windowAccount: String?
     private let session: URLSession
 
     public init(port: Int, token: String, windowAccount: String? = nil) {
-        base = URL(string: "http://127.0.0.1:\(port)")!
-        self.token = token
+        endpoint = Endpoint(port: port, token: token)
         self.windowAccount = windowAccount
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 180  // the core bounds its own waits
@@ -121,11 +143,13 @@ public final class TGClient: @unchecked Sendable {
     }
 
     private init(sharing owner: TGClient, windowAccount: String) {
-        base = owner.base
-        token = owner.token
+        endpoint = owner.endpoint
         session = owner.session
         self.windowAccount = windowAccount
     }
+
+    /// The core's local server came back on `port` with `token`: every later request goes there.
+    public func move(port: Int, token: String) { endpoint.move(port: port, token: token) }
 
     /// Keep a workflow on its starting account, including resource URLs, uploads and HTTP retries.
     public func bound(to account: String) -> TGClient {
@@ -143,12 +167,14 @@ public final class TGClient: @unchecked Sendable {
 
     /// POST /api/<method>. Retries while the local server comes back, like the web interface did.
     public func call(_ method: String, _ params: [String: JSONValue]) async throws -> JSONValue {
-        var request = request(base.appendingPathComponent("api/" + method), method: "POST")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(JSONValue.object(params))
+        let body = try JSONEncoder().encode(JSONValue.object(params))
         var attempt = 0
         while true {
             try Task.checkCancellation()
+            // Built for each attempt: a retry after the server moved goes to its new port.
+            var request = request(base.appendingPathComponent("api/" + method), method: "POST")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
             do {
                 let (data, response) = try await session.data(for: request)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -205,19 +231,27 @@ public final class TGClient: @unchecked Sendable {
         AsyncStream { continuation in
             let task = Task { () async -> Void in
                 var first = true
+                // 5.0: a stream that was up (the app came back from the background, where iOS cut it) is asked for
+                // again at once; failures in a row then wait 0.25, 0.5 and at most 1 s (the server's "retry: 1000").
+                // A fixed second left the screens a second behind every time the app was opened again.
+                var delay: UInt64 = 0
+                let decoder = JSONDecoder()
                 while !Task.isCancelled {
                     do {
                         let (bytes, response) = try await session.bytes(for: request(base.appendingPathComponent("events")))
                         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw TGClientError.reconnecting }
                         if !first { continuation.yield(TGEvent(type: "reconnected", data: .null, account: nil)) }
                         first = false
+                        let opened = Date()
+                        defer { if Date().timeIntervalSince(opened) > 3 { delay = 0 } }
                         for try await line in bytes.lines where line.hasPrefix("data: ") {
-                            if let event = try? JSONDecoder().decode(TGEvent.self, from: Data(line.dropFirst(6).utf8)) {
+                            if let event = try? decoder.decode(TGEvent.self, from: Data(line.dropFirst(6).utf8)) {
                                 continuation.yield(event)
                             }
                         }
                     } catch {}
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)  // the server's "retry: 1000"
+                    if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
+                    delay = min(max(delay * 2, 250_000_000), 1_000_000_000)
                 }
                 continuation.finish()
             }

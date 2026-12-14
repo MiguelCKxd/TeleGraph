@@ -548,19 +548,40 @@ struct TGBackdrop: View {
             // The picture covers the place it is given and no more: filling it must not widen the screen
             // it sits behind (in «Clásico» it is a layer of the screen's ZStack).
             Color.clear.overlay {
-                AsyncImage(url: store.client.resource("/background", ["name": picture])) { phase in
-                    if let image = phase.image {
-                        ZStack {
-                            image.resizable().scaledToFill()
-                            theme.background.opacity(Double(theme.dim) / 100)
-                        }
-                    }
-                }
+                TGBackdropPicture(url: store.client.resource("/background", ["name": picture]),
+                                  dim: theme.background.opacity(Double(theme.dim) / 100))
             }
             .clipped()
             .ignoresSafeArea()
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+        }
+    }
+}
+
+/// 5.0: the background picture through `TGPictureCache`: decoded once off the main thread and drawn at once on
+/// every later screen, where `AsyncImage` loaded and decoded it again each time (plain colour, then the picture).
+@available(iOS 17.0, *)
+private struct TGBackdropPicture: View {
+    let url: URL
+    let dim: Color
+    @State private var loaded: UIImage?
+    @Environment(\.displayScale) private var scale
+
+    /// Enough for the picture to cover the screen in either orientation.
+    private var side: CGFloat { max(UIScreen.main.bounds.width, UIScreen.main.bounds.height) }
+
+    var body: some View {
+        Group {
+            if let image = loaded ?? TGPictureCache.cached(url, side: side) {
+                ZStack {
+                    Image(uiImage: image).resizable().scaledToFill()
+                    dim
+                }
+            }
+        }
+        .task(id: TGPictureCache.key(url, side: side)) {
+            loaded = await TGPictureCache.load(url, side: side, scale: scale)
         }
     }
 }

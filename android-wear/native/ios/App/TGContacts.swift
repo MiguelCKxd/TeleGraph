@@ -260,17 +260,25 @@ public final class TGContacts: ObservableObject {
 
 // MARK: navigation
 
+/// 5.0: the closure in a box that compares equal: the homes make a new closure on every redraw, and a closure
+/// never compares equal, so every screen that reads it was redrawn with them. All of them call the same router.
+@available(iOS 17.0, *)
+private struct TGNavigation: Equatable {
+    let go: (TGRoute) -> Void
+    static func == (lhs: TGNavigation, rhs: TGNavigation) -> Bool { true }
+}
+
 @available(iOS 17.0, *)
 private struct TGNavigateKey: EnvironmentKey {
-    static var defaultValue: (TGRoute) -> Void { { _ in } }
+    static var defaultValue: TGNavigation { TGNavigation { _ in } }
 }
 
 @available(iOS 17.0, *)
 extension EnvironmentValues {
     /// Pushes a screen onto the home's stack (set by both homes).
     var tgNavigate: (TGRoute) -> Void {
-        get { self[TGNavigateKey.self] }
-        set { self[TGNavigateKey.self] = newValue }
+        get { self[TGNavigateKey.self].go }
+        set { self[TGNavigateKey.self] = TGNavigation(go: newValue) }
     }
 }
 
@@ -492,6 +500,7 @@ struct TGContactsScreen: View {
         } onPressingChanged: { pressing in
             pressed = pressing ? contact.id : nil
         }
+        .tgSecondaryClick { menu = contact }
         .contactRow()
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(chosen == true ? [.isButton, .isSelected] : .isButton)
@@ -660,31 +669,16 @@ struct TGModernContactsScreen: View {
             HStack {
                 Text(store.t("Selected") + ": \(chosen.count)").font(theme.font(.subheadline, bold: true)).foregroundStyle(theme.text)
                 Spacer()
-                if theme.systemMenus {
-                    Menu {
-                        Button { contacts.selectAll() } label: { Label(store.t("Select all"), systemImage: "checkmark.circle") }
-                        Button { contacts.newGroup() } label: {
-                            Label(store.t("Nuevo grupo con seleccionados"), systemImage: "person.3")
-                        }.disabled(chosen.isEmpty)
-                        Button { shareSelection(chosen) } label: {
-                            Label(store.t("Share contact"), systemImage: "square.and.arrow.up")
-                        }.disabled(chosen.isEmpty)
-                    } label: { Label(store.t("Actions"), systemImage: "ellipsis.circle") }
-                    .menuOrder(.fixed)
-                } else {
-                    Button(store.t("Select all")) { contacts.selectAll() }
-                }
+                Button(store.t("Select all")) { contacts.selectAll() }
                 Button(store.t("Cancelar")) { contacts.clearSelection() }
             }
             .font(theme.font(.subheadline))
-            if !theme.systemMenus {
-                Button(store.t("Nuevo grupo con seleccionados")) { contacts.newGroup() }
-                    .buttonStyle(TGModernPrimaryButtonStyle())
-                    .disabled(chosen.isEmpty)
-                Button(store.t("Share contact")) { shareSelection(chosen) }
-                    .font(theme.font(.subheadline))
-                    .disabled(chosen.isEmpty)
-            }
+            Button(store.t("Nuevo grupo con seleccionados")) { contacts.newGroup() }
+                .buttonStyle(TGModernPrimaryButtonStyle())
+                .disabled(chosen.isEmpty)
+            Button(store.t("Share contact")) { shareSelection(chosen) }
+                .font(theme.font(.subheadline))
+                .disabled(chosen.isEmpty)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)

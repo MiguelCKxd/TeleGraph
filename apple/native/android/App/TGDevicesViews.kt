@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -75,24 +76,18 @@ internal fun TGDevicesScreen(store: TGStore, modern: Boolean, close: () -> Unit)
 private fun TGDevicesTtlMenu(store: TGStore, devices: TGDevices, state: TGDevices.State, modern: Boolean, open: Boolean,
                              onClose: () -> Unit) {
     val theme = LocalTGTheme.current
-    if (modern && theme.systemMenus) {
-        TGSystemPopup(open, onClose, devices.dayChoices.map { days ->
-            TGSystemItem(devices.daysLabel(days), checked = days == state.ttl) { store.launch { devices.setTtl(days) } }
-        })
-        return
-    }
     TGModernMaterial {
         DropdownMenu(open, onClose, containerColor = theme.fill(theme.panel),
             shape = if (modern) RoundedCornerShape(12.dp) else theme.buttonShape) {
             devices.dayChoices.forEach { days ->
                 val on = days == state.ttl
                 DropdownMenuItem({
-                    Text((if (on) "✓ " else "") + devices.daysLabel(days),
-                        style = if (modern) theme.style(TGTextStyle.BODY, bold = on) else theme.small(0.95f, if (on) theme.strong else theme.text, bold = on))
+                    Text(devices.daysLabel(days),
+                        style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(0.95f, if (on) theme.strong else theme.text))
                 }, {
                     onClose()
                     store.launch { devices.setTtl(days) }
-                })
+                }, trailingIcon = if (on) ({ Icon(Icons.Filled.Check, null, tint = theme.strong) }) else null)
             }
         }
     }

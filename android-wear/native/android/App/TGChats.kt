@@ -336,6 +336,21 @@ class TGChats(
         mutable.value = TGChatsState()
     }
 
+    /** Refresh missed rows in place. A first load from the old server may still be blocked. */
+    internal fun reconnected() {
+        loading?.cancel()
+        val account = wanted()
+        if (account == null || mutable.value.account != account || !mutable.value.loaded) {
+            follow()
+            return
+        }
+        mutable.update { it.copy(localPins = store.state.value.localPins) }
+        loading = scope.launch {
+            load(account)
+            if (current(account) && mutable.value.archived != null) loadArchived()
+        }
+    }
+
     private fun current(account: String) = wanted() == account && mutable.value.account == account
 
     internal fun applyPeerPalette(palette: TGPeerPalette) {

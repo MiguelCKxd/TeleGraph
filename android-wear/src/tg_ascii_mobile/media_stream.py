@@ -191,44 +191,51 @@ class VideoRanges:
     async def fetch(self, source, number):
         offset = number * BLOCK_SIZE
         expected = min(BLOCK_SIZE, source.size - offset)
-        if expected <= 0:
+        if offset < 0 or expected <= 0:
             raise ValueError('Invalid media range')
+        from tg_ascii.fast_download import closing_download
         from tg_ascii.telegram_features import DOWNLOAD_CONCURRENCY
         from tg_ascii.resources import network_slots
         backend = source.backend
         slots = getattr(backend, '_download_slots', None)
         if slots is None:
             slots = backend._download_slots = asyncio.Semaphore(network_slots(DOWNLOAD_CONCURRENCY))
-        async with self.slots, slots:
-            self.check(source)
-            for attempt in range(2):
-                iterator = backend.client.iter_download(source.document, offset=offset,
-                    request_size=BLOCK_SIZE, chunk_size=BLOCK_SIZE, limit=1, file_size=source.size)
-                try:
-                    payload = bytes(await asyncio.wait_for(iterator.__anext__(), BLOCK_TIMEOUT))
+        for attempt in range(2):
+            try:
+                async with self.slots, slots:
+                    self.check(source)
+                    iterator = backend.client.iter_download(source.document, offset=offset,
+                        request_size=BLOCK_SIZE, chunk_size=BLOCK_SIZE, limit=1, file_size=source.size)
+                    async with closing_download(iterator):
+                        payload = bytes(await asyncio.wait_for(iterator.__anext__(), BLOCK_TIMEOUT))
                     self.check(source)
                     if len(payload) != expected:
                         raise ConnectionError('Incomplete Telegram video block')
                     return payload
-                except (errors.FileReferenceExpiredError, errors.FilerefUpgradeNeededError):
-                    if attempt:
-                        raise
-                    raw = await asyncio.wait_for(self.core._fetch_message(backend, source.peer, source.ident), 30)
-                    self.check(source)
-                    media = getattr(raw, 'media', None)
-                    document = getattr(media, 'document', None)
-                    if has_expiry(raw):
-                        self.drop(source)
-                        raise PermissionError('Temporary media cannot reuse this viewer.')
-                    if (not isinstance(document, types.Document) or document.id != source.document.id
-                            or document.size != source.size or not document.mime_type.startswith('video/')):
-                        self.drop(source)
-                        raise PermissionError('The video changed.')
-                    from .media_lifetime import transient
-                    chat = next((chat for chat in getattr(self.core, 'chats', ()) if chat.id == source.peer), None)
-                    if transient(raw, chat):
-                        source.cacheable = False
-                        self.forget_blocks(source)
-                    source.document = document
-                finally:
-                    await iterator.close()
+            except (ConnectionError, StopAsyncIteration, errors.TimedOutError, errors.ServerError) as error:
+                # The request is idempotent. Repair a dropped/short range once
+                # without holding a slot or restarting the entire video.
+                if attempt:
+                    raise ConnectionError('Video block unavailable') from error
+                self.check(source)
+                await asyncio.sleep(.1)
+            except (errors.FileReferenceExpiredError, errors.FilerefUpgradeNeededError):
+                if attempt:
+                    raise
+                raw = await asyncio.wait_for(self.core._fetch_message(backend, source.peer, source.ident), 30)
+                self.check(source)
+                media = getattr(raw, 'media', None)
+                document = getattr(media, 'document', None)
+                if has_expiry(raw):
+                    self.drop(source)
+                    raise PermissionError('Temporary media cannot reuse this viewer.')
+                if (not isinstance(document, types.Document) or document.id != source.document.id
+                        or document.size != source.size or not document.mime_type.startswith('video/')):
+                    self.drop(source)
+                    raise PermissionError('The video changed.')
+                from .media_lifetime import transient
+                chat = next((chat for chat in getattr(self.core, 'chats', ()) if chat.id == source.peer), None)
+                if transient(raw, chat):
+                    source.cacheable = False
+                    self.forget_blocks(source)
+                source.document = document

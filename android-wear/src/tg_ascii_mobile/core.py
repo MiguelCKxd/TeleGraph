@@ -10,7 +10,7 @@ exactly-once delivery), ``offline_store`` (local copy) and ``i18n``.
 import asyncio
 import functools
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import partial
 from inspect import isawaitable
 import json
@@ -191,6 +191,7 @@ def _outline_thumb(document):
     return next((thumb for thumb in getattr(document, 'thumbs', None) or () if isinstance(thumb, types.PhotoPathSize)), None)
 
 
+@functools.lru_cache(maxsize=1)
 def _safe_mimetypes():
     """Python reads the system's mime.types files; inside the macOS sandbox
     (the iOS app running on a Mac) that read is refused and the import of
@@ -264,6 +265,10 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         self.native_wear_appearance = None
         self._push_ready = asyncio.Event()
         self._startup_account_gate = asyncio.Lock()
+        # 5.0: one account change at a time (select, add, log out); a second tap waits for the first to finish
+        # instead of interleaving with it, and nothing builds the call manager on the account being left.
+        self._account_switch = asyncio.Lock()
+        self.switching_account = False
         self._push_gate = asyncio.Lock()
         self._push_registered = {}
         self._push_registered_at = {}
@@ -553,6 +558,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         """Save the local copy and close the Telegram sessions (never log out)."""
         self.stage = 'loading'
         self._push_stopped = True
+        self.invalidate_news()
         self._push_generation = getattr(self, '_push_generation', 0) + 1
         self._push_privacy_warnings = {}
         self._push_receipt_errors = {}
@@ -641,16 +647,58 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         self._push_stopped = False
         if self.outbox is not None:
             self.outbox.app.closed = False
+        account, registry = self.account, self.accounts
+        self._cached_session = None
         self.set_stage('loading')
+        service = None
+
+        def current(*, failed=False):
+            # Registering a duplicate account closes and removes its service before raising.
+            return (self._connect_attempt is saved_session and self.accounts is registry
+                    and self.account == account and self.stage == 'loading' and not self._push_stopped
+                    and (registry.services.get(account) is service or (failed and account not in registry.services)))
+
+        def saved_session():
+            if current():
+                self._cached_session = service
+                if self._can_show_saved_chats():
+                    self.emit('stage', self.state_snapshot())
+
+        self._connect_attempt = saved_session
         try:
-            state = await self.accounts.connect()
+            service = registry.service(account)
+            service.on_saved_session = saved_session
+            state = await registry.connect()
+            if not current():
+                return
         except Exception as exc:
-            self.set_stage('error', error_message(exc))
+            if current(failed=True):
+                self.set_stage('error', error_message(exc))
             return
+        finally:
+            if service is not None and service.on_saved_session is saved_session:
+                service.on_saved_session = None
+            if self._connect_attempt is saved_session:
+                self._connect_attempt = self._cached_session = None
         self.after_login(state)
+
+    def _can_show_saved_chats(self):
+        service = getattr(self, '_cached_session', None)
+        return (self.stage == 'loading' and not self.locked and bool(self.chats)
+                and self.prefs is not None and self.prefs.values.get('offline_copy', True)
+                and service is not None and self.accounts.services.get(self.account) is service
+                and getattr(self, '_snapshot_owner', None) == self.account
+                and bool(self._snapshot_identity) and self._snapshot_identity == self.accounts.identities.get(self.account)
+                and service.saved_session())
 
     def after_login(self, state):
         if state == 'ready':
+            identity = getattr(self.accounts, 'identities', {}).get(self.account)
+            if (getattr(self, '_snapshot_owner', None) == self.account
+                    and identity and self._snapshot_identity != identity):
+                # Authentication reused a slot. Never publish the old user's rows.
+                self.chats, self.histories, self.previews, self.folder_records = [], {}, {}, []
+                self._snapshot_owner = None
             service = self.accounts.services.get(self.account)
             recovery = getattr(service, 'recovery', None)
             # Recovery only reports changes; read where it starts from.
@@ -684,6 +732,17 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
     def previews_path(self):
         return self.root / 'mobile' / f'previews-{self.account}.json'
 
+    @staticmethod
+    def _bind_snapshot(marker, identity):
+        # Both data files must have the same owner. The marker is committed only after both
+        # writes, or on first read of a legacy copy, before connecting to Telegram.
+        marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        temporary = marker.with_suffix('.owner.tmp')
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, 'w', encoding='ascii') as stream:
+            stream.write(str(identity))
+        os.replace(temporary, marker)
+
     def load_snapshot(self):
         from tg_ascii import offline_store
         self.forget_fresh_histories()
@@ -691,6 +750,22 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         self.peer_styles.reset()
         self._clear_online_timers()
         self.chats, self.histories, self.previews, self.folder_records = [], {}, {}, []
+        self._snapshot_owner = self.account
+        self._snapshot_identity = getattr(self.accounts, 'identities', {}).get(self.account)
+        if self.prefs and not self.prefs.values.get('offline_copy', True):
+            return
+        marker = offline_store.path(self.root, self.account).with_suffix('.owner')
+        try:
+            if marker.exists():
+                if marker.read_text('ascii') != str(self._snapshot_identity):
+                    self._snapshot_owner = None
+                    return
+            elif self._snapshot_identity and (offline_store.path(self.root, self.account).is_file()
+                                               or self.previews_path().is_file()):
+                self._bind_snapshot(marker, self._snapshot_identity)
+        except (OSError, UnicodeError):
+            self._snapshot_owner = None
+            return
         snapshot = offline_store.read(self.root, self.account)
         if snapshot is not None:
             self.chats, folders, self.histories = snapshot
@@ -735,6 +810,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if self._save_handle is not None:
             self._save_handle.cancel()
             self._save_handle = None
+        identity = getattr(self.accounts, 'identities', {}).get(self.account)
+        if ((self.prefs and not self.prefs.values.get('offline_copy', True))
+                or (getattr(self, '_snapshot_owner', None) is not None
+                    and (self._snapshot_owner != self.account or self._snapshot_identity != identity))):
+            return  # A registration in progress cannot save the previous user's data as its own.
         self.trim_histories()
         self._snapshot_sequence += 1
         sequence = self._snapshot_sequence
@@ -742,6 +822,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         histories = {peer: list(messages) for peer, messages in self.histories.items()}
         previews = {peer: value for peer, value in self.previews.items() if not is_secret_peer(peer)}
         path = self.previews_path()
+        marker = offline_store.path(self.root, account).with_suffix('.owner')
 
         def write():
             # A cancelled coroutine does not stop its worker thread. Serialize
@@ -757,6 +838,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
                     json.dump(previews, stream, ensure_ascii=False)
                 os.replace(temporary, path)
+                if identity and (not marker.exists() or marker.read_text('ascii') != str(identity)):
+                    self._bind_snapshot(marker, identity)
                 self._snapshot_written[account] = sequence
         try:
             await asyncio.to_thread(write)
@@ -1020,6 +1103,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if self.locked or (window_account is not None and window_account != self.account):
             theme = self.prefs.values.get('theme') if self.prefs else None
             return {**snapshot, 'error': '', 'account': None, 'accounts': [], 'settings': {'theme': theme}, 'appearance': {}}
+        if self._can_show_saved_chats():
+            snapshot['cached_chats'] = True
         manager = self.__dict__.get('_downloads')
         if self.stage == 'ready' and manager is not None and not manager.closed:
             snapshot['downloads'] = manager.status(self.account)
@@ -1417,6 +1502,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             peer, draft = payload
             self.receive_draft(peer, draft)
         elif kind == 'dialogs':
+            if self.in_background:
+                # The per-message updates and notifications still run. Fold list invalidations
+                # into one refresh when the last hidden window comes back.
+                self._hidden_dialogs = (key, id(self.backend))
+                return
             self.loop.create_task(self.refresh_chats())
             # 4.2: folders created, changed, deleted or reordered in another Telegram app.
             self.sync_folders_soon()
@@ -2038,14 +2128,18 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         # left; never resurrect that response's private files on the next boot.
         shutil.rmtree(self.root / 'temporary-media', ignore_errors=True)
         # Remove copies left by versions that cached secret media like cloud media.
-        for path in (self.root / MEDIA_FOLDER).glob('*/*'):
-            prefix, separator, _ = path.name[1:].partition('-')
-            if (separator and path.name.startswith('-') and prefix.isascii()
-                    and prefix.isdecimal() and is_secret_peer(-int(prefix))):
-                try:
-                    path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        # Avoid creating a Path for every cached photo at startup. Never follow a symlink to another folder.
+        for folder in (self.root / MEDIA_FOLDER).glob('*'):
+            if folder.is_symlink():
+                continue
+            with suppress(OSError), os.scandir(folder) as entries:
+                for entry in entries:
+                    if not entry.name.startswith('-'):
+                        continue
+                    prefix, separator, _ = entry.name[1:].partition('-')
+                    if separator and prefix.isascii() and prefix.isdecimal() and is_secret_peer(-int(prefix)):
+                        with suppress(OSError):
+                            os.unlink(entry.path)
 
     async def secret_preview_file(self, peer, ident, thumbnail, folder, *, original_name=False):
         import mimetypes
@@ -2100,14 +2194,23 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             except OSError:
                 pass
             return found
-        scanned = await asyncio.to_thread(scan)
-        known = index.get(folder)
-        if known is None:
-            known = index[folder] = scanned
-        return known
+        # A cold chat can ask for dozens of thumbnails in one turn. Share
+        # only within this index generation, even if a reader disconnects.
+        scans = self.__dict__.setdefault('_media_scans', {})
+        task = scans.get(folder)
+        if task is None:
+            async def populate():
+                try:
+                    found = await asyncio.to_thread(scan)
+                    return index.setdefault(folder, found)
+                finally:
+                    scans.pop(folder, None)
+            task = scans[folder] = asyncio.create_task(populate())
+        return await asyncio.shield(task)
 
     def forget_media_index(self):
         self.__dict__.pop('media_indexes', None)
+        self.__dict__.pop('_media_scans', None)
 
     async def close_media_requests(self):
         streams = getattr(getattr(self, 'server', None), 'video_ranges', None)
@@ -2222,8 +2325,6 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         media = getattr(message, 'media', None)
         if media is None:
             raise LookupError('no media')
-        if self.account != account or self.backend is not backend or self.locked:
-            raise PermissionError('The active account changed.')
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         path = await backend.download_media(media, folder / stem, thumbnail=thumbnail, quality=quality)
         if not path:
@@ -2829,6 +2930,14 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
     async def call(self, method, params):
         if self.locked and method not in UNLOCKED_METHODS:
             raise PermissionError('locked')
+        if self.stage != 'ready':
+            if method == 'chats' and not self._can_show_saved_chats():
+                return []  # Wear OS can request the list before the saved session is checked.
+            if method in ('archived', 'open', 'read', 'older', 'mark_read_chat'):
+                raise PermissionError('Account unavailable')
+            if (getattr(self, '_cached_session', None) is not None
+                    and method not in UNLOCKED_METHODS and method not in STARTUP_METHODS):
+                raise PermissionError('Account unavailable')
         handler = getattr(self, 'api_' + method.replace('.', '_'), None)
         if handler is None or not callable(handler):
             raise LookupError(method)
@@ -4172,6 +4281,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         self.hidden_at = None if keep else time.monotonic()
         if not keep and not self.in_background:
             self._news_epoch = getattr(self, '_news_epoch', 0) + 1
+            self._stop_news_prefetch()
         self.in_background = not keep
         if self.system == 'iOS':
             self.keep_connected()
@@ -4199,7 +4309,18 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             async def reconnect():
                 try:
                     try:
-                        await asyncio.wait_for(recovery.ensure(force=True), 60)
+                        client = getattr(service, 'client', None)
+                        live = (getattr(recovery, 'state', None) == 'online'
+                                and getattr(client, '_updates_error', None) is None
+                                and getattr(client, 'is_connected', lambda: False)())
+                        # A healthy socket may be in the middle of a transfer. Recovery probes it
+                        # and resets it only if necessary. A reset already includes catch_up().
+                        last_reset = getattr(recovery, 'last_reconnect', None)
+                        await asyncio.wait_for(recovery.ensure(force=not live), 60)
+                        if (live and getattr(recovery, 'last_reconnect', None) == last_reset
+                                and self.account == account and self.backend is backend
+                                and service.client is client and self.stage == 'ready'):
+                            await asyncio.wait_for(client.catch_up(), 10)
                         connection = getattr(recovery, 'state', 'online') or 'online'
                     except Exception:
                         connection = 'offline'
@@ -4208,6 +4329,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                     self.connection = connection
                     self.emit('connection', self.connection)
                     if self.connection == 'online':
+                        downloads = self.__dict__.get('_downloads')
+                        if downloads is not None and not self.locked:
+                            downloads.reconnected(account, backend)
                         self.outbox.kick()
                         await self.refresh_chats()
                 finally:
@@ -4224,7 +4348,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             info = self.lock_info()
             return {'locked': self.locked, 'biometric': info['biometric'] and info['biometric_available']}
         hidden_at, self.hidden_at = getattr(self, 'hidden_at', None), None
-        self.in_background = False
+        was_hidden, self.in_background = self.in_background, False
         if self.native_notify_refresh is not None:
             self.native_notify_refresh()
         if self.system == 'iOS':
@@ -4237,9 +4361,19 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         info = self.lock_info()
         if info['enabled'] and hidden_at is not None and time.monotonic() - hidden_at >= info['delay']:
             self.lock()
+        if was_hidden and self.stage == 'ready' and not self.locked:
+            self._refresh_hidden_dialogs()
+            if self.feature('preload_startup'):
+                self.loop.create_task(self.preload())
         self.siri_vocabulary.sync(self, force=True)
         self.sync_incoming_call_notification()
         return {'locked': self.locked, 'biometric': info['biometric'] and info['biometric_available']}
+
+    def _refresh_hidden_dialogs(self):
+        pending = self.__dict__.pop('_hidden_dialogs', None)
+        if pending == (self.account, id(self.backend)):
+            self.loop.create_task(self.refresh_chats())
+            self.sync_folders_soon()
 
     async def api_unlock(self, pin):
         from tg_ascii.i18n import tr
@@ -4259,6 +4393,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         self.locked = False
         self.hidden_at = None
         self.emit('lock', False)
+        if not self.in_background and self.stage == 'ready':
+            self._refresh_hidden_dialogs()
         if self.feature('preload_startup'):
             self.loop.create_task(self.preload())
         if self.stage == 'choose_account':
@@ -5764,14 +5900,15 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
 
     # -- call history (desktop: Calls list) ---------------------------------------
     async def enable_call_manager(self):
-        if self.stage != 'ready' or self.backend is None or self.native_call_available is None:
+        if (self.stage != 'ready' or self.backend is None or self.native_call_available is None
+                or getattr(self, 'switching_account', False)):
             return
         async with self.call_manager_lock:
             if self.call_manager is not None or not await asyncio.to_thread(self.native_call_available):
                 return
             from tg_ascii.calls import CallManager
             backend = self.backend
-            if backend is None or self.stage != 'ready':
+            if backend is None or self.stage != 'ready' or getattr(self, 'switching_account', False):
                 return
             factory = self.native_call_manager or CallManager
             manager = factory(backend.client, self.on_native_call,
@@ -6666,7 +6803,6 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
     async def preload(self):
         """Complex features › Prepare content at startup: once per account and
         launch, after the chat list, prepare what the first screens show."""
-        from tg_ascii.secret_chats import is_secret_peer
         account, backend = self.account, self.backend
         done = self.__dict__.setdefault('preloaded_accounts', set())
         if not self.feature('preload_startup') or backend is None or account in done:
@@ -6674,7 +6810,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
 
         def current():
             return (self.account == account and self.backend is backend and not self.locked
-                    and self.connection == 'online' and self.feature('preload_startup'))
+                    and not self.in_background and self.connection == 'online' and self.feature('preload_startup'))
         active = self.__dict__.setdefault('preloading_accounts', set())
         if not current() or not self.chats or account in active:
             return
@@ -6789,27 +6925,39 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
 
     @suspend_vocabulary
     async def api_account_select(self, key):
-        native_dialogs.cancel(self)
-        await self.close_media_requests()
-        await self.cancel_current_voice()
-        await self.save_snapshot()
-        await self.close_call_manager()
-        self.disconnect_tv()
-        state = await self.accounts.select(key)
-        await self.switch_finished(state)
-        return state
+        async with self._account_switch:
+            if key == self.account and self.stage == 'ready' and self.backend is not None:
+                return 'ready'  # A repeated tap on the account already open.
+            self.switching_account = True
+            try:
+                native_dialogs.cancel(self)
+                await self.close_media_requests()
+                await self.cancel_current_voice()
+                await self.save_snapshot()
+                await self.close_call_manager()
+                self.disconnect_tv()
+                state = await self.accounts.select(key)
+            finally:
+                self.switching_account = False
+            await self.switch_finished(state)
+            return state
 
     @suspend_vocabulary
     async def api_account_add(self):
-        native_dialogs.cancel(self)
-        await self.close_media_requests()
-        self.disconnect_tv()
-        await self.cancel_current_voice()
-        await self.save_snapshot()
-        await self.close_call_manager()
-        state = await self.accounts.add()
-        await self.switch_finished(state)
-        return state
+        async with self._account_switch:
+            self.switching_account = True
+            try:
+                native_dialogs.cancel(self)
+                await self.close_media_requests()
+                self.disconnect_tv()
+                await self.cancel_current_voice()
+                await self.save_snapshot()
+                await self.close_call_manager()
+                state = await self.accounts.add()
+            finally:
+                self.switching_account = False
+            await self.switch_finished(state)
+            return state
 
     async def api_account_reorder(self, keys):
         self.accounts.reorder(list(keys))
@@ -7405,6 +7553,10 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
 
 
 
+# The startup preview can read the list and configure the shell. Chat operations wait for ready.
+STARTUP_METHODS = {'chats', 'retry', 'reconnect', 'restart', 'quit', 'take_notification_chat',
+                   'system_window', 'expect_external', 'logo_catalogue', 'design', 'appearance',
+                   'account_select', 'choose_account', 'native_dialog', 'native_dialog_cancel'}
 UNLOCKED_METHODS = {'state', 'launch_ready', 'strings', 'languages', 'unlock', 'lock_now', 'unlock_biometric', 'lock_info',
                     'app_hidden', 'app_visible', 'draft', 'close', 'native_look'}
 

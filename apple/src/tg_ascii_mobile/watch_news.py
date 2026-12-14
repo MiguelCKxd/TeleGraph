@@ -33,7 +33,8 @@ class WatchNews:
                 raise ValueError('Invalid news page.')
             ready_ad = self.ads and self.displayed >= self.next_ad_after and time.monotonic() >= self.ad_time
             if not ready_ad and not self.pending and self.more:
-                page = await news_page(client, self.section, self.cursor, limit=6, first=self.first)
+                options = {'sponsored_timeout': .35} if self.first else {}
+                page = await news_page(client, self.section, self.cursor, limit=6, first=self.first, **options)
                 self.check_visit(host)
                 if page['status'] != 'ok':
                     self.last = {'status': page['status'], 'account': self.owner, 'rows': [], 'more': False}

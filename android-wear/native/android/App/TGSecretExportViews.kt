@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
@@ -184,14 +185,9 @@ private fun TGSecretSheet(store: TGStore, chat: TGChat, info: TGSecretInfo, busy
                         else Text(tgTimerLabel(store, info.ttl), style = theme.style(TGTextStyle.BODY, color = theme.secondary))
                     }
                     TGModernMaterial {
-                        if (theme.systemMenus) TGSystemPopup(timers, { timers = false }, info.timers.map { seconds ->
-                            TGSystemItem(tgTimerLabel(store, seconds), checked = seconds == info.ttl) {
-                                if (seconds != info.ttl) setTimer(seconds)
-                            }
-                        }, Modifier.matchParentSize())
-                        else DropdownMenu(timers, { timers = false }, containerColor = theme.fill(theme.panel)) {
+                        DropdownMenu(timers, { timers = false }, containerColor = theme.fill(theme.panel)) {
                             info.timers.forEach { seconds ->
-                                TGModernMenuItem((if (seconds == info.ttl) "✓ " else "") + tgTimerLabel(store, seconds), null) {
+                                TGModernMenuItem(tgTimerLabel(store, seconds), null, checked = seconds == info.ttl, iconSlot = false) {
                                     timers = false
                                     if (seconds != info.ttl) setTimer(seconds)
                                 }

@@ -397,16 +397,31 @@ struct TGProgressLine: View {
                     Rectangle().fill(theme.text).frame(width: box.size.width * max(0, min(1, fraction)))
                         .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.2), value: fraction)
                 } else {
-                    TimelineView(.periodic(from: .now, by: theme.reduceMotion ? 3600 : 0.05)) { context in
-                        let phase = theme.reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.2) / 1.2
-                        Rectangle().fill(theme.text).frame(width: box.size.width * 0.3)
-                            .offset(x: box.size.width * (phase * 1.3 - 0.3))
-                    }
+                    TGSweepingBar(width: box.size.width, color: theme.text, still: theme.reduceMotion)
                 }
             }
             .clipped()
         }
         .frame(height: 4)
+    }
+}
+
+/// 5.0: the bar that crosses the track while the size is unknown. One repeating animation that the system draws,
+/// instead of drawing the view again twenty times a second (the same 1.2 s sweep as before).
+@available(iOS 17.0, *)
+private struct TGSweepingBar: View {
+    let width: CGFloat
+    let color: Color
+    let still: Bool
+    @State private var moving = false
+
+    var body: some View {
+        Rectangle().fill(color).frame(width: width * 0.3)
+            .offset(x: still ? -width * 0.3 : (moving ? width : -width * 0.3))
+            .onAppear {
+                guard !still else { return }
+                withAnimation(.linear(duration: 1.2).repeatForever(autoreverses: false)) { moving = true }
+            }
     }
 }
 
@@ -444,6 +459,8 @@ struct TGDownloadIndicator: View {
                             }
                     )
                     .position(dragged(from: anchor, in: area))
+                    // 5.0: hidden until its size is known, so its first frame is not drawn off its corner and jumps.
+                    .opacity(buttonSize == .zero ? 0 : 1)
                     .animation(theme.reduceMotion ? nil : theme.spring, value: corner)
             }
             .transition(.opacity)

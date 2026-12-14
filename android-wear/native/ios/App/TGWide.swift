@@ -114,7 +114,15 @@ final class TGHomeRouter: ObservableObject {
         guard wide else { path.append(route); return }
         if !Self.beside(route) { side.append(route) }
         else if fromMain { main.append(route) }
-        else if main != [route] { main = [route] }
+        else if main != [route] { replaceMain(route) }
+    }
+
+    /// 5.0: the chat beside the list is swapped in place, as Telegram for iPad and Messages on the Mac do: no
+    /// slide in from the side (that slide, repeated at every chat chosen, made the column jump).
+    private func replaceMain(_ route: TGRoute) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { main = [route] }
     }
 
     /// In place of what was on screen (a tapped notice, a design that opens Settings again).
@@ -123,14 +131,14 @@ final class TGHomeRouter: ObservableObject {
         if let shown = tabs.first(where: { $0.route == route }) { choose(shown); return }
         if tab != home { choose(home) }
         guard wide else { if path.last != route { path = [route] }; return }
-        if Self.beside(route) { if main.last != route { main = [route] } } else { side = [route] }
+        if Self.beside(route) { if main.last != route { replaceMain(route) } } else { side = [route] }
     }
 
     /// A chat from a window, «Nuevo chat» or a form: over the list, or beside it.
     func open(_ chat: TGChat) {
         if tab != home && !wide && path.isEmpty { tab = home }
         guard wide else { if path.last != .chat(chat) { path.append(.chat(chat)) }; return }
-        if main.last != .chat(chat) { main = [.chat(chat)] }
+        if main.last != .chat(chat) { replaceMain(.chat(chat)) }
     }
 
     func remove(peer: Int64) {
@@ -140,6 +148,16 @@ final class TGHomeRouter: ObservableObject {
     }
 
     func reset() { path = []; side = []; main = []; tab = home }
+
+    /// 5.0: Esc or ⌘[ with a keyboard (iPad, and the app on a Mac): the screen on top goes back, and a chat
+    /// beside the list closes, as in Telegram for Mac.
+    func back() {
+        if wide {
+            if !main.isEmpty { main.removeLast() } else if !side.isEmpty { side.removeLast() }
+        } else if !path.isEmpty {
+            path.removeLast()
+        }
+    }
 
     /// The list's own pushes (`path.append` in the list views): sorted to its side or beside it.
     var listPath: Binding<[TGRoute]> {
@@ -214,6 +232,7 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
     @State private var editingFolders = false
     /// 4.0.2: the account's own photo, round, for the «Settings» tab (nil: the gear).
     @State private var myPhoto: UIImage?
+    private var settingsPhoto: UIImage? { store.locked ? nil : TGAccountPhotos.last[store.account ?? ""] ?? myPhoto }
     /// 4.0.2: the tab bar's height, so the end of every tab's screen can scroll clear of it.
     @State private var barHeight: CGFloat = 0
     /// 4.0.1: the chat whose card was opened from a row marked with `tgHeroSource`.
@@ -250,8 +269,12 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
         .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: barSpace).allowsHitTesting(false) }
     }
 
-    /// The room the bar takes over a tab's screen (none while it is hidden).
-    private var barSpace: CGFloat { showsBar ? barHeight : 0 }
+    /// The room the bar takes over a tab's screen. 5.0: it no longer follows pushes and the keyboard (the root is
+    /// covered then); following them made the whole screen spring under the system's own push and keyboard motion.
+    private var barSpace: CGFloat {
+        if #available(iOS 26.0, *), systemTabs { return 0 }
+        return tabs.count > 1 && !barHidden ? barHeight : 0
+    }
 
     /// Moderno, one column and with animations: the card zooms from the row that opened it.
     private var hero: TGHero? {
@@ -276,12 +299,13 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
 
     @ViewBuilder private var bar: some View {
         if showsBar {
-            TGTabBar(store: store, tabs: tabs, chosen: router.tab, unread: unread, modern: modern) { router.choose($0) }
+            TGTabBar(store: store, tabs: tabs, chosen: router.tab, unread: unread, modern: modern,
+                     actions: { tabActions($0) }) { router.choose($0) }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 // 4.1: «Noticias» starts loading in the background, so it is ready when opened.
-                .task(id: store.account) {
-                    guard #available(iOS 17.0, *), tabs.contains(.news) else { return }
+                .task(id: "\(store.account ?? "")|\(store.stage == .ready)") {
+                    guard #available(iOS 17.0, *), tabs.contains(.news), store.stage == .ready else { return }
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
                     await TGNews.warm(store)
                 }
@@ -314,7 +338,7 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
                     .overlay { if tab == .chats { floating() } }
                 } label: {
                     // 4.0.2: «Settings» shows the account's own photo, as Telegram's bar.
-                    if tab == .settings, let photo = myPhoto {
+                    if tab == .settings, let photo = settingsPhoto {
                         Label { Text(store.t(tab.label)) } icon: { Image(uiImage: photo) }
                     } else {
                         Label(store.t(tab.label), systemImage: tab.symbol)
@@ -324,11 +348,14 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
             }
         }
         .tint(theme.strong)
-        .task(id: store.account) {
+        .task(id: "\(store.account ?? "")|\(store.stage == .ready)") {
             // 4.1: the account's photo, or Telegram's default (its initials on its colour) when it has none.
-            myPhoto = await tgAccountAvatarImage(store)
-            // 4.1: «Noticias» starts loading in the background, so it is ready when opened.
-            if tabs.contains(.news) {
+            let account = store.account ?? ""
+            let photo = await tgAccountAvatarImage(store)
+            if let photo, store.account ?? "" == account { TGAccountPhotos.last[account] = photo }
+            myPhoto = photo
+            // 4.1: «Noticias» starts loading in the background, so it is ready when opened (5.0: once the core is).
+            if tabs.contains(.news), store.stage == .ready {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 await TGNews.warm(store)
             }
@@ -339,69 +366,85 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
 
     /// 4.0.2: what a tab held down offers, as Telegram's own bar: the folders on «Chats», the accounts on «Settings»,
     /// a new call on «Calls», the sections on «News»; and hiding the tab (it stays in the list's menu).
-    private func tabMenu(_ tab: TGTab) -> UIMenu? {
+    /// 5.0: one list of sections for both designs: Moderno shows it as the system's menu, Clásico as its own sheet.
+    private func tabActions(_ tab: TGTab) -> [[TGTabAction]] {
         let t = store.t
-        func action(_ title: String, _ symbol: String?, on: Bool = false, danger: Bool = false,
-                    _ run: @escaping @MainActor () -> Void) -> UIAction {
-            UIAction(title: title, image: symbol.flatMap { UIImage(systemName: $0) },
-                     attributes: danger ? .destructive : [], state: on ? .on : .off) { _ in MainActor.assumeIsolated { run() } }
-        }
         let go: (TGTab) -> Void = { next in if next != router.tab { router.choose(next) } }
-        var items: [UIMenuElement] = []
+        var sections: [[TGTabAction]] = []
         switch tab {
         case .chats:
             let chats = store.chats
-            items.append(action(t("Edit folders"), "folder.badge.gearshape") { editingFolders = true })
-            var folders: [UIMenuElement] = [action(t("Todos los chats"), "bubble.left.and.bubble.right", on: chats.folder == nil) {
+            sections.append([TGTabAction(t("Edit folders"), "folder.badge.gearshape") { editingFolders = true }])
+            var folders = [TGTabAction(t("Todos los chats"), "bubble.left.and.bubble.right", on: chats.folder == nil) {
                 go(.chats); chats.folder = nil
             }]
             for folder in chats.folders {
-                let item = action(folder.title, "folder", on: chats.folder == folder.id) { go(.chats); chats.folder = folder.id }
                 let count = chats.chats.lazy.filter { folder.chats.contains($0.id) && $0.hasUnread && !$0.muted }.count
-                if count > 0 { item.subtitle = String(count) }
-                folders.append(item)
+                folders.append(TGTabAction(folder.title, "folder", on: chats.folder == folder.id, note: count > 0 ? String(count) : nil) {
+                    go(.chats); chats.folder = folder.id
+                })
             }
-            items.append(UIMenu(options: .displayInline, children: folders))
+            sections.append(folders)
         case .contacts:
-            items.append(action(t("Add contact"), "person.crop.circle.badge.plus") {
+            sections.append([TGTabAction(t("Add contact"), "person.crop.circle.badge.plus") {
                 go(.contacts)
                 store.contacts.form = .contact(peer: nil, first: "", last: "", phone: "", adding: true)
-            })
+            }])
         case .calls:
-            items.append(action(t("New call"), "phone.badge.plus") { go(.contacts) })
+            sections.append([TGTabAction(t("New call"), "phone.badge.plus") { go(.contacts) }])
         case .news:
-            items.append(action(t("Actualizar"), "arrow.clockwise") {
+            sections.append([TGTabAction(t("Actualizar"), "arrow.clockwise") {
                 go(.news); NotificationCenter.default.post(name: .tgNewsCommand, object: "refresh")
+            }])
+            sections.append(TGNews.sections.map { key, label in
+                TGTabAction(t(label), nil) { go(.news); NotificationCenter.default.post(name: .tgNewsCommand, object: key) }
             })
-            items.append(UIMenu(options: .displayInline, children: TGNews.sections.map { key, label in
-                action(t(label), nil) { go(.news); NotificationCenter.default.post(name: .tgNewsCommand, object: key) }
-            }))
             // 4.3: Telegram's News settings, from the tab as in the original Android app.
-            items.append(action(t("News settings"), "gearshape") { go(.news); store.openNewsSettings() })
+            sections.append([TGTabAction(t("News settings"), "gearshape") { go(.news); store.openNewsSettings() }])
         case .settings:
-            items.append(action(t("Añadir cuenta"), "plus") { Task { _ = try? await store.client.accountAdd() } })
-            items.append(UIMenu(options: .displayInline, children: store.accounts.map { account in
-                action(tgAccountName(account), "person.crop.circle", on: account.current) {
+            sections.append([TGTabAction(t("Añadir cuenta"), "plus") { Task { _ = try? await store.client.accountAdd() } }])
+            sections.append(store.accounts.map { account in
+                TGTabAction(tgAccountName(account), "person.crop.circle", on: account.current) {
                     if !account.current { Task { await store.select(account) } }
                 }
-            }))
+            })
         case .stories:
             break
         }
+        var shown: [TGTabAction] = []
         if store.hiddenTabs.contains(TGTab.chats.rawValue) {
-            items.append(action(t("Chats"), TGTab.chats.symbol) {
+            shown.append(TGTabAction(t("Chats"), TGTab.chats.symbol) {
                 store.hiddenTabs.remove(TGTab.chats.rawValue)
                 router.choose(.chats)
             })
         }
         if !store.hiddenTabs.isEmpty {
-            items.append(action(t("Show hidden tabs"), "eye") { store.hiddenTabs = [] })
+            shown.append(TGTabAction(t("Show hidden tabs"), "eye") { store.hiddenTabs = [] })
         }
-        items.append(UIMenu(options: .displayInline, children: [action(t("Hide tab"), "eye.slash", danger: true) {
+        if !shown.isEmpty { sections.append(shown) }
+        sections.append([TGTabAction(t("Hide tab"), "eye.slash", danger: true) {
             if router.tab == tab { router.choose(tabs.first { $0 != tab } ?? .chats) }
             store.hiddenTabs.insert(tab.rawValue)
-        }]))
-        return items.isEmpty ? nil : UIMenu(children: items)
+        }])
+        return sections.filter { !$0.isEmpty }
+    }
+
+    private func tabMenu(_ tab: TGTab) -> UIMenu? {
+        let sections = tabActions(tab)
+        guard !sections.isEmpty else { return nil }
+        func action(_ item: TGTabAction) -> UIAction {
+            let run = item.run
+            let action = UIAction(title: item.title, image: item.symbol.flatMap { UIImage(systemName: $0) },
+                                  attributes: item.danger ? .destructive : [], state: item.on ? .on : .off) { _ in
+                MainActor.assumeIsolated { run() }
+            }
+            action.subtitle = item.note
+            return action
+        }
+        // The first section stays at the menu's top level, as before; the rest are inline groups.
+        var items: [UIMenuElement] = sections[0].map(action)
+        for section in sections.dropFirst() { items.append(UIMenu(options: .displayInline, children: section.map(action))) }
+        return UIMenu(children: items)
     }
 
     /// A tab's own root, for the system's tab view (each tab draws its own).
@@ -431,8 +474,11 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
                             root.navigationDestination(for: TGRoute.self, destination: destination)
                         }
                         .environment(\.tgNavigate) { router.go($0) }
-                        .overlay { floating().padding(.bottom, barSpace) }
-                        .overlay(alignment: .bottom) { bar }
+                        .overlay { floating().padding(.bottom, showsBar ? barHeight : 0).animation(theme.spring, value: showsBar) }
+                        .overlay(alignment: .bottom) {
+                    // Only the bar slides; the screens under it keep the system's push and keyboard animations.
+                    ZStack(alignment: .bottom) { bar }.animation(theme.spring, value: showsBar)
+                }
                     }
                 } main: {
                     NavigationStack(path: $router.main) {
@@ -450,17 +496,20 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
                 }
                 .environment(\.tgHero, hero)
                 .environment(\.tgNavigate) { router.go($0) }
-                .overlay { floating().padding(.bottom, barSpace) }
-                .overlay(alignment: .bottom) { bar }
+                .overlay { floating().padding(.bottom, showsBar ? barHeight : 0).animation(theme.spring, value: showsBar) }
+                .overlay(alignment: .bottom) {
+                    // Only the bar slides; the screens under it keep the system's push and keyboard animations.
+                    ZStack(alignment: .bottom) { bar }.animation(theme.spring, value: showsBar)
+                }
                 .transition(.opacity)
             }
         }
+        .background { TGHomeKeys(router: router, tabs: tabs) }
         .onChange(of: canBeWide, initial: true) { _, wide in router.update(wide: wide, coversAll: coversAll) }
         .onChange(of: coversAll) { _, covers in router.update(wide: canBeWide, coversAll: covers) }
         .onChange(of: tabs, initial: true) { _, tabs in router.tabs = tabs }
         .sheet(isPresented: $editingFolders) { TGFoldersScreen(store: store, modern: modern) }
         .onChange(of: store.account) { _, _ in editingFolders = false }
-        .animation(theme.spring, value: showsBar)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboard = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboard = false }
     }
@@ -512,11 +561,21 @@ private struct TGLeavingWatch: UIViewControllerRepresentable {
     func updateUIViewController(_ watch: Watch, context: Context) { watch.changed = changed }
 }
 
+/// 5.0: the last photo of each account this session, so the «Settings» tab shows it at once on the next home
+/// (another design, an account switched back) instead of the gear until it loads again.
+@MainActor enum TGAccountPhotos {
+    static var last: [String: UIImage] = [:]
+}
+
 /// 4.0.1: Moderno's contact card opens from where it is touched: the row (its photo) marks itself before it opens
 /// the card, which zooms out of it (iOS 18) and back into it when it closes.
-struct TGHero {
+struct TGHero: Equatable {
     let space: Namespace.ID
     let mark: (Int64) -> Void
+
+    /// 5.0: the same namespace is the same hero. `mark` is a new closure on every redraw of the home, and every
+    /// Moderno row reads this value: without this they were all redrawn with it.
+    static func == (lhs: TGHero, rhs: TGHero) -> Bool { lhs.space == rhs.space }
 }
 
 @available(iOS 17.0, *)
@@ -525,6 +584,24 @@ extension View {
     @ViewBuilder
     func tgHeroSource(_ hero: TGHero?, _ id: Int64) -> some View {
         if let hero { tgZoomSource(id, in: hero.space, true) } else { self }
+    }
+}
+
+/// 5.0: a tab held down in Clásico opens its sheet (`.sheet(item:)`).
+extension TGTab: Identifiable { var id: String { rawValue } }
+
+/// 5.0: one action of a tab held down, for either design's menu.
+struct TGTabAction {
+    let title: String
+    let symbol: String?
+    var on = false
+    var danger = false
+    var note: String?
+    let run: @MainActor () -> Void
+
+    init(_ title: String, _ symbol: String?, on: Bool = false, danger: Bool = false, note: String? = nil,
+         run: @escaping @MainActor () -> Void) {
+        self.title = title; self.symbol = symbol; self.on = on; self.danger = danger; self.note = note; self.run = run
     }
 }
 
@@ -537,11 +614,35 @@ struct TGTabBar: View {
     let chosen: TGTab
     let unread: Int
     let modern: Bool
+    /// 5.0: what a tab held down offers (Clásico shows it in its own sheet).
+    var actions: (TGTab) -> [[TGTabAction]] = { _ in [] }
     let choose: (TGTab) -> Void
     @Environment(\.tgTheme) private var theme
+    @State private var held: TGTab?
 
     var body: some View {
-        if modern { modernBar } else { classicBar }
+        if modern { modernBar } else {
+            classicBar
+                .sheet(item: $held) { tab in
+                    TGSheet(title: store.t(tab.label)) {
+                        let sections = actions(tab)
+                        ForEach(sections.indices, id: \.self) { index in
+                            if index > 0 { Rectangle().fill(theme.line).frame(height: 1).padding(.vertical, theme.emLength(0.3)) }
+                            ForEach(sections[index].indices, id: \.self) { row in
+                                let item = sections[index][row]
+                                TGSheetItem((item.on ? "✓ " : "") + item.title + (item.note.map { " (\($0))" } ?? ""),
+                                            danger: item.danger) {
+                                    held = nil
+                                    // The sheet goes first, so what the action opens is not hidden under it.
+                                    DispatchQueue.main.async { item.run() }
+                                }
+                                .accessibilityAddTraits(item.on ? .isSelected : [])
+                            }
+                        }
+                        TGSheetItem(store.t("Cancelar")) { held = nil }
+                    }
+                }
+        }
     }
 
     private func count(_ tab: TGTab) -> String? {
@@ -551,7 +652,15 @@ struct TGTabBar: View {
 
     private func tap(_ tab: TGTab) {
         TGHaptics.tap()
-        withAnimation(theme.spring) { choose(tab) }
+        // 5.0: the screens change at once, as the system's tab bars do; only the bar's own marker moves (its
+        // `.animation(value: chosen)`). Cross-fading two whole screens with a spring dropped frames.
+        choose(tab)
+    }
+
+    private func open(_ tab: TGTab) {
+        guard !actions(tab).isEmpty else { return }
+        TGHaptics.tap()
+        held = tab
     }
 
     /// 4.0.2: where the finger is while it drags the drop along the bar, and the tab under it.
@@ -596,8 +705,8 @@ struct TGTabBar: View {
         withAnimation(theme.spring) {
             finger = nil
             over = nil
-            if let picked, picked != chosen { choose(picked) }
         }
+        if let picked, picked != chosen { choose(picked) }
     }
 
     private var modernBar: some View {
@@ -633,6 +742,7 @@ struct TGTabBar: View {
                 }
             }
         }
+        .animation(theme.spring, value: chosen)
         .frame(height: 50)
         .padding(4)
         .tgGlass(theme, in: Capsule())
@@ -691,6 +801,7 @@ struct TGTabBar: View {
         HStack(spacing: 0) {
             ForEach(tabs, id: \.self) { tab in classicItem(tab, selected: tab == chosen) }
         }
+        .animation(theme.spring, value: chosen)
         .padding(.horizontal, 6)
         .padding(.top, 6)
         .padding(.bottom, 4)
@@ -699,8 +810,7 @@ struct TGTabBar: View {
     }
 
     private func classicItem(_ tab: TGTab, selected: Bool) -> some View {
-        Button { tap(tab) } label: {
-            VStack(spacing: 5) {
+        VStack(spacing: 5) {
                 Image(systemName: tab.symbol)
                     .font(.system(size: 19, weight: selected ? .semibold : .light))
                     .frame(height: 24)
@@ -726,8 +836,14 @@ struct TGTabBar: View {
                 Rectangle().fill(selected ? theme.strong : .clear).frame(height: 2).padding(.horizontal, 12).offset(y: -6)
             }
             .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        // 5.0: a tap chooses the tab; held, it opens the tab's actions, as Moderno's bar does.
+        .onTapGesture { tap(tab) }
+        .onLongPressGesture(minimumDuration: 0.4) { open(tab) }
+        .tgSecondaryClick { open(tab) }
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { tap(tab) }
+        .accessibilityAction(named: store.t("More options")) { open(tab) }
         .accessibilityLabel(store.t(tab.label))
         .accessibilityValue(count(tab) ?? "")
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -843,7 +959,9 @@ struct TGWideSplit<Side: View, Main: View>: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipped()
             }
-            .animation(dragging == nil ? theme.spring : nil, value: width)
+            // 5.0: keyed on the width the person chose (or hiding the list), not on the window's: during a Mac
+            // resize, Stage Manager or a rotation every intermediate width was sprung and the column wobbled.
+            .animation(dragging == nil ? theme.spring : nil, value: windows.sideWidth)
             .ignoresSafeArea(.container, edges: .horizontal)
         }
     }
@@ -1004,8 +1122,15 @@ struct TGTabBarMenus: UIViewRepresentable {
                 return find(controller.presentedViewController)
             }
             let controller = find(window?.rootViewController)
-            if let controller, coordinator.compact, !controller.traitOverrides.contains(UITraitHorizontalSizeClass.self) {
-                controller.traitOverrides.horizontalSizeClass = .compact
+            // 5.0: reading or changing the controller's trait overrides while SwiftUI updates this view made UIKit
+            // abort (seen on iPad and the Mac, when switching accounts updates the bar several times at once). It is
+            // done once per controller, on the next turn of the main loop, outside the update.
+            if let controller, coordinator.compact, coordinator.overridden !== controller {
+                coordinator.overridden = controller
+                DispatchQueue.main.async { [weak controller] in
+                    guard let controller, !controller.traitOverrides.contains(UITraitHorizontalSizeClass.self) else { return }
+                    controller.traitOverrides.horizontalSizeClass = .compact
+                }
             }
             guard let bar = controller?.tabBar else {
                 // Not laid out yet: once more in a moment.
@@ -1022,6 +1147,8 @@ struct TGTabBarMenus: UIViewRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var count = 0
         var compact = false
+        /// The tab controller already told it is narrow (5.0).
+        weak var overridden: UITabBarController?
         var menu: (Int) -> UIMenu? = { _ in nil }
         var tries = 0
         private weak var bar: UITabBar?
@@ -1136,4 +1263,32 @@ struct TGTabBarMenus: UIViewRepresentable {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
     let windows = scenes.flatMap(\.windows)
     return (windows.first(where: \.isKeyWindow) ?? windows.first)?.safeAreaInsets.top ?? 0
+}
+
+
+/// 5.0: the keys a Mac app (and an iPad with a keyboard) answers: Esc and ⌘[ go back, ⌘1… open the tabs in the
+/// bar's order and ⌘, opens Settings. Invisible buttons, so only their shortcuts count; a sheet over the home
+/// takes the keyboard while it is open.
+@available(iOS 17.0, *)
+private struct TGHomeKeys: View {
+    @ObservedObject var router: TGHomeRouter
+    let tabs: [TGTab]
+
+    var body: some View {
+        ZStack {
+            Button("") { router.back() }.keyboardShortcut(.escape, modifiers: [])
+            Button("") { router.back() }.keyboardShortcut("[", modifiers: .command)
+            ForEach(Array(tabs.prefix(9).enumerated()), id: \.element) { index, tab in
+                Button("") { router.choose(tab) }
+                    .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+            }
+            if tabs.contains(.settings) {
+                Button("") { router.choose(.settings) }.keyboardShortcut(",", modifiers: .command)
+            }
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
 }
