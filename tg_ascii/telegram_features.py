@@ -105,6 +105,8 @@ class TelegramFeatures(ProfileDetails, FolderFeatures):
             raise ValueError(tr('Telegram pide reintentar mas tarde.'))
         if not result.users:
             raise ValueError(tr('No se encontro una cuenta accesible con ese numero.'))
+        from .contact_facts import forget_saved_dates
+        forget_saved_dates(self.client)
         return result.users[0]
 
     async def resolve_chat(self, value):
@@ -189,7 +191,9 @@ class TelegramFeatures(ProfileDetails, FolderFeatures):
                    if isinstance(value,types.Photo)),None) if isinstance(entity,types.User) else None
         from .profile_customization import overlay_profile
         from .telegram_actions import peer_activity
+        from .contact_facts import reciprocal
         return overlay_profile(self, {**profile_fields(entity, full), 'id': utils.get_peer_id(entity), 'name': utils.get_display_name(entity),
+                'mutual_contact': reciprocal(entity),
                 'first_name': getattr(entity, 'first_name', '') or '',
                 'last_name': getattr(entity, 'last_name', '') or '',
                 'username': getattr(entity, 'username', '') or '',

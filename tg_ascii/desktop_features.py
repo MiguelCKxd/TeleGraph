@@ -561,7 +561,7 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
         if uses_system(kind) and not export_blocked(message,self,peer) and not self.demo and hasattr(self, 'open_message_natively'):
             return self.open_message_natively(message, peer)  # 1.5.1 Settings › Menus
         if message.media_kind == 'audio': return self.play_message_audio(message,peer)
-        if message.media_kind in ('video', 'gif', 'video_note'):
+        if message.media_kind == 'video':
             from .media_gallery import open_chat_gallery
             return open_chat_gallery(self,message,peer)
         backend,account = self.service.backend,self.ui_account
@@ -645,26 +645,49 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
             ttk.Label(self.story_page,text=tr('Las historias están desactivadas. Puedes activarlas en Funciones complejas.'),wraplength=520).pack(fill='x',pady=20)
             ttk.Button(self.story_page,text=tr('Funciones complejas'),command=self.complex_settings).pack(anchor='w')
             return
-        from .desktop_stories import StoriesTab
-        self.stories_tab = StoriesTab(self, self.story_page)
+        ttk.Button(self.story_page, text=tr('Publish story'), command=self.new_story).pack(anchor='w', pady=6)
+        ttk.Button(self.story_page, text=tr('Actualizar historias'), command=self.load_stories).pack(anchor='w', pady=(0, 12))
+        self.story_list = ttk.Treeview(self.story_page, columns=('caption',), show='tree headings')
+        self.story_list.heading('#0', text=tr('Cuenta'))
+        self.story_list.heading('caption', text=tr('Historia'))
+        self.story_list.column('#0', width=220)
+        self.story_list.pack(side='left', fill='both', expand=True)
+        scrollbar = ttk.Scrollbar(self.story_page, command=self.story_list.yview)
+        self.story_list.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side='right', fill='y')
+        self.story_list.bind('<Double-1>', self.open_story)
+        self.story_list.bind('<Return>', self.open_story)
         self.stories_loaded = False
         self.story_records = []
         def selected(_):
             if self.notebook.select()==str(self.chat_page):self.adapt_chat_layout()
             else:self.viewport.minimum=(440,420);self.viewport.fit_content()
-            if self.notebook.select() == str(self.story_page) and (not self.stories_tab.loaded or self.stories_tab.account != self.ui_account) and not self.busy:
+            if self.notebook.select() == str(self.story_page) and not self.stories_loaded and not self.busy:
                 self.load_stories()
         self.notebook.bind('<<NotebookTabChanged>>', selected, add='+')
 
     def load_stories(self):
-        tab = getattr(self, 'stories_tab', None)
-        if tab is not None:
-            tab.load()
+        from .advanced_features import feature_enabled
+        if self.busy or not feature_enabled(self,'stories'): return
+        account=self.ui_account;backend=self.service.backend
+        def loaded(stories):
+            if account!=self.ui_account or backend is not self.service.backend:return
+            self.story_records, self.stories_loaded = stories, True
+            self.story_list.delete(*self.story_list.get_children())
+            for index, story in enumerate(stories):
+                self.story_list.insert('', 'end', iid=str(index), text=story.name, values=(story.caption or tr('Historia'),))
+            self.status.set(tr('Doble clic para abrir una historia.'))
+        self.call(backend.stories(), loaded, tr('Cargando...'))
 
     def open_story(self, event=None):
-        tab = getattr(self, 'stories_tab', None)
-        if tab is not None:
-            tab.view()
+        selected = self.story_list.selection()
+        if self.busy or not selected: return
+        story = self.story_records[int(selected[0])]
+        from telethon import types
+        kind = 'image' if isinstance(story.media, types.MessageMediaPhoto) else 'video'
+        document = getattr(story.media, 'document', None)
+        self.media_dialog(story.media, tr('Historia'), kind, story.name + '\n' + story.caption,
+                          getattr(document, 'size', 0) or 0, story=story)
 
 
 def account_label(app, key, default=None):

@@ -1,4 +1,4 @@
-"""1.5.5 labels: process decoding (from the Beta line, off by default). Written by Claude."""
+"""1.5.5 labels: process decoding (from the Beta line, off by default)."""
 KEYS = [
     'Decode in separate processes',
     'Stickers, emoji and photos are prepared in separate processes, one per spare core, instead of threads of the app. Off: as in the original version.',

@@ -122,6 +122,8 @@ class TelegramActions:
         if not isinstance(entity, types.User): raise ValueError(tr('Choose a person, not a channel or group.'))
         # An empty phone preserves the ability to add a contact by username.
         await self.client(functions.contacts.AddContactRequest(entity, first.strip(), last.strip(), phone.strip(), add_phone_privacy_exception=False))
+        from .contact_facts import forget_saved_dates
+        forget_saved_dates(self.client)
         return entity
 
     async def mute_chat(self, peer, muted, duration=None):

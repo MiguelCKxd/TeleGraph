@@ -1,7 +1,6 @@
 """TG-ASCII 1.4.1 / 1.5 interface labels in every interface language.
 
-Written for this release by the AI integrator (Claude); not yet reviewed by
-native speakers. Placeholders and leading/trailing spaces match the English
+Not yet reviewed by native speakers. Placeholders and leading/trailing spaces match the English
 keys (enforced by tests/test_locales.py). Valencian (ca-valencia) is written as
 its own language. Chileno and Andaluz are the playful variants: correct, but in
 colloquial slang spelled as it is pronounced. Packs loaded on demand (ar, nl, …) carry the same values
