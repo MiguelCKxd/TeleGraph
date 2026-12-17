@@ -239,7 +239,10 @@ struct TGPollForm: View {
             TGComposeToggle(label: store.t("Quiz"), isOn: $draft.quiz, modern: modern)
             ForEach(draft.answers.indices, id: \.self) { index in
                 VStack(alignment: .leading, spacing: modern ? 6 : theme.emLength(0.3)) {
-                    TGComposeField(label: store.t("Answer") + " \(index + 1)", text: $draft.answers[index], modern: modern)
+                    // 5.0.1: a field still focused when its answer is removed writes back once more; an index binding crashed.
+                    TGComposeField(label: store.t("Answer") + " \(index + 1)", text: Binding(
+                        get: { draft.answers.indices.contains(index) ? draft.answers[index] : "" },
+                        set: { if draft.answers.indices.contains(index) { draft.answers[index] = $0 } }), modern: modern)
                     if draft.quiz {
                         TGComposeToggle(label: store.t("Correct answer"), isOn: Binding(
                             get: { draft.correct.contains(index) },

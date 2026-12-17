@@ -6,7 +6,7 @@ set -euo pipefail
 here=${0:A:h:h}
 desktop=${TG_ASCII_DESKTOP:-$here/../desktop}
 [[ -d "$desktop" ]] || desktop=${TG_ASCII_DESKTOP:-$here/../escritorio}
-ref=${TG_ASCII_CORE_REF:-f020634be3b6810b87d90ba862a178d860d42c64}
+ref=${TG_ASCII_CORE_REF:-b5838f042c16a9359cd3de6a05c8e5fae00b6396}
 repository=$(git -C "$desktop" rev-parse --show-toplevel)
 rm -rf "$here/src/tg_ascii"
 git -C "$repository" archive "$ref" tg_ascii | tar -x -C "$here/src"

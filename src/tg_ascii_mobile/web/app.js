@@ -654,8 +654,12 @@ const EVENTS = {
       appendMessage(message);
     }
   },
-  header({ peer, status }) {
-    if (state.open && state.open.peer === peer) { state.open.status = status; drawHeaderStatus(); }
+  header({ peer, status, can_join }) {
+    if (state.open && state.open.peer === peer) {
+      state.open.status = status; drawHeaderStatus();
+      // 5.0.1: a group or channel the account is not in offers «Join» in place of the composer.
+      if (typeof can_join === 'boolean' && !state.open.thread) { state.open.canJoin = can_join; drawJoinBar(); }
+    }
   },
   typing({ peer, status }) {
     // "Activity in the chat list": ··· while someone is typing.
@@ -2138,7 +2142,9 @@ function chatView(kept = null) {
   loadPinned();
   const readonly = !!open.topic && !open.topic.can_send;
   const selectionBar = h('div', { class: 'selection-bar', id: 'selection-bar', hidden: true });
-  return [bar, previewBar, pinned, selectionBar, scroll, down, readonly ? h('div', { class: 'readonly' }, t('Este chat es de solo lectura.')) : composer()].filter(Boolean);
+  const joinBar = h('div', { class: 'join-bar', id: 'join-bar', hidden: true },
+    h('button', { class: 'btn primary', type: 'button', title: t('Unirse al grupo o canal'), onclick: joinOpenChat }, t('Unirse')));
+  return [bar, previewBar, pinned, selectionBar, scroll, down, joinBar, readonly ? h('div', { class: 'readonly' }, t('Este chat es de solo lectura.')) : composer()].filter(Boolean);
 }
 
 // Complete the mounted conversation in the same task as the new DOM. Restoring
@@ -2306,6 +2312,36 @@ function selectionMenu(ids, clear) {
     [t('Save to Saved Messages'), () => attempt(() => api('forward_many', { account: state.account, peer, ids, destination: 'me' }), (result) => { queuedNote(result); clear(); })]);
   if (chosen.length === ids.length) items.push(...deletionItems(state.open, state.open.chat, chosen, clear));
   sheet(t('Selected') + ': ' + ids.length, items);
+}
+
+// 5.0.1: «Join» stands where the composer goes while the open group or channel is one the account is not in.
+function drawJoinBar() {
+  const bar = document.getElementById('join-bar');
+  if (!bar || !state.open) return;
+  const show = !!state.open.canJoin && !state.open.thread;
+  bar.hidden = !show;
+  const writer = bar.nextElementSibling;
+  if (writer && (writer.classList.contains('composer') || writer.classList.contains('readonly'))) writer.hidden = show;
+  const button = bar.querySelector('button');
+  if (button) button.disabled = !!state.open.joining;
+}
+
+async function joinOpenChat() {
+  const open = state.open;
+  if (!open || !open.canJoin || open.joining) return;
+  open.joining = true; drawJoinBar();
+  try {
+    const result = await api('join', { peer: open.peer });
+    if (state.open !== open) return;
+    if (result && result.queued) queuedNote(result);
+    else if (result && result.requested) toast(t('Solicitud enviada. Un administrador debe aprobarla.'));
+    else open.canJoin = false;
+  } catch (error) {
+    if (state.open === open) toast(error.message, 'error');
+  } finally {
+    open.joining = false;
+    if (state.open === open) drawJoinBar();
+  }
 }
 
 function drawHeaderStatus() {

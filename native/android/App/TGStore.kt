@@ -483,7 +483,13 @@ class TGStore(
                 if (event.account == null || event.account == state.value.account) (event.data as? JSONObject)?.let(wallpapers::update)
                 loadLook()
             }
-            "connection" -> mutable.update { it.copy(connection = event.data as? String ?: "") }
+            "connection" -> {
+                val was = state.value.connection
+                val now = event.data as? String ?: ""
+                mutable.update { it.copy(connection = now) }
+                // 5.0.1: back online, a News section whose first page failed asks again by itself.
+                if (was != now && now == "online") TGNews.resume(this)
+            }
             "qr" -> {
                 val rows = (event.data as? JSONObject)?.optJSONArray("matrix") ?: return
                 val matrix = (0 until rows.length()).map { y ->
@@ -507,6 +513,7 @@ class TGStore(
             "reconnected" -> {
                 // Keep processing lock/stage events while the new server answers.
                 resynchronize()
+                TGNews.resume(this)
             }
             "downloads" -> downloads.update(event.data)
             "companion_export_request" -> {
@@ -684,7 +691,7 @@ class TGStore(
             // Phase 2b: the open chat.
             "Responder", "Copy text", "Copiado.", "Eliminar", "Eliminar para todos", "Editando mensaje", "Respondiendo a", "editado", "reenviado", "Escribe un mensaje", "Enviar", "Mensaje", "No hay mensajes en este chat.", "Foto", "Vídeo",
             // Phase 2: the profile and shared media.
-            "Copy", "Actualizar", "Unirse", "Leave", "Block", "Unblock", "Confirm", "Deleted account", "Contact",
+            "Copy", "Actualizar", "Unirse", "Unirse al grupo o canal", "Solicitud enviada. Un administrador debe aprobarla.", "Leave", "Block", "Unblock", "Confirm", "Deleted account", "Contact",
             "User", "Bot", "Group", "Channel", "Type", "Nombre de usuario", "Telefono internacional", "Birthday", "Joined Telegram", "Saved in your contacts", "First retained message", "Te tiene en sus contactos", "No te tiene en sus contactos", "Members",
             "Administrators", "Groups in common", "Biografia", "Description", "Status", "Link", "Note (only you can see it)",
             "Verified", "Scam", "Fake", "Shared media", "Media type", "Photos and videos", "Files", "Audio", "Voice messages",
@@ -1019,6 +1026,8 @@ class TGStore(
             "typing…", "recording a voice message…", "recording a video message…", "sending a video…", "sending a photo…",
             "sending a file…", "choosing a sticker…", "playing a game…", "sending a location…", "choosing a contact…",
             "sending media…", "Folder tags in the chat list", "Bottom tabs", "Transparent mode (Modern)",
+            // 5.0.1: the top of a chat.
+            "Loading earlier messages…", "Beginning of the conversation",
         )
     }
 }

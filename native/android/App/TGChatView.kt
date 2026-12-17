@@ -538,8 +538,12 @@ private fun TGChatScreenBody(store: TGStore, chats: TGChatsState, channel: TGCha
                                     if (theme.reduceMotion) Modifier else Modifier.animateItem(fadeInSpec = theme.spring(), placementSpec = null, fadeOutSpec = null))
                             }
                         }
+                        // 5.0.1: words at the top, so a slow page does not look like the top of the chat, and the real
+                        // top says it is the beginning.
                         if (conversation.loadingOlder) item(key = "older") {
-                            Box(Modifier.fillMaxWidth().padding(theme.emDp(0.5f)), contentAlignment = Alignment.Center) { TGSpinner() }
+                            TGHistoryEdge(store.t("Loading earlier messages…"), busy = true)
+                        } else if (conversation.reachedStart && !conversation.detached && conversation.messages.isNotEmpty()) {
+                            item(key = "start") { TGHistoryEdge(store.t("Beginning of the conversation"), busy = false) }
                         }
                     }
                     // After going to an old message: back to the newest ones (`.down`).
@@ -553,7 +557,8 @@ private fun TGChatScreenBody(store: TGStore, chats: TGChatsState, channel: TGCha
             TGFloatingVideo(store, Modifier.matchParentSize())
         }
         if (conversation != null) {
-            if (conversation.canWrite) TGChatComposer(store, chat, conversation, menu)
+            if (conversation.canJoin && conversation.topic == null) TGJoinBar(store, conversation, modern = false)
+            else if (conversation.canWrite) TGChatComposer(store, chat, conversation, menu)
             else Text(store.t(if (conversation.topicGone) "This topic is no longer available." else "No puedes enviar mensajes a este tema"),
                 style = theme.small(0.9f, theme.muted),
                 modifier = Modifier.fillMaxWidth().background(theme.bar).tgTopLine(theme.line)
@@ -1078,5 +1083,22 @@ internal fun TGPreviewStrip(store: TGStore, modifier: Modifier, text: TextStyle,
             modifier = Modifier.weight(1f))
         Text(store.t("Mark as read"), style = action, maxLines = 1,
             modifier = Modifier.clickable(role = Role.Button) { store.conversation.endPreview() }.padding(vertical = 4.dp))
+    }
+}
+
+/** 5.0.1: the label at the top of a chat: older messages on their way, or the beginning of the conversation. */
+@Composable
+internal fun TGHistoryEdge(text: String, busy: Boolean) {
+    val theme = LocalTGTheme.current
+    val shape = if (theme.modern) androidx.compose.foundation.shape.CircleShape else androidx.compose.ui.graphics.RectangleShape
+    Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+        Row(Modifier.clip(shape).background(theme.bar.copy(alpha = 0.92f))
+                .then(if (theme.modern) Modifier else Modifier.border(1.dp, theme.line))
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .semantics(mergeDescendants = true) {},
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (busy) TGSpinner(color = theme.muted)
+            Text(text, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.muted), textAlign = TextAlign.Center, maxLines = 2)
+        }
     }
 }

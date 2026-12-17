@@ -537,6 +537,9 @@ public final class TGConversation: ObservableObject {
     private var receivedDraft = false
     /// The header's line under the name («online», «last seen…», «3 members»).
     @Published public private(set) var status = ""
+    /// 5.0.1: a group or channel the account is not in: «Join» takes the composer's place.
+    @Published public private(set) var canJoin = false
+    @Published public private(set) var joining = false
     /// The draft as the core keeps it: the composer starts from it. No view draws it, so saving it after
     /// a pause in typing does not redraw the chat.
     public private(set) var draft = ""
@@ -735,6 +738,8 @@ public final class TGConversation: ObservableObject {
         receivedOutbox = false
         receivedDraft = false
         status = ""
+        canJoin = false
+        joining = false
         draft = ""
         draftReply = nil
         replyTo = nil
@@ -862,7 +867,10 @@ public final class TGConversation: ObservableObject {
                 reset()
                 return
             }
-            let page = TGMessage.list(answer["messages"])
+            // 5.0.1: the first page (up to a few hundred messages) is read off the main thread: read here, it
+            // held the screen still during the chat's opening slide.
+            let page = await Self.readPage(answer["messages"])
+            guard current(peer, account, place: spot), !Task.isCancelled else { pins.cancel(); return }
             if topic != nil {
                 if let fresh = TGForumTopic(answer["topic"]) { self.topic = fresh }
                 cursor = answer["next"]
@@ -1077,7 +1085,8 @@ public final class TGConversation: ObservableObject {
     // Decode the new records on the cooperative executor. The live chat remains
     // main-actor isolated and can still accept events while the page is parsed.
     private nonisolated static func readPage(_ value: JSONValue?) async -> [TGMessage] {
-        TGMessage.list(value)
+        // 5.0.1: detached, so it leaves the main thread whatever the compiler's default for nonisolated calls.
+        await Task.detached(priority: .userInitiated) { TGMessage.list(value) }.value
     }
 
     /// The page before the oldest message shown; nothing when one is on its way or none is left.
@@ -1569,6 +1578,25 @@ public final class TGConversation: ObservableObject {
 
     private func run(_ peer: Int64, _ account: String?, _ work: @escaping () async throws -> JSONValue) async -> Bool {
         await answer(peer, account, work) != nil
+    }
+
+    /// 5.0.1: joins the open group or channel from its own screen. A channel that asks an admin to approve
+    /// keeps the bar and says so; an action queued while offline joins when the connection returns.
+    public func join() async {
+        guard let peer, canJoin, !joining else { return }
+        let account = self.account
+        joining = true
+        defer { if current(peer, account) { joining = false } }
+        guard let result = await answer(peer, account, { try await self.api.join(peer: Self.number(peer)) }),
+              current(peer, account) else { return }
+        if result["queued"]?.bool == true {
+            store.toast = store.t("Accion guardada; se enviara al volver la conexion.")
+        } else if result["requested"]?.bool == true {
+            store.toast = store.t("Solicitud enviada. Un administrador debe aprobarla.")
+        } else {
+            TGHaptics.success()
+            withAnimation(store.theme.spring) { canJoin = false }
+        }
     }
 
     /// The core's answer, or nil (and the error as a notice) when it failed.
@@ -2623,6 +2651,7 @@ public final class TGConversation: ObservableObject {
             // A post's comments say «Comments» and the channel's name instead.
             let next = data["status"]?.string ?? ""
             if discussion == nil, status != next { status = next }
+            if event.type == "header", discussion == nil, let value = data["can_join"]?.bool, canJoin != value { canJoin = value }
         }
         return true
     }

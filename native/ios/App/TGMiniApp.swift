@@ -108,7 +108,13 @@ struct TGMiniEvent {
     }
 
     func presentMiniApp(name: String, peer: Int64?, link: URL? = nil, message: Int64? = nil, key: TGBotKey? = nil) {
-        guard stage == .ready, !locked, let account, miniApp == nil else { return }
+        guard stage == .ready, !locked, let account else { return }
+        // 5.0.1: an app asked for while another sheet was open never appeared, but held `miniApp`, and every
+        // app opened after it was ignored until TeleGraph restarted.
+        if let old = miniApp {
+            guard !old.presented else { return }
+            old.stop()
+        }
         miniApp = TGMiniApp(store: self, account: account, name: name, peer: peer, link: link, message: message, key: key)
     }
 }
@@ -243,6 +249,8 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
     @Published private(set) var loading = true
     @Published private(set) var sending = false
     @Published var opened = false
+    /// 5.0.1: its sheet reached the screen. One that never did (another sheet was open) must not block the next.
+    var presented = false
     @Published var detent = PresentationDetent.medium
     @Published var main: JSONValue?
     @Published var secondary: JSONValue?
@@ -380,8 +388,13 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
         emit(event)
     }
 
+    /// 5.0.1: where the app really is: a bot's address that redirects at the start (to `www.`, to its own domain)
+    /// lands somewhere else, and that place is then the app's origin. Before, the redirect closed the app.
+    private var landing: URL?
+    private var home: URL? { landing ?? page?.url }
+
     private func sameOrigin(_ url: URL) -> Bool {
-        guard let origin = page?.url, TGMiniLinks.secure(url) else { return false }
+        guard let origin = home, TGMiniLinks.secure(url) else { return false }
         return TGMiniLinks.matches(origin, scheme: url.scheme ?? "", host: url.host ?? "", port: url.port ?? 443)
     }
 
@@ -488,16 +501,26 @@ extension TGMiniApp: WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler,
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         let origin = message.frameInfo.securityOrigin
         guard current, message.name == "TeleGraph", message.frameInfo.isMainFrame,
-              let browser, message.webView === browser, let url = page?.url,
+              let browser, message.webView === browser, let url = home,
               TGMiniLinks.matches(url, scheme: origin.protocol, host: origin.host, port: origin.port),
               let event = TGMiniEvent(message.body) else { return }
         received(event)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        guard current, let url = action.request.url, TGMiniLinks.secure(url), !action.shouldPerformDownload else { return .cancel }
-        if action.targetFrame?.isMainFrame == false { return .allow }
+        guard current, let url = action.request.url, !action.shouldPerformDownload else { return .cancel }
+        // 5.0.1: frames inside the page may also be the blank or inline documents widgets build (about:blank,
+        // srcdoc, data:, blob:), which were turned away and left payment and captcha widgets empty.
+        if action.targetFrame?.isMainFrame == false {
+            return TGMiniLinks.secure(url) || ["about", "data", "blob"].contains(url.scheme?.lowercased() ?? "") ? .allow : .cancel
+        }
+        guard TGMiniLinks.secure(url) else { return .cancel }
         if action.targetFrame != nil, sameOrigin(url) { return .allow }
+        if loading, action.targetFrame?.isMainFrame == true, action.navigationType == .other {
+            // A redirect while the app first loads: it lands there.
+            landing = url
+            return .allow
+        }
         if action.sourceFrame.isMainFrame, action.navigationType == .linkActivated || action.targetFrame == nil {
             offer(url)
         } else if loading, action.targetFrame?.isMainFrame == true {
@@ -733,6 +756,7 @@ private struct TGMiniAppSheet: View {
             app.active = value == .active
             app.emit(app.active ? "activated" : "deactivated")
         }
+        .onAppear { app.presented = true }
         .onDisappear { app.stop() }
         .accessibilityAction(.escape, close)
         .alert(store.t("Close mini app?"), isPresented: $closing) {

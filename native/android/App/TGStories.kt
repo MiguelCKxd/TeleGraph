@@ -183,6 +183,8 @@ class TGStories(private val store: TGStore) {
     val state: StateFlow<State> = mutable.asStateFlow()
     private val api get() = store.client.api
     private val account = store.state.value.account
+    /** 5.0.1: whose stories these are, for the memory of photos. */
+    internal val owner: String get() = account ?: ""
     private val t: (String) -> String = store::t
     /** Each list asked for: an answer for an older one is dropped. */
     private var feed = 0

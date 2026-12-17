@@ -38,6 +38,20 @@ private struct TGNewsFeed: View {
     @Environment(\.layoutDirection) private var direction
     @GestureState private var pinching = false
     @State private var lastPinch: ContinuousClock.Instant?
+    @State private var reading = TGNewsReadingPosition()
+    @State private var displayedCompact: Bool?
+
+    // TGNews saves asynchronously. Bind the animation to the actual change, including a failed save's rollback.
+    private var formatMotion: TGNewsFormatMotion? {
+        guard !theme.reduceMotion else { return nil }
+        return TGNewsFormatMotion(duration: theme.motion == "fast" ? 0.22 : theme.motion == "gentle" ? 0.48 : 0.32)
+    }
+
+    private func setExpanded(_ expanded: Bool, at y: CGFloat? = nil) {
+        guard expanded != news.options.expanded, !news.saving else { return }
+        reading.pinch = y
+        news.setExpanded(expanded)
+    }
 
     private var canOpen: Bool {
         !pinching && (lastPinch.map { $0.duration(to: .now) > .milliseconds(220) } ?? true)
@@ -99,7 +113,7 @@ private struct TGNewsFeed: View {
             Button(store.t("Reload feed"), systemImage: "arrow.clockwise") { Task { await news.refresh() } }
             Button(store.t("Mark all as read"), systemImage: "envelope.open") { news.readAll() }
             Divider()
-            Picker(store.t("Noticias"), selection: Binding(get: { news.options.expanded }, set: news.setExpanded)) {
+            Picker(store.t("Noticias"), selection: Binding(get: { news.options.expanded }, set: { setExpanded($0) })) {
                 Label(store.t("Compact"), systemImage: "arrow.down.backward.and.arrow.up.forward").tag(false)
                 Label(store.t("Expanded"), systemImage: "arrow.up.forward.and.arrow.down.backward").tag(true)
             }
@@ -118,7 +132,7 @@ private struct TGNewsFeed: View {
             .frame(minWidth: 36, minHeight: 40)
             .contentShape(Rectangle())
         } primaryAction: {
-            news.setExpanded(compact)
+            setExpanded(compact)
         }
         .accessibilityLabel(store.t(compact ? "Expanded" : "Compact"))
         .accessibilityIdentifier("news.layout")
@@ -236,6 +250,11 @@ private struct TGNewsFeed: View {
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
         }
+        .onChange(of: compact, initial: true) { previous, current in
+            if previous != current { reading.remember(section: news.section, page: page) }
+            withAnimation(previous == current ? nil : formatMotion?.animation) { displayedCompact = current }
+        }
+        .task(id: displayedCompact) { await reading.restore(news, motion: formatMotion) }
         .id(news.section)
         .scrollDismissesKeyboard(.immediately)
         .listStyle(.plain)
@@ -248,8 +267,8 @@ private struct TGNewsFeed: View {
             .updating($pinching) { _, active, _ in active = true }
             .onEnded { value in
                 lastPinch = .now
-                if value.magnification > 1.15 { news.setExpanded(true) }
-                else if value.magnification < 0.86 { news.setExpanded(false) }
+                if value.magnification > 1.15 { setExpanded(true, at: value.startLocation.y) }
+                else if value.magnification < 0.86 { setExpanded(false, at: value.startLocation.y) }
             })
     }
 
@@ -266,8 +285,9 @@ private struct TGNewsFeed: View {
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
         } else {
-            TGNewsPostRow(news: news, post: post, modern: modern, compact: compact,
+            TGNewsPostRow(news: news, post: post, modern: modern, compact: displayedCompact ?? compact,
                           open: { open(post) }, channel: { open(post, channel: true) }, view: { view(post) })
+                .background(TGNewsPostMarker(reading: reading))
                 .allowsHitTesting(!pinching)
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
@@ -427,6 +447,108 @@ private struct TGNewsAdWatch: ViewModifier {
     }
 }
 
+@available(iOS 17.0, *)
+private struct TGNewsFormatMotion {
+    let duration: Double
+    var animation: Animation { .timingCurve(0.2, 0.8, 0.2, 1, duration: duration) }
+
+    @MainActor func move(_ changes: @escaping () -> Void) {
+        if #available(iOS 18.0, *) {
+            UIView.animate(animation, changes: changes)
+        } else {
+            let animator = UIViewPropertyAnimator(duration: duration, controlPoint1: CGPoint(x: 0.2, y: 0.8),
+                                                 controlPoint2: CGPoint(x: 0.2, y: 1))
+            animator.addAnimations(changes)
+            animator.startAnimation()
+        }
+    }
+}
+
+/// A pinch selects the post between the fingers. The toolbar selects the first readable post, skipping a sliver
+/// left by the preceding one. Positions are relative to the unobstructed part of the list.
+private enum TGNewsAnchor {
+    static func distance(_ row: CGRect, height: CGFloat, pinch: CGFloat?) -> CGFloat? {
+        let visible = min(height, row.maxY) - max(0, row.minY)
+        guard visible > 0 else { return nil }
+        if let pinch { return max(0, row.minY - pinch, pinch - row.maxY) }
+        return visible >= min(44, row.height / 2) ? max(0, row.minY) : height + max(0, row.minY)
+    }
+
+    static func offset(top: CGFloat, row: CGRect, viewport: CGFloat, content: CGFloat) -> CGFloat {
+        // If a tall post shrinks past the top edge, bring its heading back into view.
+        let target = top + row.height < min(44, row.height / 2) ? 0 : top
+        return max(0, min(content - viewport, row.minY - target))
+    }
+}
+
+/// List keeps swipe actions and cell reuse. Its scrollTo(anchor:) aligns a fraction of the *new* height,
+/// which loses the reading position when a square thumbnail becomes a full post. Query the actual cells
+/// only on a format change. There are no frame observers or state writes on ordinary scrolls.
+@available(iOS 17.0, *)
+@MainActor private final class TGNewsReadingPosition {
+    let markers = NSHashTable<UIView>.weakObjects()
+    var pinch: CGFloat?
+    private weak var list: UICollectionView?
+    private var anchor: (path: IndexPath, top: CGFloat, section: String, page: TGNewsPage)?
+
+    func remember(section: String, page: TGNewsPage) {
+        defer { pinch = nil }
+        anchor = nil
+        var nearest = CGFloat.infinity
+        for marker in markers.allObjects where marker.window != nil {
+            var parent = marker.superview
+            var cell: UICollectionViewCell?
+            while let view = parent, !(view is UICollectionView) {
+                if let row = view as? UICollectionViewCell { cell = row }
+                parent = view.superview
+            }
+            guard let scroll = parent as? UICollectionView, let cell, let path = scroll.indexPath(for: cell) else { continue }
+            let inset = scroll.adjustedContentInset
+            let row = cell.frame.offsetBy(dx: 0, dy: -scroll.contentOffset.y - inset.top)
+            guard let distance = TGNewsAnchor.distance(row, height: scroll.bounds.height - inset.top - inset.bottom,
+                                                       pinch: pinch.map { $0 - inset.top }), distance < nearest else { continue }
+            nearest = distance
+            list = scroll
+            anchor = (path, row.minY, section, page)
+        }
+    }
+
+    func restore(_ news: TGNews, motion: TGNewsFormatMotion?) async {
+        guard let anchor else { return }
+        self.anchor = nil
+        await Task.yield()
+        // A refresh, a new search or a tab change may have replaced the item at this index path.
+        guard !Task.isCancelled, let list, list.window != nil, !list.isDragging, news.section == anchor.section else { return }
+        let page = news.page
+        guard page.items == anchor.page.items, page.interestsAt == anchor.page.interestsAt else { return }
+        list.layoutIfNeeded()
+        guard anchor.path.section < list.numberOfSections,
+              anchor.path.item < list.numberOfItems(inSection: anchor.path.section),
+              let row = list.layoutAttributesForItem(at: anchor.path)?.frame else { return }
+        let inset = list.adjustedContentInset
+        let y = TGNewsAnchor.offset(top: anchor.top, row: row,
+                                    viewport: list.bounds.height - inset.top - inset.bottom,
+                                    content: list.contentSize.height) - inset.top
+        guard abs(y - list.contentOffset.y) > 0.5 else { return }
+        let move = { list.contentOffset.y = y }
+        if let motion { motion.move(move) } else { UIView.performWithoutAnimation(move) }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGNewsPostMarker: UIViewRepresentable {
+    let reading: TGNewsReadingPosition
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        reading.markers.add(view)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
 // MARK: Posts
 
 @available(iOS 17.0, *)
@@ -453,100 +575,114 @@ private struct TGNewsPostRow: View {
         return post.linkTitle
     }
 
+    // Keep the same buttons, text and cached picture in both layouts. Only their placement changes.
+    private var column: CGFloat { compact ? 0 : 47 }
+
     var body: some View {
-        Group {
-            if compact { shortRow } else { expandedRow }
+        let layout = compact ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 7))
+        layout {
+            ZStack(alignment: .topLeading) {
+                Button(action: channel) { avatar }.accessibilityLabel(name)
+                VStack(alignment: .leading, spacing: compact ? 3 : 7) {
+                    heading.padding(.leading, compact ? 22 : column)
+                    if compact || !text.isEmpty {
+                        VStack(alignment: .leading, spacing: 7) {
+                            if post.protected { message }
+                            else { message.textSelection(.enabled) }
+                        }
+                        .padding(.leading, column)
+                    }
+                    if !compact, !post.original.isEmpty, post.original != post.text {
+                        Button(news.t(original ? "Show translation" : "Show original")) { original.toggle() }
+                            .font(caption).foregroundStyle(theme.controlStrong)
+                            .padding(.leading, column)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .compositingGroup()
+            .allowsHitTesting(!compact)
+            .accessibilityHidden(compact)
+            .overlay {
+                if compact {
+                    Button(action: open) { Color.clear.contentShape(Rectangle()) }
+                        .accessibilityLabel(Text([name, TGChatTime.short(post.date), snippet].joined(separator: ", ")))
+                }
+            }
+            if thumbnail { picture.padding(.leading, column) }
+            if !compact { actions.padding(.leading, column) }
         }
         .buttonStyle(.plain)
         .padding(.horizontal, modern ? 15 : theme.emLength(0.8))
         .padding(.vertical, modern ? 8 : theme.emLength(0.6))
         .frame(maxWidth: .infinity, alignment: .leading)
+        // Interpolating individual glyphs across line breaks makes words cross one another.
+        // Move the text block and reveal its lines within the changing row instead.
+        .contentTransition(.identity)
+        .clipped()
         .tgSeparator(theme, style: modern ? "solid" : "dashed", color: theme.line)
     }
 
-    private func avatar(_ size: CGFloat) -> some View {
+    private var avatar: some View {
         var chat = news.chat(post)
         if chat.photo == nil { chat.photo = "" }
-        return TGChatAvatar(store: news.store, chat: chat, size: size)
+        // A single cache key also keeps the channel's photo in place while it grows.
+        let side: CGFloat = compact ? 17 : 38
+        return TGChatAvatar(store: news.store, chat: chat, size: 38)
+            .scaleEffect(side / 38)
+            .frame(width: side, height: side)
     }
 
-    private var shortRow: some View {
-        HStack(spacing: 10) {
-            Button(action: open) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 5) {
-                        avatar(17)
-                        Text(name).font(modern ? theme.font(.subheadline, bold: true) : theme.ems(0.9, bold: true))
-                            .foregroundStyle(theme.strong).lineLimit(1)
-                        if post.unread { Circle().fill(theme.controlStrong).frame(width: 6, height: 6) }
-                        Text(TGChatTime.short(post.date)).font(caption).foregroundStyle(theme.muted).lineLimit(1)
+    private var heading: some View {
+        Button(action: channel) {
+            HStack(spacing: compact ? 5 : 6) {
+                Text(name).font(modern ? theme.font(.subheadline, bold: true) : theme.ems(compact ? 0.9 : 1, bold: true))
+                    .foregroundStyle(theme.strong).lineLimit(compact ? 1 : 2).multilineTextAlignment(.leading)
+                if post.unread { Circle().fill(theme.controlStrong).frame(width: 6, height: 6) }
+                if compact {
+                    Text(TGChatTime.short(post.date))
+                } else {
+                    Spacer(minLength: 0)
+                    if post.views > 0 {
+                        Label(post.views.formatted(.number.notation(.compactName)), systemImage: "eye")
                     }
-                    Text(snippet).font(bodyFont).foregroundStyle(theme.text).lineLimit(3)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(TGChatTime.short(post.date))
+                    Image(systemName: "chevron.forward")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
             }
-            if thumbnail { picture }
+            .font(caption).foregroundStyle(compact ? theme.muted : theme.secondary).lineLimit(1)
+            .contentShape(Rectangle())
         }
     }
 
-    private var expandedRow: some View {
-        HStack(alignment: .top, spacing: 9) {
-            Button(action: channel) { avatar(38) }.accessibilityLabel(name)
-            VStack(alignment: .leading, spacing: 7) {
-                Button(action: channel) {
-                    HStack(spacing: 6) {
-                        Text(name).font(modern ? theme.font(.subheadline, bold: true) : theme.ems(1, bold: true))
-                            .foregroundStyle(theme.strong).lineLimit(2).multilineTextAlignment(.leading)
-                        if post.unread { Circle().fill(theme.controlStrong).frame(width: 6, height: 6) }
-                        Spacer(minLength: 0)
-                        if post.views > 0 {
-                            Label(post.views.formatted(.number.notation(.compactName)), systemImage: "eye")
-                        }
-                        Text(TGChatTime.short(post.date))
-                        Image(systemName: "chevron.forward")
-                    }
-                    .font(caption).foregroundStyle(theme.secondary).lineLimit(1)
-                    .contentShape(Rectangle())
-                }
-                if !text.isEmpty {
-                    if post.protected { message }
-                    else { message.textSelection(.enabled) }
-                }
-                if !post.original.isEmpty, post.original != post.text {
-                    Button(news.t(original ? "Show translation" : "Show original")) { original.toggle() }
-                        .font(caption).foregroundStyle(theme.controlStrong)
-                }
-                if thumbnail { picture }
-                else if let key = post.mediaLabel, post.url == nil {
-                    Label(news.t(key), systemImage: post.video ? "video" : post.photo ? "photo" : "doc")
-                        .font(caption).foregroundStyle(theme.secondary)
-                }
-                if let url = post.url { link(url) }
-                HStack(spacing: 12) {
-                    Button(action: open) { Label(news.t("Abrir publicación"), systemImage: "arrow.up.forward.app") }
-                    Spacer(minLength: 0)
-                    if news.canShowOnTV(post) {
-                        Button { news.showOnTV(post) } label: { Label(news.t("Mostrar en Apple TV"), systemImage: "appletv") }
-                            .labelStyle(.iconOnly)
-                    }
-                }
-                .font(modern ? theme.font(.footnote) : theme.ems(0.9))
-                .foregroundStyle(theme.controlStrong)
-                .frame(minHeight: 32)
-                .accessibilityValue(news.date(post))
+    private var actions: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if !thumbnail, let key = post.mediaLabel, post.url == nil {
+                Label(news.t(key), systemImage: post.video ? "video" : post.photo ? "photo" : "doc")
+                    .font(caption).foregroundStyle(theme.secondary)
             }
+            if let url = post.url { link(url) }
+            HStack(spacing: 12) {
+                Button(action: open) { Label(news.t("Abrir publicación"), systemImage: "arrow.up.forward.app") }
+                Spacer(minLength: 0)
+                if news.canShowOnTV(post) {
+                    Button { news.showOnTV(post) } label: { Label(news.t("Mostrar en Apple TV"), systemImage: "appletv") }
+                        .labelStyle(.iconOnly)
+                }
+            }
+            .font(modern ? theme.font(.footnote) : theme.ems(0.9))
+            .foregroundStyle(theme.controlStrong)
+            .frame(minHeight: 32)
+            .accessibilityValue(news.date(post))
         }
     }
 
     @ViewBuilder private var message: some View {
         if complete || (text.count <= 80 && !text.contains(where: \.isNewline)) {
-            Text(text).font(bodyFont).foregroundStyle(theme.text)
+            Text(compact ? snippet : text).font(bodyFont).foregroundStyle(theme.text).lineLimit(compact ? 3 : nil)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
-            TGNewsExcerpt(text: text, font: bodyFont, label: news.t("Show more")) { complete = true }
+            TGNewsExcerpt(text: text, font: bodyFont, label: news.t("Show more"), compact: compact) { complete = true }
         }
     }
 
@@ -584,30 +720,28 @@ private struct TGNewsExcerpt: View {
     let text: String
     let font: Font
     let label: String
+    let compact: Bool
     let expand: () -> Void
     @Environment(\.tgTheme) private var theme
     @State private var shown: CGFloat = 0
     @State private var full: CGFloat = 0
     var body: some View {
         Text(text).font(font).foregroundStyle(theme.text)
-            .lineLimit(10)
+            .lineLimit(compact ? 3 : 10)
             .fixedSize(horizontal: false, vertical: true)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shown = $0 }
             .background {
-                Text(text).font(font).fixedSize(horizontal: false, vertical: true)
-                    .hidden().accessibilityHidden(true)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { full = $0 }
+                if !compact {
+                    // 5.0.1: one line more than shown is enough to know whether it is cut; the whole post
+                    // (up to 4096 characters) was laid out a second time for every expanded row.
+                    Text(text).font(font).lineLimit(11).fixedSize(horizontal: false, vertical: true)
+                        .hidden().accessibilityHidden(true)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { full = $0 }
+                }
             }
-        if shown > 0, full > shown + 1 {
+        if !compact, shown > 0, full > shown + 1 {
             Button(label, action: expand).font(font).foregroundStyle(theme.controlStrong)
         }
-    }
-}
-
-private extension View {
-    /// The picture's own shape when it is known; otherwise the box as before.
-    @ViewBuilder func tgNewsShape(_ ratio: CGFloat?) -> some View {
-        if let ratio { aspectRatio(ratio, contentMode: .fit) } else { self }
     }
 }
 
@@ -643,27 +777,30 @@ private struct TGNewsImage: View {
             : String(format: "%d:%02d", n / 60, n % 60)
     }
 
+    @ViewBuilder private func placeholder(_ preview: UIImage?) -> some View {
+        if let preview {
+            Image(uiImage: preview).resizable().scaledToFill().blur(radius: 6)
+        } else {
+            theme.panel.frame(idealWidth: 320, idealHeight: 180)
+        }
+    }
+
     var body: some View {
         let shape = modern ? AnyShape(RoundedRectangle(cornerRadius: 10, style: .continuous)) : AnyShape(theme.buttonShape)
         let preview = TGNewsPreviews.image(post)
-        AsyncImage(url: news.thumbnail(post)) { phase in
-            switch phase {
-            case .success(let image):
-                image.resizable().aspectRatio(contentMode: compact ? .fill : .fit)
-            case .failure:
-                Image(systemName: post.video ? "video" : "photo").foregroundStyle(theme.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 76)
-            default:
-                if let preview {
-                    Image(uiImage: preview).resizable().aspectRatio(contentMode: compact ? .fill : .fit).blur(radius: 6)
-                } else {
-                    theme.panel.frame(height: compact ? 80 : 180)
-                }
+        // 5.0.1: the app's picture cache instead of AsyncImage, which kept nothing: pictures blinked when scrolling
+        // back and all came again after the local server moved (its port and token are not part of the key).
+        Group {
+            if let url = news.thumbnail(post) {
+                TGCachedImage(url: url, side: compact ? 80 : 400,
+                              fade: theme.reduceMotion ? nil : .easeOut(duration: 0.18)) { placeholder(preview) }
+            } else {
+                placeholder(preview)
             }
         }
-        // 5.0: the box has the picture's shape (from its blurred preview) from the first frame, so the post does
-        // not grow when the picture arrives.
-        .tgNewsShape(compact ? nil : preview.map { $0.size.width / max($0.size.height, 1) })
+        // Use the preview's ratio from the first frame, or the image's own if unavailable.
+        // Scaling to fill in both formats keeps the same image alive while its box grows.
+        .aspectRatio(compact ? 1 : preview.map { $0.size.width / max($0.size.height, 1) }, contentMode: .fit)
         .frame(maxWidth: compact ? 80 : .infinity, maxHeight: compact ? 80 : 340)
         .frame(width: compact ? 80 : nil, height: compact ? 80 : nil)
         .background(theme.panel)
@@ -679,6 +816,7 @@ private struct TGNewsImage: View {
             }
         }
         .clipShape(shape)
+        .compositingGroup()
         .contentShape(shape)
     }
 }

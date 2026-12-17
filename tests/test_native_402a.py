@@ -402,6 +402,16 @@ class FinalOptimization(unittest.TestCase):
         # A project an earlier 4.2 build left without testability gets it back.
         self.assertEqual(optimize(debug + 'B /* Release */' + release.replace('YES', 'NO')), result)
         self.assertIn('text = ios_release_optimizations(text)', source)
+        # 5.0.1: Release products drop their local symbols only; Debug keeps them all.
+        target = project.replace(' SWIFT_VERSION = 5.0;\n', ' SWIFT_VERSION = 5.0;\n PRODUCT_NAME = App;\n')
+        stripped = optimize(target)
+        debug, release = stripped.split('B /* Release */')
+        self.assertNotIn('STRIP_', debug)
+        self.assertEqual(release.count('STRIP_STYLE = non-global;'), 1)
+        self.assertIn('STRIP_INSTALLED_PRODUCT = YES;', release)
+        self.assertEqual(optimize(stripped), stripped)
+        calls = read(self.TOOLS / 'ios/embed_calls.sh')
+        self.assertLess(calls.index('strip -x "$destination/TeleGraphCalls"'), calls.index('codesign --force'))
 
     def test_android_pictures_cannot_hang_on_a_stalled_read(self):
         # Noted on 13/12: a connection limit alone lets a stalled photo wait forever.

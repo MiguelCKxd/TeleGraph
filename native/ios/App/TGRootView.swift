@@ -50,9 +50,8 @@ public struct TGRootView: View {
         .preferredColorScheme(store.theme.dark ? .dark : .light)
         .tint(store.theme.strong)
         .overlay(alignment: store.theme.modern ? .top : .bottom) {
-            if store.theme.modern { TGModernToast(store: store) } else {
-                TGToast(store: store).animation(store.theme.spring, value: store.toast)
-            }
+            // 5.0.1: Moderno's notice slides in too (it appeared at once when set without an animation).
+            if store.theme.modern { TGModernToast(store: store) } else { TGToast(store: store) }
         }
         // Phase 3w: a new message while the app is open, over every screen of the app in use.
         .overlay(alignment: .top) {
@@ -114,11 +113,22 @@ struct TGWordmark: View {
 /// of the text colour (`.toast`); they rise in and leave alone.
 @available(iOS 17.0, *)
 struct TGToast: View {
-    @ObservedObject var store: TGStore
+    let store: TGStore
+    @ObservedObject private var notices: TGStoreStatus
     @Environment(\.tgTheme) private var theme
 
+    init(store: TGStore) {
+        self.store = store
+        notices = store.status
+    }
+
     var body: some View {
-        if let text = store.toast {
+        // 5.0.1: it observes the notices only, and animates its own arrival and departure.
+        ZStack { line }.animation(theme.spring, value: notices.toast)
+    }
+
+    @ViewBuilder private var line: some View {
+        if let text = notices.toast {
             Text(text)
                 .font(theme.ems(1))
                 .foregroundStyle(theme.text)
@@ -130,10 +140,10 @@ struct TGToast: View {
                 .padding(.horizontal, theme.emLength(0.8))
                 .padding(.bottom, theme.emLength(5.5))
                 .transition(.move(edge: .bottom).combined(with: .opacity))
-                .onTapGesture { store.toast = nil }
+                .onTapGesture { notices.toast = nil }
                 .task(id: text) {
                     try? await Task.sleep(nanoseconds: 3_000_000_000)
-                    if store.toast == text { withAnimation(theme.spring) { store.toast = nil } }
+                    if notices.toast == text { withAnimation(theme.spring) { notices.toast = nil } }
                 }
                 .accessibilityAddTraits(.isStaticText)
         }

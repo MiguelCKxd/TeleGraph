@@ -233,6 +233,9 @@ fun TGHome(store: TGStore, state: TGState) {
     // chat instead of in its place.
     fun push(route: TGRoute, fromMain: Boolean) {
         focus.clearFocus()
+        // 5.0.1: a quick double tap stacked the same screen twice, both bound to one conversation.
+        val top = layers.lastOrNull { !it.closing }?.route
+        if (top == route || (top is TGRoute.Chat && route is TGRoute.Chat && top.chat.id == route.chat.id)) return
         if (wide && route.beside && !fromMain) layers.removeAll { it.route.beside }
         layers.add(TGLayer(next++, route))
     }
@@ -1372,18 +1375,40 @@ private fun TGFloatingButton(label: String, moveLabel: String, visible: Boolean,
 
 /** The list's times: the hour today, the weekday this week, the date before (app.js's shortTime). */
 object TGChatTime {
+    // 5.0.1: every row built a SimpleDateFormat and two Calendars on each draw (iOS shares its formatters
+    // since 5.0). Formatters are kept per thread (SimpleDateFormat is not thread-safe) and per locale.
+    private val formatters = object : ThreadLocal<HashMap<String, SimpleDateFormat>>() {
+        override fun initialValue() = HashMap<String, SimpleDateFormat>()
+    }
+    private fun format(pattern: String, locale: Locale): SimpleDateFormat =
+        formatters.get()!!.getOrPut("$pattern|${locale.toLanguageTag()}") { SimpleDateFormat(pattern, locale) }
+    /** Start of today, refreshed once the day has passed. */
+    @Volatile private var today = 0L
+    @Volatile private var tomorrow = 0L
+
+    private fun startOfToday(now: Long): Long {
+        if (now !in today until tomorrow) {
+            val day = Calendar.getInstance().apply {
+                timeInMillis = now
+                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            }
+            today = day.timeInMillis
+            day.add(Calendar.DAY_OF_YEAR, 1)
+            tomorrow = day.timeInMillis
+        }
+        return today
+    }
+
     fun short(seconds: Long?): String {
         if (seconds == null || seconds <= 0) return ""
-        val date = Date(seconds * 1000)
-        val now = Calendar.getInstance()
-        val then = Calendar.getInstance().apply { time = date }
-        if (now.get(Calendar.YEAR) == then.get(Calendar.YEAR) && now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)) {
-            return clock(seconds)
-        }
-        if (System.currentTimeMillis() - date.time < 7 * 86_400_000L) return SimpleDateFormat("EEE", tgDateLocale).format(date)
-        return SimpleDateFormat("dd/MM/yy", Locale.getDefault()).format(date)
+        val millis = seconds * 1000
+        val now = System.currentTimeMillis()
+        if (millis >= startOfToday(now) && millis < tomorrow) return clock(seconds)
+        val date = Date(millis)
+        if (now - millis < 7 * 86_400_000L) return format("EEE", tgDateLocale).format(date)
+        return format("dd/MM/yy", Locale.getDefault()).format(date)
     }
 
     fun clock(seconds: Long?): String =
-        if (seconds == null || seconds <= 0) "" else SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(seconds * 1000))
+        if (seconds == null || seconds <= 0) "" else format("HH:mm", Locale.getDefault()).format(Date(seconds * 1000))
 }

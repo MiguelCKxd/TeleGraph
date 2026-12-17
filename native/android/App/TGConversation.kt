@@ -482,6 +482,9 @@ data class TGConversationState(
     val pending: List<TGPending> = emptyList(),
     /** The header's line under the name («online», «last seen…», «3 members»). */
     val status: String = "",
+    /** 5.0.1: a group or channel the account is not in: «Join» takes the composer's place. */
+    val canJoin: Boolean = false,
+    val joining: Boolean = false,
     /** The draft as the core keeps it: the composer starts from it. */
     val draft: String = "",
     val draftReply: Long? = null,
@@ -1534,6 +1537,33 @@ class TGConversation(
         return run(peer, old.account) { api.react(peer = peer, id = id, value = value) }
     }
 
+    /** 5.0.1: joins the open group or channel from its own screen. A channel that asks an admin to approve keeps
+     * the bar and says so; an action queued while offline joins when the connection returns. */
+    fun join() {
+        val state = mutable.value
+        val peer = state.peer ?: return
+        val account = state.account
+        if (!state.canJoin || state.joining || state.topic != null) return
+        mutable.update { it.copy(joining = true) }
+        scope.launch {
+            val result = answer(peer, account) { api.join(peer = peer) }
+            if (!current(peer, account)) return@launch
+            val answer = result as? JSONObject
+            when {
+                result === FAILED -> Unit
+                queued(result) -> store.showToast(store.t("Accion guardada; se enviara al volver la conexion."))
+                answer?.optBoolean("requested") == true ->
+                    store.showToast(store.t("Solicitud enviada. Un administrador debe aprobarla."))
+                else -> store.play(TGHaptic.SUCCESS)
+            }
+            mutable.update {
+                if (it.peer != peer) it
+                else it.copy(joining = false, canJoin = it.canJoin && (result === FAILED || queued(result) ||
+                    answer?.optBoolean("requested") == true))
+            }
+        }
+    }
+
     private suspend fun run(peer: Long, account: String?, work: suspend () -> Any?): Boolean =
         answer(peer, account, work) !== FAILED
 
@@ -2391,7 +2421,11 @@ class TGConversation(
                 // The latest messages again: the earlier pages already loaded stay before them (app.js).
                 val oldest = fresh.firstOrNull()?.id ?: Long.MAX_VALUE
                 mutable.update {
-                    adoptTranslation(retranslate(it, fresh).copy(messages = it.messages.takeWhile { m -> m.id < oldest } + fresh,
+                    // 5.0.1: a catch-up resends up to 400 messages; the unchanged ones keep their object, so Compose
+                    // skips their bubbles instead of redrawing every one on screen.
+                    val known = it.messages.associateBy { m -> m.id }
+                    val kept = fresh.map { m -> known[m.id]?.takeIf { old -> old == m } ?: m }
+                    adoptTranslation(retranslate(it, kept).copy(messages = it.messages.takeWhile { m -> m.id < oldest } + kept,
                         loading = false), data)
                 }
                 translatePending()
@@ -2503,7 +2537,11 @@ class TGConversation(
                 draftQuality = quality
             }
             // A post's comments say «Comments» and the channel's name instead.
-            "header" -> if (mine && state.discussion == null) mutable.update { it.copy(status = data!!.optString("status")) }
+            "header" -> if (mine && state.discussion == null) mutable.update {
+                val header = data!!
+                it.copy(status = header.optString("status"),
+                    canJoin = if (header.has("can_join")) header.optBoolean("can_join") else it.canJoin)
+            }
             else -> return false
         }
         return true

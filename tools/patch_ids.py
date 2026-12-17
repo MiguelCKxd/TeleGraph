@@ -240,7 +240,7 @@ def android_firebase(project, configuration):
 
 
 def ios_release_optimizations(text):
-    """4.2: Release builds of the iPhone and Apple Watch apps as one module.
+    """4.2: Release builds of the iPhone and Apple Watch apps as one module, without local symbols (5.0.1).
 
     Briefcase's template compiles Release file by file: nothing is optimized across files. With whole-module
     optimization, SwiftUI's views and generics are specialized and inlined across the app. Testability stays on:
@@ -252,6 +252,11 @@ def ios_release_optimizations(text):
         body = block.group(0).replace('ENABLE_TESTABILITY = NO;', 'ENABLE_TESTABILITY = YES;')
         if 'SWIFT_VERSION = ' in body and 'SWIFT_COMPILATION_MODE' not in body:
             body = re.sub(r'(\n(\s*)SWIFT_VERSION = [^;]+;)', r'\1\n\2SWIFT_COMPILATION_MODE = wholemodule;', body, count=1)
+        # 5.0.1: archives shipped every local symbol (97 000 of them, 35 MB of the phone binary's 55 MB). Strip
+        # only those: what -rdynamic exports for Python stays, and crash reports are symbolicated from the dSYM.
+        if 'PRODUCT_NAME = ' in body and 'STRIP_STYLE' not in body:
+            body = re.sub(r'(\n(\s*)PRODUCT_NAME = [^;]+;)',
+                          r'\1\n\2STRIP_INSTALLED_PRODUCT = YES;\n\2STRIP_STYLE = non-global;', body, count=1)
         return body
     return re.sub(r'/\* Release \*/ = \{\s*isa = XCBuildConfiguration;.*?name = Release;', release, text, flags=re.S)
 

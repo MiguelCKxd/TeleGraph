@@ -149,6 +149,12 @@ struct TGNewsPage {
     var detail: String?
     /// The button under it: «Cargar más» or «Reintentar».
     var action: String?
+    /// 5.0.1: when Telegram's first page came, so a feed left open for long is brought up to date on return.
+    var loadedAt: Date?
+    /// The first page failed (not a later one): opening the section, reconnecting or returning tries again.
+    var failedFirst: Bool { first && tried && !loading && action == "Reintentar" }
+    var stale: Bool { !loading && loadedAt.map { Date().timeIntervalSince($0) > TGNewsPage.freshness } ?? false }
+    static let freshness: TimeInterval = 10 * 60
 
     /// The next sponsored post, once enough posts came before it (news.js addDueAd).
     mutating func addDueAd() {
@@ -240,6 +246,8 @@ final class TGNews: ObservableObject {
     @Published private(set) var loadingHidden = false
     private var hiddenSerial = 0
     private var settingsSerial = 0
+    /// 5.0.1: the first settings answer of this session arrived (see `merge`).
+    private var settingsKnown = false
     private var selectionSerial = 0
     private var choosing = false
     private var pendingSection = ""
@@ -264,6 +272,19 @@ final class TGNews: ObservableObject {
         let feed = TGNews(store: store)
         feeds[key] = feed
         return feed
+    }
+
+    /// 5.0.1: the feed this account already has, without making one (a reconnect or a return to the app).
+    static func existing(_ store: TGStore) -> TGNews? {
+        guard let feed = feeds[store.account ?? ""], feed.store === store else { return nil }
+        return feed
+    }
+
+    /// 5.0.1: after a reconnect or a return to the app, a section whose first page failed asks again by itself
+    /// (before, «No se pudieron cargar las noticias» stayed until «Reintentar» was pressed).
+    static func resume(_ store: TGStore) {
+        guard store.stage == .ready, !store.locked, let feed = existing(store) else { return }
+        Task { await feed.appear() }
     }
 
     /// 4.1: the feed starts loading as soon as the app is ready, before «Noticias» is opened.
@@ -362,8 +383,13 @@ final class TGNews: ObservableObject {
     private func merge(_ data: JSONValue, syncSection: Bool = false) {
         let old = options
         options.merge(data)
+        // 5.0.1: the first answer only tells this model what the core already used for the pages (they do not
+        // carry the language or the folders): it emptied the feed being loaded and asked for it twice.
+        let known = settingsKnown
+        settingsKnown = true
         if syncSection, !choosing, let source = data["section"]?.string,
            Self.sections.contains(where: { $0.0 == source }) { section = source }
+        guard known else { return }
         if old.folderIDs != options.folderIDs || old.includeArchived != options.includeArchived {
             invalidate(["added"])
         }
@@ -372,10 +398,17 @@ final class TGNews: ObservableObject {
         }
     }
 
+    /// 5.0.1: what is on screen stays (as kept posts) until the new first page comes, instead of a blank list.
     private func invalidate(_ keys: [String]) {
         for key in keys {
             asking[key] = nil
-            pages[key] = nil
+            var fresh = TGNewsPage()
+            if let shown = pages[key], !shown.items.isEmpty {
+                fresh.items = shown.items
+                fresh.seen = shown.seen
+                fresh.kept = true
+            }
+            pages[key] = fresh
         }
     }
 
@@ -443,8 +476,18 @@ final class TGNews: ObservableObject {
     }
 
     /// The section shown asks for its first page once.
+    /// 5.0.1: the work belongs to the feed, not to the view that asked: leaving the tab (or the bar disappearing
+    /// with the keyboard) cancelled the read half way and the next visit started over. A first page that failed
+    /// is asked for again, and one older than ten minutes is brought up to date, keeping the posts on screen.
     func appear() async {
+        await Task { @MainActor in await self.show() }.value
+    }
+
+    private func show() async {
         let key = section
+        if let stored = pages[pageKey(key)], stored.failedFirst || stored.stale {
+            return await refreshNow()
+        }
         guard !page.tried else { return }
         if query.isEmpty { await seed(key) }
         guard current(), section == key, !page.tried else { return }
@@ -476,6 +519,10 @@ final class TGNews: ObservableObject {
     /// 5.0: what is on screen stays until Telegram answers (as the kept posts at start): a slow or failed
     /// refresh no longer leaves the feed blank.
     func refresh() async {
+        await Task { @MainActor in await self.refreshNow() }.value
+    }
+
+    private func refreshNow() async {
         guard current() else { return }
         let key = pageKey(section)
         asking[key] = nil
@@ -510,6 +557,8 @@ final class TGNews: ObservableObject {
             if asking[key] == asked, pages[key]?.loading == true {
                 pages[key]?.loading = false
                 pages[key]?.tried = false
+                // 5.0.1: not «Cargando...» with nothing loading and no button.
+                pages[key]?.status = ""
             }
         }
         do {
@@ -547,6 +596,7 @@ final class TGNews: ObservableObject {
             // «Para ti» has no cursor; «Añadidos» stops if Telegram gives the same place again.
             page.more = value["more"]?.bool == true && (source == "for_you" || (cursor != nil && cursor != page.cursor))
             page.cursor = cursor
+            if page.first { page.loadedAt = Date() }
             page.first = false
             page.status = page.items.isEmpty ? t("No hay publicaciones.") : ""
             page.action = page.more ? "Cargar más" : nil
