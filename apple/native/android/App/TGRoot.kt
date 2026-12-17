@@ -37,6 +37,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -96,6 +97,9 @@ private fun rememberHostInsets(): WindowInsets {
 }
 
 private enum class Screen { STARTING, LOCK, CHOOSER, LOGIN, READY }
+
+/** Only readers of local resources need to rebuild their addresses on a server change. */
+internal val LocalTGResourceKey = compositionLocalOf<Any?> { null }
 
 private fun screenOf(state: TGState): Screen = when {
     !state.started -> Screen.STARTING
@@ -169,6 +173,7 @@ fun TGRoot(store: TGStore) {
     }
     CompositionLocalProvider(
         LocalUriHandler provides links,
+        LocalTGResourceKey provides state.resourceKey,
         LocalTGMiniApps provides miniApps,
         LocalTGTheme provides theme,
         // «Vibración» off: the screens' haptic taps go nowhere.
@@ -204,15 +209,18 @@ fun TGRoot(store: TGStore) {
                     Screen.LOCK -> TGModernLockView(store, state)
                     Screen.CHOOSER -> TGModernChooserView(store, state)
                     Screen.LOGIN -> TGModernLoginView(store, state)
-                    Screen.READY -> TGModernHome(store, state)
+                    // READY can change owners without a login screen in between. Keep navigation
+                    // across a port change, but never carry another account's sheets or selection.
+                    Screen.READY -> key(state.account) { TGModernHome(store, state) }
                 } else when (screen) {
                     Screen.STARTING -> TGStartingView(store)
                     Screen.LOCK -> TGLockView(store, state)
                     Screen.CHOOSER -> TGChooserView(store, state)
                     Screen.LOGIN -> TGLoginView(store, state)
-                    Screen.READY -> TGHome(store, state)
+                    Screen.READY -> key(state.account) { TGHome(store, state) }
                 }
             }
+            if (!state.started) return@Box
             if (theme.modern) TGModernToast(store, state.toast, Modifier.align(Alignment.TopCenter))
             else TGToast(store, state.toast, Modifier.align(Alignment.BottomCenter))
             // Phase 3w: a new message while the app is open, over every screen of the app in use.

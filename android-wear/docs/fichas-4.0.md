@@ -91,6 +91,8 @@ El diseño Web no sale en las capturas: la vista previa solo dibuja los diseños
 
 ## Google Play (Android y Wear OS)
 
+> **Referencia histórica de la 4.0.** Desde la 5.0.0 (3), la ficha de Google Play describe únicamente las dos ediciones limitadas, teléfono y reloj. Para cada versión se mantienen aparte los dos APK completos de Telegram y GitHub. Revisar los campos con los AAB vigentes y los cambios exclusivos de tienda. En Play el teléfono ya no solicita instalar paquetes ni la excepción directa de batería y Wear OS utiliza QR y gestor de credenciales.
+
 | Campo | Texto |
 | --- | --- |
 | Nombre | TeleGraph |
@@ -143,10 +145,12 @@ TeleGraph usa la API de Telegram y no está afiliada a Telegram. Necesitas una c
 | Capturas de teléfono | 1140 × 2280 (2:1) | Hechas: `android/` (4, Clásico y Moderno). Sin la barra de estado; los bordes se extienden hasta 2:1 |
 | Capturas de Wear OS | 384 × 384 como mínimo, 1:1 | Pendiente: necesita un emulador de Wear OS |
 
-## Cuestionarios (los responde Miguel; aquí, lo que sale del código)
+## Cuestionarios históricos de la 4.0
+
+Estas notas corresponden a la 4.0. Para Play, comprobar las declaraciones de datos y patrocinios de la versión actual y preparar un acceso de revisión reutilizable en ambos dispositivos. Un código temporal del titular no resuelve ese acceso.
 
 - **Datos que recoge el proyecto:** ninguno. Telegram trata la cuenta y los mensajes; APNs y Firebase Cloud Messaging, los tokens de los avisos.
 - **Anuncios:** TeleGraph no añade anuncios, pero en algunos canales se ven los mensajes patrocinados de Telegram («Patrocinado» en Noticias y en los canales). En Play conviene responder que la app muestra anuncios.
 - **Cifrado (App Store):** la build no declara `ITSAppUsesNonExemptEncryption`. `tools/patch_ids.py` lo quita a propósito (commit `53119ef`), aunque `pyproject.toml` lo declara `false` desde `e3272c0`. Hay que responderlo en App Store Connect o decidir cuál de los dos se queda.
 - **Acceso para la revisión:** una cuenta de Telegram de prueba y cómo recibir el código.
-- **Permisos de Play:** `specialUse` (mantener conectado), `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`, `REQUEST_INSTALL_PACKAGES` y los tipos de servicio de las llamadas (`PENDIENTES-4.0.md` §2.3).
+- **Permisos a partir de la 5.0.0 (3).** En Play, justificar en teléfono `specialUse` y los tipos de servicio de llamadas. `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` y `REQUEST_INSTALL_PACKAGES` quedan en el teléfono de distribución directa.

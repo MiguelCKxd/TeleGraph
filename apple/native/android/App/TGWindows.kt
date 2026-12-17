@@ -244,6 +244,7 @@ class TGWindows(private val store: TGStore) {
         if (item.token in loads) return
         val finished = CompletableDeferred<Unit>()
         loads[item.token] = finished
+        val connection = store.client.connectionKey
         update(item.peer) { it.copy(busy = !refresh || item.forum, error = null) }
         try {
             val api = client(item).api
@@ -266,7 +267,24 @@ class TGWindows(private val store: TGStore) {
                 } }
             }
         } catch (error: Exception) { val text = problem(error); if (alive(item)) update(item.peer) { it.copy(error = text, busy = false) } }
-        finally { loads.remove(item.token); finished.complete(Unit) }
+        finally {
+            loads.remove(item.token)
+            finished.complete(Unit)
+            // A cancelled read must not leave the window busy forever (close waits for it).
+            // If synchronization already ran while busy, recover only this window's read.
+            if (connection !== store.client.connectionKey && alive(item)) {
+                update(item.peer) { it.copy(busy = false) }
+                refreshAfterMove(item)
+            }
+        }
+    }
+
+    private fun refreshAfterMove(item: TGWindow) {
+        if (stopping || store.client.awaitingOwner || item.token in closing) return
+        store.launch {
+            val now = window(item.peer) ?: return@launch
+            if (item.token == now.token && !now.sending) load(now, read = false, refresh = now.opened)
+        }
     }
 
     /** Recover missed events without changing the window or the main chat's selection. */
@@ -367,6 +385,7 @@ class TGWindows(private val store: TGStore) {
             (d.text.isBlank() && d.files.isEmpty())) return
         val completed = CompletableDeferred<Unit>()
         sending[item.token] = completed
+        val connection = store.client.connectionKey
         update(peer) { it.copy(sending = true, error = null) }
         try {
             if (!flush(item) || !alive(item)) return
@@ -395,6 +414,8 @@ class TGWindows(private val store: TGStore) {
             if (alive(item)) update(peer) { it.copy(sending = false) }
             sending.remove(item.token)
             completed.complete(Unit)
+            // A send may already have succeeded. Refresh the draft and messages, never replay it.
+            if (connection !== store.client.connectionKey && alive(item)) refreshAfterMove(item)
         }
     }
 

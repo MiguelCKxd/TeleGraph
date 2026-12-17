@@ -77,9 +77,21 @@ extension EnvironmentValues {
 @available(iOS 17.0, *)
 @MainActor
 final class TGHomeRouter: ObservableObject {
-    @Published var path: [TGRoute] = [] { didSet { relayoutSoon() } }
-    @Published var side: [TGRoute] = []
-    @Published var main: [TGRoute] = [] { didSet { relayoutSoon() } }
+    // Only a repeat is written back: passed inout, the @Published value was set again on every change, which
+    // ran didSet again, endlessly (opening any chat overflowed the stack).
+    @Published var path: [TGRoute] = [] { didSet { if TGHomeRouter.repeats(path, oldValue) { path.removeLast() }; relayoutSoon() } }
+    @Published var side: [TGRoute] = [] { didSet { if TGHomeRouter.repeats(side, oldValue) { side.removeLast() } } }
+    @Published var main: [TGRoute] = [] { didSet { if TGHomeRouter.repeats(main, oldValue) { main.removeLast() }; relayoutSoon() } }
+
+    /// 5.0.1: a quick double tap pushed the same screen twice (two conversations sharing one model, two
+    /// animations at once). A push that repeats the screen on top is undone.
+    static func repeats(_ stack: [TGRoute], _ before: [TGRoute]) -> Bool {
+        guard stack.count == before.count + 1, let top = before.last, let new = stack.last else { return false }
+        switch (top, new) {
+        case let (.chat(a), .chat(b)): return a.id == b.id
+        default: return top == new
+        }
+    }
     @Published private(set) var wide = false
     /// 4.0.1: the bottom tab chosen, and the tabs on offer (none: the list's menu, as in 4.0).
     @Published var tab: TGTab = .chats
@@ -666,6 +678,8 @@ struct TGTabBar: View {
     /// 4.0.2: where the finger is while it drags the drop along the bar, and the tab under it.
     @State private var finger: CGFloat?
     @State private var over: TGTab?
+    /// 5.0.1: where a hold began and when, to tell a still hold (the tab's actions) from a slide.
+    @State private var pressed: (tab: TGTab?, at: Date)?
 
     /// The tab under `x`, from the bar's leading edge.
     private func tab(at x: CGFloat, _ width: CGFloat) -> TGTab {
@@ -688,7 +702,12 @@ struct TGTabBar: View {
         LongPressGesture(minimumDuration: 0.25)
             .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("tgTabBar")))
             .onChanged { value in
-                if case .second(true, let drag?) = value { follow(drag.location.x, width) }
+                if case .second(true, let drag) = value {
+                    if pressed == nil, let drag {
+                        pressed = (tab(at: min(max(drag.startLocation.x, 0), width), width), Date())
+                    }
+                    if let drag { follow(drag.location.x, width) }
+                }
             }
             .onEnded { _ in letGo() }
     }
@@ -702,9 +721,18 @@ struct TGTabBar: View {
 
     private func letGo() {
         let picked = over
+        let press = pressed
+        pressed = nil
         withAnimation(theme.spring) {
             finger = nil
             over = nil
+        }
+        // 5.0.1: held still on one tab (over half a second in all), it offers the tab's actions, as Clásico and
+        // iOS 26's own bar do; iOS 17 to 25 had no way to reach them. A slide to another tab still chooses it.
+        if let press, let start = press.tab, picked == start, Date().timeIntervalSince(press.at) >= 0.3,
+           !actions(start).isEmpty {
+            open(start)
+            return
         }
         if let picked, picked != chosen { choose(picked) }
     }
@@ -745,6 +773,14 @@ struct TGTabBar: View {
         .animation(theme.spring, value: chosen)
         .frame(height: 50)
         .padding(4)
+        .confirmationDialog(held.map { store.t($0.label) } ?? "", isPresented: Binding(get: { held != nil },
+                                                                                      set: { if !$0 { held = nil } }),
+                            titleVisibility: .visible, presenting: held) { tab in
+            ForEach(Array(actions(tab).joined().enumerated()), id: \.offset) { _, action in
+                Button((action.on ? "✓ " : "") + action.title, role: action.danger ? .destructive : nil) { action.run() }
+            }
+            Button(store.t("Cancelar"), role: .cancel) {}
+        }
         .tgGlass(theme, in: Capsule())
         .padding(.horizontal, tabs.count > 4 ? 12 : 24)
         .padding(.bottom, 2)
@@ -789,9 +825,11 @@ struct TGTabBar: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .tgSecondaryClick { open(tab) }
         .accessibilityLabel(store.t(tab.label))
         .accessibilityValue(count(tab) ?? "")
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityAction(named: store.t("More options")) { open(tab) }
     }
 
     /// 4.1: Clásico's bar, cleaner and aligned: every tab the same width, its symbol over its name, the chosen one

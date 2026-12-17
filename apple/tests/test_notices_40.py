@@ -150,9 +150,11 @@ class ParityTexts(unittest.TestCase):
         self.assertIn('TGInlineLabel(store: store, text: chat.isSelf ? store.t("Saved Messages") : chat.name, emoji: chat.nameEmoji, status: chat.emojiStatus)', ios)
         self.assertIn('TGInlineLabel(store, if (chat.isSelf) store.t("Saved Messages") else chat.name, chat.nameEmoji, chat.emojiStatus,', android)
         self.assertIn('.weekday(.abbreviated).locale(locale)', ios)
-        for name in ('TGChatList.kt', 'TGModernChatList.kt'):
-            source = (APP / 'android' / 'App' / name).read_text('utf-8')
-            self.assertEqual(re.findall(r'SimpleDateFormat\("EEE", ([^)]*)\)', source), ['tgDateLocale'], name)
+        # 5.0.1: both designs share TGChatTime's cached formatters; the weekday still uses the app's language.
+        source = (APP / 'android' / 'App' / 'TGChatList.kt').read_text('utf-8')
+        self.assertEqual(re.findall(r'format\("EEE", ([^)]*)\)', source), ['tgDateLocale'])
+        modern = (APP / 'android' / 'App' / 'TGModernChatList.kt').read_text('utf-8')
+        self.assertIn('fun short(seconds: Long?): String = TGChatTime.short(seconds)', modern)
 
 
 if __name__ == '__main__':

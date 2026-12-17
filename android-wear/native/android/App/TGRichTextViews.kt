@@ -654,7 +654,11 @@ internal fun TGLinkPreviewCard(
                 val url = store.client.resource("/media", mapOf("peer" to chat.id.toString(), "id" to message.id.toString(),
                     "thumb" to "1"))
                 key(url) {
-                    val photo by produceState<ImageBitmap?>(null) { value = fetchImage(url) }
+                    // 5.0.1: through the media cache, as the message's own pictures: scrolling back downloaded and
+                    // decoded the photo again, and the card grew when it arrived.
+                    val photo by produceState(mediaCache.get(url)) {
+                        if (value == null) value = fetchImage(url)?.also { mediaCache.put(url, it) }
+                    }
                     photo?.let { Image(it, null, modifier = Modifier.widthIn(max = 268.dp).heightIn(max = 160.dp)
                         .clip(RoundedCornerShape(4.dp)), contentScale = ContentScale.Fit) }
                 }

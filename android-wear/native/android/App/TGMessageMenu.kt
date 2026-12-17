@@ -278,7 +278,11 @@ private fun TGMessageMenuDates(store: TGStore, chat: TGChat, message: TGMessage,
     listOfNotNull(read.takeIf { eligible }, edited).forEachIndexed { index, text ->
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (eligible && index == 0) Text("✓✓", style = style)
+            if (eligible && index == 0) {
+                // 5.0.1: Moderno draws Material's double tick, as its message ticks; Clásico keeps the web's «✓✓».
+                if (modern) Icon(TGModernIcons.Read, null, tint = style.color, modifier = Modifier.size(18.dp))
+                else Text("✓✓", style = style)
+            }
             else Icon(Icons.Filled.Edit, null, tint = style.color, modifier = Modifier.size(18.dp))
             Text(text, style = style, maxLines = 1, softWrap = false, modifier = Modifier.horizontalScroll(rememberScrollState()))
         }

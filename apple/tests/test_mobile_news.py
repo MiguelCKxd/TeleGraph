@@ -47,7 +47,7 @@ class MobileNewsTests(IsolatedAsyncioTestCase):
             {'text': 'b', 'channel': 'c', 'thumbnail': b'x' * 9000},
             {'text': 'c', 'channel': 'c'}]}
         rows = (await self.core.api_news_page('one', 'added'))['rows']
-        self.assertEqual(self.page.await_args.kwargs, {'embedded_previews': True})
+        self.assertEqual({k: v for k, v in self.page.await_args.kwargs.items() if k != 'keep'}, {'embedded_previews': True})
         self.assertEqual(rows[0]['preview'], '/9hqcGVn')
         self.assertNotIn('preview', rows[1])
         self.assertTrue(all('thumbnail' not in row for row in rows))

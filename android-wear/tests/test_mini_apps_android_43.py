@@ -69,6 +69,9 @@ fun main() {
     )) check(policy.link(bad) == null) { bad }
     check(policy.origin("https://web.ONE.example:443/a?query#tgWebAppData=x") == "https://web.one.example")
     check(policy.origin("https://web.example:8443/path") == "https://web.example:8443")
+    // 5.0.1: what browsers accept in a path or query must not cost the request its origin.
+    check(policy.origin("https://fonts.googleapis.com/css?family=Roboto:400|Open+Sans") == "https://fonts.googleapis.com")
+    check(policy.origin("https://api.example.com/v1/items?filter[a]=1&q={x}^`x`") == "https://api.example.com")
     for (bad in listOf("http://public.test/", "javascript:alert(1)", "file:///tmp/index", "content://example.org",
         "https://localhost/", "https://127.0.0.1:8080", "https://0177.1", "https://0x7f.0x1/",
         "https://[::1]:80", "https://2130706433", "https://10.0.2.2/", "https://dev.local",

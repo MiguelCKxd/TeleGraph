@@ -156,7 +156,17 @@ data class TGNewsPage(
     val action: String? = null,
     /** Position in organic posts, independent of how many ads the server places before it. */
     val interestsAt: Int = -1,
+    /** 5.0.1: when Telegram's first page came (ms), so a feed left open for long is brought up to date on return. */
+    val loadedAt: Long = 0L,
 ) {
+    /** 5.0.1: the first page failed (not a later one): opening the section or reconnecting asks again. */
+    val failedFirst: Boolean get() = first && tried && !loading && action == "Reintentar"
+    val stale: Boolean get() = !loading && loadedAt > 0 && System.currentTimeMillis() - loadedAt > FRESHNESS
+
+    companion object {
+        const val FRESHNESS = 10 * 60 * 1000L
+    }
+
     /** Copy the previous page just once, including when a group spans several channels. */
     fun adding(posts: List<TGNewsPost>): TGNewsPage {
         val added = items.toMutableList()
@@ -274,6 +284,15 @@ class TGNews(private val store: TGStore) {
             store.newsByAccount.getOrPut(store.state.value.account ?: "") { TGNews(store) }
         }
 
+        /** 5.0.1: after a reconnect, a section whose first page failed asks again by itself (before, «No se
+         *  pudieron cargar las noticias» stayed until «Reintentar» was pressed). */
+        fun resume(store: TGStore) {
+            val shell = store.state.value
+            if (shell.account == null || shell.locked) return
+            val feed = synchronized(store.newsByAccount) { store.newsByAccount[shell.account] } ?: return
+            store.launch { feed.ensurePage() }
+        }
+
         /** 4.1: the feed starts loading as soon as the app is ready, before «Noticias» is opened. */
         suspend fun warm(store: TGStore) {
             val shell = store.state.value
@@ -291,6 +310,8 @@ class TGNews(private val store: TGStore) {
     /** Each page asked for, by section: an answer for an older one (before «Actualizar») is dropped. */
     private var serial = 0
     private var selecting = 0
+    /** 5.0.1: the first settings answer of this session arrived (see [adopt]). */
+    private var settingsKnown = false
     private val asking = mutableMapOf<String, Int>()
 
     private fun current(): Boolean = store.state.value.let { it.account == account && !it.locked }
@@ -339,15 +360,26 @@ class TGNews(private val store: TGStore) {
             selecting == 0 && SECTIONS.any { it.first == id }
         } ?: old.section
         val reset = mutableSetOf<String>()
-        if (settings.includeArchived != before.includeArchived || settings.folderIds != before.folderIds) reset += "added"
+        // 5.0.1: the first answer only tells this model what the core already used for the pages: it emptied the
+        // feed being loaded and asked for it twice.
+        val known = settingsKnown
+        settingsKnown = true
+        if (known && (settings.includeArchived != before.includeArchived || settings.folderIds != before.folderIds)) reset += "added"
         // An interest chip remains under the user's finger while choosing more than one topic.
         // Subsequent requests already use Telegram's new recommendations.
-        if (settings.translateTo != before.translateTo || settings.excludedLanguages != before.excludedLanguages) reset += "for_you"
+        if (known && (settings.translateTo != before.translateTo || settings.excludedLanguages != before.excludedLanguages)) reset += "for_you"
         if (section != old.section || "for_you" in reset) reset += SEARCH
         reset.forEach { asking.remove(it) }
-        mutable.update {
-            it.copy(section = section, settings = settings, settingsError = null, pages = it.pages - reset,
-                query = if (section != old.section) "" else it.query)
+        // 5.0.1: what is on screen stays (as kept posts) until the new first page comes, instead of a blank list.
+        mutable.update { state ->
+            val pages = state.pages.toMutableMap()
+            for (key in reset) {
+                val shown = pages[key] ?: continue
+                if (shown.items.isEmpty() || key == SEARCH) pages.remove(key)
+                else pages[key] = TGNewsPage(items = shown.items, seen = shown.seen, kept = true)
+            }
+            state.copy(section = section, settings = settings, settingsError = null, pages = pages,
+                query = if (section != old.section) "" else state.query)
         }
     }
 
@@ -397,9 +429,12 @@ class TGNews(private val store: TGStore) {
         if (visibleKey() != initial || !page(initial).tried) ensurePage()
     }
 
-    private suspend fun ensurePage() {
+    internal suspend fun ensurePage() {
         val key = visibleKey()
-        if (!current() || page(key).tried) return
+        if (!current()) return
+        // 5.0.1: a failed first page is asked for again, and one older than ten minutes brought up to date.
+        if (page(key).let { it.failedFirst || it.stale }) return refresh()
+        if (page(key).tried) return
         if (key != SEARCH) seed(key)
         if (!page(key).tried && key == visibleKey()) load(key)
     }
@@ -517,6 +552,7 @@ class TGNews(private val store: TGStore) {
                 more = more,
                 cursor = cursor,
                 first = false,
+                loadedAt = if (page.first) System.currentTimeMillis() else page.loadedAt,
                 status = if (page.items.isEmpty() && page.interestsAt < 0) t(if (key == SEARCH) "Sin resultados." else "No hay publicaciones.") else "",
                 action = if (more) "Cargar más" else null,
             ))

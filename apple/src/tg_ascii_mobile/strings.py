@@ -138,6 +138,8 @@ NATIVE_LIST_KEYS = (
     "typing…", "recording a voice message…", "recording a video message…", "sending a video…", "sending a photo…",
     "sending a file…", "choosing a sticker…", "playing a game…", "sending a location…", "choosing a contact…",
     "sending media…", "Folder tags in the chat list", "Bottom tabs", "Transparent mode (Modern)",
+    # 5.0.1: the top of a chat.
+    "Loading earlier messages…", "Beginning of the conversation",
 )
 
 MOBILE = {
@@ -593,4 +595,7 @@ def install():
     # 4.3: «Send when online» among the choices of holding «Enviar».
     from . import translations_mobile_43s
     translations_mobile_43s.install(CATALOGUES)
+    # 5.0.1: the top of a chat while older messages load, and the beginning of the conversation.
+    from . import translations_mobile_501
+    translations_mobile_501.install(CATALOGUES)
     _installed = True

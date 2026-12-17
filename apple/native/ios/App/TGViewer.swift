@@ -96,6 +96,8 @@ private struct TGGalleryTarget {
 struct TGViewer: View {
     @ObservedObject var store: TGStore
     @ObservedObject var downloads: TGDownloads
+    /// 5.0.1: its status line shows the app's notices.
+    @ObservedObject private var notices: TGStoreStatus
     let request: TGViewerRequest
     var modern = false
     let close: () -> Void
@@ -128,6 +130,7 @@ struct TGViewer: View {
          jumpInChat: ((Int64) async -> Void)? = nil, close: @escaping () -> Void) {
         self.store = store
         downloads = store.downloads
+        notices = store.status
         self.request = request
         self.modern = modern
         self.jumpInChat = jumpInChat
@@ -148,6 +151,8 @@ struct TGViewer: View {
                 .opacity(shown ? 1 : 0)
             if chrome && drag == 0 { overlays.transition(.opacity) }
         }
+        // 5.0.1: the controls fade when a drag to close starts, instead of vanishing at once.
+        .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.15), value: drag == 0)
         .statusBarHidden(!chrome)
         .preferredColorScheme(.dark)
         .presentationBackground(.clear)
@@ -164,6 +169,17 @@ struct TGViewer: View {
             jumpNotice = nil
             zoomed = false
             prefetch()
+        }
+        // 5.0.1: the photos on either side are fetched while this one shows, so a swipe lands on a finished picture.
+        .task(id: current) {
+            guard let index else { return }
+            try? await Task.sleep(for: .milliseconds(350))
+            for step in [1, -1] where entries.indices.contains(index + step) {
+                let item = entries[index + step]
+                guard !Task.isCancelled, item.kind != "video", item.kind != "gif" else { continue }
+                let full = media(item, thumb: false)
+                _ = await TGLargePictures.load(TGViewerPhoto.key(full), full, side: 4096)
+            }
         }
         .onChange(of: store.revision) { _, revision in
             if let openedRevision, revision != openedRevision { leave() }
@@ -476,7 +492,7 @@ struct TGViewer: View {
            job.coming || job.state == "opening" || job.state == "pausing" {
             return store.t(job.stateKey) + (job.coming ? " " + (job.percent.map { "\($0)%" } ?? job.amount) : "")
         }
-        return store.toast
+        return notices.toast
     }
 
     /// The thumbnails of the neighbourhood (`.gallery-strip`); the current one framed and centred.
@@ -488,9 +504,8 @@ struct TGViewer: View {
                 LazyHStack(spacing: 4) {
                     ForEach(visible) { entry in
                         Button { current = entry.id } label: {
-                            AsyncImage(url: media(entry, thumb: true)) { phase in
-                                if let image = phase.image { image.resizable().scaledToFill() } else { Color.white.opacity(0.12) }
-                            }
+                            // 5.0.1: the shared thumbnail memory (31 uncached AsyncImage before).
+                            TGCachedImage(url: media(entry, thumb: true), side: 44) { Color.white.opacity(0.12) }
                             .frame(width: 44, height: 44)
                             .clipShape(RoundedRectangle(cornerRadius: modern ? 6 : 0))
                             .overlay {
@@ -542,23 +557,23 @@ struct TGViewerPhoto: View {
     @State private var start: CGSize = .zero
     @State private var attempt = 0
     @State private var failed = false
+    @State private var loaded: (url: URL, image: UIImage)?
+
+    /// 5.0.1: the picture from memory (seen before, or fetched ahead as a neighbour), or decoded off the main thread.
+    static func key(_ full: URL) -> String { TGPictureCache.key(full, side: 0) as String }
 
     var body: some View {
         GeometryReader { box in
             ZStack {
-                AsyncImage(url: full, transaction: Transaction(animation: theme.reduceMotion ? nil : .easeOut(duration: 0.15))) { phase in
-                    switch phase {
-                    case .success(let image): image.resizable().scaledToFit()
-                    default:
-                        if store.inlineMedia {
-                            // 5.0: the thumbnail the grid or the chat just showed, from memory at once.
-                            TGCachedImage(url: thumb, side: 160, fit: true) { Color.clear }
-                        }
-                        if phase.error != nil { Color.clear.onAppear { failed = true } }
-                        else { ProgressView().tint(.white) }
+                if let shown = loaded?.url == full ? loaded?.image : TGLargePictures.cached(Self.key(full)) {
+                    Image(uiImage: shown).resizable().scaledToFit().transition(.opacity)
+                } else {
+                    if store.inlineMedia {
+                        // 5.0: the thumbnail the grid or the chat just showed, from memory at once.
+                        TGCachedImage(url: thumb, side: 160, fit: true) { Color.clear }
                     }
+                    if !failed { ProgressView().tint(.white) }
                 }
-                .id(attempt)
                 if failed {
                     VStack(spacing: 10) {
                         Text(store.t("Media unavailable.")).foregroundStyle(.white)
@@ -579,6 +594,15 @@ struct TGViewerPhoto: View {
             .highPriorityGesture(pan(box.size), including: scale > 1 ? .all : .subviews)
             .onTapGesture(count: 2, coordinateSpace: .local) { point in zoom(at: point, in: box.size) }
             .onTapGesture(perform: toggle)
+        }
+        .task(id: "\(attempt)|\(full.absoluteString)") {
+            let key = Self.key(full)
+            guard loaded?.url != full, TGLargePictures.cached(key) == nil else { return }
+            guard let image = await TGLargePictures.load(key, full, side: 4096), !Task.isCancelled else {
+                if !Task.isCancelled { failed = true }
+                return
+            }
+            withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.15)) { loaded = (full, image) }
         }
         .accessibilityElement()
         .accessibilityLabel(store.t("Foto"))

@@ -90,6 +90,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -696,7 +699,7 @@ private fun TGStoryViewerContent(store: TGStore, stories: TGStories, state: TGSt
                     rotationY = t * 90f
                     translationX = t * size.width
                 }) {
-                    TGStoryPage(store, stories, face, modern, stopped = stopped || !face.active, progress = progress, holding = holding,
+                    TGStoryPage(store, stories, face, modern, stopped = stopped || !face.active, progress = { progress }, holding = holding,
                         typing = typing, onTyping = { typing = it }, paused = paused, onPause = { paused = !paused },
                         onMenu = { if (modern) menu = true else stories.show(TGStorySheet.StoryMenu) }, leave = leave,
                         ready = { if (face.active) ready = true }, onProgress = { if (face.active) progress = it },
@@ -707,7 +710,8 @@ private fun TGStoryViewerContent(store: TGStore, stories: TGStories, state: TGSt
                             TGActionDropdown(menu, { menu = false }, containerColor = theme.fill(theme.panel), shape = RoundedCornerShape(12.dp)) {
                                 face.group.stories.getOrNull(face.story)?.let { current ->
                                     tgStoryActions(store, stories, face.group, current, clipboard, leaveTo).forEach { action ->
-                                        item(action.title, null, action.danger) {
+                                        // 5.0.1: no icons here, so no empty icon column either.
+                                        item(action.title, null, action.danger, iconSlot = false) {
                                             menu = false
                                             action.run()
                                         }
@@ -736,8 +740,11 @@ private fun Modifier.storyTouch(stories: TGStories, hold: (Boolean) -> Unit, hol
     val close = 120.dp.toPx()
     val side = 60.dp.toPx()
     val still = 12.dp.toPx()
+    // 5.0.1: a new touch stops the previous drag's return, which otherwise fought the finger.
+    var settling: kotlinx.coroutines.Job? = null
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
+        settling?.cancel()
         var total = Offset.Zero
         val timer = scope.launch {
             delay(250)
@@ -754,7 +761,7 @@ private fun Modifier.storyTouch(stories: TGStories, hold: (Boolean) -> Unit, hol
         val held = holding()
         hold(false)
         if (total.y > close && total.y > abs(total.x)) return@awaitEachGesture leave()
-        scope.launch { animate(drag(), 0f, animationSpec = tween(200)) { value, _ -> setDrag(value) } }
+        settling = scope.launch { animate(drag(), 0f, animationSpec = tween(200)) { value, _ -> setDrag(value) } }
         when {
             abs(total.x) > side && abs(total.x) > abs(total.y) -> stories.moveGroup(if (total.x < 0) 1 else -1)
             held || abs(total.x) > still || abs(total.y) > still || typing() -> {}
@@ -766,7 +773,7 @@ private fun Modifier.storyTouch(stories: TGStories, hold: (Boolean) -> Unit, hol
 /** One person's page: the photo or video, the bars and who posted it above, and what can be done below. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TGStoryPage(store: TGStore, stories: TGStories, face: TGStoryFace, modern: Boolean, stopped: Boolean, progress: Float,
+private fun TGStoryPage(store: TGStore, stories: TGStories, face: TGStoryFace, modern: Boolean, stopped: Boolean, progress: () -> Float,
                         holding: Boolean, typing: Boolean, onTyping: (Boolean) -> Unit, paused: Boolean, onPause: () -> Unit,
                         onMenu: () -> Unit, leave: () -> Unit, ready: () -> Unit, onProgress: (Float) -> Unit, touch: Modifier) {
     val theme = LocalTGTheme.current
@@ -781,6 +788,13 @@ private fun TGStoryPage(store: TGStore, stories: TGStories, face: TGStoryFace, m
         )
     }) {
         if (story != null) {
+            // 5.0.1: the next photo of this person is fetched while this one shows.
+            val next = group.stories.getOrNull(face.story + 1)
+            if (face.active && next != null && !next.video) LaunchedEffect(group.peer, next.id) {
+                delay(300)
+                TGStoryPictures.load(TGStoryPictures.key(stories, group.peer, next.id),
+                    stories.url(group, next, java.util.UUID.randomUUID().toString()))
+            }
             key(story.id) {
                 TGStoryMedia(store, stories, group, story, stopped, modern,
                     ready = {
@@ -801,14 +815,18 @@ private fun TGStoryPage(store: TGStore, stories: TGStories, face: TGStoryFace, m
                 verticalArrangement = Arrangement.spacedBy(if (modern) 10.dp else theme.emDp(0.4f))) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     group.stories.forEachIndexed { index, _ ->
-                        val fill = when {
-                            index < face.story -> 1f
-                            index == face.story -> if (face.active) progress else 1f
-                            else -> 0f
-                        }
-                        Box(Modifier.weight(1f).height(if (modern) 2.5.dp else 2.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.35f))) {
-                            Box(Modifier.fillMaxHeight().fillMaxWidth(fill).background(Color.White))
-                        }
+                        // 5.0.1: the running bar is drawn from the clock without composing the page again 20 times a second.
+                        val active = index == face.story && face.active
+                        val done = index < face.story || (index == face.story && !face.active)
+                        Box(Modifier.weight(1f).height(if (modern) 2.5.dp else 2.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.35f))
+                            .drawBehind {
+                                val fill = if (active) progress().coerceIn(0f, 1f) else if (done) 1f else 0f
+                                if (fill > 0f) {
+                                    val width = size.width * fill
+                                    val left = if (layoutDirection == LayoutDirection.Rtl) size.width - width else 0f
+                                    drawRect(Color.White, topLeft = Offset(left, 0f), size = Size(width, size.height))
+                                }
+                            })
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (modern) 10.dp else theme.emDp(0.4f))) {
@@ -982,7 +1000,11 @@ private fun TGStoryMedia(store: TGStore, stories: TGStories, group: TGStoryGroup
                 }
             }
         } else {
-            val picture by produceState<Any?>(Unit, url) { value = fetchImage(url) ?: false }
+            // 5.0.1: from memory when it was seen or fetched ahead (TGStoryPictures), else loaded once.
+            val memory = remember { TGStoryPictures.key(stories, group.peer, story.id) }
+            val picture by produceState<Any?>(TGStoryPictures.cache.get(memory) ?: Unit, url) {
+                if (value !is ImageBitmap) value = TGStoryPictures.load(memory, url) ?: false
+            }
             when (val shown = picture) {
                 is ImageBitmap -> {
                     Image(shown, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
@@ -1072,4 +1094,17 @@ private class TGStoryVideo(context: Context, private val uri: Uri, private var p
                 MeasureSpec.makeMeasureSpec((pictureHeight * scale).toInt(), MeasureSpec.EXACTLY))
         }
     }
+}
+
+/** 5.0.1: story photos kept in memory a while, by account, person and story, and the next one fetched ahead:
+ *  a tap shows it at once instead of a spinner. Decoded at screen size by the shared loader. */
+internal object TGStoryPictures {
+    val cache = object : android.util.LruCache<String, ImageBitmap>(48 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    }
+
+    fun key(stories: TGStories, peer: Long, story: Long) = "${stories.owner}/$peer/$story"
+
+    suspend fun load(key: String, url: String): ImageBitmap? =
+        cache.get(key) ?: fetchImage(url, maxSide = 2560)?.also { cache.put(key, it) }
 }

@@ -723,6 +723,7 @@ struct TGChatRow: View {
                                 .background(chat.muted ? theme.muted : theme.badge)
                                 .padding(.leading, theme.emLength(0.5))
                                 .contentTransition(.numericText())
+                                .animation(theme.spring, value: count)
                         }
                     }
                     if !tags.isEmpty { TGFolderTags(tags: tags, modern: false) }

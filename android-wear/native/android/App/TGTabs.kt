@@ -4,6 +4,9 @@
 // «[Chats]  Contactos  Ajustes». As TGWide.swift's TGTabBar on iOS.
 package org.tgas.nativeui
 
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.platform.LocalLayoutDirection
 import android.os.Build
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableIntStateOf
@@ -322,8 +325,13 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
         var height by remember { mutableIntStateOf(0) }
         var finger by remember { mutableStateOf<Float?>(null) }
         var over by remember { mutableStateOf<TGTab?>(null) }
-        fun tabAt(x: Float): TGTab? =
-            if (width <= 0 || tabs.isEmpty()) null else tabs[(x / width * tabs.size).toInt().coerceIn(0, tabs.size - 1)]
+        // 5.0.1: the row runs right to left in Arabic, Hebrew or Persian; a finger's x maps to the mirrored slot.
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        fun tabAt(x: Float): TGTab? {
+            if (width <= 0 || tabs.isEmpty()) return null
+            val slot = (x / width * tabs.size).toInt().coerceIn(0, tabs.size - 1)
+            return tabs[if (rtl) tabs.size - 1 - slot else slot]
+        }
         val lit = over ?: chosen
         Box(modifier.padding(horizontal = if (tabs.size > 4) 12.dp else 24.dp, vertical = 6.dp).fillMaxWidth()) {
         Row(
@@ -419,6 +427,8 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                         .semantics(mergeDescendants = true) {
                             this.selected = selected
                             count(tab)?.let { stateDescription = it }
+                            // 5.0.1: TalkBack reaches the tab's menu (the bar's hold is a pointer gesture it can't make).
+                            onLongClick(store.t("More options")) { hold(tab); true }
                         },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,

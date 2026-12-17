@@ -161,19 +161,86 @@ const landscape = '<svg width="384" height="216" xmlns="http://www.w3.org/2000/s
       const rect=await post(id).boundingBox(), x=dx>0?75:300, y=rect.y+rect.height*.56;
       await page.mouse.move(x,y); await page.mouse.down(); await page.mouse.move(x+dx,y,{steps:10}); await page.mouse.up();
     };
-    const pinch=async from=>{
-      await page.locator('.news-scroll').evaluate((node,spread)=>{
+    const pinch=async (spread,y=240)=>{
+      await page.locator('.news-scroll').evaluate((node,{spread,y})=>{
         for(const [type,span] of [['touchstart',100],['touchmove',spread]]) {
-          const touches=[-1,1].map((sign,i)=>new Touch({identifier:i,target:node,clientX:180+sign*span/2,clientY:240}));
+          const touches=[-1,1].map((sign,i)=>new Touch({identifier:i,target:node,clientX:180+sign*span/2,clientY:y}));
           node.dispatchEvent(new TouchEvent(type,{bubbles:true,cancelable:true,touches}));
         }
-      },from);
+      },{spread,y});
     };
     assert.deepEqual(requests('news_page').map(q=>q.section),['added']);
     assert.equal(await layout.getAttribute('aria-label'),'Expandido');
     await feedSearch.fill('observatorio');
     assert.equal(await page.locator('.news-rail:visible').count(),1);
     await feedSearch.clear();
+    assert.equal(requests('news_page').length,1);
+    await feedSearch.blur();
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    // The lazy loader assigns src on a later frame, after the filter is cleared.
+    await page.waitForFunction(()=>document.querySelector('.news-feed .news-thumb')?.naturalWidth>0);
+    // Sample the real positions at a common animation time, without relying on frame rates.
+    const motion=await scope.evaluate(async feed=>{
+      state.settings.reduce_animations=false;
+      const scroll=feed.parentElement, button=document.querySelector('.news-layout');
+      const first=feed.querySelector('.news-rail'), second=first.nextElementSibling;
+      const image=first.querySelector('.news-thumb');
+      const rect=selector=>first.querySelector(selector).getBoundingClientRect();
+      const read=()=>({
+        anchor:first.getBoundingClientRect().top, next:second.getBoundingClientRect().top,
+        avatar:rect('.avatar').width, name:rect('strong').left, text:rect('p').left,
+        width:rect('.news-media').width, left:rect('.news-media').left, top:rect('.news-media').top,
+      });
+      const sample=fraction=>{
+        for(const a of scroll.getAnimations({subtree:true})){
+          a.pause(); a.currentTime=fraction*a.effect.getTiming().duration;
+        }
+        return read();
+      };
+      const finish=async()=>{
+        const animations=scroll.getAnimations({subtree:true});
+        for(const a of animations)a.finish();
+        await Promise.all(animations.map(a=>a.finished));
+        return read();
+      };
+      const small=read();
+      button.click();
+      const start=sample(0), expanding=sample(.25), large=await finish();
+      button.click();
+      const shrinking=sample(.25);
+      button.click();
+      const reversed=sample(0);
+      await finish();
+      button.click();
+      const end=await finish();
+      state.settings.reduce_animations=true;
+      return {small,start,expanding,large,shrinking,reversed,end,
+        reused:first.querySelector('.news-thumb')===image, clean:!feed.querySelector('.news-sizing')};
+    });
+    const {small,start,expanding,large,shrinking,reversed,end}=motion;
+    assert.ok(motion.reused && motion.clean && large.width>small.width*2);
+    for(const key of Object.keys(small)){
+      assert.ok(Math.abs(start[key]-small[key])<1,key+' at start');
+      assert.ok(Math.abs(reversed[key]-shrinking[key])<1,key+' on reversal');
+      assert.ok(Math.abs(end[key]-small[key])<1,key+' at end');
+      for(const mid of [expanding,shrinking]){
+        if(key==='anchor')assert.ok(Math.abs(mid[key]-small[key])<1);
+        else assert.ok((small[key]-mid[key])*(large[key]-mid[key])<0,key+' must move between layouts');
+      }
+    }
+    // Pinch below the first post, then verify both independent ways of disabling motion.
+    const thirdTop=async()=>(await post(3).boundingBox()).y;
+    const anchored=await thirdTop();
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await page.evaluate(()=>{state.settings.reduce_animations=false;});
+    await pinch(145,anchored+20);
+    assert.ok(Math.abs(await thirdTop()-anchored)<1);
+    assert.ok(await scope.evaluate(feed=>feed.matches('.expanded') && !feed.getAnimations({subtree:true}).length));
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.evaluate(()=>{state.settings.reduce_animations=true;});
+    await layout.click();
+    assert.ok(await scope.evaluate(feed=>!feed.matches('.expanded') && !feed.getAnimations({subtree:true}).length));
+    await waitFor(()=>requests('news_update').filter(q=>'expanded' in q.changes).length===6 && !filters.expanded);
     assert.equal(requests('news_page').length,1);
     await layout.click();
     await waitFor(()=>filters.expanded);

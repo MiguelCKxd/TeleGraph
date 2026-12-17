@@ -130,6 +130,9 @@ html[data-bubble-out] .bubbles .msg.out:not(.service) :is(.head, .who, .meta, .r
 .composer .context { display: flex; gap: .5em; align-items: center; font-size: .82em; color: var(--muted); }
 .composer .context span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .readonly { padding: .8em; text-align: center; color: var(--muted); }
+.join-bar { flex: none; display: flex; padding: .45em calc(var(--inset, .6em)) calc(var(--bottom, 0px) + .45em); border-top: 1px solid var(--line); background: var(--panel); }
+.join-bar[hidden] { display: none; }
+.join-bar > .btn { flex: 1; min-height: 2.75em; }
 
 /* sheets (menus) */
 #sheet-layer { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: flex-end; z-index: 45; }

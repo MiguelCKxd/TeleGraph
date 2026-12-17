@@ -161,7 +161,7 @@ final class TGStories: ObservableObject {
     @Published var picking = false
     @Published private(set) var uploading = false
     let store: TGStore
-    private let account: String?
+    let account: String?
     /// Each list asked for: an answer for an older one is dropped.
     private var feed = 0
     /// Stories marked seen in this screen, so each is marked once.

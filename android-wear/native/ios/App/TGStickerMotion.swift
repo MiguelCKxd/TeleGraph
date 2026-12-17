@@ -12,10 +12,11 @@ enum TGStickerMotion {
 
         nonisolated init?(_ encoded: String, size: Int) {
             let parts = encoded.split(separator: ",", maxSplits: 2)
-            guard parts.count == 3, let count = Int(parts[0]), (2...48).contains(count),
+            guard parts.count == 3, let count = Int(parts[0]), (2...72).contains(count),
                   let ms = Int(parts[1]), (1...10000).contains(ms),
-                  let data = Data(base64Encoded: String(parts[2])), let sheet = UIImage(data: data)?.cgImage,
-                  sheet.width == size * 6, sheet.height == (count + 5) / 6 * size else { return nil }
+                  let data = Data(base64Encoded: String(parts[2])), let png = UIImage(data: data)?.cgImage,
+                  png.width == size * 6, png.height == (count + 5) / 6 * size,
+                  let sheet = Self.decoded(png) else { return nil }
             let frames = (0..<count).compactMap { index -> UIImage? in
                 let rect = CGRect(x: index % 6 * size, y: index / 6 * size, width: size, height: size)
                 return sheet.cropping(to: rect).map { UIImage(cgImage: $0) }
@@ -23,6 +24,17 @@ enum TGStickerMotion {
             guard frames.count == count else { return nil }
             images = frames
             duration = Double(ms) / 1000
+        }
+
+        /// 5.0.1: the sheet decoded once, here, off the main thread. Cropped straight from the PNG, every frame
+        /// shown could decode the whole sheet again while drawing, on the main thread.
+        private nonisolated static func decoded(_ png: CGImage) -> CGImage? {
+            guard let context = CGContext(data: nil, width: png.width, height: png.height, bitsPerComponent: 8,
+                                          bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                              | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+            context.draw(png, in: CGRect(x: 0, y: 0, width: png.width, height: png.height))
+            return context.makeImage()
         }
 
         func frame(at time: TimeInterval) -> UIImage {
@@ -33,7 +45,8 @@ enum TGStickerMotion {
     private static let cache: NSCache<NSString, Loop> = {
         let cache = NSCache<NSString, Loop>()
         cache.countLimit = 160
-        cache.totalCostLimit = 40 * 1024 * 1024
+        // 5.0.1: loops now hold 24 frames a second (up to 72), the cost of smooth playback.
+        cache.totalCostLimit = 96 * 1024 * 1024
         return cache
     }()
     private static let still: NSCache<NSURL, NSNumber> = {
@@ -102,11 +115,20 @@ enum TGStickerMotion {
             configuration.websiteDataStore = .nonPersistent()
             configuration.allowsInlineMediaPlayback = true
             let decoder = WKWebView(frame: CGRect(x: 0, y: 0, width: 192, height: 192), configuration: configuration)
+            decoder.isUserInteractionEnabled = false
+            decoder.alpha = 0.01
             decoder.load(URLRequest(url: local))
+            page?.removeFromSuperview()
             page = decoder
             origin = local
         }
         guard let decoder = page else { return nil }
+        // 5.0.1: on a device a web view in no window is a hidden page, and iOS suspends its process: the first
+        // decodes never answered, held the three slots, and no sticker or emoji in the app moved again. It sits
+        // behind the app's own view, in the window, where it counts as shown.
+        if decoder.window == nil, let window = Self.window {
+            window.insertSubview(decoder, at: 0)
+        }
         do {
             for _ in 0..<120 where decoder.isLoading { try await Task.sleep(for: .milliseconds(50)) }
             guard decoder.url == local, !decoder.isLoading else { page = nil; return nil }
@@ -114,11 +136,20 @@ enum TGStickerMotion {
             let id = UUID().uuidString
             let result: String? = try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
+                    // A decode that never answers (the page suspended or gone) gives up after 12 s and the page
+                    // is made again, instead of holding its slot for good.
+                    let once = TGOnce()
                     decoder.callAsyncJavaScript(
                         "return await window.stickerFrames(url, size, key)",
                         arguments: ["url": url.absoluteString, "size": size, "key": id],
                         in: nil, in: .page) { answer in
-                        continuation.resume(with: answer.map { $0 as? String })
+                        if once.claim() { continuation.resume(with: answer.map { $0 as? String }) }
+                    }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(12))
+                        guard once.claim() else { return }
+                        if decoder === page { page?.removeFromSuperview(); page = nil }
+                        continuation.resume(throwing: CancellationError())
                     }
                 }
             } onCancel: {
@@ -130,9 +161,28 @@ enum TGStickerMotion {
             if text == "still" { still.setObject(true, forKey: url as NSURL); return nil }
             return await Task.detached(priority: .utility) { Loop(text, size: size) }.value
         } catch {
-            if !Task.isCancelled, decoder === page { page = nil }
+            if !Task.isCancelled, decoder === page { page?.removeFromSuperview(); page = nil }
             return nil
         }
+    }
+
+    private static var window: UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.flatMap(\.windows)
+        return windows.first { $0.isKeyWindow } ?? windows.first
+    }
+}
+
+/// Resumes a continuation once, whichever of the answer and the time limit comes first.
+private final class TGOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if done { return false }
+        done = true
+        return true
     }
 }
 
@@ -176,7 +226,8 @@ struct TGStickerFrames<Content: View>: View {
             ?? source.flatMap { TGStickerMotion.cached($0.url, size: $0.size) }
         Group {
             if let loop = current {
-                TimelineView(.periodic(from: .now, by: max(0.032, loop.duration / Double(loop.images.count)))) { clock in
+                // .animation follows the display, also while a list is being scrolled (.periodic waited for it).
+                TimelineView(.animation(minimumInterval: max(0.032, loop.duration / Double(loop.images.count)))) { clock in
                     content(loop.frame(at: clock.date.timeIntervalSinceReferenceDate))
                 }
             } else {

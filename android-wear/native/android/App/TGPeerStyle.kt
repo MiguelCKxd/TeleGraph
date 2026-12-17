@@ -1,6 +1,9 @@
 // Telegram message accents and profile backgrounds, shared with the Premium preview.
 package org.tgas.nativeui
 
+import androidx.compose.runtime.remember
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -80,9 +83,11 @@ fun TGPeerStripe(colors: List<Color>, modifier: Modifier = Modifier) {
 @Composable
 fun TGPeerPattern(store: TGStore, icon: String?, color: Color, modifier: Modifier = Modifier, profile: Boolean = false) {
     if (icon == null || (icon.toLongOrNull() ?: 0L) <= 0L) return
-    val state by store.state.collectAsState()
-    val account = state.account ?: return
-    if (state.locked) return
+    // 5.0.1: only the account and the lock; the whole state redrew every reply background on any change.
+    val shell by remember(store) { store.state.map { it.account to it.locked }.distinctUntilChanged() }
+        .collectAsState(store.state.value.account to store.state.value.locked)
+    val account = shell.first ?: return
+    if (shell.second) return
     val url = store.client.forAccount(account).resource("/sticker", mapOf("id" to icon))
     val image by key(url) {
         produceState(stickerCache.get(url)) {

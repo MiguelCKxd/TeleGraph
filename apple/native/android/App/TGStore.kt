@@ -115,6 +115,8 @@ data class TGState(
     /** Bumped on every account, stage or lock change: answers that arrive later are dropped. */
     val revision: Int = 0,
     val peerPalette: TGPeerPalette = TGPeerPalette(),
+    /** A validated transport change invalidates resource addresses, not navigation or account data. */
+    internal val resourceKey: Any? = null,
 )
 
 class TGStore(
@@ -134,6 +136,7 @@ class TGStore(
     private val api get() = client.api
     @Volatile private var strings: Map<String, String> = emptyMap()
     private var events: Job? = null
+    private var resync: Job? = null
     private var startupLoad: Job? = null
 
     /** The chat list (phase 2a): follows the account and the lock of this store. */
@@ -184,11 +187,55 @@ class TGStore(
 
     fun start() {
         if (events != null) return
-        events = scope.launch { client.events().collect { receive(it) } }
-        scope.launch { synchronize(first = true) }
+        listen()
+        resync = scope.launch { synchronize(first = true) }
+    }
+
+    /** A new listener takes its snapshot after subscribing, so a lock cannot fall into a gap
+     * between the snapshot and the stream. Never wait for the old socket on the UI thread. */
+    internal fun reconnect(port: Int, token: String) {
+        if (!client.move(port, token, state.value.account) || events == null) return
+        events?.cancel()
+        startupLoad?.cancel()
+        resynchronize(waitForEvents = true)
+        listen(reconnecting = true)
+    }
+
+    private fun resynchronize(waitForEvents: Boolean = false) {
+        resync?.cancel()
+        resync = scope.launch {
+            // Normally the stream's first event replaces this fallback immediately. A stalled
+            // subscription must not prevent the store from learning about a lock or account change.
+            if (waitForEvents) delay(500)
+            var retry = 1_000L
+            while (true) {
+                synchronize(first = !state.value.started, reconnecting = true)
+                if (!client.awaitingOwner) break
+                delay(retry)
+                retry = (retry * 2).coerceAtMost(15_000L)
+            }
+        }
+    }
+
+    private fun listen(reconnecting: Boolean = false) {
+        val connection = client.connectionKey
+        events = scope.launch {
+            // A socket can accept the connection and then never answer state. Bound how long
+            // unverified content is visible independently of HTTP retries and read timeouts.
+            if (reconnecting) this.launch {
+                delay(1_000)
+                if (connection === client.connectionKey && client.awaitingOwner) {
+                    mutable.update { it.copy(started = false) }
+                }
+            }
+            client.events(reconnecting).collect { event ->
+                if (connection === client.connectionKey) receive(event)
+            }
+        }
     }
 
     fun stop() {
+        resync?.cancel()
         startupLoad?.cancel()
         mutable.update { it.copy(cachedChats = false, startupRows = emptyList(), startupPeer = null) }
         events?.cancel()
@@ -200,43 +247,55 @@ class TGStore(
     }
 
     /** The whole state again: at start, after a reconnection and when the lock opens. */
-    suspend fun synchronize(first: Boolean = false) {
-        repeat(if (first) 50 else 3) { attempt ->
+    suspend fun synchronize(first: Boolean = false, reconnecting: Boolean = false) {
+        val connection = client.connectionKey
+        repeat(if (first && !reconnecting) 50 else 3) { attempt ->
             try {
-                val revision = state.value.revision
+                if (connection !== client.connectionKey) return
+                val before = state.value
                 val snapshot = api.state(locale = locale()) as? JSONObject ?: JSONObject()
                 // A stage or lock event overtook the response. Ask for the new state, never reapply the old one.
-                if (state.value.revision != revision) return@repeat
+                if (state.value.revision != before.revision) return@repeat
                 adopt(snapshot)
+                val current = state.value
+                // Retire the previous account before the first suspension. The same account
+                // keeps its open conversation, draft, list position and window registrations.
+                if (reconnecting) chats.reconnected() else chats.follow()
+                conversation.follow()
+                if (reconnecting) conversation.reconnected()
                 windows.follow(snapshot.optJSONObject("appearance"))
                 wallpapers.update(snapshot.opt("appearance"))
-                // Start fetching the stored chat list while loading the two independent catalogues.
-                // follow() guards the account and ignores a second request while loading or loaded.
-                if (first) chats.follow()
+                followAccount()
+                downloads.update(snapshot.opt("downloads"))
                 coroutineScope {
-                    if (strings.isEmpty() || first) launch { loadStrings() }
+                    if (strings.isEmpty() || first || current.language != before.language) launch { loadStrings() }
                     loadLook()
                 }
+                if (connection !== client.connectionKey) return
+                if (current.revision != state.value.revision) return@repeat
                 mutable.update { it.copy(started = true) }
-                if (first) launch { notices.route() }
-                chats.follow()
-                conversation.follow()
-                contacts.follow()
-                sharing.follow()
-                forums.follow()
-                secrets.follow()
-                exports.follow()
-                wallpapers.follow()
-                notifications.follow()
-                calls.follow()
-                downloads.update(snapshot.opt("downloads"))
+                if (reconnecting) windows.reconnected()
+                if (first || reconnecting) launch { notices.route() }
                 return
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 if (attempt > 0) delay(200)
             }
         }
-        mutable.update { it.copy(started = true) }
+        // After repeated failures to verify a new server, fall back to the existing startup
+        // screen until a valid snapshot arrives. Never show an unverified owner's chat.
+        if (connection === client.connectionKey) mutable.update { it.copy(started = !client.awaitingOwner) }
+    }
+
+    private fun followAccount() {
+        contacts.follow()
+        sharing.follow()
+        forums.follow()
+        secrets.follow()
+        exports.follow()
+        wallpapers.follow()
+        notifications.follow()
+        calls.follow()
     }
 
     private suspend fun loadStrings() {
@@ -250,9 +309,12 @@ class TGStore(
     }
 
     private fun adopt(snapshot: JSONObject) {
+        client.confirmed()
         val before = state.value.account
         if (snapshot.optBoolean("locked") || (if (snapshot.isNull("account")) null else snapshot.optString("account")) != before) {
             notices.clear()
+            qrCode.value = null
+            folderLink.value = null
         }
         mutable.update { old ->
             val stage = TGStage.from(snapshot.optString("stage"))
@@ -271,6 +333,8 @@ class TGStore(
                 account = account,
                 lock = TGLockInfo.from(snapshot.opt("lock")),
                 connection = snapshot.optString("connection"),
+                resourceKey = client.connectionKey,
+                toast = old.toast.takeIf { same },
                 coreError = error,
                 cachedChats = cached,
                 startupRows = if (cached && same) old.startupRows else emptyList(),
@@ -355,14 +419,7 @@ class TGStore(
                 chats.follow()
                 conversation.follow()
                 downloads.follow()
-                contacts.follow()
-                sharing.follow()
-                forums.follow()
-                secrets.follow()
-                exports.follow()
-                wallpapers.follow()
-                notifications.follow()
-                calls.follow()
+                followAccount()
                 // app.js: the chat of a tapped notification, once the account is ready.
                 launch { notices.route() }
             }
@@ -388,6 +445,8 @@ class TGStore(
                 startupLoad?.cancel()
                 if (value) notices.clear()
                 if (value) {
+                    qrCode.value = null
+                    folderLink.value = null
                     conversation.close()
                     chats.clear()
                 } else synchronize()
@@ -424,7 +483,13 @@ class TGStore(
                 if (event.account == null || event.account == state.value.account) (event.data as? JSONObject)?.let(wallpapers::update)
                 loadLook()
             }
-            "connection" -> mutable.update { it.copy(connection = event.data as? String ?: "") }
+            "connection" -> {
+                val was = state.value.connection
+                val now = event.data as? String ?: ""
+                mutable.update { it.copy(connection = now) }
+                // 5.0.1: back online, a News section whose first page failed asks again by itself.
+                if (was != now && now == "online") TGNews.resume(this)
+            }
             "qr" -> {
                 val rows = (event.data as? JSONObject)?.optJSONArray("matrix") ?: return
                 val matrix = (0 until rows.length()).map { y ->
@@ -446,8 +511,9 @@ class TGStore(
                 (event.data as? JSONObject)?.optString("session")?.takeIf { it.isNotBlank() }?.let { miniAppClosed.value = it }
             }
             "reconnected" -> {
-                synchronize()
-                windows.reconnected()
+                // Keep processing lock/stage events while the new server answers.
+                resynchronize()
+                TGNews.resume(this)
             }
             "downloads" -> downloads.update(event.data)
             "companion_export_request" -> {
@@ -625,7 +691,7 @@ class TGStore(
             // Phase 2b: the open chat.
             "Responder", "Copy text", "Copiado.", "Eliminar", "Eliminar para todos", "Editando mensaje", "Respondiendo a", "editado", "reenviado", "Escribe un mensaje", "Enviar", "Mensaje", "No hay mensajes en este chat.", "Foto", "Vídeo",
             // Phase 2: the profile and shared media.
-            "Copy", "Actualizar", "Unirse", "Leave", "Block", "Unblock", "Confirm", "Deleted account", "Contact",
+            "Copy", "Actualizar", "Unirse", "Unirse al grupo o canal", "Solicitud enviada. Un administrador debe aprobarla.", "Leave", "Block", "Unblock", "Confirm", "Deleted account", "Contact",
             "User", "Bot", "Group", "Channel", "Type", "Nombre de usuario", "Telefono internacional", "Birthday", "Joined Telegram", "Saved in your contacts", "First retained message", "Te tiene en sus contactos", "No te tiene en sus contactos", "Members",
             "Administrators", "Groups in common", "Biografia", "Description", "Status", "Link", "Note (only you can see it)",
             "Verified", "Scam", "Fake", "Shared media", "Media type", "Photos and videos", "Files", "Audio", "Voice messages",
@@ -960,6 +1026,8 @@ class TGStore(
             "typing…", "recording a voice message…", "recording a video message…", "sending a video…", "sending a photo…",
             "sending a file…", "choosing a sticker…", "playing a game…", "sending a location…", "choosing a contact…",
             "sending media…", "Folder tags in the chat list", "Bottom tabs", "Transparent mode (Modern)",
+            // 5.0.1: the top of a chat.
+            "Loading earlier messages…", "Beginning of the conversation",
         )
     }
 }

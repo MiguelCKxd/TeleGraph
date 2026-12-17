@@ -47,13 +47,16 @@ async def list_stories(client, hidden=False, pages=10):
     Each group says whether it has stories not yet seen and whether its stories are hidden."""
     from telethon import functions, types, utils
     me = await client.get_peer_id('me')
-    groups, state = [], None
+    groups, state, seen = [], None, set()
     for page in range(pages):
         response = await client(functions.stories.GetAllStoriesRequest(
             next=True if page else None, hidden=True if hidden else None, state=state))
         entities = {utils.get_peer_id(e): e for e in response.users + response.chats}
         for peer_stories in response.peer_stories:
             peer = utils.get_peer_id(peer_stories.peer)
+            # 5.0.1: a peer posting while the pages load comes back on a later page; the lists key rows by peer.
+            if peer in seen:
+                continue
             entity = entities.get(peer)
             stories = list(peer_stories.stories)
             skipped = [s.id for s in stories if isinstance(s, types.StoryItemSkipped)]
@@ -71,6 +74,7 @@ async def list_stories(client, hidden=False, pages=10):
                            'username': getattr(entity, 'username', None) or '',
                            'unread': any(item['id'] > read for item in items), 'read_max': read,
                            'hidden': bool(hidden), 'stories': items})
+            seen.add(peer)
         if not response.has_more:
             break
         state = response.state

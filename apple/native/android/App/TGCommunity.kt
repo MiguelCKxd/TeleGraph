@@ -623,7 +623,11 @@ class TGMembers(private val store: TGStore, val peer: Long, val tabs: List<Pair<
             val items = TGMember.list(result?.optJSONArray("items"))
             val next = result?.optInt("next") ?: offset
             mutable.update {
-                it.copy(items = (if (offset == 0) emptyList() else it.items.orEmpty()) + items,
+                // 5.0.1: pages are fetched by offset; someone joining or leaving between two pages repeats a member,
+                // and a repeated key crashes the LazyColumn.
+                val shown = if (offset == 0) emptyList() else it.items.orEmpty()
+                val seen = shown.mapTo(HashSet()) { member -> member.id }
+                it.copy(items = shown + items.filter { member -> seen.add(member.id) },
                     more = result?.optBoolean("more") == true && next > offset, next = next, loading = false, failed = null)
             }
         } catch (error: Exception) {

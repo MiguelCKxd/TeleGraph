@@ -2232,6 +2232,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         cache_key = (account, id(backend), peer, ident)
         cached = response.messages.get(cache_key) if response is not None else None
         message = next((m for m in self.histories.get(peer) or [] if m.id == ident), None)
+        if message is None and not fresh:
+            message = self.news_media(account, peer, ident)
         chat = next((c for c in self.chats if c.id == peer), None)
         was_restricted = transient(message, chat)
         fetched = backend is not None and (fresh or message is None or was_restricted
@@ -3289,7 +3291,14 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 status = peer_activity(header.get('activity_entity'), seconds) or status
             except Exception:
                 pass
-            self.emit('header', {'peer': peer, 'status': self.text(status or '')})
+            # 5.0.1: a group or channel the account is not in offers «Join» in place of the composer.
+            can_join = False
+            try:
+                from tg_ascii.chat_capabilities import capabilities_for
+                can_join = bool(capabilities_for(entity=header.get('activity_entity')).can_join)
+            except Exception:
+                pass
+            self.emit('header', {'peer': peer, 'status': self.text(status or ''), 'can_join': can_join})
         except Exception:
             return
         finally:
@@ -3867,6 +3876,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if isinstance(result, Queued):
             return {'queued': True}
         self.loop.create_task(self.refresh_chats())
+        # 5.0.1: an open chat drops its «Join» bar (or keeps it while a request waits for an admin).
+        self.loop.create_task(self.refresh_header(int(peer)))
         return result
 
 

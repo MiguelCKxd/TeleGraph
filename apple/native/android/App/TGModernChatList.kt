@@ -4,6 +4,9 @@
 
 package org.tgas.nativeui
 
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -56,6 +59,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.text.BasicTextField
@@ -258,6 +262,9 @@ fun TGModernHome(store: TGStore, state: TGState) {
     // A screen from the list's side; [fromMain] from the conversation's side, where a chat goes over the
     // chat instead of in its place.
     fun push(route: TGModernRoute, fromMain: Boolean) {
+        // 5.0.1: a quick double tap stacked the same screen twice, both bound to one conversation.
+        val top = layers.lastOrNull { !it.closing }?.route
+        if (top == route || (top is TGModernRoute.Chat && route is TGModernRoute.Chat && top.chat.id == route.chat.id)) return
         if (wide && route.beside && !fromMain) layers.removeAll { it.route.beside }
         // 4.0.1: a contact card opened from a row grows out of it.
         // 4.3 (point 16): from a chat, out of the header's photo.
@@ -589,7 +596,8 @@ fun TGModernChatListScreen(
     }
     val rows: @Composable (Dp) -> Unit = { inset ->
         CompositionLocalProvider(LocalTGTopInset provides inset) {
-            if (paged) {
+            // Preserve the «All» page when folders arrive after the first chats.
+            if (!archive && !searching) {
                 TGFolderPages(pager, ids) { page ->
                     TGModernChatRows(store, state, chats, chats.pageRows(ids.getOrNull(page)), archive, ::openResult, selection) { menuFor = it }
                 }
@@ -717,7 +725,8 @@ private fun TGModernListBar(
                         item(store.t("Diseños"), Icons.AutoMirrored.Filled.ArrowBack) { designs = false; menu = true }
                         divider()
                         TGDesign.BUILTIN.forEach { design ->
-                            item(store.t(design.name), if (design.id == theme.design) Icons.Filled.Check else null) {
+                            // 5.0.1: the design in use with Material's trailing check, as every choice list since 5.0.
+                            item(store.t(design.name), checked = design.id == theme.design) {
                                 menu = false
                                 if (design.id != theme.design) scope.launch { store.setDesign(design.id) }
                             }
@@ -778,16 +787,22 @@ private fun TGModernListBar(
 internal fun TGModernMenuItem(text: String, icon: ImageVector?, danger: Boolean = false, checked: Boolean = false,
                               enabled: Boolean = true, iconSlot: Boolean = true, action: () -> Unit) {
     val theme = LocalTGTheme.current
+    val tint = if (danger) theme.danger else theme.text
     DropdownMenuItem(
-        text = { Text(text, style = theme.style(TGTextStyle.BODY, color = if (danger) theme.danger else theme.text)) },
+        text = { Text(text, style = theme.style(TGTextStyle.BODY)) },
         leadingIcon = if (icon == null && !iconSlot) null else ({
-            if (icon != null) Icon(icon, null, tint = if (danger) theme.danger else theme.muted, modifier = Modifier.size(20.dp))
-            else Box(Modifier.size(20.dp))
+            if (icon != null) Icon(icon, null, modifier = Modifier.size(20.dp)) else Box(Modifier.size(20.dp))
         }),
         // 5.0: the chosen option carries Material's check at the end, as every Android menu does.
-        trailingIcon = if (checked) ({ Icon(Icons.Filled.Check, null, tint = theme.strong, modifier = Modifier.size(20.dp)) }) else null,
+        trailingIcon = if (checked) ({ Icon(Icons.Filled.Check, null, modifier = Modifier.size(20.dp)) }) else null,
         enabled = enabled,
         onClick = action,
+        // 5.0.1: colours through Material's item colours, so a disabled row is dimmed (38 %) as Material asks;
+        // they were fixed in the text style and an unavailable action looked like any other.
+        colors = MenuDefaults.itemColors(
+            textColor = tint, leadingIconColor = if (danger) theme.danger else theme.muted, trailingIconColor = theme.strong,
+            disabledTextColor = theme.text.copy(alpha = 0.38f), disabledLeadingIconColor = theme.muted.copy(alpha = 0.38f),
+            disabledTrailingIconColor = theme.strong.copy(alpha = 0.38f)),
     )
 }
 
@@ -1233,7 +1248,7 @@ private fun TGModernChatMenu(store: TGStore, chat: TGChat, archive: Boolean, onD
             item(store.t("Cancelar"), Icons.Filled.Close) { muting = false }
         } else {
             item(store.t("Select"), Icons.Filled.Check) { onDismiss(); select() }
-            item(store.t("Add to folder"), TGModernIcons.Archive) { onDismiss(); folders() }
+            item(store.t("Add to folder"), TGModernIcons.FolderAdd) { onDismiss(); folders() }
             item(store.t("Abrir chat"), Icons.AutoMirrored.Filled.ArrowForward) { finish { open(TGModernRoute.Chat(chat)) } }
             // 4.3: Web's «Vista previa»: the chat opens without marking it as read.
             item(store.t("Preview"), TGModernIcons.Eye) {
@@ -1265,12 +1280,14 @@ private fun TGModernChatMenu(store: TGStore, chat: TGChat, archive: Boolean, onD
                 item(store.t("Move pin down"), Icons.Filled.KeyboardArrowDown) { finish { store.chats.movePin(chat, 1) } }
             }
             // Phase 3k: a secret chat with this person, a secret chat's key, or exporting the chat.
+            divider()
             store.chatTools(chat) { open(TGModernRoute.Chat(it)) }.forEach { tool ->
                 item(tool.title(modern = true), tool.icon(), checked = true.takeIf { tool.checked }) {
                     afterDismiss { store.launch(tool.work) }
                 }
             }
             // Phase 3j: «Clear history», «Leave» or «Delete chat»: the question comes once this sheet has gone.
+            divider()
             store.endings(chat).forEach { (label, ending) ->
                 item(store.t(label), if (ending.clear) Icons.Filled.Delete else Icons.AutoMirrored.Filled.ExitToApp,
                     danger = true) {
@@ -1292,13 +1309,23 @@ private fun TGModernChatMenu(store: TGStore, chat: TGChat, archive: Boolean, onD
         ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = theme.fill(theme.panel),
             shape = theme.modernSheetShape,
             dragHandle = { BottomSheetDefaults.DragHandle(color = theme.muted) }) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                preview()
-                AnimatedContent(muting, transitionSpec = { fadeIn(theme.spring()) togetherWith fadeOut(theme.spring()) },
-                    label = "menu") { durations ->
-                    Column {
-                        actions(durations).forEach { option ->
-                            TGModernSheetAction(option.text, requireNotNull(option.icon), option.danger, option.action)
+            // Reserve room for dismissal after the sheet has measured its handle and insets.
+            BoxWithConstraints {
+                val outside = (LocalConfiguration.current.screenHeightDp * 0.5f).dp
+                val limit = (maxHeight - outside).coerceAtLeast(48.dp)
+                Column(Modifier.heightIn(max = limit).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    preview()
+                    AnimatedContent(muting, transitionSpec = { fadeIn(theme.spring()) togetherWith fadeOut(theme.spring()) },
+                        label = "menu") { durations ->
+                        Column {
+                            actions(durations).forEachIndexed { index, option ->
+                                // 5.0.1: Material groups the tools and the destructive endings apart.
+                                if (option.dividerBefore && index > 0) HorizontalDivider(Modifier.padding(vertical = 4.dp),
+                                    color = theme.muted.copy(alpha = 0.25f))
+                                TGModernSheetAction(option.text, option.icon, option.danger, checked = option.checked == true,
+                                    action = option.action)
+                            }
                         }
                     }
                 }
@@ -1308,16 +1335,23 @@ private fun TGModernChatMenu(store: TGStore, chat: TGChat, archive: Boolean, onD
 }
 
 @Composable
-internal fun TGModernSheetAction(text: String, icon: ImageVector, danger: Boolean = false, action: () -> Unit) {
+internal fun TGModernSheetAction(text: String, icon: ImageVector?, danger: Boolean = false, checked: Boolean = false,
+                                 action: () -> Unit) {
     val theme = LocalTGTheme.current
+    // 5.0.1: an on/off tool (a secret chat's screenshot notices, a export…) shows Material's trailing check, as
+    // Clásico shows «✓»; a row with no icon keeps the text aligned instead of crashing.
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = action)
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .then(if (checked) Modifier.toggleable(true, role = Role.Checkbox, onValueChange = { action() })
+                  else Modifier.clickable(role = Role.Button, onClick = action))
             .padding(horizontal = 8.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = if (danger) theme.danger else theme.muted, modifier = Modifier.size(22.dp))
+        if (icon != null) Icon(icon, null, tint = if (danger) theme.danger else theme.muted, modifier = Modifier.size(22.dp))
+        else Spacer(Modifier.size(22.dp))
         Spacer(Modifier.size(16.dp))
-        Text(text, style = theme.style(TGTextStyle.BODY, color = if (danger) theme.danger else theme.text))
+        Text(text, style = theme.style(TGTextStyle.BODY, color = if (danger) theme.danger else theme.text), modifier = Modifier.weight(1f))
+        if (checked) Icon(Icons.Filled.Check, null, tint = theme.strong, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -1488,18 +1522,6 @@ private fun TGModernFloatingButton(icon: ImageVector, label: String, moveLabel: 
 
 /** The list's times: the hour today, the weekday this week, the date before (app.js's shortTime). */
 object TGModernChatTime {
-    fun short(seconds: Long?): String {
-        if (seconds == null || seconds <= 0) return ""
-        val date = Date(seconds * 1000)
-        val now = Calendar.getInstance()
-        val then = Calendar.getInstance().apply { time = date }
-        if (now.get(Calendar.YEAR) == then.get(Calendar.YEAR) && now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)) {
-            return clock(seconds)
-        }
-        if (System.currentTimeMillis() - date.time < 7 * 86_400_000L) return SimpleDateFormat("EEE", tgDateLocale).format(date)
-        return SimpleDateFormat("dd/MM/yy", Locale.getDefault()).format(date)
-    }
-
-    fun clock(seconds: Long?): String =
-        if (seconds == null || seconds <= 0) "" else SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(seconds * 1000))
+    fun short(seconds: Long?): String = TGChatTime.short(seconds)
+    fun clock(seconds: Long?): String = TGChatTime.clock(seconds)
 }

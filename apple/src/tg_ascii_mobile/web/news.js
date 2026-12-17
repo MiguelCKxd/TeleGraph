@@ -29,6 +29,7 @@ window.tgNews = (() => {
     p.openRequest?.abort(); p.openRequest = null;
     clearTimeout(p.timer);
     p.cancelGesture?.();
+    p.cancelLayout?.();
     p.observer?.disconnect();
     p.scroll.removeEventListener('scroll', p.inspectAds);
   }
@@ -102,16 +103,127 @@ window.tgNews = (() => {
     p.layout.title = p.layout.getAttribute('aria-label');
     p.layout.replaceChildren(glyph(enabled ? 'compact' : 'expand'));
   }
-  function expand(p, value, anchor, persist = true) {
+  // Measure the live nodes, including their current transforms on a quick reversal.
+  // Offscreen rows only need their starting position if the new layout brings them in.
+  function layoutFrames(p, frame, animate) {
+    const rows = [];
+    for (const node of [p.search, ...p.feed.children, p.status, p.more]) {
+      if (node.hidden) continue;
+      const rect = node.getBoundingClientRect();
+      if (!animate && rect.top >= frame.bottom) break;
+      const visible = Math.min(rect.bottom, frame.bottom) - Math.max(rect.top, frame.top);
+      const parts = [];
+      if (animate && visible > 0 && node.matches('.news-rail')) {
+        const shared = '.avatar, .news-channel strong, time, .news-copy p, .news-media, .news-file, .news-translation, .news-tv';
+        for (const part of node.querySelectorAll(shared)) {
+          const box = part.getBoundingClientRect();
+          if (!box.width || !box.height) continue;
+          const item = {part, old:box};
+          if (part.matches('p, .news-media')) {
+            const style = getComputedStyle(part);
+            item.style = {fontSize:style.fontSize, color:style.color};
+            item.crop = part.closest('.news-sizing')?.querySelector('.news-thumb')?.getBoundingClientRect();
+          }
+          parts.push(item);
+        }
+      }
+      rows.push({node, rect, visible, parts});
+    }
+    return rows;
+  }
+  function animateLayout(p, rows, frame, expanded) {
+    const animations = [];
+    const move = (node, from, to, easing = 'cubic-bezier(.22,.8,.25,1)') => {
+      const animation = node.animate([from, to], {duration:320, easing, fill:'both'});
+      animations.push(animation);
+      interfaceAnimations.set(node, animation);
+    };
+    // Finish all reads before starting any animation. Only the rows and their parts move.
+    for (const row of rows) {
+      row.target = row.node.getBoundingClientRect();
+      for (const item of row.parts) item.box = item.part.getBoundingClientRect();
+    }
+    const slots = [];
+    p.feed.classList.add('news-resizing');
+    for (const {node, rect, visible, target, parts} of rows) {
+      if (visible <= 0 && (target.bottom <= frame.top || target.top >= frame.bottom)) continue;
+      const dy = rect.top - target.top;
+      if (dy) move(node, {transform:`translateY(${dy}px)`}, {transform:'none'});
+      if (expanded) {
+        for (const extra of node.querySelectorAll('.news-views, .news-read-more, .webpage')) {
+          move(extra, {opacity:0}, {opacity:1}, 'cubic-bezier(.7,0,.7,1)');
+        }
+      }
+      for (const {part,old,box,style,crop} of parts) {
+        if (!box.width || !box.height) continue;
+        const x = old.left - box.left, y = old.top - box.top - dy;
+        const from = {transform:`translate(${x}px,${y}px)`}, to = {transform:'none'};
+        if (part.matches('.avatar')) {
+          from.transform += ` scale(${old.width / box.width})`;
+        } else if (part.matches('strong, time')) {
+          from.transform += ` scale(${old.height / box.height})`;
+        } else if (style) {
+          // Reserve the destination size without reflowing the rest of the feed
+          // as text wraps and the same cropped picture grows inside its slot.
+          const size = r => ({width:r.width+'px',height:r.height+'px'});
+          const slot = part.parentNode;
+          slots.push(slot);
+          slot.classList.add('news-sizing');
+          move(slot, size(box), size(box));
+          Object.assign(from,style,size(old));
+          Object.assign(to,size(box));
+          // Interpolate the crop too. A tall portrait must not jump from cover
+          // to contain when the expanded card reaches its height limit.
+          const image = part.querySelector('.news-thumb');
+          if (image?.naturalWidth) {
+            const picture = (r, fit) => {
+              const scale = (fit ? Math.min : Math.max)(r.width / image.naturalWidth, r.height / image.naturalHeight);
+              return size({width:image.naturalWidth * scale, height:image.naturalHeight * scale});
+            };
+            move(image,crop ? size(crop) : picture(old,!expanded),picture(box,expanded));
+          }
+        }
+        move(part, from, to);
+      }
+    }
+    const cancel = p.cancelLayout = () => {
+      for (const animation of animations) {
+        const node = animation.effect.target;
+        if (interfaceAnimations.get(node) === animation) interfaceAnimations.delete(node);
+        animation.cancel();
+      }
+      for (const slot of slots) slot.classList.remove('news-sizing');
+      p.feed.classList.remove('news-resizing');
+      p.cancelLayout = null;
+    };
+    Promise.allSettled(animations.map(a => a.finished)).then(() => {
+      if (p.cancelLayout === cancel) { cancel(); p.inspectAds(); }
+    });
+  }
+  function expand(p, value, pinchY, persist = true) {
     if (!eligible() || visit.pages.get(selected) !== p || (persist && !live(p)) || visit.expanded === value) return;
     const owner = visit;
-    const top = p.scroll.getBoundingClientRect().top;
-    const target = anchor || [...p.feed.children].find(node => node.getBoundingClientRect().bottom > top);
-    const y = target?.getBoundingClientRect().top;
+    const frame = p.scroll.getBoundingClientRect();
+    const animate = p.feed.animate && !reducedMotion.matches && !state.settings?.reduce_animations && live(p);
+    const rows = layoutFrames(p,frame,animate);
+    const posts = rows.filter(row => row.visible > 0 && row.node.matches('.news-rail'));
+    // A pinch over a gap or an ad follows the nearest post. With the button,
+    // skip any sliver of the preceding story still visible above the heading.
+    const distance = ({rect}) => Math.max(0,rect.top-pinchY,pinchY-rect.bottom);
+    const target = pinchY == null ?
+      posts.find(row => row.visible >= Math.min(44,row.rect.height / 2)) || posts[0] :
+      posts.reduce((best,row) => !best || distance(row) < distance(best) ? row : best, null);
+    p.cancelLayout?.();
     visit.expanded = value;
     for (const page of visit.pages.values()) setLayout(page, value);
-    if (target) p.scroll.scrollTop += target.getBoundingClientRect().top - y;
-    p.inspectAds();
+    if (target) {
+      const box = target.node.getBoundingClientRect();
+      const y = target.rect.top;
+      // If a tall post shrinks past the top edge, keep its compact version in view.
+      p.scroll.scrollTop += box.top - (y + box.height < frame.top + Math.min(44,box.height / 2) ? frame.top : y);
+    }
+    if (animate && posts.length) animateLayout(p,rows,frame,value);
+    else p.inspectAds();
     if (persist) write(owner, {expanded:value}).catch(error => {
       if (visit === owner && owner.expanded === value) expand(owner.pages.get(selected),!value,null,false);
       problem(owner,error);
@@ -146,7 +258,7 @@ window.tgNews = (() => {
   }
   function pinch(p) {
     const distance = touches => Math.hypot(touches[1].clientX - touches[0].clientX, touches[1].clientY - touches[0].clientY);
-    let initial = 0, target;
+    let initial = 0, centerY;
     p.scroll.addEventListener('touchstart', event => {
       // The document's back gesture accepts the entire leading third on iOS. Within posts,
       // reserve only the screen edge for back, leaving ordinary swipes to the recommendation.
@@ -156,7 +268,7 @@ window.tgNews = (() => {
       if (initial) {
         p.cancelGesture?.();
         const [a,b] = event.touches;
-        target = document.elementFromPoint((a.clientX+b.clientX)/2, (a.clientY+b.clientY)/2)?.closest('.news-rail');
+        centerY = (a.clientY+b.clientY)/2;
       }
     }, {passive:true});
     p.scroll.addEventListener('touchmove', event => {
@@ -165,7 +277,7 @@ window.tgNews = (() => {
       const ratio = distance(event.touches) / initial;
       if (ratio > 1.18 || ratio < .82) {
         initial = 0;
-        expand(p, ratio > 1, target);
+        expand(p, ratio > 1, centerY);
       }
     }, {passive:false});
   }
@@ -208,7 +320,7 @@ window.tgNews = (() => {
     // Keep press-and-hold in the web view even when simple bar buttons are mirrored by iOS.
     p.nodes = [h('div', {class:'bar news-bar'}, backButton(), p.tabs, h('span',{},p.layout), statusNode()), p.scroll];
     p.inspectAds = () => {
-      if (!p.adTargets.size || !live(p) || !document.getElementById('sheet-layer').hidden || window.tgNativeDialogs?.sync()) return;
+      if (p.cancelLayout || !p.adTargets.size || !live(p) || !document.getElementById('sheet-layer').hidden || window.tgNativeDialogs?.sync()) return;
       const frame = p.scroll.getBoundingClientRect();
       for (const [node, id] of p.adTargets) {
         const rect = node.getBoundingClientRect();
@@ -262,6 +374,7 @@ window.tgNews = (() => {
     refresh(p, false);
   }
   function clearPosts(p) {
+    p.cancelLayout?.();
     p.observer?.disconnect();
     p.rows.clear();
     p.seen.clear();
@@ -383,7 +496,7 @@ window.tgNews = (() => {
       image, kind === 'video' && h('span', {}, '▶', row.duration ? ' '+clockTime(row.duration) : ''));
     if (row.preview && /^[\w+/=]+$/.test(row.preview)) frame.style.backgroundImage = 'url(data:image/jpeg;base64,'+row.preview+')';
     image.onerror = () => { image.hidden = true; if (!row.preview) frame.append(label); };
-    return frame;
+    return h('div', {class:'news-media-slot'}, frame);
   }
   function picture(row) {
     // Older cached pages have no channel photo information. Avoid fetching an unknown avatar from them.
@@ -410,7 +523,7 @@ window.tgNews = (() => {
     const card = url && webpageNode({webpage:{url, site:new URL(url).hostname,title:row.link_title, description:row.link_description}});
     const content = h('div', {class:'news-text'}, header,
       h('button', {type:'button',class:'news-open','aria-label':t('Abrir publicación'),onclick:() => open(false)}),
-      text, row.text?.length > 250 && more);
+      row.text ? h('div', {class:'news-copy'}, text) : text, row.text?.length > 250 && more);
     if (row.original) {
       let original = false;
       const translation = button(t('Show original'), () => {

@@ -10,7 +10,9 @@ struct TGModernChatScreen: View {
     @Environment(\.tgWindowWide) private var wideWindows
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var store: TGStore
-    @ObservedObject var chats: TGChatList
+    let chats: TGChatList
+    /// 5.0.1: this chat's entry and «typing», not the whole list (see TGChatWatch).
+    @StateObject private var watch: TGChatWatch
     let seed: TGChat
     /// Phase 3e: the forum topic shown instead of the chat itself.
     var topic: TGForumTopic?
@@ -39,6 +41,7 @@ struct TGModernChatScreen: View {
     init(store: TGStore, chats: TGChatList, seed: TGChat, topic: TGForumTopic? = nil, comments: Int64? = nil) {
         self.store = store
         self.chats = chats
+        _watch = StateObject(wrappedValue: TGChatWatch(chats, peer: seed.id))
         self.seed = seed
         self.topic = topic
         self.comments = comments
@@ -47,7 +50,7 @@ struct TGModernChatScreen: View {
     }
 
     /// The chat as the list knows it (the channel, for a post's comments).
-    private var whole: TGChat { chats.chat(seed.id) ?? seed }
+    private var whole: TGChat { watch.peer == seed.id ? watch.chat ?? seed : chats.chat(seed.id) ?? seed }
     /// The chat the messages are in: for a post's comments, its discussion group.
     private var chat: TGChat { comments == nil ? whole : conversation.discussionChat(whole) }
     private var mine: Bool { conversation.shows(seed.id, topic: topic, comments: comments) }
@@ -285,9 +288,11 @@ struct TGModernChatScreen: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if mine {
+            Group { if mine {
                 if conversation.selection != nil {
                     selectionBar(conversation.selected)
+                } else if conversation.canJoin, conversation.topic == nil {
+                    TGJoinBar(store: store, conversation: conversation, modern: true)
                 } else if conversation.canWrite {
                     TGModernComposer(store: store, chat: chat, conversation: conversation, menu: messageMenu)
                 } else {
@@ -299,9 +304,12 @@ struct TGModernChatScreen: View {
                         .padding(14)
                         .background(theme.translucent ? AnyShapeStyle(.bar) : AnyShapeStyle(theme.bar))
                 }
-            }
+            } }
+            // 5.0.1: only the bar under the messages animates when choosing starts or ends: on the whole screen
+            // every bubble was replaced by a fade, which flickered.
+            .animation(theme.spring, value: conversation.selection == nil)
+            .animation(theme.spring, value: conversation.canJoin)
         }
-        .animation(theme.spring, value: conversation.selection == nil)
         // Phase 3l: the chat's own background (or the interface's picture).
         .background { ZStack { theme.background; TGChatBackdropView(store: store, wallpapers: store.wallpapers, peer: chat.id) }.ignoresSafeArea() }
         .navigationBarTitleDisplayMode(.inline)
@@ -344,7 +352,9 @@ struct TGModernChatScreen: View {
                         scheduledItem
                     } label: {
                         Image(systemName: "ellipsis.circle")
-                    }.accessibilityLabel(store.t("More options"))
+                    }
+                    .foregroundStyle(theme.controlStrong)
+                    .accessibilityLabel(store.t("More options"))
                 } else if mine && topic == nil && comments == nil {
                     Menu {
                         TGModernChatActions(store: store, chats: chats, chat: chat)
@@ -355,19 +365,24 @@ struct TGModernChatScreen: View {
                             } label: { Label(store.t("Debate vinculado"), systemImage: "bubble.left.and.bubble.right") }
                         }
                         // Phase 3k (app.js chatTools): a secret chat with this person, its key, or exporting it.
-                        ForEach(store.chatTools(chat, inChat: true) { started in navigate(.chat(started)) }) { tool in
-                            if tool.checked {
-                                // Phase 3l: one that is on (the chat's translation) carries the system's tick.
-                                Toggle(isOn: Binding(get: { true }, set: { _ in Task { await tool.work() } })) {
-                                    Label(tool.title(modern: true), systemImage: tool.symbol)
+                        // 5.0.1: actions, tools and endings in their own groups, as the list's row menu and the HIG.
+                        Section {
+                            ForEach(store.chatTools(chat, inChat: true) { started in navigate(.chat(started)) }) { tool in
+                                if tool.checked {
+                                    // Phase 3l: one that is on (the chat's translation) carries the system's tick.
+                                    Toggle(isOn: Binding(get: { true }, set: { _ in Task { await tool.work() } })) {
+                                        Label(tool.title(modern: true), systemImage: tool.symbol)
+                                    }
+                                } else {
+                                    Button { Task { await tool.work() } } label: { Label(tool.title(modern: true), systemImage: tool.symbol) }
                                 }
-                            } else {
-                                Button { Task { await tool.work() } } label: { Label(tool.title(modern: true), systemImage: tool.symbol) }
                             }
                         }
-                        ForEach(store.endings(chat), id: \.ending.id) { item in
-                            Button(role: .destructive) { ending = item.ending } label: {
-                                Label(item.label, systemImage: item.ending.clear ? "trash" : "rectangle.portrait.and.arrow.right")
+                        Section {
+                            ForEach(store.endings(chat), id: \.ending.id) { item in
+                                Button(role: .destructive) { ending = item.ending } label: {
+                                    Label(item.label, systemImage: item.ending.clear ? "trash" : "rectangle.portrait.and.arrow.right")
+                                }
                             }
                         }
                     } label: { Image(systemName: "ellipsis.circle") }
@@ -376,6 +391,7 @@ struct TGModernChatScreen: View {
                 }
             }
         }
+        .onChange(of: seed.id) { _, peer in watch.follow(peer) }
         .tgConversation(conversation, peer: seed.id, topic: topic, comments: comments, channel: whole.name,
                         covered: profile || viewer != nil || stickerPhoto != nil)
         .overlay(alignment: .topLeading) { photoSource }
@@ -416,7 +432,7 @@ struct TGModernChatScreen: View {
                     .fontWeight(TGTheme.weight(theme.presentation.titleWeight))
                     .foregroundStyle(topic == nil && comments == nil && !whole.isSelf
                                      ? whole.peerStyle.nameColor(dark: theme.dark) ?? theme.title : theme.title).lineLimit(1)
-                let typing = chats.isTyping(chat.id) && topic == nil && comments == nil
+                let typing = watch.typing && topic == nil && comments == nil
                 // In a topic, under its name: the group's; in a post's comments, the channel's.
                 let status = comments != nil ? whole.name : topic != nil ? chat.name : typing ? store.t("Typing…")
                     : mine && !conversation.status.isEmpty ? conversation.status : chat.online ? store.t("Online") : nil
@@ -424,6 +440,7 @@ struct TGModernChatScreen: View {
                     Text(status).font(theme.ems(1, px: 11 * theme.barFontScale)).lineLimit(1)
                         .foregroundStyle(typing ? theme.strong : theme.secondary)
                         .contentTransition(.opacity)
+                        .animation(theme.spring, value: status)
                 }
             }
             .frame(maxHeight: 40)

@@ -30,6 +30,57 @@ class NewsIOS(unittest.TestCase):
         self.assertIn('await news.preview(post)', preview)
         self.assertNotIn('conversation', preview)
 
+    def test_format_transition_keeps_the_same_post_contents(self):
+        source = (IOS / 'App/TGNewsViews.swift').read_text()
+        feed = section(source, 'private struct TGNewsFeed:', 'private struct TGNewsAdWatch:')
+        self.assertIn('guard !theme.reduceMotion else { return nil }', feed)
+        self.assertIn('.onChange(of: compact, initial: true)', feed)
+        self.assertIn('reading.remember(section: news.section, page: page)', feed)
+        self.assertIn('reading.restore(news, motion: formatMotion)', feed)
+        self.assertIn('page.items == anchor.page.items', source)
+        self.assertIn('setExpanded(true, at: value.startLocation.y)', feed)
+        self.assertIn('setExpanded(false, at: value.startLocation.y)', feed)
+        self.assertNotIn('.id(compact)', feed)
+        row = section(source, 'private struct TGNewsPostRow:', 'private struct TGNewsExcerpt:')
+        self.assertIn('AnyLayout(HStackLayout', row)
+        self.assertIn('AnyLayout(VStackLayout', row)
+        self.assertEqual(row.count('TGChatAvatar('), 1)
+        self.assertEqual(row.count('Text(name)'), 1)
+        self.assertEqual(row.count('TGNewsImage('), 1)
+        self.assertIn('Text(compact ? snippet : text)', row)
+        self.assertIn('lineLimit(compact ? 3 : 10)', source)
+
+    @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('swift'), 'Requires Swift')
+    def test_format_anchor_selects_and_retains_a_visible_post(self):
+        source = (IOS / 'App/TGNewsViews.swift').read_text()
+        program = 'import CoreGraphics\n' + section(source, 'private enum TGNewsAnchor {', '\n}\n') + '''
+}
+func row(_ top: CGFloat, _ height: CGFloat) -> CGRect {
+    CGRect(x: 0, y: top, width: 390, height: height)
+}
+let rows = [row(-200, 80), row(-90, 100), row(10, 112), row(122, 91), row(223, 431), row(654, 203)]
+func selected(_ y: CGFloat?) -> Int? {
+    rows.indices.compactMap { i in
+        TGNewsAnchor.distance(rows[i], height: 600, pinch: y).map { (i, $0) }
+    }.min { $0.1 < $1.1 }?.0
+}
+precondition(selected(nil) == 2)  // Ignore the ten remaining points of the previous post.
+precondition(selected(5) == 1 && selected(145) == 3 && selected(599) == 4)
+precondition(selected(220) == 4)  // A pinch in a gap picks the closer row.
+precondition(TGNewsAnchor.distance(rows[5], height: 600, pinch: 590) == nil)
+func offset(_ top: CGFloat, _ after: CGRect, _ content: CGFloat = 3400) -> CGFloat {
+    TGNewsAnchor.offset(top: top, row: after, viewport: 600, content: content)
+}
+precondition(offset(122, row(1502, 543)) == 1380)  // Expanded item stays 122 points below the top.
+precondition(offset(122, row(456, 91)) == 334)
+precondition(offset(-15, row(400, 100)) == 415)
+precondition(offset(-280, row(400, 100)) == 400)  // A fully clipped compact post reappears.
+precondition(offset(50, row(30, 200)) == 0)
+precondition(offset(40, row(3300, 100)) == 2800)
+precondition(offset(10, row(130, 100), 410) == 0)
+'''
+        subprocess.run(['swift', '-'], input=program, text=True, check=True)
+
     @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('swiftc'), 'Requires Swift')
     def test_account_paging_feedback_and_settings(self):
         client = (IOS / 'TGClient.swift').read_text()
@@ -158,7 +209,7 @@ enum TGStage { case loading, ready }
         precondition(news.options.selected.isEmpty && news.options.interests.map(\.id) == [9])
         news.receiveSettings(["section": "added", "expanded": true, "skip_languages": ["de", "es"]])
         precondition(news.options.expanded && news.options.skipped == ["de", "es"] && news.section == "added")
-        precondition(news.pages["for_you"] == nil && news.options.language == "es")
+        precondition((news.pages["for_you"].map { $0.kept && !$0.tried } ?? true) && news.options.language == "es")
         news.receiveSettings(["section": "for_you", "expanded": false, "include_archived": false])
         precondition(!news.options.includeArchived && news.options.folderIDs == [2] && news.section == "for_you")
         store.openNewsSettings()

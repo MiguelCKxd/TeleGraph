@@ -143,8 +143,10 @@ class AndroidResources(TestCase):
     def test_avatar_producers_are_scoped_to_the_resource_and_costed_in_bytes(self):
         source = (APP / 'TGImageCache.kt').read_text()
         self.assertIn('value.asAndroidBitmap().allocationByteCount', source)
-        self.assertIn('ImageBitmap? = key(url)', source)
-        self.assertIn('owner, chat.id, photo', source)
+        self.assertIn('key(store.client, owner, chat.id, photo)', source)
+        self.assertIn('remember(LocalTGResourceKey.current) { address() }', source)
+        self.assertIn('produceState<ImageBitmap?>(null, url)', source)
+        self.assertIn('if (value == null) value = cache.get(url)', source)
         self.assertIn('context.unregisterComponentCallbacks(callback)', source)
         for file in ('TGChatList.kt', 'TGModernChatList.kt'):
             rows = (APP / file).read_text()

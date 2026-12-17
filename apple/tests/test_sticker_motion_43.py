@@ -62,9 +62,9 @@ async function test() {
     assert.equal(await stickerFrames(local, 64, 'unsafe'), '');
     assert.equal(rendered, 0);
     data.assets = [];
-    assert.equal(await stickerFrames(local, 64, 'picker'), '24,3000,ZW5jb2RlZA==');
-    assert.equal(await stickerFrames(local, 192, 'message'), '36,3000,ZW5jb2RlZA==');
-    assert.equal(rendered, 60);
+    assert.equal(await stickerFrames(local, 64, 'picker'), '72,3000,ZW5jb2RlZA==');
+    assert.equal(await stickerFrames(local, 192, 'message'), '60,3000,ZW5jb2RlZA==');
+    assert.equal(rendered, 132);
     assert.equal(destroyed, 2);
 }
 test().catch(error => {console.error(error); process.exitCode = 1;});

@@ -110,6 +110,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -232,6 +233,9 @@ fun TGHome(store: TGStore, state: TGState) {
     // chat instead of in its place.
     fun push(route: TGRoute, fromMain: Boolean) {
         focus.clearFocus()
+        // 5.0.1: a quick double tap stacked the same screen twice, both bound to one conversation.
+        val top = layers.lastOrNull { !it.closing }?.route
+        if (top == route || (top is TGRoute.Chat && route is TGRoute.Chat && top.chat.id == route.chat.id)) return
         if (wide && route.beside && !fromMain) layers.removeAll { it.route.beside }
         layers.add(TGLayer(next++, route))
     }
@@ -445,8 +449,9 @@ internal fun TGBackdrop(store: TGStore, name: String? = null) {
     val theme = LocalTGTheme.current
     val picture = name ?: theme.picture
     if (picture.isEmpty()) return
-    val url = remember(store.client, picture) { store.client.resource("/background", mapOf("name" to picture)) }
-    val image = rememberTGImage(url, pictureCache)
+    val image = key(store.client, picture) {
+        rememberTGImage(pictureCache) { store.client.resource("/background", mapOf("name" to picture)) }
+    }
     image?.let {
         Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         Box(Modifier.fillMaxSize().background(theme.background.copy(alpha = theme.dim / 100f)))
@@ -511,10 +516,13 @@ private fun TGChatListScreen(
                 if (focused && query.isEmpty()) TGRecentChatSearch(store, account, section, modern = false, search = changeQuery) { openResult(TGRoute.Chat(it)) }
             }
             val ids = listOf<Long?>(null) + chats.folders.map { it.id }
-            if (!archive && chats.folders.isNotEmpty() && chats.query.isBlank()) {
+            // Folders can arrive after the initial list. Keep the same «All» page and its rows.
+            if (!archive && chats.query.isBlank()) {
                 val pager = rememberPagerState(initialPage = ids.indexOf(chats.folder).coerceAtLeast(0)) { ids.size }
-                TGSyncFolderPager(store, chats.folder, ids, pager)
-                TGFolderTabs(store, chats, pager) { scope.launch { pager.animateScrollToPage(it) } }
+                if (chats.folders.isNotEmpty()) {
+                    TGSyncFolderPager(store, chats.folder, ids, pager)
+                    TGFolderTabs(store, chats, pager) { scope.launch { pager.animateScrollToPage(it) } }
+                }
                 TGFolderPages(pager, ids) { page ->
                     TGChatRows(store, state, chats, chats.pageRows(ids.getOrNull(page)), archive, ::openResult, selection) { menu = it }
                 }
@@ -562,12 +570,14 @@ internal fun TGChatsState.pageRows(id: Long?): List<TGChat> =
  * without rebuilding the pager or delaying a swipe already in progress. */
 @Composable
 internal fun TGFolderPages(pager: PagerState, ids: List<Long?>, rows: @Composable (Int) -> Unit) {
-    var preload by remember(pager) { mutableStateOf(false) }
-    LaunchedEffect(pager) {
+    val multiple = ids.size > 1
+    var preload by remember(pager, multiple) { mutableStateOf(!multiple) }
+    if (multiple) LaunchedEffect(pager) {
         withFrameNanos { }
         preload = true
     }
-    HorizontalPager(pager, Modifier.fillMaxSize(), key = { ids.getOrNull(it) ?: -1L }, beyondViewportPageCount = 1) { page ->
+    HorizontalPager(pager, Modifier.fillMaxSize(), key = { ids.getOrNull(it) ?: -1L },
+        userScrollEnabled = multiple, beyondViewportPageCount = 1) { page ->
         if (preload || page == pager.currentPage || pager.isScrollInProgress || pager.currentPageOffsetFraction != 0f) {
             rows(page)
         }
@@ -1135,7 +1145,7 @@ internal fun TGChatMenu(store: TGStore, request: TGMenuRequest, onDismiss: () ->
         scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss() }
         scope.launch { work() }
     }
-    TGSheet(onDismiss, sheet, chat.name) {
+    @Composable fun menu() {
         if (chat.preview.isNotEmpty()) {
             TGMessage(chat, store, Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = store.t("Abrir chat")) {
                 finish { open(TGRoute.Chat(chat)) }
@@ -1143,7 +1153,7 @@ internal fun TGChatMenu(store: TGStore, request: TGMenuRequest, onDismiss: () ->
         }
         AnimatedContent(muting, transitionSpec = { fadeIn(theme.spring()) togetherWith fadeOut(theme.spring()) },
             label = "menu") { durations ->
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(if (request.muting) Modifier.verticalScroll(rememberScrollState()) else Modifier) {
                 if (durations) {
                     listOf("For 1 hour" to 3600L, "For 8 hours" to 8 * 3600L, "For 1 day" to 86400L,
                         "For 7 days" to 7 * 86400L, "Forever" to null).forEach { (label, seconds) ->
@@ -1191,6 +1201,21 @@ internal fun TGChatMenu(store: TGStore, request: TGMenuRequest, onDismiss: () ->
                         }
                     }
                     TGSheetItem(store.t("Cancelar")) { finish {} }
+                }
+            }
+        }
+    }
+    if (request.muting) {
+        TGSheet(onDismiss, sheet, chat.name) { menu() }
+    } else {
+        // Let long titles and previews scroll with the actions, even in landscape.
+        TGSheet(onDismiss, sheet, null) {
+            BoxWithConstraints {
+                val outside = (LocalConfiguration.current.screenHeightDp * 0.5f).dp
+                val limit = (maxHeight - outside).coerceAtLeast(48.dp)
+                Column(Modifier.heightIn(max = limit).verticalScroll(rememberScrollState())) {
+                    TGSheetTitle(chat.name)
+                    menu()
                 }
             }
         }
@@ -1350,18 +1375,40 @@ private fun TGFloatingButton(label: String, moveLabel: String, visible: Boolean,
 
 /** The list's times: the hour today, the weekday this week, the date before (app.js's shortTime). */
 object TGChatTime {
+    // 5.0.1: every row built a SimpleDateFormat and two Calendars on each draw (iOS shares its formatters
+    // since 5.0). Formatters are kept per thread (SimpleDateFormat is not thread-safe) and per locale.
+    private val formatters = object : ThreadLocal<HashMap<String, SimpleDateFormat>>() {
+        override fun initialValue() = HashMap<String, SimpleDateFormat>()
+    }
+    private fun format(pattern: String, locale: Locale): SimpleDateFormat =
+        formatters.get()!!.getOrPut("$pattern|${locale.toLanguageTag()}") { SimpleDateFormat(pattern, locale) }
+    /** Start of today, refreshed once the day has passed. */
+    @Volatile private var today = 0L
+    @Volatile private var tomorrow = 0L
+
+    private fun startOfToday(now: Long): Long {
+        if (now !in today until tomorrow) {
+            val day = Calendar.getInstance().apply {
+                timeInMillis = now
+                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            }
+            today = day.timeInMillis
+            day.add(Calendar.DAY_OF_YEAR, 1)
+            tomorrow = day.timeInMillis
+        }
+        return today
+    }
+
     fun short(seconds: Long?): String {
         if (seconds == null || seconds <= 0) return ""
-        val date = Date(seconds * 1000)
-        val now = Calendar.getInstance()
-        val then = Calendar.getInstance().apply { time = date }
-        if (now.get(Calendar.YEAR) == then.get(Calendar.YEAR) && now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)) {
-            return clock(seconds)
-        }
-        if (System.currentTimeMillis() - date.time < 7 * 86_400_000L) return SimpleDateFormat("EEE", tgDateLocale).format(date)
-        return SimpleDateFormat("dd/MM/yy", Locale.getDefault()).format(date)
+        val millis = seconds * 1000
+        val now = System.currentTimeMillis()
+        if (millis >= startOfToday(now) && millis < tomorrow) return clock(seconds)
+        val date = Date(millis)
+        if (now - millis < 7 * 86_400_000L) return format("EEE", tgDateLocale).format(date)
+        return format("dd/MM/yy", Locale.getDefault()).format(date)
     }
 
     fun clock(seconds: Long?): String =
-        if (seconds == null || seconds <= 0) "" else SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(seconds * 1000))
+        if (seconds == null || seconds <= 0) "" else format("HH:mm", Locale.getDefault()).format(Date(seconds * 1000))
 }

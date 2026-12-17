@@ -49,13 +49,18 @@ struct TGLoginView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
-        .disabled(store.busy)
-        .overlay { if store.busy { TGSpinner(color: theme.strong, size: 1.4).padding(theme.emLength(0.8)).background(theme.panel) } }
+        .tgDisabledWhileBusy(store)
+        .overlay {
+            TGStatusReader(notices: store.status) { notices in
+                if notices.busy { TGSpinner(color: theme.strong, size: 1.4).padding(theme.emLength(0.8)).background(theme.panel) }
+            }
+        }
         .onAppear { shown = store.stage }
         .onChange(of: store.stage) { old, new in
             let from = Self.order.firstIndex(of: old) ?? 0, to = Self.order.firstIndex(of: new) ?? 0
+            // 5.0.1: the direction is drawn first, so the step leaving takes it too (going back, it slid the wrong way).
             forward = to >= from
-            withAnimation(theme.spring) { shown = new }
+            DispatchQueue.main.async { withAnimation(theme.spring) { shown = new } }
             focused = [.code, .password, .phone].contains(new)
         }
         .onChange(of: store.failure) { _, failure in
@@ -221,7 +226,7 @@ struct TGLockView: View {
                     .onSubmit(unlock)
                     .accessibilityLabel(store.t("PIN o contraseña"))
             }
-            TGButton(store.t("Unlock"), primary: true, action: unlock).disabled(pin.isEmpty || store.busy)
+            TGButton(store.t("Unlock"), primary: true, action: unlock).tgDisabledWhileBusy(store, also: pin.isEmpty)
             if device {
                 TGButton(store.t("Use device authentication")) { Task { await store.unlockWithDevice() } }
             }
@@ -300,7 +305,7 @@ struct TGChooserView: View {
             }
             .padding(.horizontal, 24).padding(.bottom, 12)
         }
-        .disabled(store.busy)
+        .tgDisabledWhileBusy(store)
         .onAppear { ask = store.settings["ask_account_startup"]?.bool != false }
     }
 }

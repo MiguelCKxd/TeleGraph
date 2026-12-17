@@ -718,7 +718,11 @@ final class TGMembers: ObservableObject {
             guard mine == generation, current else { return }
             let found = TGMember.list(result["items"])
             let after = Int(result["next"]?.int ?? Int64(offset))
-            items = (offset == 0 ? [] : items ?? []) + found
+            // 5.0.1: a member repeated across two offset pages (someone joined or left meanwhile) gave the List
+            // duplicate identities.
+            let shown = offset == 0 ? [] : items ?? []
+            var seen = Set(shown.map(\.id))
+            items = shown + found.filter { seen.insert($0.id).inserted }
             more = result["more"]?.bool == true && after > offset
             next = after
             loading = false

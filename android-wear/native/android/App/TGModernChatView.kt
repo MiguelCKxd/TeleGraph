@@ -6,6 +6,7 @@
 
 package org.tgas.nativeui
 
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -121,7 +122,12 @@ private fun TGChatPopup(
         val content: @Composable ColumnScope.() -> Unit = {
             items().forEachIndexed { index, item ->
                 val choose = { dismiss(); item.action() }
+                // 5.0.1: the divider callers ask for (before the endings, before Select) was dropped here.
+                if (item.dividerBefore && index > 0) HorizontalDivider(color = theme.muted.copy(alpha = 0.25f))
                 when {
+                    // A line that only informs (a pending message's state) reads as a caption, not a dead action.
+                    !item.enabled && item.icon == null -> Text(item.text, style = theme.style(TGTextStyle.CAPTION, color = theme.muted),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                     !item.enabled -> TGModernMenuItem(item.text, item.icon, item.danger, enabled = false, action = {})
                     label != null -> DropdownMenuItem({ label(index, item.text) }, choose,
                         trailingIcon = if (item.checked == true) ({ Icon(Icons.Filled.Check, null, tint = theme.strong) }) else null)
@@ -412,7 +418,9 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, channel:
                             }
                         }
                         if (conversation.loadingOlder) item(key = "older") {
-                            Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) { TGSpinner() }
+                            TGHistoryEdge(store.t("Loading earlier messages…"), busy = true)
+                        } else if (conversation.reachedStart && !conversation.detached && conversation.messages.isNotEmpty()) {
+                            item(key = "start") { TGHistoryEdge(store.t("Beginning of the conversation"), busy = false) }
                         }
                     }
                     // After going to an old message: back to the newest ones.
@@ -432,7 +440,9 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, channel:
         }
         if (conversation != null) {
             val chosen = conversation.selection
-            if (chosen == null && !conversation.canWrite) {
+            if (chosen == null && conversation.canJoin && conversation.topic == null) {
+                TGJoinBar(store, conversation, modern = true)
+            } else if (chosen == null && !conversation.canWrite) {
                 // A closed topic, or one deleted while it was open.
                 Row(Modifier.fillMaxWidth().background(theme.fill(theme.bar)).padding(horizontal = 16.dp, vertical = 14.dp),
                     horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
@@ -892,6 +902,7 @@ internal fun TGModernMessageActions(
             item(store.t("Reactions"), Icons.Filled.Face) { finish { store.conversation.showReactions(message.albumReactor) } }
         }
     }
+    // «Eliminar» where 5.0 had it, among the tools: Miguel prefers that menu as it was.
     if (chat.deletesForMe()) item(store.t("Eliminar"), Icons.Filled.Delete, danger = true) {
         finish { store.conversation.delete(ids, everyone = false) }
     }

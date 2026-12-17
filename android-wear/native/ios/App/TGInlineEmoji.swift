@@ -107,11 +107,17 @@ private struct TGEmojiPictures: ViewModifier {
             }
             if ready != pictures { pictures = ready }
             guard key.play else { return }
+            // 5.0.1: every glyph's loop is asked for at once (one after another, a label with five emoji took
+            // five decodes to start moving), and the clock follows the loops' own pace instead of 60 ms.
             var loops: [String: TGStickerMotion.Loop] = [:]
-            for (id, url) in request.urls {
-                loops[id] = await TGStickerMotion.load(url, size: 64)
-                guard !Task.isCancelled else { return }
+            let waiting = request.urls.mapValues { url in Task { await TGStickerMotion.load(url, size: 64) } }
+            await withTaskCancellationHandler {
+                for (id, task) in waiting { loops[id] = await task.value }
+            } onCancel: {
+                for task in waiting.values { task.cancel() }
             }
+            guard !Task.isCancelled else { return }
+            let step = max(0.033, loops.values.map { $0.duration / Double($0.images.count) }.min() ?? 0.06)
             while !loops.isEmpty && !Task.isCancelled {
                 let now = Date.timeIntervalSinceReferenceDate
                 var changed = false
@@ -121,7 +127,7 @@ private struct TGEmojiPictures: ViewModifier {
                     ready[id] = UIImage(cgImage: image, scale: CGFloat(image.width) / max(1, request.side), orientation: .up)
                 }
                 if changed { pictures = ready }
-                do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
+                do { try await Task.sleep(for: .seconds(step)) } catch { return }
             }
         }
     }
@@ -285,18 +291,28 @@ struct TGInlineLabel: View {
         let items = emoji + (badge.map { [TGDraftEmoji(id: $0.id, alt: "★", at: text.utf16.count)] } ?? [])
         if items.isEmpty || store.asciiText {
             prefix + Text(text)
+        } else if emoji.isEmpty, let badge {
+            // 5.0.1: a name whose only picture is the status draws it beside the text: inside it, every frame of
+            // the animation laid the whole name out again (a list of such rows, ~24 times a second each).
+            HStack(alignment: .firstTextBaseline, spacing: theme.em * 0.25) {
+                prefix + Text(text)
+                TGStatusBadge(store: store, id: badge.id, account: account)
+            }
+            .task(id: status) { await expire() }
         } else {
             label(badge)
                 .tgEmojiImages(store, items, $pictures, account: account)
-                .task(id: status) {
-                    guard let status, let until = status.until else { return }
-                    while until > Date().timeIntervalSince1970 {
-                        do { try await Task.sleep(for: .seconds(min(86400, until - Date().timeIntervalSince1970))) }
-                        catch { return }
-                    }
-                    expired = status
-                }
+                .task(id: status) { await expire() }
         }
+    }
+
+    private func expire() async {
+        guard let status, let until = status.until else { return }
+        while until > Date().timeIntervalSince1970 {
+            do { try await Task.sleep(for: .seconds(min(86400, until - Date().timeIntervalSince1970))) }
+            catch { return }
+        }
+        expired = status
     }
 
     private func label(_ badge: TGEmojiStatus?) -> Text {
@@ -321,5 +337,33 @@ struct TGInlineLabel: View {
     private func glyph(_ id: String, _ alt: String) -> Text {
         guard let image = pictures[id] else { return Text(alt) }
         return Text(Image(uiImage: image)).accessibilityLabel(Text(alt)).baselineOffset(-theme.em * 0.18)
+    }
+}
+
+/// 5.0.1: an emoji status on its own: only this picture ticks, the name beside it is laid out once.
+@available(iOS 17.0, *)
+private struct TGStatusBadge: View {
+    let store: TGStore
+    let id: String
+    var account: String?
+    @Environment(\.tgTheme) private var theme
+    @State private var still: UIImage?
+
+    var body: some View {
+        let side = theme.em * 1.12
+        let client = (account ?? store.account).map { store.client.bound(to: $0) } ?? store.client
+        TGStickerFrames(url: store.animationURL(id: id, client: client), size: 64) { frame in
+            if let image = frame ?? still {
+                Image(uiImage: image).resizable().interpolation(.high).scaledToFit()
+            } else {
+                Color.clear
+            }
+        }
+        .frame(width: side, height: side)
+        .alignmentGuide(.firstTextBaseline) { $0[.bottom] - theme.em * 0.18 }
+        .accessibilityHidden(true)
+        .task(id: "\(id)|\(account ?? "")") {
+            still = await TGEmojiArt.image(client.resource("/sticker", ["id": id]), side: side)
+        }
     }
 }

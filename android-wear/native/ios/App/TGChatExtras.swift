@@ -210,3 +210,40 @@ private struct TGEndingQuestion: ViewModifier {
         }
     }
 }
+
+/// 5.0.1: a group or channel opened without being in it (from a link, search or a folder): «Join» stands where the
+/// composer goes, as in Telegram. Telegram's answer decides what follows (joined, request sent, queued offline).
+@available(iOS 17.0, *)
+struct TGJoinBar: View {
+    @ObservedObject var store: TGStore
+    @ObservedObject var conversation: TGConversation
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+
+    private func join() { Task { await conversation.join() } }
+
+    var body: some View {
+        Group {
+            if modern {
+                Button(action: join) {
+                    ZStack {
+                        Text(store.t("Unirse")).font(theme.font(.headline, bold: true)).opacity(conversation.joining ? 0 : 1)
+                        if conversation.joining { ProgressView().tint(theme.background) }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(theme.strong)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+            } else {
+                TGButton(store.t("Unirse"), primary: true, action: join)
+                    .frame(maxWidth: .infinity)
+                    .padding(theme.emLength(0.6))
+                    .background(theme.bar)
+                    .tgSeparator(theme, style: "solid", color: theme.line)
+            }
+        }
+        .disabled(conversation.joining)
+        .accessibilityHint(store.t("Unirse al grupo o canal"))
+        .transition(.opacity)
+    }
+}

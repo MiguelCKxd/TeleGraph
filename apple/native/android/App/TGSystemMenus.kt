@@ -21,6 +21,7 @@ internal class TGSystemItem(
     val enabled: Boolean = true,
     val checked: Boolean? = null,
     val dividerBefore: Boolean = false,
+    val iconSlot: Boolean = true,
     val action: () -> Unit,
 )
 
@@ -30,8 +31,8 @@ internal class TGMenuEntries {
     private var divider = false
     fun divider() { divider = true }
     fun item(text: String, icon: ImageVector? = null, danger: Boolean = false, enabled: Boolean = true,
-             checked: Boolean? = null, action: () -> Unit) {
-        items += TGSystemItem(text, icon, danger, enabled, checked, dividerBefore = divider, action = action)
+             checked: Boolean? = null, iconSlot: Boolean = true, action: () -> Unit) {
+        items += TGSystemItem(text, icon, danger, enabled, checked, dividerBefore = divider, iconSlot = iconSlot, action = action)
         divider = false
     }
 }
@@ -46,7 +47,7 @@ internal fun BoxScope.TGActionDropdown(
         TGMenuEntries().apply(entries).items.forEach { option ->
             if (option.dividerBefore) HorizontalDivider(color = theme.muted.copy(alpha = 0.25f))
             TGModernMenuItem(option.text, option.icon, option.danger, checked = option.checked == true,
-                enabled = option.enabled, action = option.action)
+                enabled = option.enabled, iconSlot = option.iconSlot, action = option.action)
         }
     }
 }
@@ -54,11 +55,20 @@ internal fun BoxScope.TGActionDropdown(
 @Composable
 internal fun BoxScope.TGPlainDropdown(open: Boolean, close: () -> Unit, entries: TGMenuEntries.() -> Unit) {
     val theme = LocalTGTheme.current
-    DropdownMenu(open, close) {
-        TGMenuEntries().apply(entries).items.forEach { option ->
-            DropdownMenuItem(text = { Text(option.text, color = if (option.danger) theme.danger else Color.Unspecified) },
-                enabled = option.enabled, onClick = { close(); option.action() },
-                trailingIcon = if (option.checked == true) ({ Icon(Icons.Filled.Check, null) }) else null)
+    val items = TGMenuEntries().apply(entries).items
+    // 5.0.1: the icons and dividers callers pass (News' Refresh and Read, the endings) were dropped.
+    val icons = items.any { it.icon != null }
+    val menu: @Composable () -> Unit = {
+        DropdownMenu(open, close) {
+            items.forEachIndexed { index, option ->
+                if (option.dividerBefore && index > 0) HorizontalDivider(color = theme.muted.copy(alpha = 0.25f))
+                if (theme.modern) TGModernMenuItem(option.text, option.icon, option.danger, checked = option.checked == true,
+                    enabled = option.enabled, iconSlot = icons, action = { close(); option.action() })
+                else DropdownMenuItem(text = { Text(option.text, color = if (option.danger) theme.danger else Color.Unspecified) },
+                    enabled = option.enabled, onClick = { close(); option.action() },
+                    trailingIcon = if (option.checked == true) ({ Icon(Icons.Filled.Check, null) }) else null)
+            }
         }
     }
+    if (theme.modern) TGModernMaterial(menu) else menu()
 }

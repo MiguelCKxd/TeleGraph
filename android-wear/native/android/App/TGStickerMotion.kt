@@ -30,7 +30,8 @@ private class StickerLoop(val frames: List<ImageBitmap>, val duration: Long) {
 // All bookkeeping and WebView calls run on the main dispatcher. Only one local
 // page per app, with no JS interface or access to files. Nothing is sent to a CDN.
 private object StickerMotion {
-    private val cache = object : LruCache<String, StickerLoop>(40 * 1024 * 1024) {
+    // 5.0.1: loops now hold 24 frames a second (up to 72), the cost of smooth playback.
+    private val cache = object : LruCache<String, StickerLoop>(72 * 1024 * 1024) {
         override fun sizeOf(key: String, value: StickerLoop) = value.cost
     }
     private val still = LruCache<String, Boolean>(800)
@@ -86,7 +87,7 @@ private object StickerMotion {
     private fun decode(raw: String, size: Int): StickerLoop? {
         val parts = raw.split(',', limit = 3)
         if (parts.size != 3) return null
-        val count = parts[0].toIntOrNull()?.takeIf { it in 2..48 } ?: return null
+        val count = parts[0].toIntOrNull()?.takeIf { it in 2..72 } ?: return null
         val duration = parts[1].toLongOrNull()?.takeIf { it in 1..10000 } ?: return null
         val bytes = Base64.decode(parts[2], Base64.DEFAULT)
         val sheet = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null

@@ -1,5 +1,7 @@
 package org.tgas.nativeui
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import android.util.LruCache
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -63,7 +65,10 @@ fun TGMediaPreview(
     val theme = LocalTGTheme.current
     val sticker = message.kind == "sticker"
     val video = message.kind == "video" || message.kind == "round"
-    val shell by store.state.collectAsState()
+    // 5.0.1: only what the preview uses; the whole state redrew every visible picture on any toast or setting.
+    val shell by remember(store) {
+        store.state.map { TGMediaShell(it.inlineMedia, it.resourceKey, it.account) }.distinctUntilChanged()
+    }.collectAsState(TGMediaShell(store.state.value.inlineMedia, store.state.value.resourceKey, store.state.value.account))
     val label = if (sticker) "Stickers" else message.mediaLabel
     if (!shell.inlineMedia && !sticker && label != null) {
         val words = (if (label == "Vídeo") "▶ " else "▣ ") + store.t(label)
@@ -73,14 +78,14 @@ fun TGMediaPreview(
         return
     }
     // An edit can replace the photo. Keep its old image only within the same message and account.
-    val url = remember(store.client, shell.account, peer, message.id, message.editedAt) {
+    val url = remember(store.client, shell.resourceKey, shell.account, peer, message.id, message.editedAt) {
         val client = shell.account?.let(store.client::forAccount) ?: store.client
         client.resource("/media", mapOf("peer" to peer.toString(), "id" to message.id.toString(), "thumb" to "1") +
             (message.editedAt?.let { mapOf("v" to it.toString()) } ?: emptyMap()))
     }
     var shown by remember(shell.account, peer, message.id) { mutableStateOf(url to mediaCache.get(url)) }
     val frameImage = if (sticker && message.stickerId != null) {
-        val source = remember(store.client, shell.account, message.stickerId) {
+        val source = remember(store.client, shell.resourceKey, shell.account, message.stickerId) {
             val client = shell.account?.let(store.client::forAccount) ?: store.client
             client.resource("/sticker", mapOf("id" to message.stickerId))
         }
@@ -130,3 +135,6 @@ fun TGMediaPreview(
         }
     }
 }
+
+/** 5.0.1: the three fields of the store a media preview depends on. */
+private data class TGMediaShell(val inlineMedia: Boolean, val resourceKey: Any?, val account: String?)

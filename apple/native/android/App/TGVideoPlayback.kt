@@ -357,7 +357,7 @@ internal fun TGVideoNote(store: TGStore, chat: TGChat, message: TGMessage, menu:
     val hub = LocalTGVideo.current
     val audio = LocalTGChatAudio.current
     val shell by store.state.collectAsState()
-    val url = remember(shell.account, chat.id, message.id) {
+    val url = remember(shell.resourceKey, shell.account, chat.id, message.id) {
         store.client.resource("/media", mapOf("peer" to chat.id.toString(), "id" to message.id.toString(),
             "thumb" to "0", "window_account" to shell.account.orEmpty()))
     }
