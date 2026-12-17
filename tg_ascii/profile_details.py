@@ -51,7 +51,9 @@ def profile_fields(entity, full):
         can_view_members=not person and (isinstance(entity,t.Chat) or bool(getattr(full,'can_view_participants',False))),
         can_manage_reactions=can('change_info'),can_change_username=channel and owner and bool(getattr(full,'can_set_username',False)),
         can_set_ttl=(person and not entity.bot and not getattr(entity,'is_self',False)) or can('delete_messages'),
-        is_channel=channel)
+        is_channel=channel,
+        # Telegram's registration month ("MM.YYYY"), sent only when someone contacts you for the first time.
+        registration_month=getattr(getattr(full,'settings',None),'registration_month',None) if person else None)
 
 
 class ProfileDetails:
@@ -105,7 +107,10 @@ class ProfileDetails:
     async def profile_delete_contact(self,peer):
         entity=await self.client.get_entity(peer)
         if not isinstance(entity,t.User):raise ValueError(tr('Choose a person, not a channel or group.'))
-        return await self.client(f.contacts.DeleteContactsRequest([entity]))
+        result = await self.client(f.contacts.DeleteContactsRequest([entity]))
+        from .contact_facts import forget_saved_dates
+        forget_saved_dates(self.client)
+        return result
 
     async def profile_change(self,peer,field,value):
         # Re-read rights and current values; Telegram still enforces permissions.

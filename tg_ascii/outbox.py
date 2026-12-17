@@ -19,7 +19,7 @@ import asyncio
 import contextvars
 from collections import Counter
 from dataclasses import dataclass, field, asdict
-from datetime import datetime
+from datetime import datetime, timezone
 import itertools
 import json
 import os
@@ -82,6 +82,21 @@ async def with_random_ids(values, coroutine):
 _sequence = itertools.count(1)
 
 
+# 4.3: «Send when online». Telegram keeps such a message among the scheduled ones with this date and sends it
+# the moment the other person comes online (the scheduleWhenOnline date of the official apps).
+SCHEDULE_WHEN_ONLINE = 'online'
+SCHEDULED_ONLINE_DATE = 0x7FFFFFFE
+
+
+def schedule_moment(value):
+    """The outbox's ``schedule`` (an ISO time, ``'online'`` or nothing) as the date Telegram gets, or None."""
+    if not value:
+        return None
+    if value == SCHEDULE_WHEN_ONLINE:
+        return datetime.fromtimestamp(SCHEDULED_ONLINE_DATE, timezone.utc)
+    return datetime.fromisoformat(value)
+
+
 @dataclass
 class Pending:
     account: str
@@ -105,6 +120,8 @@ class Pending:
     thread_root: int | None = None
     topic_id: int | None = None
     photo_quality: str | None = None
+    # A mobile writing preference is snapshotted at enqueue time. Ordinary messages have no style.
+    ai_style: dict | None = None
 
     def reserve_ids(self):
         """Allocate before persisting, including before the first upload/RPC."""
@@ -115,7 +132,7 @@ class Pending:
         return changed
 
     def schedule_date(self):
-        return datetime.fromisoformat(self.schedule) if self.schedule else None
+        return schedule_moment(self.schedule)
 
     def preview(self, limit=90):
         text = ' '.join(self.text.split())
@@ -202,7 +219,8 @@ class Outbox:
             return
         try:
             from .secret_chats import is_secret_peer
-            records = [{key: value for key, value in asdict(item).items() if key not in ('key', 'progress', 'retry_at')}
+            records = [{key: value for key, value in asdict(item).items() if key not in ('key', 'progress', 'retry_at')
+                        and not (key == 'ai_style' and value is None)}
                        for item in self.items if not is_secret_peer(item.peer)]
             if not records:
                 if self.path.exists():
@@ -329,6 +347,9 @@ class Outbox:
         self.timer = None
         self.kick()
 
+    async def prepare_delivery(self, item, backend):
+        raise ValueError(tr('Reintentar'))
+
     def start(self, item, backend):
         app = self.app
         scope = (item.account, item.peer)
@@ -352,6 +373,10 @@ class Outbox:
                 app.worker.events.put((lambda _: self.changed(*scope), None))
 
         async def deliver():
+            if item.ai_style is not None:
+                # Prepare before the send timeout and outside the Telegram random-id scope.
+                # A client without a writer must fail closed instead of posting the unmodified draft.
+                await self.prepare_delivery(item, backend)
             operation = build_operation(backend, item, progress if item.paths else None, demo=app.demo)
             coroutine = with_random_ids(item.random_ids, operation)
             if item.paths:

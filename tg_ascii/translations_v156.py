@@ -1,4 +1,4 @@
-"""Devices (active sessions) and login-QR scanning, desktop and mobile. Written by Claude."""
+"""Devices (active sessions) and login-QR scanning, desktop and mobile."""
 KEYS = [
     'Devices',
     'This device',
