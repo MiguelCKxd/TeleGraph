@@ -45,6 +45,37 @@ public enum TGStage: String, Sendable {
     case loading, phone, code, password, qr, signup, chooseAccount = "choose_account", ready, error
 }
 
+/// 5.0.1: the store's short-lived values, observed apart (see `TGStore.status`).
+@available(iOS 17.0, *)
+@MainActor
+public final class TGStoreStatus: ObservableObject {
+    @Published public var busy = false
+    @Published public var toast: String?
+}
+
+/// 5.0.1: reads `TGStoreStatus` in a view that otherwise only holds the store.
+@available(iOS 17.0, *)
+struct TGStatusReader<Content: View>: View {
+    @ObservedObject var notices: TGStoreStatus
+    @ViewBuilder let content: (TGStoreStatus) -> Content
+    var body: some View { content(notices) }
+}
+
+@available(iOS 17.0, *)
+private struct TGBusyGate: ViewModifier {
+    @ObservedObject var notices: TGStoreStatus
+    let also: Bool
+    func body(content: Content) -> some View { content.disabled(notices.busy || also) }
+}
+
+@available(iOS 17.0, *)
+extension View {
+    /// Disabled while a step waits for the core (and when [also] holds).
+    func tgDisabledWhileBusy(_ store: TGStore, also: Bool = false) -> some View {
+        modifier(TGBusyGate(notices: store.status, also: also))
+    }
+}
+
 @available(iOS 17.0, *)
 @MainActor
 public final class TGStore: ObservableObject {
@@ -87,11 +118,21 @@ public final class TGStore: ObservableObject {
     @Published public private(set) var theme = TGStore.lastTheme()
     @Published public private(set) var qr: [[Bool]]?
     @Published public private(set) var started = false
+    /// 5.0.1: the two values almost every action changes (busy, then a short notice) live in `status`. Published
+    /// here, each change redrew every one of the ~180 views that observe the store, all the visible bubbles
+    /// among them; only the views that show them observe `status`.
+    public let status = TGStoreStatus()
     /// A step that is waiting for the core (sign-in, unlock, account choice).
-    @Published public var busy = false
+    public var busy: Bool {
+        get { status.busy }
+        set { status.busy = newValue }
+    }
     /// The last failure of an action of this interface, shown under the form.
     @Published public var failure: String?
-    @Published public var toast: String?
+    public var toast: String? {
+        get { status.toast }
+        set { status.toast = newValue }
+    }
     /// 4.2: a chat folder link (t.me/addlist/…) tapped in the app, shown as «Add folder».
     @Published public var folderLink: String?
     @Published var miniApp: TGMiniApp? {
@@ -320,7 +361,10 @@ public final class TGStore: ObservableObject {
             guard !locked, let account, event.account == account else { return }
             TGNews.feed(self).receiveSettings(event.data)
         case "connection":
+            let was = connection
             connection = event.data.string ?? ""
+            // 5.0.1: back online, a News section whose first page failed asks again by itself.
+            if was != connection, connection == "online" { TGNews.resume(self) }
         case "qr":
             qr = event.data["matrix"]?.array?.map { row in row.array?.map { $0.bool ?? false } ?? [] }
         case "toast":
@@ -337,6 +381,7 @@ public final class TGStore: ObservableObject {
             notices.revoked(event.data.array?.compactMap(\.string) ?? [])
         case "reconnected":
             await synchronize()
+            TGNews.resume(self)
         case "downloads":
             downloads.update(event.data)
         case "companion_export_request":
@@ -496,7 +541,7 @@ public final class TGStore: ObservableObject {
         // Phase 2b: the open chat.
         "Responder", "Copy text", "Copiado.", "Eliminar", "Eliminar para todos", "Editando mensaje", "Respondiendo a", "editado", "reenviado", "Escribe un mensaje", "Enviar", "Mensaje", "No hay mensajes en este chat.", "Foto", "Vídeo",
         // Phase 2: the profile and shared media.
-        "Copy", "Actualizar", "Unirse", "Leave", "Block", "Unblock", "Confirm", "Deleted account", "Contact", "User",
+        "Copy", "Actualizar", "Unirse", "Unirse al grupo o canal", "Solicitud enviada. Un administrador debe aprobarla.", "Leave", "Block", "Unblock", "Confirm", "Deleted account", "Contact", "User",
         "Bot", "Group", "Channel", "Type", "Nombre de usuario", "Telefono internacional", "Birthday", "Joined Telegram", "Saved in your contacts", "First retained message", "Te tiene en sus contactos", "No te tiene en sus contactos", "Members",
         "Administrators", "Groups in common", "Biografia", "Description", "Status", "Link", "Note (only you can see it)",
         "Verified", "Scam", "Fake", "Shared media", "Media type", "Photos and videos", "Files", "Audio", "Voice messages",
@@ -828,6 +873,8 @@ public final class TGStore: ObservableObject {
         "typing…", "recording a voice message…", "recording a video message…", "sending a video…", "sending a photo…",
         "sending a file…", "choosing a sticker…", "playing a game…", "sending a location…", "choosing a contact…",
         "sending media…", "Folder tags in the chat list", "Bottom tabs", "Transparent mode (Modern)",
+        // 5.0.1: the top of a chat.
+        "Loading earlier messages…", "Beginning of the conversation",
     ]
 }
 

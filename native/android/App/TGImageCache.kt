@@ -16,6 +16,9 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -49,26 +52,81 @@ internal fun TGImageMemory() {
     }
 }
 
-internal suspend fun fetchImage(url: String): ImageBitmap? = withContext(Dispatchers.IO) {
-    runCatching {
-        (java.net.URI(url).toURL().openConnection() as java.net.HttpURLConnection).run {
+/**
+ * 5.0.1: one loader for every picture.
+ * - Requests for the same address share one download (neighbouring folder pages, a News avatar per post).
+ * - At most four run at once, so after a fling the rows on screen are not queued behind the ones scrolled past.
+ * - A download nobody waits for any more stops between chunks, before decoding.
+ * - Pictures are decoded at most [maxSide] pixels on their long side: a photo sent as a file is its own
+ *   preview (up to 4 MB) and decoded whole it could take the shared cache by itself.
+ */
+private object TGImageLoader {
+    private class Shared(val job: kotlinx.coroutines.Deferred<ImageBitmap?>) { var waiting = 0 }
+    private val running = HashMap<String, Shared>()
+    private val gate = kotlinx.coroutines.sync.Semaphore(4)
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+
+    suspend fun load(url: String, maxSide: Int): ImageBitmap? {
+        val key = "$maxSide|$url"
+        val shared = synchronized(running) {
+            running.getOrPut(key) {
+                Shared(scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) { gate.withPermit { download(url, maxSide) } })
+            }.also { it.waiting++ }
+        }
+        try {
+            shared.job.start()
+            return shared.job.await()
+        } finally {
+            synchronized(running) {
+                shared.waiting--
+                if (shared.job.isCompleted) { if (running[key] === shared) running.remove(key) }
+                else if (shared.waiting == 0) { running.remove(key); shared.job.cancel() }
+            }
+        }
+    }
+
+    private suspend fun download(url: String, maxSide: Int): ImageBitmap? = runCatching {
+        val bytes = (java.net.URI(url).toURL().openConnection() as java.net.HttpURLConnection).run {
             connectTimeout = 5_000
             readTimeout = 15_000
             try {
-                if (responseCode == 200) inputStream.use { BitmapFactory.decodeStream(it) }?.asImageBitmap() else null
+                if (responseCode != 200) return@runCatching null
+                inputStream.use { input ->
+                    val out = java.io.ByteArrayOutputStream(maxOf(contentLength, 16 * 1024))
+                    val chunk = ByteArray(32 * 1024)
+                    while (true) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        val read = input.read(chunk)
+                        if (read < 0) break
+                        out.write(chunk, 0, read)
+                    }
+                    out.toByteArray()
+                }
             } finally {
                 disconnect()
             }
         }
-    }.getOrNull()
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sample = 1
+        val side = maxOf(bounds.outWidth, bounds.outHeight)
+        while (maxSide > 0 && side / (sample * 2) >= maxSide) sample *= 2
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?.asImageBitmap()
+    }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it else null }
 }
 
+internal suspend fun fetchImage(url: String, maxSide: Int = 2048): ImageBitmap? = TGImageLoader.load(url, maxSide)
+
 @Composable
-internal fun rememberTGImage(url: String, cache: LruCache<String, ImageBitmap>): ImageBitmap? = key(url) {
-    // Restarting the producer alone keeps its previous value. Recreate the state on a new URL too.
+internal fun rememberTGImage(cache: LruCache<String, ImageBitmap>, address: () -> String): ImageBitmap? {
+    // The caller keys the bitmap by account and asset. A port change only retries a missing
+    // image, leaving an already decoded avatar or background visible without a flash.
+    val url = remember(LocalTGResourceKey.current) { address() }
     val cached = remember { cache.get(url) }
-    cached ?: produceState<ImageBitmap?>(null) {
-        value = cache.get(url) ?: fetchImage(url)?.also { cache.put(url, it) }
+    return cached ?: produceState<ImageBitmap?>(null, url) {
+        if (value == null) value = cache.get(url) ?: fetchImage(url)?.also { cache.put(url, it) }
     }.value
 }
 
@@ -78,8 +136,9 @@ internal fun rememberTGAvatar(store: TGStore, chat: TGChat): ImageBitmap? {
     val account by remember(store) { store.state.map { it.account }.distinctUntilChanged() }
         .collectAsState(store.state.value.account)
     val owner = account ?: return null
-    val url = remember(store.client, owner, chat.id, photo) {
-        store.client.resource("/avatar", mapOf("peer" to chat.id.toString(), "account_key" to owner, "p" to photo))
+    return key(store.client, owner, chat.id, photo) {
+        rememberTGImage(avatarCache) {
+            store.client.resource("/avatar", mapOf("peer" to chat.id.toString(), "account_key" to owner, "p" to photo))
+        }
     }
-    return rememberTGImage(url, avatarCache)
 }

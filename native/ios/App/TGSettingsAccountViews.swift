@@ -52,10 +52,17 @@ struct TGSettingPinForm: View {
     }
 
     var body: some View {
-        TGComposeForm(store: store, title: form.title, action: form.action, modern: modern, ready: !typed.contains(where: \.isEmpty),
+        TGComposeForm(store: store, title: form.title, action: form.action, modern: modern,
+                      ready: typed.count >= form.fields.count && !typed.contains(where: \.isEmpty),
                       submit: { await settings.pin(form, typed) }, close: settings.dismiss) {
             ForEach(Array(form.fields.enumerated()), id: \.offset) { index, field in
-                TGComposeField(label: field.label, text: $typed[index], modern: modern, prompt: field.hint.isEmpty ? nil : field.hint,
+                // 5.0.1: a quick second submit can bring a step with more fields into the same sheet.
+                TGComposeField(label: field.label, text: Binding(
+                    get: { typed.indices.contains(index) ? typed[index] : "" },
+                    set: { value in
+                        if typed.count < form.fields.count { typed += Array(repeating: "", count: form.fields.count - typed.count) }
+                        if typed.indices.contains(index) { typed[index] = value }
+                    }), modern: modern, prompt: field.hint.isEmpty ? nil : field.hint,
                                secure: true)
             }
             if !form.note.isEmpty {

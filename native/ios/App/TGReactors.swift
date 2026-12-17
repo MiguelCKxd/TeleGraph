@@ -51,7 +51,9 @@ struct TGReactorsSheet: View {
         do {
             let page = try await conversation.reactors(id: message, value: value.isEmpty ? nil : value, offset: more ? next : nil)
             guard value == shown else { return }
-            people = more ? people + page.people.filter { item in !people.contains(item) } : page.people
+            // 5.0.1: compare by identity: the same person with a changed name or date was repeated in the list.
+            var seen = more ? Set(people.map(\.id)) : []
+            people = (more ? people : []) + page.people.filter { seen.insert($0.id).inserted }
             next = page.next
             failure = nil
         } catch is CancellationError {

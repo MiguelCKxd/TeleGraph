@@ -123,11 +123,22 @@ struct TGModernWordmark: View {
 /// Short messages from the core (`toast` events): they slide in from the top and leave alone.
 @available(iOS 17.0, *)
 struct TGModernToast: View {
-    @ObservedObject var store: TGStore
+    let store: TGStore
+    @ObservedObject private var notices: TGStoreStatus
     @Environment(\.tgTheme) private var theme
 
+    init(store: TGStore) {
+        self.store = store
+        notices = store.status
+    }
+
     var body: some View {
-        if let text = store.toast {
+        // 5.0.1: it observes the notices only, and animates its own arrival and departure.
+        ZStack { line }.animation(theme.spring, value: notices.toast)
+    }
+
+    @ViewBuilder private var line: some View {
+        if let text = notices.toast {
             Text(text)
                 .font(theme.font(.subheadline))
                 .foregroundStyle(theme.text)
@@ -136,10 +147,10 @@ struct TGModernToast: View {
                 .tgPanelEffects(theme, Capsule())
                 .padding(.top, 8)
                 .transition(.move(edge: .top).combined(with: .opacity))
-                .onTapGesture { store.toast = nil }
+                .onTapGesture { notices.toast = nil }
                 .task(id: text) {
                     try? await Task.sleep(nanoseconds: 3_000_000_000)
-                    if store.toast == text { withAnimation(theme.spring) { store.toast = nil } }
+                    if notices.toast == text { withAnimation(theme.spring) { notices.toast = nil } }
                 }
                 .accessibilityAddTraits(.isStaticText)
         }
@@ -200,13 +211,18 @@ struct TGModernLoginView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
-        .disabled(store.busy)
-        .overlay { if store.busy { ProgressView().controlSize(.large).tint(theme.strong) } }
+        .tgDisabledWhileBusy(store)
+        .overlay {
+            TGStatusReader(notices: store.status) { notices in
+                if notices.busy { ProgressView().controlSize(.large).tint(theme.strong) }
+            }
+        }
         .onAppear { shown = store.stage }
         .onChange(of: store.stage) { old, new in
             let from = Self.order.firstIndex(of: old) ?? 0, to = Self.order.firstIndex(of: new) ?? 0
+            // 5.0.1: the direction is drawn first, so the step leaving takes it too (going back, it slid the wrong way).
             forward = to >= from
-            withAnimation(theme.spring) { shown = new }
+            DispatchQueue.main.async { withAnimation(theme.spring) { shown = new } }
             focused = [.code, .password, .phone].contains(new)
         }
         .onChange(of: store.failure) { _, failure in
@@ -332,7 +348,7 @@ struct TGModernLockView: View {
                 .focused($focused)
                 .submitLabel(.go)
                 .onSubmit(unlock)
-            Button(store.t("Unlock"), action: unlock).buttonStyle(TGModernPrimaryButtonStyle()).disabled(pin.isEmpty || store.busy)
+            Button(store.t("Unlock"), action: unlock).buttonStyle(TGModernPrimaryButtonStyle()).tgDisabledWhileBusy(store, also: pin.isEmpty)
             if device {
                 Button { Task { await store.unlockWithDevice() } } label: {
                     Label(store.t("Use device authentication"), systemImage: "faceid")
@@ -400,7 +416,7 @@ struct TGModernChooserView: View {
                 .font(theme.font(.footnote)).foregroundStyle(theme.text)
                 .padding(.horizontal, 24).padding(.bottom, 12)
         }
-        .disabled(store.busy)
+        .tgDisabledWhileBusy(store)
         .onAppear { ask = store.settings["ask_account_startup"]?.bool != false }
     }
 }
@@ -674,7 +690,7 @@ struct TGModernChatListView: View {
         }
         .overlay {
             if let menuFor, menuFor.chat == chat.id {
-                Menu { menu(chat) } label: {
+                Menu { menu(chat, nested: true) } label: {
                     TGMenuOpener(token: menuFor.token) { peeking = chat }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -696,7 +712,7 @@ struct TGModernChatListView: View {
         // 5.0: built when VoiceOver or the menu asks, not with every redraw of every row.
         .accessibilityActions { TGDeferred { menu(chat) } }
         .contextMenu {
-            TGDeferred { menu(chat) }
+            TGDeferred { menu(chat, nested: true) }
         } preview: {
             TGModernChatPeek(store: store, chat: chat)
         }
@@ -731,9 +747,10 @@ struct TGModernChatListView: View {
                 }
                 .tint(.indigo)
             case "folders":
-                Button { chats.present(chats.request(.folders, peers: [chat.id])) } label: {
+                Button { TGHaptics.tap(); chats.present(chats.request(.folders, peers: [chat.id])) } label: {
                     Label(store.t("Add to folder"), systemImage: "folder.badge.plus")
                 }
+                .tint(.teal)
             case "profile":
                 Button { TGHaptics.tap(); hero?.mark(chat.id); path.append(.profile(chat)) } label: {
                     Label(store.t("Profile"), systemImage: "person.crop.circle.fill")
@@ -748,8 +765,10 @@ struct TGModernChatListView: View {
         }
     }
 
+    /// `nested`: a real menu, where «Silenciar» opens its durations as a submenu (5.0.1, as the HIG prefers to a
+    /// second dialog); a confirmation dialog or the accessibility actions can't nest and keep the dialog.
     @ViewBuilder
-    private func menu(_ chat: TGChat) -> some View {
+    private func menu(_ chat: TGChat, nested: Bool = false) -> some View {
         Button { chats.toggleSelection(chat.id) } label: { Label(store.t("Select"), systemImage: "checkmark.circle") }
         TGModernChatActions(store: store, chats: chats, chat: chat)
         Button { remember(); path.append(.chat(chat)) } label: { Label(store.t("Abrir chat"), systemImage: "bubble.left.and.bubble.right") }
@@ -770,8 +789,18 @@ struct TGModernChatListView: View {
         Button { Task { await chats.pin(chat, !chat.pinned) } } label: {
             Label(store.t(chat.pinned ? "Desfijar" : "Fijar"), systemImage: chat.pinned ? "pin.slash" : "pin")
         }
-        Button { muteOrUnmute(chat) } label: {
-            Label(store.t(chat.muted ? "Activar sonido" : "Silenciar"), systemImage: chat.muted ? "bell" : "bell.slash")
+        if nested && !chat.muted {
+            Menu {
+                ForEach([("For 1 hour", 3600), ("For 8 hours", 8 * 3600), ("For 1 day", 86400), ("For 7 days", 7 * 86400)],
+                        id: \.1) { item in
+                    Button(store.t(item.0)) { Task { await chats.mute(chat, true, duration: item.1) } }
+                }
+                Button(store.t("Forever")) { Task { await chats.mute(chat, true) } }
+            } label: { Label(store.t("Silenciar"), systemImage: "bell.slash") }
+        } else {
+            Button { muteOrUnmute(chat) } label: {
+                Label(store.t(chat.muted ? "Activar sonido" : "Silenciar"), systemImage: chat.muted ? "bell" : "bell.slash")
+            }
         }
         Button { Task { await chats.archive(chat, !chat.archived) } } label: {
             Label(store.t(chat.archived ? "Desarchivar" : "Archivar"), systemImage: chat.archived ? "tray.and.arrow.up" : "archivebox")
@@ -1096,8 +1125,13 @@ struct TGModernChatRow: View {
         }
     }
 
-    @ViewBuilder
+    /// 5.0.1: «Typing…» fades in and out instead of replacing the preview at once.
     private var preview: some View {
+        previewContent.animation(theme.spring, value: typing && theme.listActivity)
+    }
+
+    @ViewBuilder
+    private var previewContent: some View {
         // «Typing and online in the chat list» (advanced features) decides whether typing shows.
         // 4.0.1: what is being done (recording a voice message, sending a photo…), not only «Typing…».
         if typing && theme.listActivity {
@@ -1139,6 +1173,8 @@ struct TGModernChatRow: View {
                 .padding(.horizontal, 7).frame(minWidth: 22, minHeight: 22)
                 .background(chat.muted ? theme.muted : theme.modernBadge, in: Capsule())
                 .contentTransition(.numericText())
+                // 5.0.1: the number rolls (a content transition does nothing without an animation driving it).
+                .animation(theme.spring, value: chat.unread)
         } else if chat.pinned {
             Image(systemName: "pin.fill").font(.caption).foregroundStyle(theme.muted).rotationEffect(.degrees(45))
                 .accessibilityHidden(true)

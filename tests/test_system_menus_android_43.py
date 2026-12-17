@@ -96,8 +96,9 @@ fun main() {
         chat = view('ModernChatList')
         for part in ('TGActionDropdown(menu', 'if (designs)', 'TGDesign.BUILTIN', 'TGHiddenTabs.set(emptySet())',
                      'ModalBottomSheet(onDismissRequest = onDismiss', 'TGModernChatAvatar(store, chat',
-                     'TGModernBubble(chat.preview', 'chat.nameEmoji, chat.emojiStatus', 'actions(durations).forEach',
-                     'TGModernSheetAction(option.text, requireNotNull(option.icon), option.danger, option.action)',
+                     'TGModernBubble(chat.preview', 'chat.nameEmoji, chat.emojiStatus', 'actions(durations).forEachIndexed',
+                     'TGModernSheetAction(option.text, option.icon, option.danger, checked = option.checked == true',
+                     'if (option.dividerBefore && index > 0) HorizontalDivider', 'TGModernIcons.FolderAdd',
                      'store.chatTools(chat)', 'store.endings(chat)', 'store.chats.movePin(chat, -1)',
                      'store.chats.movePin(chat, 1)', 'store.chats.mute(chat, true, seconds)'):
             self.assertIn(part, chat)
@@ -115,7 +116,7 @@ fun main() {
             self.assertNotIn('systemMenus', file.read_text('utf-8'), file.name)
         for name, calls in {
             'SystemMenus': ['if (option.dividerBefore) HorizontalDivider', 'option.icon, option.danger',
-                            'checked = option.checked == true', 'enabled = option.enabled, action = option.action',
+                            'checked = option.checked == true', 'enabled = option.enabled, iconSlot = option.iconSlot, action = option.action',
                             'onClick = { close(); option.action() }', 'if (option.checked == true) ({ Icon(Icons.Filled.Check'],
             'ModernProfile': ['ModalBottomSheet(', 'AlertDialog(', 'TGModernChatAvatar('],
             'AccountEdit': ['TGPlainDropdown(', 'checked = current?.first == base'],

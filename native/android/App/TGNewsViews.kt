@@ -5,11 +5,15 @@
 
 package org.tgas.nativeui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.widthIn
@@ -40,6 +44,7 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -58,6 +63,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -82,7 +88,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -96,9 +104,15 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -106,7 +120,9 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import kotlinx.coroutines.launch
 
 /** «Noticias»: [openPost] goes to a channel at one of its messages, [close] back to the list of chats. */
@@ -171,12 +187,14 @@ private fun TGNewsAdWatch(list: LazyListState, news: TGNews, page: TGNewsPage) {
     }
 }
 
+/** The feed measures its one thumbnail at both ends of the transition. */
+private data class TGNewsThumbnail(val heightPerWidth: Float?)
+
 /** The picture of a post, or what is attached in words («[Foto]», «Vídeo»…). */
 @Composable
-private fun TGNewsMedia(store: TGStore, news: TGNews, post: TGNewsPost, modern: Boolean, compact: Boolean,
-                        onHold: (() -> Unit)? = null) {
+private fun TGNewsMedia(store: TGStore, news: TGNews, post: TGNewsPost, modern: Boolean, url: String? = news.thumbnail(post),
+                        progress: State<Float>? = null, onHold: (() -> Unit)? = null) {
     val theme = LocalTGTheme.current
-    val url = news.thumbnail(post)
     val label = post.mediaLabel?.let { store.t(it) }
     if (url == null) {
         if (label != null) {
@@ -192,8 +210,19 @@ private fun TGNewsMedia(store: TGStore, news: TGNews, post: TGNewsPost, modern: 
     // 4.0.2: a tap opens it in the viewer, as in the chat.
     var viewer by remember { mutableStateOf<TGViewerRequest?>(null) }
     viewer?.let { request -> TGViewer(store, request, modern) { viewer = null } }
-    val size = if (compact) Modifier.size(78.dp) else Modifier.fillMaxWidth().heightIn(max = 320.dp)
-    val fit = if (compact) ContentScale.Crop else ContentScale.FillWidth
+    // Keep the decoded image (and its blurred preview) mounted while the frame grows and moves.
+    val preview = remember(post.preview) {
+        post.preview?.let { text ->
+            runCatching {
+                val bytes = android.util.Base64.decode(text, android.util.Base64.DEFAULT)
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    val image = picture ?: preview
+    val size = if (progress != null) Modifier.layoutId(TGNewsThumbnail(image?.let { it.height.toFloat() / it.width }))
+        else Modifier.fillMaxWidth().heightIn(max = 320.dp)
+    val fit = if (progress != null) ContentScale.Crop else ContentScale.FillWidth
     Box(size.clip(shape).combinedClickable(role = Role.Button, onClickLabel = label ?: store.t("Foto"), onLongClick = onHold,
         onClick = {
             viewer = news.viewer(post)
@@ -201,23 +230,10 @@ private fun TGNewsMedia(store: TGStore, news: TGNews, post: TGNewsPost, modern: 
         })
         .semantics { contentDescription = label ?: store.t("Foto") },
         contentAlignment = Alignment.Center) {
-        val image = picture
-        // 4.1: Telegram's blurred preview while the picture loads, instead of an empty box.
-        val preview = remember(post.preview) {
-            post.preview?.let { text ->
-                runCatching {
-                    val bytes = android.util.Base64.decode(text, android.util.Base64.DEFAULT)
-                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                }.getOrNull()
-            }
-        }
-        if (image == null && preview != null) {
-            Image(preview, null, contentScale = fit, modifier = (if (compact) Modifier.fillMaxSize() else Modifier.fillMaxWidth()).blur(6.dp))
-        } else if (image == null) {
-            Box(Modifier.fillMaxWidth().height(180.dp).background(if (modern) theme.panel else theme.line.copy(alpha = 0.4f)))
-        } else {
-            Image(image, null, contentScale = fit, modifier = if (compact) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
-        }
+        val frame = if (progress != null) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
+        if (image == null) {
+            Box(frame.height(180.dp).background(if (modern) theme.panel else theme.line.copy(alpha = 0.4f)))
+        } else Image(image, null, contentScale = fit, modifier = if (picture == null) frame.blur(6.dp) else frame)
         if (post.video) {
             if (post.duration > 0) {
                 Row(Modifier.align(Alignment.BottomStart).padding(4.dp).clip(CircleShape)
@@ -227,12 +243,12 @@ private fun TGNewsMedia(store: TGStore, news: TGNews, post: TGNewsPost, modern: 
                     Text(tgClockTime(post.duration), style = theme.style(TGTextStyle.CAPTION2, color = Color.White))
                 }
             }
-            if (compact && post.duration > 0) return@Box
+            val play = if (progress != null && post.duration > 0) Modifier.graphicsLayer { alpha = progress.value } else Modifier
             if (modern) {
                 Icon(Icons.Filled.PlayArrow, null, tint = Color.White,
-                    modifier = Modifier.size(48.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape).padding(10.dp))
+                    modifier = play.size(48.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape).padding(10.dp))
             } else {
-                Text("▶", color = Color.White, fontSize = theme.ems(1.4f))
+                Text("▶", modifier = play, color = Color.White, fontSize = theme.ems(1.4f))
             }
         }
     }
@@ -319,6 +335,66 @@ internal fun TGNews.viewer(post: TGNewsPost): TGViewerRequest? {
 
 // ---- Feed controls
 
+private fun List<LazyListItemInfo>.newsAnchor(pinchY: Float?, viewport: Int, readable: Int): LazyListItemInfo? {
+    val posts = filter { it.contentType == "newsPost" && it.offset < viewport && it.offset + it.size > 0 }
+    if (pinchY == null) return posts.firstOrNull {
+        minOf(it.offset + it.size, viewport) - maxOf(it.offset, 0) >= minOf(readable, it.size / 2)
+    } ?: posts.firstOrNull()
+    // A pinch over a separator, ad or interests card belongs to the nearest actual post.
+    return posts.minByOrNull { maxOf(it.offset - pinchY, pinchY - it.offset - it.size, 0f) }
+}
+
+private class TGNewsFormat(expanded: Boolean) {
+    val progress = Animatable(if (expanded) 1f else 0f)
+    var pinchY: Float? = null
+}
+
+/** One clock per feed, including rows first exposed while collapsing. Reversing an edit
+ * (including a rejected settings request) starts at the currently displayed fraction. */
+@Composable
+private fun rememberNewsFormat(list: LazyListState, expanded: Boolean): TGNewsFormat {
+    val theme = LocalTGTheme.current
+    val readable = with(LocalDensity.current) { 44.dp.roundToPx() }
+    val format = remember(list) { TGNewsFormat(expanded) }
+    LaunchedEffect(list, expanded, theme.reduceMotion) {
+        val target = if (expanded) 1f else 0f
+        val start = format.progress.value
+        val info = list.layoutInfo
+        val anchor = info.visibleItemsInfo.newsAnchor(format.pinchY, info.viewportEndOffset, readable)
+        format.pinchY = null
+        if (start == target) return@LaunchedEffect
+        if (anchor == null) {
+            format.progress.snapTo(target)
+            return@LaunchedEffect
+        }
+        // LazyColumn keeps the first visible item's offset. When the pinch is further
+        // down, pin that post instead, until a drag or a page replacement supersedes it.
+        var pin = true
+        fun keepPosition(fraction: Float) {
+            if (!pin) return
+            if (list.isScrollInProgress || list.layoutInfo.visibleItemsInfo.none { it.key == anchor.key && it.index == anchor.index }) {
+                pin = false
+                return
+            }
+            // A tall post clipped at the top might otherwise disappear on collapse.
+            val top = if (expanded || anchor.offset >= -readable / 2) anchor.offset else lerp(anchor.offset, 0, fraction)
+            if (list.firstVisibleItemIndex != anchor.index || top != anchor.offset) {
+                list.requestScrollToItem(anchor.index, -top)
+            }
+        }
+        if (theme.reduceMotion) {
+            format.progress.snapTo(target)
+            keepPosition(1f)
+        } else {
+            val duration = when (theme.motion) { "fast" -> 220; "gentle" -> 420; else -> 320 }
+            format.progress.animateTo(target, tween(duration, easing = CubicBezierEasing(0.2f, 0.8f, 0.28f, 1f))) {
+                keepPosition((value - start) / (target - start))
+            }
+        }
+    }
+    return format
+}
+
 @Composable
 private fun TGNewsFeed(store: TGStore, news: TGNews, state: TGNews.State, actions: TGNewsActions, close: () -> Unit, modern: Boolean) {
     val theme = LocalTGTheme.current
@@ -332,9 +408,10 @@ private fun TGNewsFeed(store: TGStore, news: TGNews, state: TGNews.State, action
             TGNewsBar(store, news, state, modern, close)
             key(state.section) {
                 val list = rememberLazyListState()
+                val format = rememberNewsFormat(list, state.settings.expanded)
                 TGNewsAdWatch(list, news, page)
                 val entries: @Composable () -> Unit = {
-                    LazyColumn(Modifier.fillMaxSize().newsPinch(news), list, contentPadding = PaddingValues(bottom = 32.dp)) {
+                    LazyColumn(Modifier.fillMaxSize().newsPinch(news, format), list, contentPadding = PaddingValues(bottom = 32.dp)) {
                         item("search") { TGNewsSearch(store, state.query, modern, news::search) }
                         val interests = page.interestsAt.takeIf { state.query.isBlank() && state.settings.categories.isNotEmpty() }
                         var position = 0
@@ -342,12 +419,12 @@ private fun TGNewsFeed(store: TGStore, news: TGNews, state: TGNews.State, action
                             if (item is TGNewsItem.Post && position++ == interests) {
                                 item("interests") { TGNewsInterests(store, news, state, modern) }
                             }
-                            item(item.key) {
+                            val hidden = state.pending?.takeIf { it.post.key == item.key && it.section == state.section }
+                            item(item.key, contentType = if (item is TGNewsItem.Post && hidden == null) "newsPost" else null) {
                                 when (item) {
                                     is TGNewsItem.Post -> {
-                                        val hidden = state.pending?.takeIf { it.post.key == item.key && it.section == state.section }
                                         if (hidden != null) TGNewsRemoved(store, news, hidden, modern)
-                                        else TGNewsRow(store, news, item.post, state.settings.expanded, actions, modern)
+                                        else TGNewsRow(store, news, item.post, format.progress.asState(), actions, modern)
                                     }
                                     is TGNewsItem.Ad -> {
                                         val toggle = { details = if (item.ad.id in details) details - item.ad.id else details + item.ad.id }
@@ -492,7 +569,7 @@ private fun TGNewsSearch(store: TGStore, value: String, modern: Boolean, change:
 }
 
 /** Ignore one-finger scrolls. A pinch changes mode at most once until both fingers are lifted. */
-private fun Modifier.newsPinch(news: TGNews) = pointerInput(news) {
+private fun Modifier.newsPinch(news: TGNews, format: TGNewsFormat) = pointerInput(news, format) {
     awaitEachGesture {
         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
         var zoom = 1f
@@ -503,7 +580,11 @@ private fun Modifier.newsPinch(news: TGNews) = pointerInput(news) {
                 zoom *= event.calculateZoom()
                 if (!applied && (zoom > 1.15f || zoom < 0.85f)) {
                     applied = true
-                    news.expanded(zoom > 1f)
+                    val expanded = zoom > 1f
+                    if (news.state.value.settings.expanded != expanded) {
+                        format.pinchY = event.calculateCentroid().y
+                        news.expanded(expanded)
+                    }
                 }
                 event.changes.forEach { it.consume() }
             }
@@ -512,7 +593,7 @@ private fun Modifier.newsPinch(news: TGNews) = pointerInput(news) {
 }
 
 @Composable
-private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, expanded: Boolean, actions: TGNewsActions, modern: Boolean) {
+private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, progress: State<Float>, actions: TGNewsActions, modern: Boolean) {
     val theme = LocalTGTheme.current
     val more = store.t("More like this")
     val less = store.t("Less like this")
@@ -520,12 +601,9 @@ private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, expanded: 
     val hold = { actions.preview(post) }
     val chat = news.chat(post)
     val color = if (modern) theme.controlStrong else theme.strong
-    val avatarSize = if (expanded) 36.dp else 21.dp
-    val avatar: @Composable () -> Unit = {
-        val shown = if (chat.photo == null) chat.copy(photo = "") else chat
-        if (modern) TGModernChatAvatar(store, shown, avatarSize)
-        else TGChatAvatar(store, shown, avatarSize)
-    }
+    val thumbnail = news.thumbnail(post)
+    var original by rememberSaveable { mutableStateOf(false) }
+    var full by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().semantics {
             customActions = listOf(
@@ -570,23 +648,34 @@ private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, expanded: 
                         style = if (modern) theme.style(TGTextStyle.CAPTION, color = color) else theme.small(0.8f, color))
                 }
             }
-            Row(Modifier.fillMaxWidth().graphicsLayer { translationX = shift }
+            TGNewsPostLayout(progress, Modifier.fillMaxWidth().graphicsLayer { translationX = shift }
                 .then(if (modern || shift != 0f) Modifier.background(theme.background) else Modifier)
                 .combinedClickable(onClickLabel = store.t("Abrir publicación"), onClick = { actions.open(post) }, onLongClick = hold)
-                .padding(horizontal = 13.dp, vertical = 11.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (expanded) Box(Modifier.combinedClickable(onClick = { actions.channel(post) }, onLongClick = hold)) { avatar() }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                .padding(horizontal = 13.dp, vertical = 11.dp),
+                avatar = {
+                    Box(Modifier.combinedClickable(onClick = { actions.channel(post) }, onLongClick = hold)) {
+                        val shown = if (chat.photo == null) chat.copy(photo = "") else chat
+                        if (modern) TGModernChatAvatar(store, shown, 36.dp) else TGChatAvatar(store, shown, 36.dp)
+                    }
+                },
+                header = { expanded ->
                     Row(Modifier.fillMaxWidth().combinedClickable(onClick = { actions.channel(post) }, onLongClick = hold),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        if (!expanded) avatar()
                         Text(chat.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = if (modern) theme.style(TGTextStyle.SUBHEADLINE, bold = true, color = color)
                             else theme.small(0.95f, color, bold = true))
                         if (post.unread) Box(Modifier.size(6.dp).clip(CircleShape).background(color))
                         if (expanded && post.views > 0) {
                             val count = post.views.toString()
-                            Icon(TGModernIcons.Eye, store.t("{count} views").replace("{count}", count), Modifier.size(14.dp), tint = theme.muted)
-                            Text(count, style = theme.small(0.78f, theme.muted))
+                            Row(Modifier.clipToBounds().layout { child, constraints ->
+                                val countLabel = child.measure(constraints)
+                                layout((countLabel.width * progress.value).roundToInt(), countLabel.height) {
+                                    countLabel.placeRelative(0, 0)
+                                }
+                            }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Icon(TGModernIcons.Eye, store.t("{count} views").replace("{count}", count), Modifier.size(14.dp), tint = theme.muted)
+                                Text(count, style = theme.small(0.78f, theme.muted))
+                            }
                         }
                         if (post.date > 0) {
                             val stamp = post.date.toLong()
@@ -596,9 +685,10 @@ private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, expanded: 
                                 style = if (modern) theme.style(TGTextStyle.CAPTION, color = theme.secondary) else theme.small(0.78f, theme.muted))
                         }
                     }
-                    if (expanded || news.thumbnail(post) == null) TGNewsMedia(store, news, post, modern, false, hold)
-                    var original by rememberSaveable { mutableStateOf(false) }
-                    var full by rememberSaveable { mutableStateOf(false) }
+                },
+                thumbnail = { if (thumbnail != null) TGNewsMedia(store, news, post, modern, thumbnail, progress, hold) },
+                caption = { expanded ->
+                    if (thumbnail == null) TGNewsMedia(store, news, post, modern, null)
                     var truncated by remember { mutableStateOf(false) }
                     val text = if (original) post.original.ifEmpty { post.text } else post.text
                     if (text.isNotBlank()) Text(text, style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(1f, theme.text),
@@ -617,11 +707,72 @@ private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, expanded: 
                                 maxLines = 4, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                }
-                if (!expanded && news.thumbnail(post) != null) TGNewsMedia(store, news, post, modern, true, hold)
-            }
+                })
         }
         TGEditDivider(modern)
+    }
+}
+
+/** Only the caption needs two different line wraps during the move. Measure each at its final
+ * width so long messages do not reflow on every frame. The avatar, title and media
+ * stay in the same composition and the list sees the interpolated row height. */
+@Composable
+private fun TGNewsPostLayout(progress: State<Float>, modifier: Modifier, avatar: @Composable () -> Unit,
+                             header: @Composable (Boolean) -> Unit, thumbnail: @Composable () -> Unit,
+                             caption: @Composable (Boolean) -> Unit) {
+    val compact by remember(progress) { derivedStateOf { progress.value < 1f } }
+    val expanded by remember(progress) { derivedStateOf { progress.value > 0f } }
+    Layout(modifier = if (compact && expanded) modifier.clipToBounds() else modifier, content = {
+        avatar()
+        header(expanded)
+        Column(if (expanded) Modifier.clearAndSetSemantics {} else Modifier,
+            verticalArrangement = Arrangement.spacedBy(5.dp)) { if (compact) caption(false) }
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) { if (expanded) caption(true) }
+        thumbnail()
+    }) { children, constraints ->
+        val t = progress.value
+        val width = constraints.maxWidth
+        val gap = 5.dp.roundToPx()
+        val margin = 10.dp.roundToPx()
+        val small = 21.dp.roundToPx()
+        val face = children[0].measure(Constraints(maxWidth = width))
+        val inset = (face.width + margin).coerceAtMost(width)
+        val media = children.getOrNull(4)
+        val square = if (media == null) 0 else 78.dp.roundToPx().coerceAtMost(width)
+        val compactWidth = if (media == null) width else (width - square - margin).coerceAtLeast(0)
+        val expandedWidth = width - inset
+        val titleX = lerp(small + gap, inset, t)
+        val title = children[1].measure(Constraints.fixedWidth((lerp(compactWidth, width, t) - titleX).coerceAtLeast(0)))
+        val short = children[2].measure(Constraints(maxWidth = compactWidth))
+        val long = children[3].measure(Constraints(maxWidth = expandedWidth))
+        val photoHeight = if (media == null) 0 else {
+            val ratio = (media.layoutId as TGNewsThumbnail).heightPerWidth
+            ratio?.let { (expandedWidth * it).roundToInt().coerceAtMost(320.dp.roundToPx()) } ?: 180.dp.roundToPx()
+        }
+        val photo = media?.measure(Constraints.fixed(lerp(square, expandedWidth, t), lerp(square, photoHeight, t)))
+        val headerHeight = maxOf(small, title.height)
+        val photoY = title.height + gap
+        val shortY = headerHeight + gap
+        val longY = if (photo == null) photoY else photoY + photoHeight + gap
+        val shortHeight = maxOf(square, if (short.height > 0) shortY + short.height else headerHeight)
+        val longHeight = maxOf(face.height, if (long.height > 0) longY + long.height else longY - gap)
+        layout(width, lerp(shortHeight, longHeight, t)) {
+            val x = lerp(0, inset, t)
+            val y = lerp(shortY, longY, t)
+            if (t == 0f) short.placeRelative(x, y)
+            else if (t == 1f) long.placeRelative(x, y)
+            else {
+                short.placeRelativeWithLayer(x, y) { alpha = 1f - t }
+                long.placeRelativeWithLayer(x, y) { alpha = t }
+            }
+            title.placeRelative(titleX, lerp((headerHeight - title.height) / 2, 0, t))
+            val side = lerp(small, face.width, t)
+            face.placeRelativeWithLayer((side - face.width) / 2, lerp((headerHeight - face.height) / 2, 0, t)) {
+                scaleX = side.toFloat() / face.width.coerceAtLeast(1)
+                scaleY = scaleX
+            }
+            photo?.placeRelative(width - photo.width, lerp(0, photoY, t))
+        }
     }
 }
 
@@ -715,7 +866,7 @@ private fun TGNewsPreview(store: TGStore, news: TGNews, post: TGNewsPost, action
             posts.asReversed().forEach { row ->
                 item(row.key) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        TGNewsMedia(store, news, row, modern, false)
+                        TGNewsMedia(store, news, row, modern)
                         val message: @Composable () -> Unit = {
                             if (modern) TGModernBubble(row.text, false, row.date.toLong(), store = store)
                             else if (row.text.isNotEmpty()) Text(row.text, style = theme.small(1f, theme.text))

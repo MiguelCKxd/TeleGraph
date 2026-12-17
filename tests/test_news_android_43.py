@@ -13,6 +13,54 @@ spec.loader.exec_module(native)
 
 
 class AndroidNews(unittest.TestCase):
+    def test_one_format_clock_for_both_designs_and_all_visible_rows(self):
+        source = (APP / 'TGNewsViews.kt').read_text(encoding='utf-8')
+        self.assertIn('rememberNewsFormat(list, state.settings.expanded)', source)
+        self.assertIn('format.pinchY = event.calculateCentroid().y', source)
+        self.assertIn('list.requestScrollToItem(anchor.index, -top)', source)
+        self.assertIn('if (theme.reduceMotion) {\n            format.progress.snapTo(target)', source)
+        self.assertIn('format.progress.animateTo(target', source)
+        self.assertIn('layout(width, lerp(shortHeight, longHeight, t))', source)
+        self.assertIn('lerp(square, expandedWidth, t)', source)
+        self.assertIn('lerp(square, photoHeight, t)', source)
+        self.assertNotIn('Crossfade(', source)
+
+    @unittest.skipUnless(native.kotlin_toolchain(), 'Requires Kotlin')
+    def test_format_anchors_the_readable_or_pinched_post(self):
+        # Exercise the actual selection logic with measured list entries, no Android runtime.
+        source = (APP / 'TGNewsViews.kt').read_text(encoding='utf-8')
+        helper = source[source.index('private fun List<LazyListItemInfo>.newsAnchor'):source.index('private class TGNewsFormat')]
+        program = '''
+data class LazyListItemInfo(val offset: Int, val size: Int, val contentType: String? = "newsPost")
+''' + helper + '''
+fun main() {
+    val search = LazyListItemInfo(0, 52, null)
+    val first = LazyListItemInfo(52, 126)
+    val interests = LazyListItemInfo(178, 80, null)
+    val next = LazyListItemInfo(258, 240)
+    val rows = listOf(search, first, interests, next)
+    check(rows.newsAnchor(null, 500, 44) == first)
+    check(rows.newsAnchor(355f, 500, 44) == next)
+    check(rows.newsAnchor(248f, 500, 44) == next)
+    check(rows.newsAnchor(188f, 500, 44) == first)
+    check(listOf(search).newsAnchor(null, 500, 44) == null)
+    val tall = LazyListItemInfo(-690, 810)
+    val below = LazyListItemInfo(120, 110)
+    check(listOf(tall, below).newsAnchor(null, 500, 44) == tall)
+    val sliver = LazyListItemInfo(-90, 110)
+    check(listOf(sliver, first).newsAnchor(null, 500, 44) == first)
+    check(listOf(sliver, first).newsAnchor(8f, 500, 44) == sliver)
+    check(listOf(tall, below).newsAnchor(121f, 120, 44) == tall)
+}
+'''
+        java, compiler, libs = native.kotlin_toolchain()
+        with tempfile.TemporaryDirectory() as work:
+            runner = Path(work) / 'NewsFormat.kt'
+            runner.write_text(program, encoding='utf-8')
+            subprocess.run([java, '-XX:ActiveProcessorCount=2', '-cp', compiler, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
+                            '-no-stdlib', '-no-reflect', '-classpath', libs, '-d', work, runner], check=True)
+            subprocess.run([java, '-cp', f'{work}:{libs}', 'NewsFormatKt'], check=True)
+
     def test_both_layouts_have_a_shared_route_to_the_account_settings(self):
         source = (APP / 'TGNewsViews.kt').read_text(encoding='utf-8')
         self.assertIn('if (state.showSettings) TGNewsSettingsScreen(store, modern)', source)

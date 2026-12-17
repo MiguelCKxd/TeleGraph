@@ -82,12 +82,13 @@ private fun TGDevicesTtlMenu(store: TGStore, devices: TGDevices, state: TGDevice
             devices.dayChoices.forEach { days ->
                 val on = days == state.ttl
                 DropdownMenuItem({
-                    Text(devices.daysLabel(days),
-                        style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(0.95f, if (on) theme.strong else theme.text))
+                    // 5.0.1: Clásico keeps its «✓ » and bold, as the web; Material's trailing check is Moderno's.
+                    Text((if (on && !modern) "✓ " else "") + devices.daysLabel(days),
+                        style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(0.95f, if (on) theme.strong else theme.text, bold = on))
                 }, {
                     onClose()
                     store.launch { devices.setTtl(days) }
-                }, trailingIcon = if (on) ({ Icon(Icons.Filled.Check, null, tint = theme.strong) }) else null)
+                }, trailingIcon = if (on && modern) ({ Icon(Icons.Filled.Check, null, tint = theme.strong) }) else null)
             }
         }
     }

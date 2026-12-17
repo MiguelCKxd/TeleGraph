@@ -281,7 +281,7 @@ private fun TGClassicSettingRow(store: TGStore, settings: TGSettings, row: TGSet
 @Composable
 private fun TGSettingPicture(store: TGStore, row: TGSettingRow.Picture) {
     val theme = LocalTGTheme.current
-    val url = remember(row.path, row.query) { store.client.resource(row.path, row.query) }
+    val url = remember(LocalTGResourceKey.current, row.path, row.query) { store.client.resource(row.path, row.query) }
     var failed by remember(url) { mutableStateOf(false) }
     val image by produceState<ImageBitmap?>(null, url) {
         value = fetchImage(url)

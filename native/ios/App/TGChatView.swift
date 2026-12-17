@@ -98,6 +98,11 @@ struct TGConversationList<Row: View>: View {
                             .onAppear { topInView = true }
                             .onDisappear { topInView = false }
                     }
+                    // 5.0.1: the real top says so; without it, the end of what was loaded looked the same.
+                    if conversation.reachedStart, !conversation.detached, !conversation.messages.isEmpty {
+                        TGHistoryEdge(text: conversation.store.t("Beginning of the conversation"), busy: false)
+                            .frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }
                     ForEach(lines) { item in
                         // Give LazyVStack one child per message, including during selection.
                         VStack(spacing: 0) { row(lines.line(item)) }
@@ -114,7 +119,12 @@ struct TGConversationList<Row: View>: View {
             .modifier(TGScrollBoundary())
             .modifier(TGFloatingNoteLayer(store: conversation.store))
             .overlay(alignment: .top) {
-                if conversation.loadingOlder { TGSpinner().padding(8).allowsHitTesting(false) }
+                // 5.0.1: words beside the spinner, so a slow page does not look like the top of the chat.
+                if conversation.loadingOlder {
+                    TGHistoryEdge(text: conversation.store.t("Loading earlier messages…"), busy: true)
+                        .padding(8).allowsHitTesting(false)
+                        .transition(.opacity)
+                }
             }
             .scrollDismissesKeyboard(.interactively)
             .modifier(TGScrollTracking(edges: { position in
@@ -415,7 +425,9 @@ struct TGComposerText: ViewModifier {
 struct TGChatScreen: View {
     @Environment(\.tgWindowWide) private var wideWindows
     @ObservedObject var store: TGStore
-    @ObservedObject var chats: TGChatList
+    let chats: TGChatList
+    /// 5.0.1: this chat's entry and «typing», not the whole list (see TGChatWatch).
+    @StateObject private var watch: TGChatWatch
     let seed: TGChat
     /// Phase 3e: the forum topic shown instead of the chat itself.
     var topic: TGForumTopic?
@@ -447,6 +459,7 @@ struct TGChatScreen: View {
     init(store: TGStore, chats: TGChatList, seed: TGChat, topic: TGForumTopic? = nil, comments: Int64? = nil) {
         self.store = store
         self.chats = chats
+        _watch = StateObject(wrappedValue: TGChatWatch(chats, peer: seed.id))
         self.seed = seed
         self.topic = topic
         self.comments = comments
@@ -455,7 +468,7 @@ struct TGChatScreen: View {
     }
 
     /// The chat as the list knows it (the channel, for a post's comments).
-    private var whole: TGChat { chats.chat(seed.id) ?? seed }
+    private var whole: TGChat { watch.peer == seed.id ? watch.chat ?? seed : chats.chat(seed.id) ?? seed }
     /// The chat the messages are in: for a post's comments, its discussion group.
     private var chat: TGChat { comments == nil ? whole : conversation.discussionChat(whole) }
     private var mine: Bool { conversation.shows(seed.id, topic: topic, comments: comments) }
@@ -666,7 +679,7 @@ struct TGChatScreen: View {
     }
 
     @ViewBuilder private var screen: some View {
-        let typing = comments == nil && chats.isTyping(chat.id)
+        let typing = comments == nil && watch.typing
         // In a topic, under its name: the group's; in a post's comments, the channel's.
         let status = comments != nil ? whole.name : topic != nil ? chat.name : typing ? store.t("Typing…")
             : mine && !conversation.status.isEmpty ? conversation.status : chat.online ? store.t("Online") : nil
@@ -770,7 +783,9 @@ struct TGChatScreen: View {
             }
             .frame(maxHeight: .infinity)
             if mine {
-                if conversation.canWrite {
+                if conversation.canJoin, conversation.topic == nil {
+                    TGJoinBar(store: store, conversation: conversation, modern: false)
+                } else if conversation.canWrite {
                     TGChatComposer(store: store, chat: chat, conversation: conversation, menu: messageMenu)
                 } else {
                     // forums.js: a closed topic, or one that is gone, cannot be written to.
@@ -786,6 +801,7 @@ struct TGChatScreen: View {
         // Phase 3l: the chat's own background (or the interface's picture).
         .background { ZStack { theme.background; TGChatBackdropView(store: store, wallpapers: store.wallpapers, peer: chat.id) }.ignoresSafeArea() }
         .toolbar(.hidden, for: .navigationBar)
+        .onChange(of: seed.id) { _, peer in watch.follow(peer) }
         .tgConversation(conversation, peer: seed.id, topic: topic, comments: comments, channel: whole.name,
                         covered: profile || viewer != nil || stickerPhoto != nil)
         .navigationDestination(isPresented: $profile) {
@@ -1600,5 +1616,26 @@ struct TGChatAudioControls: View {
     private static func time(_ seconds: Double) -> String {
         let total = Int(max(0, seconds))
         return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+/// 5.0.1: the label at the top of a chat: older messages on their way, or the beginning of the conversation.
+@available(iOS 17.0, *)
+struct TGHistoryEdge: View {
+    let text: String
+    let busy: Bool
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if busy { TGSpinner(color: theme.muted, size: 0.85) }
+            Text(text).font(theme.ems(0.85)).foregroundStyle(theme.muted).lineLimit(2).multilineTextAlignment(.center)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background {
+            if theme.modern { Capsule().fill(theme.bar.opacity(0.92)) }
+            else { Rectangle().fill(theme.bar.opacity(0.92)).overlay(Rectangle().stroke(theme.line)) }
+        }
+        .accessibilityElement(children: .combine)
     }
 }

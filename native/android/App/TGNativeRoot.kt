@@ -39,7 +39,7 @@ object TGNativeRoot {
         if (!isSupported(activity)) return false
         view?.let { current ->
             if (current.isAttachedToWindow && current.context === activity) {
-                bind(current, port, token)
+                setPort(port, token)
                 return true
             }
             detach(activity)
@@ -58,7 +58,7 @@ object TGNativeRoot {
     /** The core's local server restarted on another port (the app came back from the background). */
     @JvmStatic
     fun setPort(port: Int, token: String) {
-        view?.let { bind(it, port, token) }
+        store?.reconnect(port, token)
     }
 
     @JvmStatic

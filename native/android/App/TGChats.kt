@@ -302,6 +302,9 @@ class TGChats(
     private val scope: CoroutineScope,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
+    /** 5.0.1: when each peer's «typing» runs out, and the job that clears it (main thread only). */
+    private val typingUntil = HashMap<Long, Long>()
+    private val typingWatch = HashMap<Long, kotlinx.coroutines.Job>()
     private val mutable = MutableStateFlow(TGChatsState())
     val state: StateFlow<TGChatsState> = mutable.asStateFlow()
     private val api get() = store.client.api
@@ -334,6 +337,21 @@ class TGChats(
         loading?.cancel()
         searchJob?.cancel()
         mutable.value = TGChatsState()
+    }
+
+    /** Refresh missed rows in place. A first load from the old server may still be blocked. */
+    internal fun reconnected() {
+        loading?.cancel()
+        val account = wanted()
+        if (account == null || mutable.value.account != account || !mutable.value.loaded) {
+            follow()
+            return
+        }
+        mutable.update { it.copy(localPins = store.state.value.localPins) }
+        loading = scope.launch {
+            load(account)
+            if (current(account) && mutable.value.archived != null) loadArchived()
+        }
     }
 
     private fun current(account: String) = wanted() == account && mutable.value.account == account
@@ -424,14 +442,30 @@ class TGChats(
                 val typing = !data.isNull("status") && data.optString("status").isNotEmpty()
                 val until = now() + 6000
                 val action = data.optString("action").ifEmpty { null }
-                mutable.update { old ->
-                    if (!typing) old.copy(typing = old.typing - peer)
-                    else old.copy(typing = old.typing + (peer to until),
-                        actions = old.actions + (peer to (action ?: old.actions[peer] ?: "typing")))
+                // 5.0.1: a busy group repeats «typing» several times a second; each one published a new state and
+                // redrew every visible row and the open chat. The deadline is kept here, and the state changes
+                // only when someone starts or stops, or does something else (as iOS since 5.0).
+                if (!typing) {
+                    typingUntil.remove(peer)
+                    typingWatch.remove(peer)?.cancel()
+                    mutable.update { old -> if (peer in old.typing) old.copy(typing = old.typing - peer) else old }
+                    return true
                 }
-                if (typing) scope.launch {
-                    delay(6000)
-                    mutable.update { old -> if ((old.typing[peer] ?: 0) <= now()) old.copy(typing = old.typing - peer) else old }
+                typingUntil[peer] = until
+                mutable.update { old ->
+                    val doing = action ?: old.actions[peer] ?: "typing"
+                    if (peer in old.typing && old.actions[peer] == doing) old
+                    else old.copy(typing = old.typing + (peer to Long.MAX_VALUE), actions = old.actions + (peer to doing))
+                }
+                if (typingWatch[peer]?.isActive != true) typingWatch[peer] = scope.launch {
+                    while (true) {
+                        val left = (typingUntil[peer] ?: 0) - now()
+                        if (left <= 0) break
+                        delay(left)
+                    }
+                    typingUntil.remove(peer)
+                    typingWatch.remove(peer)
+                    mutable.update { old -> if (peer in old.typing) old.copy(typing = old.typing - peer) else old }
                 }
             }
             else -> return false

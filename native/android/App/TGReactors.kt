@@ -87,7 +87,9 @@ internal fun TGReactorsSheet(
             try {
                 val (page, after) = store.conversation.reactors(tool.id, value.ifEmpty { null }, if (more) next else null)
                 if (value == shown) {
-                    people = if (more) people + page.filter { it !in people } else page
+                    // 5.0.1: compare by the list's key: the same person with a changed name or date crashed it.
+                    val seen = people.mapTo(HashSet()) { "${it.peer}·${it.value}" }
+                    people = if (more) people + page.filter { seen.add("${it.peer}·${it.value}") } else page.distinctBy { "${it.peer}·${it.value}" }
                     next = after
                     failure = null
                 }

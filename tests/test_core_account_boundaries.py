@@ -91,7 +91,7 @@ class CoreAccountBoundaryTests(IsolatedAsyncioTestCase):
         await self.core.refresh_header(42)
         release.set()
         await pending
-        self.assertEqual(self.core.emit.call_args_list, [(('header', {'peer': 42, 'status': 'fresh'}),)])
+        self.assertEqual(self.core.emit.call_args_list, [(('header', {'peer': 42, 'status': 'fresh', 'can_join': False}),)])
         self.core.emit.reset_mock()
         async def changed(peer):
             self.core.accounts.current = 'two'

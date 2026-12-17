@@ -121,7 +121,7 @@ internal fun rememberStickerPicture(url: String, onFailure: () -> Unit = {}): Im
 internal fun TGStickerImage(store: TGStore, id: String, emoji: String, side: Dp, modifier: Modifier = Modifier,
                             client: TGClient = store.client, label: String? = null) {
     val owner = client.windowAccount ?: store.state.value.account
-    val url = remember(client, owner, id) {
+    val url = remember(client, LocalTGResourceKey.current, owner, id) {
         (owner?.let(client::forAccount) ?: client).resource("/sticker", mapOf("id" to id))
     }
     val failed = remember(url) { mutableStateOf(false) }
@@ -139,7 +139,8 @@ internal fun TGStickerImage(store: TGStore, id: String, emoji: String, side: Dp,
 /** A reaction's emoji, or the picture of a custom emoji reaction (app.js reactionEmoji). */
 @Composable
 internal fun TGReactionEmoji(store: TGStore, value: String, style: TextStyle, side: Dp, client: TGClient = store.client) {
-    if (tgCustomReaction(value)) TGStickerImage(store, value, "◆", side, client = client)
+    // 5.0.1: TalkBack read the placeholder «◆» aloud.
+    if (tgCustomReaction(value)) TGStickerImage(store, value, store.t("Reactions"), side, client = client)
     else {
         val frame by standardFrame(store, value, client = client)
         frame?.let { Image(it, value, Modifier.size(side)) } ?: Text(value, style = style)
@@ -351,11 +352,13 @@ internal fun TGStickerSheet(
                         DropdownMenu(choosing, { choosing = false }, containerColor = theme.fill(theme.panel), shape = theme.buttonShape) {
                             state.choices.forEachIndexed { index, choice ->
                                 DropdownMenuItem({
-                                    Text(choice.label(store), style = theme.small(0.95f, if (index == state.chosen) theme.strong else theme.text))
+                                    // 5.0.1: Clásico marks the chosen set in bold, as the web; Material's check is Moderno's.
+                                    Text(choice.label(store), style = theme.small(0.95f, if (index == state.chosen) theme.strong else theme.text,
+                                        bold = index == state.chosen))
                                 }, {
                                     choosing = false
                                     scope.launch { picker.choose(index) }
-                                }, trailingIcon = if (index == state.chosen) ({ Icon(Icons.Filled.Check, null, tint = theme.strong) }) else null)
+                                })
                             }
                         }
                     }

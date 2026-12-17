@@ -625,6 +625,8 @@ private final class TGMenuWindow: UIWindow {
     let lifted: Binding<Bool>
     var read: String?
     var reads: Task<Void, Never>?
+    /// 5.0.1: the system menu came up (willDisplayMenuFor). A press released before that never ends.
+    var displayed = false
     var watch: [NSObjectProtocol] = []
     var changes: AnyCancellable?
     var pending: (@MainActor () -> Void)?
@@ -674,6 +676,12 @@ extension TGMessageMenuHost {
         defer { TGAlbumTile.pressed = nil }
         guard let menu = lift(anchor) else { return nil }
         native = menu
+        // 5.0.1: a press let go before the menu appears gets no willEndFor: the lifted copy stayed over a list
+        // that still scrolled, with the real message hidden, until the next press. Clear it if no menu came.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self, weak menu] in
+            guard let self, let menu, self.native === menu, !menu.displayed else { return }
+            self.closeNative(menu)
+        }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self, weak menu] _ in
             guard let self, let menu else { return nil }
             return menu.content.menu(read: menu.read, perform: self.perform)
@@ -693,6 +701,7 @@ extension TGMessageMenuHost {
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration,
                                 animator: UIContextMenuInteractionAnimating?) {
         guard let menu = native else { return }
+        menu.displayed = true
         let effect = UIBlurEffect(style: menu.content.store.theme.dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
         menu.window.isHidden = false
         if let animator, !still {

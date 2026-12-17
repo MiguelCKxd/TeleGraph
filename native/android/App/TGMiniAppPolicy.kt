@@ -73,7 +73,14 @@ internal object TGMiniAppPolicy {
     /** Canonical origin for the bridge. No IP literals (including Chrome's short/hex forms), local
      * names, userinfo, or non-HTTPS requests. Subresources may use other public HTTPS origins. */
     fun origin(raw: String): String? {
-        val uri = parse(raw) ?: return null
+        // 5.0.1: only the scheme and authority decide the origin. The whole address went through java.net.URI,
+        // which refuses what browsers accept in a path or query («|», «[ ]», «{ }», «^»: Google Fonts' family=A|B,
+        // APIs' filter[x]=): those requests got a 403 and the app broke.
+        if (raw.length > 65536) return null
+        val start = raw.indexOf("://")
+        if (start <= 0) return null
+        val end = raw.indexOfAny(charArrayOf('/', '?', '#'), start + 3).let { if (it < 0) raw.length else it }
+        val uri = parse(raw.substring(0, end)) ?: return null
         if (!uri.scheme.equals("https", true)) return null
         val host = uri.host.lowercase()
         if (host.length > 253 || '.' !in host || local.any { host == it || host.endsWith(".$it") }) return null

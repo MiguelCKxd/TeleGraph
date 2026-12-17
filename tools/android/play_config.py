@@ -22,6 +22,14 @@ def keep_alive_permission(play):
     return PERMISSION.format('SPECIAL_USE' if play else 'REMOTE_MESSAGING')
 
 
+def keep_alive_source(source, play):
+    """If PackageManager cannot find the service, start with the type declared in this build."""
+    if not play:
+        return source
+    return source.replace('ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING',
+                          'ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE')
+
+
 def keep_alive_service(text, play):
     """The manifest with KeepAliveService and its permission declared for this build only."""
     unused = re.escape(PERMISSION.format('REMOTE_MESSAGING' if play else 'SPECIAL_USE'))

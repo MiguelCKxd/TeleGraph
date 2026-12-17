@@ -240,7 +240,7 @@ def android_firebase(project, configuration):
 
 
 def ios_release_optimizations(text):
-    """4.2: Release builds of the iPhone and Apple Watch apps as one module.
+    """4.2: Release builds of the iPhone and Apple Watch apps as one module, without local symbols (5.0.1).
 
     Briefcase's template compiles Release file by file: nothing is optimized across files. With whole-module
     optimization, SwiftUI's views and generics are specialized and inlined across the app. Testability stays on:
@@ -252,6 +252,11 @@ def ios_release_optimizations(text):
         body = block.group(0).replace('ENABLE_TESTABILITY = NO;', 'ENABLE_TESTABILITY = YES;')
         if 'SWIFT_VERSION = ' in body and 'SWIFT_COMPILATION_MODE' not in body:
             body = re.sub(r'(\n(\s*)SWIFT_VERSION = [^;]+;)', r'\1\n\2SWIFT_COMPILATION_MODE = wholemodule;', body, count=1)
+        # 5.0.1: archives shipped every local symbol (97 000 of them, 35 MB of the phone binary's 55 MB). Strip
+        # only those: what -rdynamic exports for Python stays, and crash reports are symbolicated from the dSYM.
+        if 'PRODUCT_NAME = ' in body and 'STRIP_STYLE' not in body:
+            body = re.sub(r'(\n(\s*)PRODUCT_NAME = [^;]+;)',
+                          r'\1\n\2STRIP_INSTALLED_PRODUCT = YES;\n\2STRIP_STYLE = non-global;', body, count=1)
         return body
     return re.sub(r'/\* Release \*/ = \{\s*isa = XCBuildConfiguration;.*?name = Release;', release, text, flags=re.S)
 
@@ -289,6 +294,53 @@ def ios_phone_privacy(project, text):
             text, count = line.subn(lambda m: m[0] + '\n' + m[1] + entry, text)
             if count != 1:
                 raise ValueError('Could not locate the iPhone storyboard in its resources and group')
+    return text
+
+
+# App Store Connect warning 90626: every SiriKit intent in INIntentsSupported (configure_siri.py) needs
+# example phrases in the development language, in AppIntentVocabulary.plist. Only Siri reads them.
+SIRI_PHRASES = {
+    'INSendMessageIntent': ['Send a message to Ana with TeleGraph', 'Tell Luis I am on my way in TeleGraph'],
+    'INSearchForMessagesIntent': ['Read my new TeleGraph messages', 'Do I have new messages in TeleGraph'],
+    'INSetMessageAttributeIntent': ['Mark my TeleGraph messages as read'],
+}
+
+
+def ios_siri_vocabulary(project, text):
+    """Add en.lproj/AppIntentVocabulary.plist with the Siri example phrases to the phone's bundle."""
+    import plistlib
+
+    folder = project.parent.parent / 'TGASCII' / 'en.lproj'
+    folder.mkdir(parents=True, exist_ok=True)
+    phrases = [{'IntentName': name, 'IntentExamples': examples} for name, examples in SIRI_PHRASES.items()]
+    (folder / 'AppIntentVocabulary.plist').write_bytes(plistlib.dumps({'IntentPhrases': phrases}))
+    group = '50A500000000000000000003'
+    ref = '50A500000000000000000004'
+    resource = '50A500000000000000000005'
+    if resource in text:
+        return text
+    entries = (
+        ('PBXFileReference', f'{ref} /* en */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.xml; '
+         'name = en; path = en.lproj/AppIntentVocabulary.plist; sourceTree = "<group>"; };'),
+        ('PBXBuildFile', f'{resource} /* AppIntentVocabulary.plist in Resources */ = {{isa = PBXBuildFile; '
+         f'fileRef = {group} /* AppIntentVocabulary.plist */; }};'),
+        ('PBXVariantGroup', f'{group} /* AppIntentVocabulary.plist */ = {{\n\t\t\tisa = PBXVariantGroup;\n'
+         f'\t\t\tchildren = (\n\t\t\t\t{ref} /* en */,\n\t\t\t);\n\t\t\tname = AppIntentVocabulary.plist;\n'
+         '\t\t\tsourceTree = "<group>";\n\t\t};'),
+        ('/* InfoPlist.strings */,', f'{group} /* AppIntentVocabulary.plist */,'),
+        ('/* InfoPlist.strings in Resources */,', f'{resource} /* AppIntentVocabulary.plist in Resources */,'),
+    )
+    for anchor, entry in entries:
+        if anchor.startswith('PBX'):
+            anchor = f'/* Begin {anchor} section */'
+            if text.count(anchor) != 1:
+                raise ValueError(f'Missing Xcode section for the Siri vocabulary: {anchor}')
+            text = text.replace(anchor, anchor + '\n\t\t' + entry)
+        else:
+            line = re.compile(r'^([ \t]*)[^\n]*' + re.escape(anchor) + r'$', re.M)
+            text, count = line.subn(lambda m: m[0] + '\n' + m[1] + entry, text)
+            if count != 1:
+                raise ValueError('Could not locate InfoPlist.strings in the phone resources and group')
     return text
 
 
@@ -499,11 +551,12 @@ if platform == 'android':
                 text = text.replace('<application', f'<uses-feature android:name="{feature}" android:required="false" />\n    <application', 1)
         # The keep-alive service: remoteMessaging, or specialUse in the Google Play build (play_config.py).
         sys.path.insert(0, str(Path(__file__).resolve().parent / 'android'))
-        from play_config import keep_alive_service
+        from play_config import keep_alive_service, keep_alive_source
         text = keep_alive_service(text, STORE == 'play')
         java = build / 'android' / 'gradle' / 'app' / 'src' / 'main' / 'java' / 'org' / 'tgas' / 'keepalive'
         java.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(Path(__file__).with_name('android') / 'KeepAliveService.java', java / 'KeepAliveService.java')
+        source = (Path(__file__).with_name('android') / 'KeepAliveService.java').read_text(encoding='utf-8')
+        (java / 'KeepAliveService.java').write_text(keep_alive_source(source, STORE == 'play'), encoding='utf-8')
         calls = java.parent / 'calls'
         calls.mkdir(exist_ok=True)
         shutil.copyfile(Path(__file__).with_name('android') / 'CallCallbacks.java', calls / 'CallCallbacks.java')
@@ -725,6 +778,7 @@ elif platform == 'ios':
             from prune_ios_support import clean_incremental_frameworks
             text = clean_incremental_frameworks(text)
         text = ios_phone_privacy(project, text)
+        text = ios_siri_vocabulary(project, text)
         text = ios_release_optimizations(text)
         project.write_text(ios_calls_framework(project, text))
     # ITMS-91061: Apple requires a privacy manifest in every framework that

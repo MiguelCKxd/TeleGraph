@@ -1,6 +1,7 @@
 // 4.0 phase 2a: the chat list of the native interface on iOS, fed by `chats`, `folders`, `archived`
 // and the `chats` / `chat` / `chat_patch` / `typing` events, as app.js's EVENTS and drawChatList() do
 // (and native/android/App/TGChats.kt on Android). The screens read it; only it calls the core.
+import Combine
 import Foundation
 import SwiftUI
 
@@ -898,5 +899,43 @@ extension TGChatList {
             guard current(account), store.revision == revision else { return }
             _ = try? await api.recentSearches(account: .string(account), scope: .string(scope), query: .string(query))
         }
+    }
+}
+
+/// 5.0.1: the open chat's own entry in the list and whether someone types there, published only when those
+/// change. Observing the whole list, a new message or «typing» in any other chat drew the open chat again.
+@available(iOS 17.0, *)
+@MainActor
+final class TGChatWatch: ObservableObject {
+    @Published private(set) var chat: TGChat?
+    @Published private(set) var typing = false
+    private(set) var peer: Int64
+    private weak var chats: TGChatList?
+    private var watching: AnyCancellable?
+
+    init(_ chats: TGChatList, peer: Int64) {
+        self.chats = chats
+        self.peer = peer
+        chat = chats.chat(peer)
+        typing = chats.isTyping(peer)
+        // objectWillChange comes before the change: read the list once it is done.
+        watching = chats.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.refresh() }
+        }
+    }
+
+    /// The same screen showing another chat (the side of a wide window).
+    func follow(_ peer: Int64) {
+        guard peer != self.peer else { return }
+        self.peer = peer
+        refresh()
+    }
+
+    private func refresh() {
+        guard let chats else { return }
+        let now = chats.chat(peer)
+        if now != chat { chat = now }
+        let typing = chats.isTyping(peer)
+        if typing != self.typing { self.typing = typing }
     }
 }

@@ -4,6 +4,7 @@
 // for the previous or next story, holding it pauses, a swipe to the side turns a cube to the next person and
 // a swipe down closes it. The model is TGStories.swift; as native/android/App/TGStoriesViews.kt.
 import AVFoundation
+import ImageIO
 import PhotosUI
 import SwiftUI
 
@@ -679,17 +680,21 @@ struct TGStoryViewer: View {
         }
         // The app's short messages stay under the viewer: they show here, under the header.
         .overlay(alignment: .top) {
-            if let line = store.toast {
-                Text(line).font(modern ? theme.font(.footnote) : theme.ems(0.85)).foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(.black.opacity(0.6), in: Capsule())
-                    .padding(.top, 92).padding(.horizontal, 24)
-                    .transition(.opacity)
-                    .allowsHitTesting(false)
+            TGStatusReader(notices: store.status) { notices in
+                ZStack {
+                    if let line = notices.toast {
+                        Text(line).font(modern ? theme.font(.footnote) : theme.ems(0.85)).foregroundStyle(.white)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(.black.opacity(0.6), in: Capsule())
+                            .padding(.top, 92).padding(.horizontal, 24)
+                            .transition(.opacity)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.2), value: notices.toast)
             }
         }
-        .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.2), value: store.toast)
         .offset(y: max(0, drag.height))
         .scaleEffect(1 - pull * 0.15)
         .opacity(shown ? 1 : 0)
@@ -745,7 +750,8 @@ struct TGStoryViewer: View {
         typing = false
         withAnimation(theme.reduceMotion ? nil : .easeIn(duration: 0.18)) {
             shown = false
-            drag = .zero
+            // 5.0.1: a drag to close carries on off the screen instead of springing back first (as the viewer).
+            if drag != .zero { drag = CGSize(width: 0, height: drag.height >= 0 ? 600 : -600) }
         }
         Task {
             try? await Task.sleep(nanoseconds: 200_000_000)
@@ -762,7 +768,8 @@ struct TGStoryViewer: View {
         ZStack {
             Color.black
             if let story {
-                TGStoryMedia(store: store, address: { stories.url(group, story, view: $0) }, video: story.video,
+                TGStoryMedia(store: store, key: TGLargePictures.key(stories.account, group.peer, story.id),
+                             address: { stories.url(group, story, view: $0) }, video: story.video,
                              stopped: stopped || !active, modern: modern,
                              ready: {
                                  guard active else { return }
@@ -773,6 +780,16 @@ struct TGStoryViewer: View {
                              ended: { if active { stories.move(1) } })
                     .id("\(group.peer)/\(story.id)")
                     .accessibilityLabel(story.caption.isEmpty ? stories.name(group) : story.caption)
+                    // 5.0.1: the next photo of this person is fetched while this one shows.
+                    .task(id: active ? "\(group.peer)/\(story.id)" : "") {
+                        guard active, group.stories.indices.contains(index + 1) else { return }
+                        let next = group.stories[index + 1]
+                        guard !next.video else { return }
+                        try? await Task.sleep(for: .milliseconds(300))
+                        guard !Task.isCancelled else { return }
+                        _ = await TGLargePictures.load(TGLargePictures.key(stories.account, group.peer, next.id),
+                                                       stories.url(group, next, view: UUID().uuidString))
+                    }
             }
             if active { touchArea }
             VStack(spacing: 0) {
@@ -1005,6 +1022,8 @@ struct TGStoryViewer: View {
 @available(iOS 17.0, *)
 private struct TGStoryMedia: View {
     @ObservedObject var store: TGStore
+    /// 5.0.1: the story's place in the memory of photos (TGLargePictures).
+    let key: String
     /// The address for one showing: the core downloads it once for it.
     let address: (String) -> URL
     let video: Bool
@@ -1019,6 +1038,7 @@ private struct TGStoryMedia: View {
     @State private var started = false
     @State private var watcher: Any?
     @State private var view = UUID().uuidString
+    @State private var picture: UIImage?
 
     private var url: URL { address(view) }
 
@@ -1030,12 +1050,12 @@ private struct TGStoryMedia: View {
                 if let player { TGStoryPlayerView(player: player) }
                 if !started { ProgressView().tint(.white) }
             } else {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image): image.resizable().scaledToFit().onAppear(perform: ready)
-                    case .failure: Color.clear.onAppear { failed = true }
-                    default: ProgressView().tint(.white)
-                    }
+                // 5.0.1: from memory at once when it was seen or fetched ahead; decoded at screen size off the
+                // main thread otherwise (AsyncImage kept nothing and decoded the full photo while drawing).
+                if let shown = picture ?? TGLargePictures.cached(key) {
+                    Image(uiImage: shown).resizable().scaledToFit()
+                } else {
+                    ProgressView().tint(.white)
                 }
             }
         }
@@ -1051,9 +1071,25 @@ private struct TGStoryMedia: View {
             ended()
         }
         .task(id: player.map(ObjectIdentifier.init)) { await watch() }
+        .task(id: key) {
+            guard !video else { return }
+            if let known = TGLargePictures.cached(key) {
+                picture = known
+                ready()
+                return
+            }
+            guard let loaded = await TGLargePictures.load(key, url), !Task.isCancelled else {
+                if !Task.isCancelled { failed = true }
+                return
+            }
+            picture = loaded
+            ready()
+        }
     }
 
     private func begin() {
+        // 5.0.1: flipping quickly appeared again before disappearing; the previous player kept playing sound.
+        stop()
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         let player = AVPlayer(url: url)
         watcher = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { time in
@@ -1131,5 +1167,50 @@ private struct TGCubeFace: ViewModifier, Animatable {
                 .rotation3DEffect(.degrees(turn * 90), axis: (x: 0, y: 1, z: 0), anchor: turn < 0 ? .trailing : .leading, perspective: 0.4)
                 .offset(x: turn * box.size.width)
         }
+    }
+}
+
+/// 5.0.1: story photos and the viewer's pictures kept in memory for a while, and the next ones fetched ahead:
+/// a tap shows them at once instead of a spinner. Decoded off the main thread (AsyncImage kept nothing and
+/// decoded the whole photo while drawing it).
+@available(iOS 17.0, *)
+@MainActor
+enum TGLargePictures {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 12
+        cache.totalCostLimit = 160 * 1024 * 1024
+        return cache
+    }()
+    private static var loading: [NSString: Task<UIImage?, Never>] = [:]
+
+    static func key(_ account: String?, _ peer: Int64, _ story: Int64) -> String { "\(account ?? "")/\(peer)/\(story)" }
+
+    static func cached(_ key: String) -> UIImage? { cache.object(forKey: key as NSString) }
+
+    static func load(_ key: String, _ url: URL, side: Int = 2560) async -> UIImage? {
+        let name = key as NSString
+        if let image = cache.object(forKey: name) { return image }
+        let task = loading[name] ?? Task { () -> UIImage? in
+            defer { loading[name] = nil }
+            guard let (data, response) = try? await URLSession.shared.data(from: url),
+                  (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            let image = await Task.detached(priority: .userInitiated) { downsample(data, side: side) }.value
+            if let image, let cg = image.cgImage { cache.setObject(image, forKey: name, cost: cg.bytesPerRow * cg.height) }
+            return image
+        }
+        loading[name] = task
+        return await task.value
+    }
+
+    private nonisolated static func downsample(_ data: Data, side: Int) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceShouldCacheImmediately: true,
+                  kCGImageSourceThumbnailMaxPixelSize: side,
+              ] as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
     }
 }

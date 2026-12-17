@@ -48,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -477,8 +478,9 @@ fun TGLogo(store: TGStore, modifier: Modifier = Modifier) {
     val query = theme.brandLogo.ifEmpty {
         mapOf("variant" to "title-short", "color" to "default", "theme" to if (theme.dark) "dark" else "light")
     }
-    val url = remember(store.client, query) { store.client.resource("/logo", query + ("face" to "3")) }
-    val image = rememberTGImage(url, logoCache)
+    val image = key(store.client, query) {
+        rememberTGImage(logoCache) { store.client.resource("/logo", query + ("face" to "3")) }
+    }
     Box(modifier, contentAlignment = Alignment.Center) {
         val picture = image
         if (picture != null) {

@@ -44,6 +44,38 @@ class MobileNews:
     def _news_policy(self):
         return sorted(ignored_reasons(getattr(self.backend, '_capability_config', None) or {}))
 
+    # 5.0.1: the messages of the News pages served lately, so their pictures do not cost a Telegram request each
+    # (news posts are never in `histories`). Bounded and short-lived: a file reference does not last forever.
+    NEWS_MEDIA_LIMIT = 400
+    NEWS_MEDIA_SECONDS = 30 * 60
+
+    def remember_news_media(self, account, messages):
+        from collections import OrderedDict
+        from telethon import utils
+        store = getattr(self, '_news_media', None)
+        if store is None:
+            store = self._news_media = OrderedDict()
+        now = time.monotonic()
+        for message in messages:
+            try:
+                key = (account, utils.get_peer_id(message.peer_id), message.id)
+            except (TypeError, ValueError, AttributeError):
+                continue
+            store.pop(key, None)
+            store[key] = (now, message)
+        while len(store) > self.NEWS_MEDIA_LIMIT:
+            store.popitem(last=False)
+
+    def news_media(self, account, peer, ident):
+        store = getattr(self, '_news_media', None)
+        entry = store.get((account, peer, ident)) if store else None
+        if entry is None:
+            return None
+        if time.monotonic() - entry[0] > self.NEWS_MEDIA_SECONDS:
+            store.pop((account, peer, ident), None)
+            return None
+        return entry[1]
+
     def _keep_news(self, account, section, rows):
         path = self._news_kept(account, section)
         partial = path.with_name(path.name + '.partial')
@@ -173,7 +205,8 @@ class MobileNews:
         from tg_ascii.news_feed import news_page
         reader.check_page(token, section, edition)
         metadata = {}
-        options = dict(embedded_previews=True)
+        kept = []
+        options = dict(embedded_previews=True, keep=kept)
         if section == 'for_you':
             options.update(query=query, refresh=refresh, metadata=metadata)
 
@@ -205,6 +238,7 @@ class MobileNews:
         if interests >= 0:
             result['interests_at'] = sum(id(row) in before for row in rows)
         reader.actions.register(section, rows, metadata, query)
+        self.remember_news_media(reader.account, kept)
         if head and (rows or not result.get('more')):
             self._keep_news(reader.account, section, rows)
         return result

@@ -233,6 +233,7 @@ struct TGModernProfileScreen: View {
             if !status.isEmpty {
                 Text(status).font(theme.font(.subheadline)).foregroundStyle(ink?.opacity(0.8) ?? theme.secondary)
                     .contentTransition(.opacity)
+                    .animation(theme.spring, value: status)
             }
             if let badges = model.profile?.badges, !badges.isEmpty {
                 HStack(spacing: 6) {

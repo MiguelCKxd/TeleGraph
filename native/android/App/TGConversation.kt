@@ -482,6 +482,9 @@ data class TGConversationState(
     val pending: List<TGPending> = emptyList(),
     /** The header's line under the name («online», «last seen…», «3 members»). */
     val status: String = "",
+    /** 5.0.1: a group or channel the account is not in: «Join» takes the composer's place. */
+    val canJoin: Boolean = false,
+    val joining: Boolean = false,
     /** The draft as the core keeps it: the composer starts from it. */
     val draft: String = "",
     val draftReply: Long? = null,
@@ -621,6 +624,9 @@ class TGConversation(
     private val api get() = store.client.api
     private var composeSession = 0L
     private var loading: Job? = null
+    private var openingConnection: Any? = null
+    // A server move can interrupt the reply even before the first outbox event arrives.
+    private var sendingOn: Any? = null
     // close(peer) clears the core's active peer. Only reopening a peer whose
     // final draft and close are still in flight needs to wait for them.
     private val closing = java.util.concurrent.ConcurrentHashMap<Long, Job>()
@@ -701,6 +707,51 @@ class TGConversation(
         if (shell.locked || shell.stage != TGStage.READY || shell.account != mutable.value.account) close()
     }
 
+    /** Keep the composer and its session intact. Never repeat a send on the new server. */
+    internal fun reconnected() {
+        val old = mutable.value
+        val peer = old.peer ?: return
+        val connection = store.client.connectionKey
+        if (openingConnection === connection) return
+        val discussion = old.discussion
+        if (old.loading) {
+            loading?.cancel()
+            if (discussion != null) loadComments(discussion, old.account)
+            else loadChat(peer, old.topic, old.account, old.preview)
+            return
+        }
+        openingConnection = connection
+        // The outbox and delivery events may both have fallen between the two listeners.
+        // Refresh just that page, preserving the read mode and any newer events or edits.
+        val interrupted = sendingOn != null && sendingOn !== connection
+        if (interrupted) sendingOn = null
+        if (old.detached || (!interrupted && old.pending.none { it.state == "sending" })) return
+        val owner = old.account ?: return
+        val session = composeSession
+        loading = scope.launch {
+            if (connection !== store.client.connectionKey || session != composeSession) return@launch
+            val bound = store.client.forAccount(owner).api
+            val answer = try {
+                when {
+                    discussion != null -> bound.comments(peer = discussion.source, id = discussion.post)
+                    old.topic != null -> bound.forumOpen(peer = peer, topicId = old.topic.id, account = owner)
+                    else -> bound.open(peer = peer, read = !old.preview, account = owner)
+                } as? JSONObject ?: return@launch
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                return@launch
+            }
+            if (!answer.has("outbox") || !answer.has("messages")) return@launch
+            val page = answer.chatPage()
+            if (connection !== store.client.connectionKey || session != composeSession || !current(peer, owner, place(old))) return@launch
+            val pending = TGPending.list(answer.opt("outbox"), old.threadRoot)
+            mutable.update {
+                if (it.detached) it else it.copy(messages = mergeOrdered(page, it.messages),
+                    pending = if (it.pending === old.pending) pending else it.pending)
+            }
+        }
+    }
+
     /** Parse and order only the incoming page off the UI thread, never the existing history.
      * The caller checks the conversation again once back on its dispatcher. */
     private suspend fun JSONObject.chatPage(): List<TGMessage> {
@@ -764,11 +815,17 @@ class TGConversation(
             kotlinx.coroutines.delay(SCHEDULED_DELAY_MS)
             if (current(peer, account, null)) showTool(TGMessageTool.Scheduled)
         }
+        loadChat(peer, topic, account, previewing)
+    }
+
+    private fun loadChat(peer: Long, topic: TGForumTopic?, account: String?, previewing: Boolean) {
+        val connection = store.client.connectionKey
+        openingConnection = connection
         val previous = closing[peer]
         val session = composeSession
         loading = scope.launch {
             previous?.join()
-            if (session != composeSession) return@launch
+            if (session != composeSession || connection !== store.client.connectionKey) return@launch
             val answer = if (topic != null) {
                 // A topic's messages come with its answer; no `history` follows.
                 try {
@@ -782,7 +839,7 @@ class TGConversation(
                     return@launch
                 }
             } else runCatching { api.open(peer = peer, read = if (previewing) false else Unset) as? JSONObject }.getOrNull()
-            if (!current(peer, account, topic?.id)) return@launch
+            if (connection !== store.client.connectionKey || session != composeSession || !current(peer, account, topic?.id)) return@launch
             // The chat's own translation (a topic's is not asked for here).
             if (topic == null) mutable.update { adoptTranslation(it, answer, fresh = true) }
             if (answer == null) {
@@ -830,13 +887,20 @@ class TGConversation(
         close()
         val account = store.state.value.account
         val asked = TGDiscussion(source, post, channel)
-        val spot = source to post
         mutable.value = TGConversationState(peer = source, account = account, discussion = asked, loading = true)
+        loadComments(asked, account)
+    }
+
+    private fun loadComments(asked: TGDiscussion, account: String?) {
+        val (source, post) = asked
+        val spot = source to post
+        val connection = store.client.connectionKey
+        openingConnection = connection
         val previous = closing[source]
         val session = composeSession
         loading = scope.launch {
             previous?.join()
-            if (session != composeSession) return@launch
+            if (session != composeSession || connection !== store.client.connectionKey) return@launch
             val answer = try {
                 api.comments(peer = source, id = post) as? JSONObject
             } catch (error: Exception) {
@@ -901,6 +965,7 @@ class TGConversation(
         val old = mutable.value
         val peer = old.peer ?: return
         composeSession++
+        sendingOn = null
         loading?.cancel()
         draftJob?.cancel()
         draftJob = null
@@ -927,15 +992,17 @@ class TGConversation(
         val previous = peers.mapNotNull { closing[it] }.distinct()
         val task = scope.launch {
             previous.forEach { it.join() }
+            // Neither a delayed write nor close may target this peer in a newly selected account.
+            val original = store.client.forAccount(old.account ?: return@launch).api
             if (unsaved) writes.withLock {
                 runCatching {
-                    if (files.isEmpty()) api.draft(peer = peer, account = old.account, text = old.composerText, formats = formats,
+                    if (files.isEmpty()) original.draft(peer = peer, account = old.account, text = old.composerText, formats = formats,
                         custom = custom, reply = old.replyTo ?: JSONObject.NULL, files = JSONArray(), threadRoot = thread)
-                    else api.draft(peer = peer, account = old.account, text = old.composerText, formats = formats, custom = custom,
+                    else original.draft(peer = peer, account = old.account, text = old.composerText, formats = formats, custom = custom,
                         reply = old.replyTo ?: JSONObject.NULL, files = JSONArray(files), threadRoot = thread, photoQuality = old.photoQuality)
                 }
             }
-            runCatching { api.close(peer = peer) }
+            runCatching { original.close(peer = peer) }
         }
         peers.forEach { closing[it] = task }
         task.invokeOnCompletion { peers.forEach { closing.remove(it, task) } }
@@ -1401,6 +1468,7 @@ class TGConversation(
             } else {
                 val thread = thread(old)
                 val topic = topicOf(old)
+                if (current(peer, old.account, place(old))) sendingOn = store.client.connectionKey
                 run(peer, old.account) {
                     val quiet: Any = if (silent) true else Unset
                     val later: Any = schedule ?: Unset
@@ -1413,6 +1481,7 @@ class TGConversation(
                 }
                     // The core clears the draft with the message (a save that was on its way went first).
                     .also { sent ->
+                        sendingOn = null
                         if (sent && current(peer, old.account)) {
                             draftFiles = emptyList()
                             mutable.update { it.copy(draft = "", draftReply = null) }
@@ -1466,6 +1535,33 @@ class TGConversation(
         }
         replace(message.copy(reactions = list.filter { it.count > 0 }))
         return run(peer, old.account) { api.react(peer = peer, id = id, value = value) }
+    }
+
+    /** 5.0.1: joins the open group or channel from its own screen. A channel that asks an admin to approve keeps
+     * the bar and says so; an action queued while offline joins when the connection returns. */
+    fun join() {
+        val state = mutable.value
+        val peer = state.peer ?: return
+        val account = state.account
+        if (!state.canJoin || state.joining || state.topic != null) return
+        mutable.update { it.copy(joining = true) }
+        scope.launch {
+            val result = answer(peer, account) { api.join(peer = peer) }
+            if (!current(peer, account)) return@launch
+            val answer = result as? JSONObject
+            when {
+                result === FAILED -> Unit
+                queued(result) -> store.showToast(store.t("Accion guardada; se enviara al volver la conexion."))
+                answer?.optBoolean("requested") == true ->
+                    store.showToast(store.t("Solicitud enviada. Un administrador debe aprobarla."))
+                else -> store.play(TGHaptic.SUCCESS)
+            }
+            mutable.update {
+                if (it.peer != peer) it
+                else it.copy(joining = false, canJoin = it.canJoin && (result === FAILED || queued(result) ||
+                    answer?.optBoolean("requested") == true))
+            }
+        }
     }
 
     private suspend fun run(peer: Long, account: String?, work: suspend () -> Any?): Boolean =
@@ -2325,7 +2421,11 @@ class TGConversation(
                 // The latest messages again: the earlier pages already loaded stay before them (app.js).
                 val oldest = fresh.firstOrNull()?.id ?: Long.MAX_VALUE
                 mutable.update {
-                    adoptTranslation(retranslate(it, fresh).copy(messages = it.messages.takeWhile { m -> m.id < oldest } + fresh,
+                    // 5.0.1: a catch-up resends up to 400 messages; the unchanged ones keep their object, so Compose
+                    // skips their bubbles instead of redrawing every one on screen.
+                    val known = it.messages.associateBy { m -> m.id }
+                    val kept = fresh.map { m -> known[m.id]?.takeIf { old -> old == m } ?: m }
+                    adoptTranslation(retranslate(it, kept).copy(messages = it.messages.takeWhile { m -> m.id < oldest } + kept,
                         loading = false), data)
                 }
                 translatePending()
@@ -2437,7 +2537,11 @@ class TGConversation(
                 draftQuality = quality
             }
             // A post's comments say «Comments» and the channel's name instead.
-            "header" -> if (mine && state.discussion == null) mutable.update { it.copy(status = data!!.optString("status")) }
+            "header" -> if (mine && state.discussion == null) mutable.update {
+                val header = data!!
+                it.copy(status = header.optString("status"),
+                    canJoin = if (header.has("can_join")) header.optBoolean("can_join") else it.canJoin)
+            }
             else -> return false
         }
         return true

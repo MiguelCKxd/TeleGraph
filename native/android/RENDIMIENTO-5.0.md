@@ -253,3 +253,102 @@ Se recuperaron los 850 px en las 36 repeticiones. Los doce pares de capturas de 
 - Dos guiones web adicionales agotaron la espera tanto en `485701e` como en la revisión final. En `mobile_navigation.cjs:211` el doble devuelve `null` en la respuesta del diálogo nativo y espera la hoja alternativa. En `gallery_jump.cjs:235` espera «Confirm» en un formulario que muestra «Compartir». Los dos recorridos se comprobaron por separado en ambas revisiones con la respuesta `{handled:false}` y el botón actual. Los guiones originales permanecen intactos.
 - La batería de 1297 pruebas de móvil sobre una copia aislada de `e1a89ea`, con Playwright, Chrome y la copia local de PyTgCalls, dio 1296 correctas y un fallo, sin omisiones. La prueba JVM `test_native_store_40.AndroidStore.test_store_signs_in_against_the_server` agotó los diez segundos en `test_native_store_40.py:826`, al reabrir el chat ficticio tras guardar un borrador con emoji. El mismo caso pasó y falló en pruebas aisladas de ambas revisiones. La última repetición sin limitar los procesadores de Java volvió a fallar en esa línea. Las entradas Kotlin del ensayo son idénticas entre ambas versiones. El fallo es intermitente y no se ha determinado su causa. No se modificaron el almacén, la persistencia ni el tiempo de espera del test. La prueba usa `Dispatchers.Default` y la aplicación usa `MainScope`. No se ha reproducido la pérdida de un borrador en un dispositivo.
 - Las dos compilaciones de vista previa se construyeron correctamente con `assembleRelease`. Los controles cubren los recorridos descritos con datos sintéticos. No se validaron dispositivos físicos, transmisión real de Telegram ni binarios de las tiendas. La recreación de una superficie de vídeo sin abandonar la misma vista no se forzó en el ensayo.
+
+## Revisión de picos desde `1581119`
+
+Se aislaron los cambios de composición en `TGChatList.kt` y `TGModernChatList.kt`. Las dos compilaciones de `native/android/Preview` se hicieron con `assembleRelease` desde la misma base, sin los cambios paralelos de conexión, pruebas ni hojas de acciones.
+
+### Diagnóstico
+
+Al llegar las carpetas después de los chats se desmontaba la lista de Todos para componerla otra vez dentro del paginador. En una pasada con sondas de composición y medida, en Clásico se crearon 12 filas, se repitieron 12 y se precargaron 6 de Personal. En Moderno fueron 10, 9 y 6. La candidata mantiene la primera página desde el principio. En el mismo control se crearon 12 + 6 y 10 + 6 filas. Cuando solo existe Todos, se desactivan el gesto horizontal del paginador y la precarga. No se espera la respuesta de carpetas para mostrar los chats.
+
+También se intentó aislar el contenido de cada fila al cambiar sus gestos. Aunque se recompusieron menos elementos al abrir una conversación, en dos comparaciones de cuatro rondas los fotogramas de interfaz por encima de 16,67 ms al regresar desde Ajustes en Moderno pasaron de 4/88 a 8/88. Se descartaron ambas variantes. Se conservaron los gestos, los textos y las animaciones de las filas.
+
+### Control sin sondas
+
+AVD Pixel 6, API 36 ARM64, 1080 × 2400 a 420 ppp, 60 Hz y gráficos acelerados por el Mac. Cada vuelta abrió en frío un proceso de la aplicación y un servidor de previsualización nuevos con los mismos datos ficticios en español. Se midió en orden el arranque, el regreso a Chats desde Ajustes, la apertura de Ana García y la vuelta a la lista con Atrás. Se excluyó una vuelta de calentamiento por diseño y APK. Las cuatro vueltas medidas por diseño y APK alternaron Clásico y Moderno en bloques de dos, con el orden base, candidata, candidata y base.
+
+En `gfxinfo framestats` se tomaron los fotogramas normales (`Flags = 0`). La interfaz (UI) va de `Vsync` a `SyncQueued` y el fotograma completo de `IntendedVsync` a `FrameCompleted`. Se excluyen del segundo cálculo los finales ausentes. La tabla da p50 y p99 en ms con las cuatro muestras agrupadas por acción, y los fotogramas de más de 1/60 s sobre el total. La columna de tardíos corresponde a los contadores de Android, que usan su propio plazo y pueden incluir el primer dibujo.
+
+| Diseño y paso | UI p50 / p99 | UI > 16,67 ms | Completo p50 / p99 | Completo > 16,67 ms | Tardíos Android |
+|---|---:|---:|---:|---:|---:|
+| Clásico · Arranque | 7,35 / 116,52 → 4,52 / 65,06 | 22/85 → 13/95 | 41,04 / 146,96 → 36,43 / 89,16 | 84/85 → 94/94 | 33/89 → 26/98 |
+| Clásico · Ajustes → Chats | 1,82 / 37,90 → 1,69 / 46,11 | 6/88 → 4/88 | 19,57 / 50,54 → 19,50 / 50,35 | 88/88 → 88/88 | 7/88 → 8/88 |
+| Clásico · Abrir chat | 2,79 / 34,92 → 2,71 / 28,50 | 10/105 → 7/108 | 18,18 / 67,08 → 17,29 / 67,04 | 103/103 → 107/108 | 27/103 → 31/108 |
+| Clásico · Cerrar chat | 1,83 / 12,77 → 1,83 / 10,52 | 0/131 → 0/132 | 17,17 / 20,97 → 17,09 / 18,97 | 124/127 → 127/128 | 4/127 → 4/128 |
+| Moderno · Arranque | 6,81 / 115,18 → 8,67 / 114,17 | 24/82 → 18/81 | 35,70 / 137,92 → 37,85 / 146,72 | 81/82 → 81/81 | 34/86 → 30/85 |
+| Moderno · Ajustes → Chats | 2,16 / 79,12 → 1,57 / 46,60 | 10/86 → 9/88 | 21,05 / 85,22 → 19,51 / 51,83 | 86/86 → 88/88 | 8/86 → 7/88 |
+| Moderno · Abrir chat | 2,69 / 34,97 → 2,65 / 39,20 | 13/157 → 10/154 | 17,81 / 82,50 → 17,41 / 80,95 | 152/153 → 148/150 | 26/153 → 27/150 |
+| Moderno · Cerrar chat | 1,95 / 12,73 → 1,60 / 11,71 | 1/136 → 0/134 | 17,11 / 39,42 → 17,04 / 19,60 | 129/133 → 130/130 | 2/135 → 1/133 |
+
+La mediana de la suma de tiempos de interfaz del arranque bajó de 262,1 a 238,3 ms en Clásico y de 297,0 a 282,1 ms en Moderno. La actividad arrancó en 91,5 → 75,0 ms y 77,5 → 80,5 ms de mediana, respectivamente. Android dio la pantalla por dibujada en 343,5 → 339,5 ms y 336,5 → 380,5 ms. Moderno sigue teniendo un arranque lento y el p99 de fotograma completo subió en esa prueba. En las ocho aperturas de conversación por versión, Android marcó 53/256 → 58/258 tardíos aunque la interfaz superó el umbral en menos ocasiones. En Clásico el p99 de interfaz al volver desde Ajustes también subió, de 37,90 a 46,11 ms.
+
+El muestreo de CPU del Mac durante los bloques medidos dio medianas agregadas de 453,1 % y 467,9 % para la base y la candidata. Las JVM y compiladores alcanzaron máximos de 11,6 % y 3,0 %. Hubo picos de carga de otros procesos. El recuento de composiciones eliminadas se verificó aparte. Con muestras pequeñas y tiempos variables, los cambios de p99 y los de pasos posteriores al arranque no permiten atribuir una mejora general de fluidez al paginador.
+
+Con y sin carpetas, en ambos diseños, se contrastaron los textos, etiquetas y nodos interactivos del árbol de accesibilidad y 16 pares de capturas de la lista. Solo variaron las horas. Se pudo elegir Personal, regresar desde Ajustes en esa carpeta, arrastrar a Todos, marcar como leído deslizando una fila y desplazar la lista. Con una página cambió la jerarquía interna de elementos sin foco. Se verificó el indicador de actualización al tirar de la lista. No se probó la locución de TalkBack ni un teléfono físico.
+
+### Control del regreso desde Ajustes
+
+Se repitieron tres regresos por diseño y condición en cada APK. Se probó la respuesta habitual, una cuenta sin carpetas y un servidor que retrasaba 600 ms la respuesta de las carpetas. El servidor registró una sola respuesta por sesión, entre 569 y 1241 ms antes de tocar Ajustes. Se descartó así que otra petición de carpetas coincidiera con el regreso en estos recorridos.
+
+| Carpetas | Mediana de los seis picos de UI (ms) | UI > 16,67 ms | Tardíos Android |
+|---|---:|---:|---:|
+| Respuesta habitual | 41,02 → 37,02 | 11/132 → 12/132 | 11/132 → 11/132 |
+| Sin carpetas | 35,68 → 30,87 | 6/132 → 7/132 | 12/132 → 10/132 |
+| Respuesta retrasada | 29,34 → 29,31 | 8/132 → 7/132 | 11/132 → 10/132 |
+
+El control separado, con la base primero, dejó un fotograma lento más de interfaz en 396 y tres tardíos menos según Android. La muestra no permite concluir que el paginador con una sola página o el retraso expliquen el pico. El regreso sigue componiendo las filas visibles y la carpeta vecina. Se conserva la continuidad de Todos por la reducción comprobada del trabajo de arranque y se deja abierto el pico de regreso.
+
+En la copia de prueba pasaron los 30 controles dirigidos de accesibilidad y texto grande, fichas de contacto, carpetas compartidas, pestañas y vista previa del chat, incluido el recuento en JVM.
+
+## Borradores, reconexión y hoja de chat de Android desde `1581119`
+
+### Borrador con emoji en la JVM
+
+El servidor ficticio devuelve «👍Hola 😀!» (10 unidades UTF-16), incluidos los datos del emoji. La prueba ejecutaba el cierre en el hilo de `runBlocking` y los eventos en `Dispatchers.Default`. Un eco podía llegar dentro de `close()`, después de restablecer `receivedDraft` y antes de vaciar los ecos. El receptor marcaba el borrador como recibido y descartaba el eco propio. La siguiente apertura omitía así el borrador devuelto por el servidor.
+
+Se controló la entrega en una copia de diagnóstico, con una pausa de 100 ms en el mismo sitio en ambas variantes. Pasaron 0/3 procesos con la prueba original y 3/3 con el hilo compartido. Sin la barrera pasaron 12/12 reaperturas por variante. La prueba usa ahora el contexto del llamante, como las acciones de Compose y los eventos en `MainScope`. Se mantienen la red en `Dispatchers.IO`, la espera de 10 s, el formato y las comprobaciones del texto y el emoji.
+
+El mismo recorrido simulaba la confirmación de un enlace publicitario antes de que el servidor hubiera recibido la visualización. Al retrasar la vista en la prueba de diagnóstico llegaron 4/4 pares invertidos. Tras esperar el acuse del servidor sintético llegaron 0/4 invertidos. Se mantienen los dos avisos de vista y la comprobación exacta de cantidad y orden.
+
+### Cambio de puerto al volver de Inicio
+
+En una copia temporal de Preview, `onNewIntent` llama a `TGNativeRoot.setPort` y compara la identidad del almacén antes y después. Se usaron dos servidores de prueba locales con distintos puertos y tokens, sin cuenta real. Se abrió el chat de Ana, se escribió `Recuperar50` sin enviarlo, se pulsó Inicio y se volvió con el segundo servidor. Se mantuvo el proceso en los dos diseños y en las dos versiones.
+
+En la base se sustituyó el almacén y apareció la lista en los dos diseños. Tras el cambio se conservan el almacén, la conversación, el teclado y el texto. En la primera comparación con el teclado abierto, el único cambio entre las capturas del contenido antes y después fue el cursor de 5 × 44 píxeles. Bloquear el servidor anterior dejó el chat abierto. Bloquear el nuevo mostró el desbloqueo en los dos diseños. Un cambio directo de cuenta con la hoja abierta retiró la hoja anterior.
+
+| Vuelta con teclado, una muestra por diseño | Interfaz p50 / p99 (ms) | Interfaz >16,67 ms | Completo p50 / p99 (ms) | Completo >16,67 ms | Tardíos Android |
+|---|---:|---:|---:|---:|---:|
+| Clásico | 2,62 / 23,43 → 5,95 / 28,08 | 2/33 → 3/28 | 20,26 / 33,92 → 24,09 / 34,00 | 33/33 → 28/28 | 3/33 → 6/28 |
+| Moderno | 2,50 / 26,41 → 4,81 / 18,83 | 3/32 → 2/29 | 20,40 / 33,69 → 22,25 / 34,23 | 32/32 → 29/29 | 1/32 → 5/29 |
+
+Estos datos de `gfxinfo` corresponden a la base y a la última comprobación funcional de `560d5b2`, con otras pruebas en marcha. En esta última comprobación se obtuvieron capturas idénticas del contenido en Clásico y solo cambió el cursor en Moderno. La base acaba en la lista y la revisión en el chat con teclado. La diferencia de pantalla y el tamaño de muestra impiden atribuir una mejora de rendimiento a esta comparación. El sistema contabilizó más tardíos al conservar el chat. La aplicación de prueba reproduce la llamada del puente a Kotlin. Quedan fuera el reinicio real del servidor por el sistema operativo y la actividad independiente de ventanas del sistema.
+
+### Hoja de acciones de un chat desde la lista
+
+Al mantener pulsado el chat fijado de Ana, la hoja anterior llegaba al borde superior en ambos diseños. En el AVD de 1080 × 2400 el árbol de accesibilidad ahora da al área exterior el rectángulo `[0,0][1080,1200]` tanto en Clásico como en Moderno. Se desplazó hasta «Cancelar» en Clásico y «Borrar chat» en Moderno. Se abrió «Silenciar», se canceló y se tocó fuera. La comparación de la lista en el área de contenido antes y después dio cero píxeles distintos en ambos diseños. No se ejecutó el borrado.
+
+### Validación de la reconexión
+
+El almacén conserva la identidad al cambiar el puerto o el token. Una respuesta del servidor anterior ya no modifica la conversación. Los clientes de las ventanas comparten la dirección actual y siguen vinculados a su cuenta. Al reanudar, el almacén vuelve a escuchar eventos y obtiene el estado del servidor. Una cuenta distinta o el bloqueo retiran la conversación y las ventanas anteriores. Si la suscripción tarda más de 500 ms se pide el estado en paralelo. Si al cabo de un segundo el servidor aún no ha confirmado la cuenta, se oculta el contenido anterior con la pantalla de inicio existente. Los reintentos de sincronización se espacian hasta 15 s.
+
+Se reprodujeron en la JVM cuatro casos con servidores de prueba locales. Cada espera indicada se agotó antes de la corrección correspondiente. Se conservaron las mismas condiciones al repetir el ensayo.
+
+| Caso forzado | Resultado previo | Comprobación tras el ajuste |
+|---|---|---|
+| El servidor aceptó el mensaje de la conversación y se perdieron la salida de la cola y la entrega | Seguía pendiente tras 10 s | Una sola petición de envío, una copia entregada y cola vacía |
+| Una ventana aún esperaba la respuesta del envío cuando se sincronizó el nuevo servidor | Tras 10 s faltaba la confirmación | Una petición, el mismo identificador de ventana, una copia y el borrador vacío |
+| Se perdió también el primer aviso de salida, antes de que apareciera la burbuja | Faltaba el mensaje tras 10 s | Una sola petición y una copia recuperada del historial |
+| El servidor aceptó la conexión y retuvo el estado hasta que se ocultara la cuenta | La cuenta anterior seguía visible a los 3 s | Se ocultó el contenido antes de liberar la respuesta y se conservó el chat en el almacén |
+
+Los mensajes de estas pruebas son ficticios. El cliente consulta el historial y la cola cuando queda un envío pendiente, sin repetir la escritura. Al recuperar una apertura interrumpida se mantiene el modo de vista previa y el texto escrito durante la espera. También se comprobaron una respuesta tardía del servidor anterior, una ventana cuya lectura quedó a medias, una rotación solo de token, un cambio directo de cuenta, el bloqueo y tres fallos consecutivos al consultar el estado con el flujo de eventos detenido.
+
+En el AVD, un servidor devolvió un error para una imagen de fondo y el siguiente sirvió el mismo nombre de archivo. Antes de renovar las direcciones memorizadas, en ambos diseños hubo cero peticiones al servidor nuevo. Después se registró una petición correcta por diseño y la imagen apareció en la lista sin cambiar de pantalla. Se revisaron las referencias a avatares, logotipos, emojis, adhesivos, multimedia y editores. La prueba visual de recuperación de recurso se hizo con el fondo.
+
+### Verificación de la rama conjunta
+
+La prueba de reconexión de `tests/test_native_store_40.py` pasó en ocho procesos JVM consecutivos con los cuatro casos anteriores, en 70,806 s incluida la compilación compartida. También pasó por separado el recorrido largo que reabre el borrador. El contrato de imágenes de `tests/test_android_light_50.py` verifica la identidad del recurso por cliente, cuenta, chat y foto, además del cambio de dirección para recursos pendientes.
+
+Se compiló `native/android/Preview` con `assembleRelease` en la copia instrumentada y en otra con los archivos Kotlin, Java y Gradle de `560d5b2` sin instrumentar. Los archivos Kotlin, Java y Gradle de esta última coincidieron byte a byte con los de la rama. El ensayo se limita al emulador y a servidores locales con datos ficticios. Quedan fuera un teléfono físico, el envío a Telegram y los paquetes de las tiendas.
+
+Pasaron las 91 pruebas dirigidas sin omisiones. El grupo de almacén, cliente Kotlin y módulos de Android dio 69/69 en 179,796 s. Los controles adicionales de Android dieron 18/18 en 1,884 s y los de rendimiento 4/4 en 0,006 s. Las ocho repeticiones anteriores se cuentan aparte.

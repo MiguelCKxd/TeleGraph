@@ -438,7 +438,7 @@ struct TGQRScreen: View {
                 .padding(.horizontal, 16)
                 // The app's notices («Image saved to Photos.») would stay under this full screen.
                 if modern { VStack { TGModernToast(store: store); Spacer() } }
-                else { VStack { Spacer(); TGToast(store: store).animation(theme.spring, value: store.toast) } }
+                else { VStack { Spacer(); TGToast(store: store) } }
             }
             .environment(\.colorScheme, .dark)
         }
