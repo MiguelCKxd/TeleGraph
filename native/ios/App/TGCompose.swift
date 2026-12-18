@@ -531,7 +531,11 @@ struct TGSendSheets: ViewModifier {
                     Task { await conversation.submit(schedule: when) }
                 } close: { sheet = nil }
             case .ai:
-                TGComposeAISheet(store: store, conversation: conversation, chat: chat, modern: modern) { sheet = nil }
+                if conversation.editing == nil {
+                    TGAIWriterEntry(store: store, conversation: conversation, chat: chat, modern: modern) { sheet = nil }
+                } else {
+                    TGComposeAISheet(store: store, conversation: conversation, chat: chat, modern: modern) { sheet = nil }
+                }
             }
         }
     }

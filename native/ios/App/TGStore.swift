@@ -874,7 +874,7 @@ public final class TGStore: ObservableObject {
         "sending a file…", "choosing a sticker…", "playing a game…", "sending a location…", "choosing a contact…",
         "sending media…", "Folder tags in the chat list", "Bottom tabs", "Transparent mode (Modern)",
         // 5.0.1: the top of a chat.
-        "Loading earlier messages…", "Beginning of the conversation",
+        "Loading earlier messages…", "Beginning of the conversation", "Compact chat list",
     ]
 }
 

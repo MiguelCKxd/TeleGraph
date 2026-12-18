@@ -687,7 +687,8 @@ struct TGChatRow: View {
         let look = theme.presentation
         HStack(alignment: .center, spacing: theme.emLength(0.6)) {
             if look.listAvatars {
-                TGChatAvatar(store: store, chat: chat, size: look.avatarSize > 0 ? look.avatarSize : theme.emLength(2.6),
+                // 5.0.1.1: «Lista de chats compacta»: smaller photo and padding, one line of preview, no tags.
+                TGChatAvatar(store: store, chat: chat, size: look.avatarSize > 0 ? look.avatarSize : theme.emLength(look.compactList ? 1.9 : 2.6),
                              online: theme.listActivity && chat.online)
             }
             VStack(alignment: .leading, spacing: theme.emLength(0.15)) {
@@ -707,7 +708,7 @@ struct TGChatRow: View {
                     HStack(alignment: .center, spacing: 0) {
                         preview
                             .font(theme.ems(1, px: look.previewFontSize))
-                            .lineLimit(typeSize.isAccessibilitySize ? nil : look.previewLines)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : look.compactList ? 1 : look.previewLines)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         let flags = (chat.pinned ? "*" : "") + (chat.muted ? "~" : "")
                         if !flags.isEmpty {
@@ -726,11 +727,12 @@ struct TGChatRow: View {
                                 .animation(theme.spring, value: count)
                         }
                     }
-                    if !tags.isEmpty { TGFolderTags(tags: tags, modern: false) }
+                    if !tags.isEmpty, !look.compactList { TGFolderTags(tags: tags, modern: false) }
                 }
             }
         }
-        .padding(theme.emLength(0.7))
+        .padding(.horizontal, theme.emLength(0.7))
+        .padding(.vertical, theme.emLength(look.compactList ? 0.35 : 0.7))
         .frame(minHeight: look.rowHeight, alignment: .center)
         .tgSeparator(theme, inset: look.separatorInset)
         .contentShape(Rectangle())

@@ -38,13 +38,16 @@ class HistoryEdge(unittest.TestCase):
         chat = read(IOS / 'TGChatView.swift')
         self.assertIn('struct TGHistoryEdge: View', chat)
         self.assertIn('TGHistoryEdge(text: conversation.store.t("Loading earlier messages…"), busy: true)', chat)
-        self.assertIn('if conversation.reachedStart, !conversation.detached, !conversation.messages.isEmpty', chat)
+        # 5.0.1.1: the loading row heads the list while older messages remain, not only once they are asked for.
+        self.assertIn('if !conversation.reachedStart {', chat)
+        self.assertIn('} else if !conversation.detached {', chat)
 
     def test_android_lists_show_loading_and_beginning(self):
         self.assertIn('internal fun TGHistoryEdge(text: String, busy: Boolean)', read(ANDROID / 'TGChatView.kt'))
         for name in ('TGChatView.kt', 'TGModernChatView.kt'):
             text = read(ANDROID / name)
             self.assertIn('TGHistoryEdge(store.t("Loading earlier messages…"), busy = true)', text, name)
+            self.assertIn('if (conversation.messages.isNotEmpty() && !conversation.reachedStart) item(key = "older")', text, name)
             self.assertIn('TGHistoryEdge(store.t("Beginning of the conversation"), busy = false)', text, name)
 
 

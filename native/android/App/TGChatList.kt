@@ -999,10 +999,11 @@ fun TGChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier: Modif
             }
             .background(if (lifted || pressed) theme.selected else Color.Transparent)
             .tgSeparator(theme, look.separators, look.separatorInset.dp)
-            .padding(theme.emDp(0.7f)),
+            // 5.0.1.1: «Lista de chats compacta»: smaller photo and padding, one line of preview, no tags.
+            .padding(horizontal = theme.emDp(0.7f), vertical = theme.emDp(if (look.compactList) 0.35f else 0.7f)),
         horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.6f)),
     ) {
-        if (look.listAvatars) TGChatAvatar(store, chat, if (look.avatarSize > 0) look.avatarSize.dp else theme.emDp(2.6f),
+        if (look.listAvatars) TGChatAvatar(store, chat, if (look.avatarSize > 0) look.avatarSize.dp else theme.emDp(if (look.compactList) 1.9f else 2.6f),
             online = theme.listActivity && chat.online)
         Column(Modifier.weight(1f)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1058,7 +1059,7 @@ fun TGChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier: Modif
                     emoji = if ((theme.listActivity && doing != null)) emptyList() else if (chat.draft.isNotEmpty()) chat.draftEmoji else chat.previewEmoji,
                     style = theme.style(TGTextStyle.BODY, color = theme.secondary)
                         .copy(fontSize = theme.sized(look.previewFontSize, theme.ems(1f))),
-                    maxLines = if (largeText) Int.MAX_VALUE else look.previewLines, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    maxLines = if (largeText) Int.MAX_VALUE else if (look.compactList) 1 else look.previewLines, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                 )
                 val flags = (if (chat.pinned) "*" else "") + (if (chat.muted) "~" else "")
                 if (flags.isNotEmpty()) {
@@ -1074,7 +1075,7 @@ fun TGChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier: Modif
                         .padding(horizontal = theme.emDp(0.4f)))
                 }
             }
-            if (tags.isNotEmpty()) TGFolderTags(tags, modern = false)
+            if (tags.isNotEmpty() && !look.compactList) TGFolderTags(tags, modern = false)
         }
     }
 }
