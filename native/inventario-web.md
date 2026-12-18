@@ -58,106 +58,106 @@ la web del móvil. `*` marca un nombre construido en tiempo de ejecución (`api(
 | `translateChat` | 2641 | `set_chat_translation` |
 | `translatePending` | 2661 | `translate` |
 | `composeAI` | 2693 | `compose_ai` |
-| `loadComments` | 2723 | `comments` |
-| `refreshCallState` | 2753 | `call_state`, `group_call_state` |
-| `nativeCallAction` | 2775 | `call_action` |
-| `callPipButton` | 2782 | `call_pip` |
-| `drawNativeCall` | 2789 | `call_frames` |
-| `groupCallAction` | 2848 | `group_call_action` |
-| `groupCallSheet` | 2863 | `group_call_info`, `group_call_manage` |
-| `drawGroupCall` | 2890 | `group_call_frames` |
-| `refreshGroupDetails` | 2972 | `group_call_details` |
-| `conferenceInvitation` | 3011 | `conference_invitation` |
-| `inviteToGroupCall` | 3025 | `contacts` |
-| `callsView` | 3045 | `calls` |
-| `articleSheet` | 3099 | `send_article` |
-| `checklistSheet` | 3111 | `send_checklist` |
-| `articleView` | 3127 | `article` |
-| `pollNode` | 3162 | `poll_answer`, `poll_close`, `vote` |
-| `pressButton` | 3244 | `bot_button` |
-| `openTelegramName` | 3537 | `resolve` |
-| `openUrl` | 3545 | `open_url` |
-| `voiceRecorder` | 3607 | `send_voice`, `voice_cancel`, `voice_level`, `voice_start`, `voice_stop` |
-| `avatarViewer` | 3878 | `open_profile_photo`, `profile_photos` |
-| `drawOutbox` | 4072 | `outbox_remove`, `outbox_retry` |
-| `editPending` | 4089 | `outbox_edit` |
-| `loadOlder` | 4100 | `comments_older`, `forum_older`, `older` |
-| `composer` | 4146 | `typing` |
-| `saveLook` | 4322 | `appearance` |
-| `saveWindows` | 4358 | `appearance` |
-| `openChatWindow` | 4372 | `system_window` |
-| `refreshFloatingWindow` | 4417 | `window_open` |
-| `closeWindow` | 4461 | `window_close` |
-| `sendFromWindow` | 4624 | `window_send` |
-| `chooseBackground` | 4712 | `discard_files`, `set_background` |
-| `appearanceSection` | 4737 | `clear_background` |
-| `keepUnlocked` | 4800 | `expect_external` |
-| `pollSheet` | 4830 | `discard_files`, `send_poll` |
-| `shareContactSheet` | 4922 | `send_contact` |
-| `chooseFiles` | 4945 | `discard_files`, `pick_files` |
-| `send` | 5043 | `edit`, `send`, `send_files` |
-| `stickerPicker` | 5088 | `send_sticker`, `sticker_documents`, `sticker_packs`, `sticker_search` |
-| `packView` | 5189 | `install_pack`, `send_sticker`, `sticker_pack_of` |
-| `react` | 5223 | `react` |
-| `messageMenu` | 5243 | `pin_message`, `save_to_saved` |
-| `reportMessage` | 5289 | `report_message` |
-| `reactionPicker` | 5307 | `reactions` |
-| `deletionItems` | 5323 | `delete`, `delete_many` |
-| `forwardTo` | 5370 | `share_contacts`, `story_share` |
-| `loadContacts` | 5488 | `contacts` |
-| `createCommunity` | 5575 | `create_community` |
-| `newGroup` | 5602 | `create_group` |
-| `addByUsername` | 5621 | `resolve` |
-| `contactForm` | 5632 | `add_contact` |
-| `deleteContact` | 5649 | `delete_contact` |
-| `refreshProfile` | 5662 | `contact_facts`, `personal_channel_preview`, `profile` |
-| `contactCardAppearance` | 5717 | `contact_card_appearance` |
-| `profileView` | 5816 | `block`, `contact_photo`, `join`, `leave_chat` |
-| `profileTab` | 5989 | `profile_tab` |
-| `manageCommunity` | 6020 | `community_permissions` |
-| `inviteCommunityMembers` | 6095 | `contacts` |
-| `discussionGroups` | 6135 | `discussion_groups` |
-| `communityMembers` | 6154 | `members` |
-| `communityMember` | 6240 | `member` |
-| `contactPhoto` | 6320 | `contact_photo`, `discard_files` |
-| `editNote` | 6344 | `contact_note` |
-| `suggestBirthday` | 6353 | `suggest_birthday` |
-| `commonGroups` | 6364 | `common_chats` |
-| `openShared` | 6373 | `shared_media` |
-| `loadSharedPage` | 6385 | `shared_media` |
-| `devicesView` | 6443 | `device_end`, `device_flags`, `devices`, `devices_end_others`, `devices_ttl` |
-| `approveScanned` | 6484 | `approve_login` |
-| `scanLogin` | 6493 | `scan_qr` |
-| `pickOnePhoto` | 6500 | `discard_files`, `pick_files` |
-| `scanLoginPhoto` | 6528 | `scan_qr_photo` |
-| `chooseDefaultReaction` | 6548 | `default_reaction_choices`, `set_default_reaction` |
-| `logoSettings` | 6613 | `discard_files`, `logo_catalogue`, `set_logo_photo` |
-| `notificationOptions` | 6664 | `notify_preferences`, `ringtones` |
-| `checkNotificationStatus` | 6740 | `notification_status` |
-| `telegramNotifications` | 6803 | `notify_exceptions`, `notify_reset` |
-| `notificationForm` | 6825 | `save_notify_preferences` |
-| `reactionNotifications` | 6903 | `notify_reactions_and_contacts`, `save_notify_contacts`, `save_notify_reactions` |
-| `editDisplayName` | 6938 | `settings` |
-| `chooseSiriChats` | 6951 | `siri_chats` |
-| `openNotificationHistory` | 6977 | `notification_history`, `notification_history_clear`, `notification_history_delete`, `notification_history_delete_range` |
-| `goToDownload` | 7073 | `download_history_locate` |
-| `openDownloadHistory` | 7100 | `download_history`, `download_history_clear`, `download_history_delete`, `download_history_delete_range` |
-| `designReturnButton` | 7134 | `design_return` |
-| `welcomeView` | 7140 | `languages`, `settings`, `welcome` |
-| `designsSection` | 7216 | `design`, `designs` |
-| `settingsView` | 7232 | `cache_size`, `clear_cache`, `delete_all`, `languages`, `reset_settings`, `settings` |
-| `accountsSection` | 7400 | `account_add`, `account_reorder`, `logout` |
-| `premiumSection` | 7440 | `global_privacy`, `premium_settings`, `set_color`, `set_emoji_status` |
-| `chooseEmojiStatus` | 7476 | `set_emoji_status` |
-| `myProfileSection` | 7487 | `my_profile`, `save_my_profile` |
-| `enableLock` | 7509 | `lock_set` |
-| `changeLock` | 7520 | `lock_set` |
-| `disableLock` | 7529 | `lock_remove` |
-| `lockSection` | 7537 | `lock_now`, `lock_options` |
-| `aliasPrompt` | 7555 | `alias`, `app_hidden`, `app_visible` |
-| `lockView` | 7575 | `unlock`, `unlock_biometric` |
-| `chooserView` | 7591 | `choose_account` |
-| `connectionAlert` | 7603 | `chats`, `designs`, `launch_ready`, `state` |
+| `loadComments` | 2724 | `comments` |
+| `refreshCallState` | 2754 | `call_state`, `group_call_state` |
+| `nativeCallAction` | 2776 | `call_action` |
+| `callPipButton` | 2783 | `call_pip` |
+| `drawNativeCall` | 2790 | `call_frames` |
+| `groupCallAction` | 2849 | `group_call_action` |
+| `groupCallSheet` | 2864 | `group_call_info`, `group_call_manage` |
+| `drawGroupCall` | 2891 | `group_call_frames` |
+| `refreshGroupDetails` | 2973 | `group_call_details` |
+| `conferenceInvitation` | 3012 | `conference_invitation` |
+| `inviteToGroupCall` | 3026 | `contacts` |
+| `callsView` | 3046 | `calls` |
+| `articleSheet` | 3100 | `send_article` |
+| `checklistSheet` | 3112 | `send_checklist` |
+| `articleView` | 3128 | `article` |
+| `pollNode` | 3163 | `poll_answer`, `poll_close`, `vote` |
+| `pressButton` | 3245 | `bot_button` |
+| `openTelegramName` | 3538 | `resolve` |
+| `openUrl` | 3546 | `open_url` |
+| `voiceRecorder` | 3608 | `send_voice`, `voice_cancel`, `voice_level`, `voice_start`, `voice_stop` |
+| `avatarViewer` | 3879 | `open_profile_photo`, `profile_photos` |
+| `drawOutbox` | 4073 | `outbox_remove`, `outbox_retry` |
+| `editPending` | 4090 | `outbox_edit` |
+| `loadOlder` | 4101 | `comments_older`, `forum_older`, `older` |
+| `composer` | 4147 | `typing` |
+| `saveLook` | 4323 | `appearance` |
+| `saveWindows` | 4359 | `appearance` |
+| `openChatWindow` | 4373 | `system_window` |
+| `refreshFloatingWindow` | 4418 | `window_open` |
+| `closeWindow` | 4462 | `window_close` |
+| `sendFromWindow` | 4625 | `window_send` |
+| `chooseBackground` | 4713 | `discard_files`, `set_background` |
+| `appearanceSection` | 4738 | `clear_background` |
+| `keepUnlocked` | 4801 | `expect_external` |
+| `pollSheet` | 4831 | `discard_files`, `send_poll` |
+| `shareContactSheet` | 4923 | `send_contact` |
+| `chooseFiles` | 4946 | `discard_files`, `pick_files` |
+| `send` | 5044 | `edit`, `send`, `send_files` |
+| `stickerPicker` | 5089 | `send_sticker`, `sticker_documents`, `sticker_packs`, `sticker_search` |
+| `packView` | 5190 | `install_pack`, `send_sticker`, `sticker_pack_of` |
+| `react` | 5224 | `react` |
+| `messageMenu` | 5244 | `pin_message`, `save_to_saved` |
+| `reportMessage` | 5290 | `report_message` |
+| `reactionPicker` | 5308 | `reactions` |
+| `deletionItems` | 5324 | `delete`, `delete_many` |
+| `forwardTo` | 5371 | `share_contacts`, `story_share` |
+| `loadContacts` | 5489 | `contacts` |
+| `createCommunity` | 5576 | `create_community` |
+| `newGroup` | 5603 | `create_group` |
+| `addByUsername` | 5622 | `resolve` |
+| `contactForm` | 5633 | `add_contact` |
+| `deleteContact` | 5650 | `delete_contact` |
+| `refreshProfile` | 5663 | `contact_facts`, `personal_channel_preview`, `profile` |
+| `contactCardAppearance` | 5718 | `contact_card_appearance` |
+| `profileView` | 5817 | `block`, `contact_photo`, `join`, `leave_chat` |
+| `profileTab` | 5990 | `profile_tab` |
+| `manageCommunity` | 6021 | `community_permissions` |
+| `inviteCommunityMembers` | 6096 | `contacts` |
+| `discussionGroups` | 6136 | `discussion_groups` |
+| `communityMembers` | 6155 | `members` |
+| `communityMember` | 6241 | `member` |
+| `contactPhoto` | 6321 | `contact_photo`, `discard_files` |
+| `editNote` | 6345 | `contact_note` |
+| `suggestBirthday` | 6354 | `suggest_birthday` |
+| `commonGroups` | 6365 | `common_chats` |
+| `openShared` | 6374 | `shared_media` |
+| `loadSharedPage` | 6386 | `shared_media` |
+| `devicesView` | 6444 | `device_end`, `device_flags`, `devices`, `devices_end_others`, `devices_ttl` |
+| `approveScanned` | 6485 | `approve_login` |
+| `scanLogin` | 6494 | `scan_qr` |
+| `pickOnePhoto` | 6501 | `discard_files`, `pick_files` |
+| `scanLoginPhoto` | 6529 | `scan_qr_photo` |
+| `chooseDefaultReaction` | 6549 | `default_reaction_choices`, `set_default_reaction` |
+| `logoSettings` | 6614 | `discard_files`, `logo_catalogue`, `set_logo_photo` |
+| `notificationOptions` | 6665 | `notify_preferences`, `ringtones` |
+| `checkNotificationStatus` | 6741 | `notification_status` |
+| `telegramNotifications` | 6804 | `notify_exceptions`, `notify_reset` |
+| `notificationForm` | 6826 | `save_notify_preferences` |
+| `reactionNotifications` | 6904 | `notify_reactions_and_contacts`, `save_notify_contacts`, `save_notify_reactions` |
+| `editDisplayName` | 6939 | `settings` |
+| `chooseSiriChats` | 6952 | `siri_chats` |
+| `openNotificationHistory` | 6978 | `notification_history`, `notification_history_clear`, `notification_history_delete`, `notification_history_delete_range` |
+| `goToDownload` | 7074 | `download_history_locate` |
+| `openDownloadHistory` | 7101 | `download_history`, `download_history_clear`, `download_history_delete`, `download_history_delete_range` |
+| `designReturnButton` | 7135 | `design_return` |
+| `welcomeView` | 7141 | `languages`, `settings`, `welcome` |
+| `designsSection` | 7217 | `design`, `designs` |
+| `settingsView` | 7233 | `cache_size`, `clear_cache`, `delete_all`, `languages`, `reset_settings`, `settings` |
+| `accountsSection` | 7401 | `account_add`, `account_reorder`, `logout` |
+| `premiumSection` | 7441 | `global_privacy`, `premium_settings`, `set_color`, `set_emoji_status` |
+| `chooseEmojiStatus` | 7477 | `set_emoji_status` |
+| `myProfileSection` | 7488 | `my_profile`, `save_my_profile` |
+| `enableLock` | 7510 | `lock_set` |
+| `changeLock` | 7521 | `lock_set` |
+| `disableLock` | 7530 | `lock_remove` |
+| `lockSection` | 7538 | `lock_now`, `lock_options` |
+| `aliasPrompt` | 7556 | `alias`, `app_hidden`, `app_visible` |
+| `lockView` | 7576 | `unlock`, `unlock_biometric` |
+| `chooserView` | 7592 | `choose_account` |
+| `connectionAlert` | 7604 | `chats`, `designs`, `launch_ready`, `state` |
 
 ## chat_export.js
 

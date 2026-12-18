@@ -225,7 +225,7 @@ private val PRESENTATION_DEFAULTS: Map<String, Any> = mapOf(
     "primary_action" to "menu", "text_decoration" to true, "message_font_size" to 0, "header_font_size" to 0,
     "name_font_size" to 0, "preview_font_size" to 0, "metadata_font_size" to 0, "message_line_height" to 0,
     "message_gap" to 0, "message_padding_x" to 0, "message_padding_y" to 0, "button_height" to 44, "preview_lines" to 1,
-    "bubble_alignment" to "direction", "list_avatars" to true, "list_times" to true, "list_badges" to true,
+    "bubble_alignment" to "direction", "list_avatars" to true, "list_times" to true, "list_badges" to true, "compact_list" to false,
 )
 
 /** The words of a search, without case or accents (app.js searchText). */
@@ -455,6 +455,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
                 toggle("list_avatars", "Fotos en la lista de chats"),
                 toggle("list_times", "Horas en la lista de chats"),
                 toggle("list_badges", "Contadores en la lista de chats"),
+                toggle("compact_list", "Compact chat list"),
             )),
             TGSettingSection(t("Mensajes y burbujas"), listOf(
                 choose("bubble_alignment", "Alineación de burbujas", listOf("direction" to "Según remitente", "start" to "Todas al inicio",

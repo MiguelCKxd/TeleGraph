@@ -76,6 +76,11 @@ html[data-hide-list-avatars] :is(#chatlist, .presentation-preview-list) .chat-av
 html[data-hide-list-avatars] :is(#chatlist, .presentation-preview-list) .row > .avatar,
 html[data-hide-list-times] :is(#chatlist, .presentation-preview-list) .row .when,
 html[data-hide-list-badges] :is(#chatlist, .presentation-preview-list) .row .badge { display: none; }
+/* 5.0.1.1: «Lista de chats compacta»: shorter rows and photos, one line of preview. A size chosen
+   in «Altura mínima» or «Tamaño de fotos» still wins. */
+html[data-compact-list] :is(#chatlist, .presentation-preview-list) .row { padding-block: .35em; min-height: var(--ui-row-height, 0); }
+html[data-compact-list] :is(#chatlist, .presentation-preview-list) .row .avatar { width: var(--ui-avatar-size, 1.9em); height: var(--ui-avatar-size, 1.9em); }
+html[data-compact-list] :is(#chatlist, .presentation-preview-list) .preview { -webkit-line-clamp: 1; }
 html[data-bubble-alignment=start] .bubbles .msg:not(.service) { align-self: flex-start; }
 html[data-bubble-alignment=end] .bubbles .msg:not(.service) { align-self: flex-end; }
 html[data-bubble-alignment=center] .bubbles .msg:not(.service) { align-self: center; }

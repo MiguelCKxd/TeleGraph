@@ -417,7 +417,9 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, channel:
                                     if (theme.reduceMotion) Modifier else Modifier.animateItem(fadeInSpec = theme.spring(), placementSpec = null, fadeOutSpec = null))
                             }
                         }
-                        if (conversation.loadingOlder) item(key = "older") {
+                        // 5.0.1.1: the top of what is loaded says what lies above it, before the reader gets there:
+                        // shown only once the request began, the row came a second before the page did.
+                        if (conversation.messages.isNotEmpty() && !conversation.reachedStart) item(key = "older") {
                             TGHistoryEdge(store.t("Loading earlier messages…"), busy = true)
                         } else if (conversation.reachedStart && !conversation.detached && conversation.messages.isNotEmpty()) {
                             item(key = "start") { TGHistoryEdge(store.t("Beginning of the conversation"), busy = false) }
@@ -911,7 +913,8 @@ internal fun TGModernMessageActions(
     }
     if (!message.service) {
         val selectedItem = picture?.takeIf { it in ids } ?: message.id
-        item(store.t("Select"), Icons.Filled.CheckCircle, dividerBefore = true) {
+        // 5.0.1.1: no line before Select. The 5.0 menu drew none, and Miguel wants its compact height back.
+        item(store.t("Select"), Icons.Filled.CheckCircle) {
             finish { store.conversation.toggleSelected(listOf(selectedItem)) }
         }
         if (album) item(store.t("Select {count} items").replace("{count}", ids.size.toString()), Icons.Filled.CheckCircle) {

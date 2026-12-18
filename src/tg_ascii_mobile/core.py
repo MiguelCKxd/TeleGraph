@@ -549,6 +549,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         self.connection = connection
         self.emit('connection', self.connection)
         if self.connection == 'online':
+            self.history_when_online()
             self.schedule_draft_sync(pull=True)
             self.outbox.kick()
             self.loop.create_task(self.refresh_chats())
@@ -1376,6 +1377,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 self.connection = payload
                 self.emit('connection', payload)
                 if payload == 'online':
+                    self.history_when_online()
                     self.schedule_draft_sync(pull=True)
                     self.loop.create_task(self.refresh_account_themes())
                     self.outbox.online(key)
@@ -1712,9 +1714,12 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             if backend is self.backend:
                 from tg_ascii.auth import error_message
                 self.emit('history_error', {'peer': peer, 'error': error_message(error)})
+                self.retry_history_later(peer)
             return error
         if backend is not self.backend or self.histories.get(peer) is not previous:
             return
+        self.__dict__.setdefault('_history_retries', {}).pop(peer, None)
+        self.__dict__.get('_history_waiting', set()).discard(peer)
         self.__dict__.setdefault('history_fresh', {})[peer] = time.monotonic()
         self.histories[peer] = messages
         self.trim_histories(peer)
@@ -3116,6 +3121,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             AIWriter._prepare_chat_style(self, peer)
             self.loop.create_task(self.reload_and_read(peer) if read else self.refresh_history(peer))
             self.loop.create_task(self.refresh_header(peer))
+        elif self.stage == 'ready':
+            # 5.0.1.1: opened before the account connected: read it once it is online.
+            self.__dict__.setdefault('_history_waiting', set()).add(peer)
         return {'peer': peer, 'messages': self.peer_styles.rows(self, peer, cached or []),
                 'draft': self.draft_record(peer),
                 'outbox': self.outbox_items(self.account, peer),
@@ -4340,6 +4348,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                     self.connection = connection
                     self.emit('connection', self.connection)
                     if self.connection == 'online':
+                        self.history_when_online()
                         downloads = self.__dict__.get('_downloads')
                         if downloads is not None and not self.locked:
                             downloads.reconnected(account, backend)
@@ -6763,6 +6772,56 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
 
     def forget_fresh_histories(self):
         self.__dict__.get('history_fresh', {}).clear()
+
+    # 5.0.1.1: a chat opened while Telegram could not be read (just back from the background, connecting,
+    # a timeout) stayed empty until a new message came: its 'history_error' had no answer and nothing read
+    # it again. It is read again when the connection is back, and a few seconds later if it already was.
+    HISTORY_RETRY_DELAYS = (3, 8, 20)
+
+    def _history_still_shown(self, peer):
+        return peer in ({self.open_peer} | self.window_peers | self.floating_peers | self.companion_peers)
+
+    def retry_history_later(self, peer):
+        """Read `peer` again if it is still on screen: at once when Telegram comes back online, and
+        after a short wait while it is online, at most len(HISTORY_RETRY_DELAYS) times in a row."""
+        if self.locked or self.stage != 'ready' or not self._history_still_shown(peer):
+            return
+        self.__dict__.setdefault('_history_waiting', set()).add(peer)
+        if self.connection != 'online':
+            return  # history_when_online() reads it as soon as the connection is back
+        retries = self.__dict__.setdefault('_history_retries', {})
+        attempt = retries.get(peer, 0)
+        if attempt >= len(self.HISTORY_RETRY_DELAYS):
+            return
+        retries[peer] = attempt + 1
+        account, backend = self.account, self.backend
+
+        def again():
+            if (self.account == account and self.backend is backend and backend is not None
+                    and peer in self.__dict__.get('_history_waiting', ())):
+                self._history_waiting.discard(peer)
+                if self._history_still_shown(peer) and not self.locked:
+                    self.loop.create_task(self._read_history_again(peer))
+        self.loop.call_later(self.HISTORY_RETRY_DELAYS[attempt], again)
+
+    async def _read_history_again(self, peer):
+        """A retry in the background: a read that fails is reported by _reload_history (history_error and
+        the next retry); anything unexpected ends here instead of as an unretrieved task exception."""
+        try:
+            await self.refresh_history(peer)
+        except Exception:
+            self.retry_history_later(peer)
+
+    def history_when_online(self):
+        """The connection is back: read again the chats on screen whose last read failed."""
+        waiting = self.__dict__.get('_history_waiting')
+        if not waiting or self.backend is None or self.locked:
+            return
+        peers, self._history_waiting = set(waiting), set()
+        self.__dict__.get('_history_retries', {}).clear()
+        for peer in peers:
+            if self._history_still_shown(peer):
+                self.loop.create_task(self._read_history_again(peer))
 
     async def refresh_history(self, peer):
         """Keep more loaded: a chat reloaded a few minutes ago, with the
