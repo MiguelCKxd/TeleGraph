@@ -66,6 +66,7 @@
     html.toggleAttribute('data-hide-list-avatars', p.list_avatars === false);
     html.toggleAttribute('data-hide-list-times', p.list_times === false);
     html.toggleAttribute('data-hide-list-badges', p.list_badges === false);
+    html.toggleAttribute('data-compact-list', p.compact_list === true);
     html.toggleAttribute('data-message-gap', !!p.message_gap);
     html.toggleAttribute('data-preview-lines', Number(p.preview_lines || 1) > 1);
     html.dataset.bubbleAlignment = p.bubble_alignment || 'direction';
@@ -254,7 +255,7 @@
         choose('separators','Separadores de chats',[['dashed','Discontinuos'],['solid','Continuos'],['none','Ninguno']], 'dashed'),
         number('separator_inset','Margen de separadores (px)',0,0,160),
         toggle('list_avatars','Fotos en la lista de chats'), toggle('list_times','Horas en la lista de chats'),
-        toggle('list_badges','Contadores en la lista de chats')),
+        toggle('list_badges','Contadores en la lista de chats'), toggle('compact_list','Compact chat list')),
       group('messages','Mensajes y burbujas',
         choose('bubble_alignment','Alineación de burbujas', [['direction','Según remitente'], ['start','Todas al inicio'],
           ['end','Todas al final'], ['center','Centradas']], 'direction'),

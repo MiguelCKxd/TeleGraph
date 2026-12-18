@@ -140,6 +140,8 @@ NATIVE_LIST_KEYS = (
     "sending media…", "Folder tags in the chat list", "Bottom tabs", "Transparent mode (Modern)",
     # 5.0.1: the top of a chat.
     "Loading earlier messages…", "Beginning of the conversation",
+    # 5.0.1.1: smaller rows in the chat list.
+    "Compact chat list",
 )
 
 MOBILE = {
@@ -598,4 +600,6 @@ def install():
     # 5.0.1: the top of a chat while older messages load, and the beginning of the conversation.
     from . import translations_mobile_501
     translations_mobile_501.install(CATALOGUES)
+    from . import translations_mobile_5011
+    translations_mobile_5011.install(CATALOGUES)
     _installed = True

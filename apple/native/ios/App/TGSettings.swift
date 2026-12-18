@@ -273,7 +273,7 @@ private let tgPresentationDefaults: [String: JSONValue] = [
     "message_font_size": .number(0), "header_font_size": .number(0), "name_font_size": .number(0), "preview_font_size": .number(0),
     "metadata_font_size": .number(0), "message_line_height": .number(0), "message_gap": .number(0),
     "message_padding_x": .number(0), "message_padding_y": .number(0), "button_height": .number(44), "preview_lines": .number(1),
-    "bubble_alignment": .string("direction"), "list_avatars": .bool(true), "list_times": .bool(true), "list_badges": .bool(true),
+    "bubble_alignment": .string("direction"), "list_avatars": .bool(true), "list_times": .bool(true), "list_badges": .bool(true), "compact_list": .bool(false),
 ]
 
 /// The words of a search, without case or accents (app.js searchText).
@@ -566,6 +566,7 @@ public final class TGSettings: ObservableObject {
                 toggle("list_avatars", "Fotos en la lista de chats"),
                 toggle("list_times", "Horas en la lista de chats"),
                 toggle("list_badges", "Contadores en la lista de chats"),
+                toggle("compact_list", "Compact chat list"),
             ]),
             TGSettingSection(title: t("Mensajes y burbujas"), rows: [
                 choose("bubble_alignment", "Alineación de burbujas", [("direction", "Según remitente"), ("start", "Todas al inicio"),

@@ -538,9 +538,9 @@ private fun TGChatScreenBody(store: TGStore, chats: TGChatsState, channel: TGCha
                                     if (theme.reduceMotion) Modifier else Modifier.animateItem(fadeInSpec = theme.spring(), placementSpec = null, fadeOutSpec = null))
                             }
                         }
-                        // 5.0.1: words at the top, so a slow page does not look like the top of the chat, and the real
-                        // top says it is the beginning.
-                        if (conversation.loadingOlder) item(key = "older") {
+                        // 5.0.1.1: the top of what is loaded says what lies above it, before the reader gets there:
+                        // shown only once the request began, the row came a second before the page did.
+                        if (conversation.messages.isNotEmpty() && !conversation.reachedStart) item(key = "older") {
                             TGHistoryEdge(store.t("Loading earlier messages…"), busy = true)
                         } else if (conversation.reachedStart && !conversation.detached && conversation.messages.isNotEmpty()) {
                             item(key = "start") { TGHistoryEdge(store.t("Beginning of the conversation"), busy = false) }

@@ -234,9 +234,13 @@ internal val TGTheme.modernBubbleShape get() = RoundedCornerShape(if (bubbleRadi
 private val TGTheme.listTitle get() = presentation.listTitle.ifEmpty { name }
 /** Badges: «Badge colour», or the accent. */
 internal val TGTheme.modernBadge get() = presentation.badgeColor ?: strong
-/** A row's height: «Row height» when taller, and room for «Preview lines». */
+/** A row's height: «Row height» when taller, and room for «Preview lines». 5.0.1.1: «Lista de chats compacta»
+ *  has the height of the picker's compact rows and a single line of preview. */
 private val TGTheme.modernRowHeight: Dp
-    get() = maxOf(presentation.rowHeight.dp, RowHeight) + (20 * (presentation.previewLines - 1)).dp
+    get() = if (presentation.compactList) maxOf(presentation.rowHeight.dp, CompactRowHeight)
+            else maxOf(presentation.rowHeight.dp, RowHeight) + (20 * (presentation.previewLines - 1)).dp
+
+private val CompactRowHeight = 60.dp
 
 /** The signed-in app: the list, the screens layered over it and the floating button. */
 @Composable
@@ -1087,11 +1091,11 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
     val lift by animateFloatAsState(if (lifted) 1f else 0f, theme.spring(), label = "lift")
     // «Composición de la interfaz»: row height, photos and their size, times, badges, preview lines,
     // the sizes of names, previews and times, and the separators (style, colour and inset).
-    val avatar = if (look.avatarSize > 0) look.avatarSize.dp else if (compact) 42.dp else 54.dp
+    val avatar = if (look.avatarSize > 0) look.avatarSize.dp else if (compact || look.compactList) 42.dp else 54.dp
     Row(
         modifier
             .fillMaxWidth()
-            .heightIn(min = if (compact) 60.dp else theme.modernRowHeight)
+            .heightIn(min = if (compact) CompactRowHeight else theme.modernRowHeight)
             .graphicsLayer {
                 scaleX = 1f + 0.03f * lift
                 scaleY = 1f + 0.03f * lift
@@ -1158,7 +1162,7 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
                             emoji = if ((active && theme.listActivity)) emptyList() else if (chat.draft.isNotEmpty()) chat.draftEmoji else chat.previewEmoji,
                     style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary)
                                 .let { if (look.previewFontSize > 0) it.copy(fontSize = look.previewFontSize.sp) else it },
-                            maxLines = if (largeText) Int.MAX_VALUE else look.previewLines, overflow = TextOverflow.Ellipsis,
+                            maxLines = if (largeText) Int.MAX_VALUE else if (look.compactList) 1 else look.previewLines, overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -1175,7 +1179,7 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
                     chat.pinned -> Icon(TGModernIcons.Pin, null, tint = theme.muted, modifier = Modifier.size(17.dp).rotate(45f))
                 }
             }
-            if (!compact && tags.isNotEmpty()) TGFolderTags(tags, modern = true)
+            if (!compact && !look.compactList && tags.isNotEmpty()) TGFolderTags(tags, modern = true)
         }
     }
 }

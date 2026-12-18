@@ -31,6 +31,8 @@ class AndroidMenus(unittest.TestCase):
         menu = read(ANDROID / 'TGModernChatView.kt')
         self.assertLess(menu.index('item(store.t("Eliminar"), Icons.Filled.Delete, danger = true) {'),
                         menu.index('item(store.t("Select"), Icons.Filled.CheckCircle'))
+        # 5.0.1.1: and as compact as 5.0, with no line before Select.
+        self.assertNotIn('item(store.t("Select"), Icons.Filled.CheckCircle, dividerBefore = true)', menu)
 
     def test_tab_bar_mirrors_in_rtl_and_offers_its_menu_to_talkback(self):
         tabs = read(ANDROID / 'TGTabs.kt')

@@ -705,7 +705,8 @@ struct TGModernChatListView: View {
         .listRowSeparator(theme.presentation.separators == "none" ? .hidden : .automatic)
         .listRowSeparatorTint(theme.separator)
         .alignmentGuide(.listRowSeparatorLeading) { _ in theme.presentation.separatorInset }
-        .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
+        .listRowInsets(theme.presentation.compactList ? EdgeInsets(top: 2, leading: 14, bottom: 2, trailing: 14)
+                                                      : EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
         .moveDisabled(!chat.pinned || searching)
         .swipeActions(edge: .leading, allowsFullSwipe: true) { swipe(leading, chat) }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) { swipe(trailing, chat) }
@@ -1069,7 +1070,7 @@ struct TGModernChatRow: View {
     var body: some View {
         HStack(spacing: 12) {
             if look.listAvatars {
-                TGModernChatAvatar(store: store, chat: chat, size: look.avatarSize > 0 ? look.avatarSize : compact ? 40 : 54,
+                TGModernChatAvatar(store: store, chat: chat, size: look.avatarSize > 0 ? look.avatarSize : compact || look.compactList ? 40 : 54,
                                    online: theme.listActivity && chat.online)
                     .tgHeroSource(hero, chat.id)
             }
@@ -1099,10 +1100,10 @@ struct TGModernChatRow: View {
                 }
                 if !compact {
                     HStack(alignment: .top, spacing: 6) {
-                        preview.lineLimit(typeSize.isAccessibilitySize ? nil : look.previewLines).frame(maxWidth: .infinity, alignment: .leading)
+                        preview.lineLimit(typeSize.isAccessibilitySize ? nil : look.compactList ? 1 : look.previewLines).frame(maxWidth: .infinity, alignment: .leading)
                         if look.listBadges { badges }
                     }
-                    if !tags.isEmpty { TGFolderTags(tags: tags, modern: true) }
+                    if !tags.isEmpty, !look.compactList { TGFolderTags(tags: tags, modern: true) }
                 }
             }
         }

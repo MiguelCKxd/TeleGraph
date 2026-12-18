@@ -2594,7 +2594,37 @@ class PreviewCore:
         return path
 
     async def sticker_animation(self, ident):
-        return None  # the sample stickers stand still
+        """5.0.1.1: Ana's sticker (8201) and the custom emoji reaction (8508) move, so the native players can be
+        checked with a real Lottie animation; the other samples stand still."""
+        import json
+        import pathlib
+        import tempfile
+        if str(ident) not in ('8201', '8508'):
+            return None
+        folder = pathlib.Path(tempfile.gettempdir()) / 'tg-native-preview-media'
+        path = folder / f'sticker-{ident}.json'
+        try:
+            folder.mkdir(exist_ok=True)
+        except OSError:
+            return None  # no writable temp: the sticker stands still, as the others
+        if not path.is_file():
+            static = lambda value: {'a': 0, 'k': value}  # noqa: E731
+            turn = {'a': 1, 'k': [{'t': 0, 's': [0], 'i': {'x': [0.5], 'y': [0.5]}, 'o': {'x': [0.5], 'y': [0.5]}},
+                                  {'t': 60, 's': [360]}]}
+            bar = {'ty': 'gr', 'it': [
+                {'ty': 'rc', 'd': 1, 's': static([300, 120]), 'p': static([0, 0]), 'r': static(30)},
+                {'ty': 'fl', 'c': static([0.2, 0.6, 1, 1]), 'o': static(100)},
+                {'ty': 'tr', 'p': static([0, 0]), 'a': static([0, 0]), 's': static([100, 100]), 'r': static(0),
+                 'o': static(100)}]}
+            layer = {'ddd': 0, 'ind': 1, 'ty': 4, 'nm': 'bar', 'sr': 1, 'ao': 0, 'ip': 0, 'op': 60, 'st': 0, 'bm': 0,
+                     'ks': {'o': static(100), 'r': turn, 'p': static([256, 256, 0]), 'a': static([0, 0, 0]),
+                            's': static([100, 100, 100])}, 'shapes': [bar]}
+            try:
+                path.write_text(json.dumps({'v': '5.7.4', 'fr': 30, 'ip': 0, 'op': 60, 'w': 512, 'h': 512,
+                                            'nm': 'turn', 'ddd': 0, 'assets': [], 'layers': [layer]}))
+            except OSError:
+                return None
+        return path
 
     def document_emoji(self, ident):
         return next(alt for item, alt in self.pack_of(ident)['documents'] if item == ident)

@@ -2696,7 +2696,8 @@ function composeAI() {
   const open = state.open, revision = state.accountRevision, original = field.value;
   const current = () => state.open === open && state.accountRevision === revision && !state.locked && field.isConnected;
   const key = composerPeer();
-  if (!state.editing && (state.formats[key]?.length || state.customEmoji[key]?.length) && window.tgAIWriter) return window.tgAIWriter.classic(field);
+  // 5.0.1.1: from the send button, the same writer as its own button; the short list stays for an edit.
+  if (!state.editing && window.tgAIWriter) return window.tgAIWriter.classic(field);
   const emojis = (state.customEmoji[key] || []).filter(([, alt]) => original.includes(alt));
   const run = (mode, language = interfaceLanguage()) => current() && attempt(() => api('compose_ai', { text: original, mode, language, emojis }), (result) => {
     if (!current()) return;

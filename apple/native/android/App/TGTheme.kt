@@ -73,6 +73,8 @@ data class TGPresentation(
     val listAvatars: Boolean = true,
     val listTimes: Boolean = true,
     val listBadges: Boolean = true,
+    /** 5.0.1.1: «Lista de chats compacta»: smaller photos and rows, one line of preview, no folder tags. */
+    val compactList: Boolean = false,
     val titleColor: Color? = null,
     val secondaryColor: Color? = null,
     val panelColor: Color? = null,
@@ -102,6 +104,7 @@ data class TGPresentation(
                 rowHeight = number("row_height", 0), avatarSize = number("avatar_size", 0),
                 previewLines = number("preview_lines", 1).coerceIn(1, 4), listAvatars = flag("list_avatars", true),
                 listTimes = flag("list_times", true), listBadges = flag("list_badges", true),
+                compactList = flag("compact_list", false),
                 titleColor = color("title_color"), secondaryColor = color("secondary_color"), panelColor = color("panel_color"),
                 separatorColor = color("separator_color"), badgeColor = color("badge_color"), controlColor = color("control_color"),
                 messageFontSize = number("message_font_size", 0),

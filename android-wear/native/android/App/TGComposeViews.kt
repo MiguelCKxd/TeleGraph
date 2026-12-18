@@ -632,7 +632,9 @@ private fun TGComposeAISheet(store: TGStore, chat: TGChat, modern: Boolean, clos
         return
     }
 
-    var writing by remember { mutableStateOf<TGAIOptions?>(null) }
+    // 5.0.1.1: «Telegram AI» from the send button opens the same writer as the «Ai» button; the older list of
+    // proofread, emojis and translation stays only for a message being edited, which the writer does not take.
+    var writing by remember { mutableStateOf(if (input.editing == null) TGAIOptions() else null) }
     writing?.let { options ->
         TGAIWriterSheet(store, chat, modern, input, options, close)
         return

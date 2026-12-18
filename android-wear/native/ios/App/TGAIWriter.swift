@@ -257,6 +257,38 @@ struct TGAIWriterAccess: ViewModifier {
     }
 }
 
+/// 5.0.1.1: «Telegram AI» from the send button's menu opens the same writer as the «Ai» button (it opened
+/// the older sheet of proofread, emojis and translation). A message being edited keeps that older sheet.
+@available(iOS 17.0, *)
+struct TGAIWriterEntry: View {
+    let store: TGStore
+    let conversation: TGConversation
+    let chat: TGChat
+    let modern: Bool
+    let close: () -> Void
+    @State private var input: TGConversation.ComposeInput?
+
+    var body: some View {
+        Group {
+            if let input {
+                TGAIWriter(store: store, conversation: conversation, input: input, modern: modern, finish: close)
+            } else {
+                Color.clear
+            }
+        }
+        .onAppear {
+            guard input == nil else { return }
+            guard let draft = conversation.composeInput(chat) else { close(); return }
+            guard !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                store.toast = store.t("Escribe un mensaje")
+                close()
+                return
+            }
+            input = draft
+        }
+    }
+}
+
 /// The long-press entry also works with a short message. Cancel returns to the preceding AI sheet.
 @available(iOS 17.0, *)
 struct TGAIWriterLink: View {

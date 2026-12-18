@@ -12,7 +12,7 @@ DEFAULTS = {
     'preview_font_size': 0, 'metadata_font_size': 0, 'message_line_height': 0,
     'message_gap': 0, 'message_padding_x': 0, 'message_padding_y': 0, 'button_height': 44,
     'preview_lines': 1, 'bubble_alignment': 'direction',
-    'list_avatars': True, 'list_times': True, 'list_badges': True,
+    'list_avatars': True, 'list_times': True, 'list_badges': True, 'compact_list': False,
     'incoming_text_color': '', 'outgoing_text_color': '',
     'incoming_metadata_color': '', 'outgoing_metadata_color': '',
 }

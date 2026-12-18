@@ -24,6 +24,8 @@ public struct TGPresentation: Equatable, Sendable {
     public var avatarSize: CGFloat = 0
     public var previewLines = 1
     public var listAvatars = true, listTimes = true, listBadges = true
+    /// 5.0.1.1: «Lista de chats compacta»: smaller photos and rows, one line of preview, no folder tags.
+    public var compactList = false
     public var titleColor: Color?, secondaryColor: Color?, panelColor: Color?
     public var separatorColor: Color?, badgeColor: Color?, controlColor: Color?
     public var messageFontSize: CGFloat = 0
@@ -54,6 +56,7 @@ public struct TGPresentation: Equatable, Sendable {
         listAvatars = flag("list_avatars")
         listTimes = flag("list_times")
         listBadges = flag("list_badges")
+        compactList = value["compact_list"]?.bool ?? false
         titleColor = color("title_color")
         secondaryColor = color("secondary_color")
         panelColor = color("panel_color")

@@ -98,10 +98,17 @@ struct TGConversationList<Row: View>: View {
                             .onAppear { topInView = true }
                             .onDisappear { topInView = false }
                     }
-                    // 5.0.1: the real top says so; without it, the end of what was loaded looked the same.
-                    if conversation.reachedStart, !conversation.detached, !conversation.messages.isEmpty {
-                        TGHistoryEdge(text: conversation.store.t("Beginning of the conversation"), busy: false)
-                            .frame(maxWidth: .infinity).padding(.vertical, 6)
+                    // 5.0.1.1: the top of what is loaded says what lies above it. While older messages remain, the
+                    // loading row is already there as the reader scrolls up (shown only once the request began, it
+                    // came a second before the page did); the real top says it is the beginning.
+                    if !conversation.messages.isEmpty {
+                        if !conversation.reachedStart {
+                            TGHistoryEdge(text: conversation.store.t("Loading earlier messages…"), busy: true)
+                                .frame(maxWidth: .infinity).padding(.vertical, 6)
+                        } else if !conversation.detached {
+                            TGHistoryEdge(text: conversation.store.t("Beginning of the conversation"), busy: false)
+                                .frame(maxWidth: .infinity).padding(.vertical, 6)
+                        }
                     }
                     ForEach(lines) { item in
                         // Give LazyVStack one child per message, including during selection.
@@ -119,8 +126,9 @@ struct TGConversationList<Row: View>: View {
             .modifier(TGScrollBoundary())
             .modifier(TGFloatingNoteLayer(store: conversation.store))
             .overlay(alignment: .top) {
-                // 5.0.1: words beside the spinner, so a slow page does not look like the top of the chat.
-                if conversation.loadingOlder {
+                // 5.0.1.1: the loading row heads the list itself (above). This only covers a chat that has
+                // nothing to show yet while its first older page is on its way.
+                if conversation.loadingOlder, conversation.messages.isEmpty {
                     TGHistoryEdge(text: conversation.store.t("Loading earlier messages…"), busy: true)
                         .padding(8).allowsHitTesting(false)
                         .transition(.opacity)
