@@ -52,11 +52,10 @@ else
     for tg_prefix in /opt/homebrew /usr/local; do
         try_python "$tg_prefix/bin/python3"
     done
-    try_python "$HOME/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3"
 fi
 if [ -z "$tg_build_python" ]; then
     echo "No se encontró Python 3.11-3.14 con tkinter/Tk y venv utilizables."
-    echo "Se revisaron PATH, Python oficial, Homebrew y el runtime local de Codex si existe."
+    echo "Se revisaron PATH, Python oficial y Homebrew."
     echo "Instala Python 3.12 o 3.13 con Tk desde https://www.python.org/downloads/macos/"
     echo "O indica su ejecutable con TG_ASCII_BUILD_PYTHON=/ruta/a/python3."
     fail

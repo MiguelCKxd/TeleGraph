@@ -160,7 +160,7 @@ class LaunchTests(unittest.TestCase):
         spec=importlib.util.spec_from_file_location('release09',Path(__file__).parents[1]/'tools/build_release.py')
         release=importlib.util.module_from_spec(spec);spec.loader.exec_module(release)
         with tempfile.TemporaryDirectory() as directory:
-            archive=Path(directory)/'release.zip';app=archive.with_suffix('')/'TG-ASCII.app';app.mkdir(parents=True)
+            archive=Path(directory)/'release.zip';app=archive.with_suffix('')/'TeleGraph.app';app.mkdir(parents=True)
             with patch.object(release.subprocess,'run') as run:
                 self.assertEqual(release.launch_built_app(archive,'darwin'),app.resolve())
                 run.assert_called_once_with(['/usr/bin/open',str(app.resolve())],check=True)
@@ -207,6 +207,49 @@ class SchedulingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.call_args.args[0].id,[22])
         await backend.change_scheduled(42,22,False)
         self.assertIsInstance(client.call_args.args[0],f.messages.DeleteScheduledMessagesRequest)
+    async def test_editing_a_scheduled_message_keeps_it_scheduled(self):
+        from datetime import datetime,timezone
+        client=AsyncMock();client.add_event_handler=Mock();backend=TelegramBackend(client)
+        bold=t.MessageEntityBold(0,4)
+        backend.scheduled_history=AsyncMock(return_value=[NS(id=22,message='Hola mundo',entities=[bold])])
+        when=datetime(2030,1,1,10,0,tzinfo=timezone.utc)
+        # A message that is no longer scheduled is never edited (its number could be a sent message's).
+        with self.assertRaises(ValueError):await backend.edit_scheduled(42,99,when,'Otro')
+        client.assert_not_awaited()
+        client.get_input_entity.return_value=t.InputPeerUser(42,123)
+        # Only the time: the words stay as they are, and the time always goes.
+        await backend.edit_scheduled(42,22,when)
+        request=client.call_args.args[0]
+        self.assertIsInstance(request,f.messages.EditMessageRequest)
+        self.assertEqual((request.id,request.message,request.entities,request.schedule_date),(22,None,None,when))
+        # The same words keep their formatting; new ones without formatting lose it; empty words still go.
+        await backend.edit_scheduled(42,22,when,'Hola mundo')
+        self.assertEqual(client.call_args.args[0].entities,[bold])
+        await backend.edit_scheduled(42,22,when,'Adiós')
+        self.assertEqual((client.call_args.args[0].message,client.call_args.args[0].entities),('Adiós',[]))
+        await backend.edit_scheduled(42,22,when,'')
+        self.assertEqual(client.call_args.args[0].message,'')
+        # A new photo, video or file goes through Telethon's upload with the same time; no file, no upload.
+        client.edit_message=AsyncMock()
+        await backend.edit_scheduled(42,22,when,None,file='/tmp/nueva.jpg')
+        args,kwargs=client.edit_message.call_args
+        self.assertEqual((args,kwargs['file'],kwargs['schedule'],kwargs['formatting_entities']),
+                         ((42,22,'Hola mundo'),'/tmp/nueva.jpg',when,[bold]))
+        await backend.edit_scheduled(42,22,when,'Pie nuevo',file='/tmp/nueva.jpg')
+        self.assertEqual((client.edit_message.call_args.args[2],client.edit_message.call_args.kwargs['formatting_entities']),
+                         ('Pie nuevo',[]))
+    def test_send_when_online_uses_telegrams_date(self):
+        from datetime import datetime,timezone
+        from tg_ascii.outbox import SCHEDULE_WHEN_ONLINE,SCHEDULED_ONLINE_DATE,schedule_moment
+        # «Send when online» is Telegram's own date 0x7FFFFFFE; a time stays a time; nothing sends now.
+        online=schedule_moment(SCHEDULE_WHEN_ONLINE)
+        self.assertEqual(int(online.timestamp()),SCHEDULED_ONLINE_DATE)
+        self.assertEqual(SCHEDULED_ONLINE_DATE,2147483646)
+        later='2030-01-01T10:00:00+00:00'
+        self.assertEqual(schedule_moment(later),datetime(2030,1,1,10,0,tzinfo=timezone.utc))
+        self.assertIsNone(schedule_moment(None))
+        self.assertIsNone(schedule_moment(''))
+        with self.assertRaises(ValueError):schedule_moment('online later')
     def test_schedule_rejects_past_and_malformed_values(self):
         from tg_ascii.messaging_features import parse_schedule
         for value in ('not a date','2000-01-01 10:00'):

@@ -1,6 +1,29 @@
 """Coalesce cosmetic work and never feed canvas drawing back into scrolling."""
 from collections import OrderedDict
+import sys
 import tkinter as tk
+
+
+def unbind_one(widget, sequence, funcid):
+    """Remove one handler bound with ``add='+'`` and keep the others.
+
+    Before Python 3.13, ``widget.unbind(sequence, funcid)`` cleared every
+    handler of that event on the widget (closing a menu removed the window's
+    own ``<Unmap>``/``<Destroy>`` handlers, for example).
+    """
+    if not funcid:
+        return
+    if sys.version_info >= (3, 13) or not hasattr(widget, 'tk'):
+        widget.unbind(sequence, funcid)
+        return
+    script = str(widget.tk.call('bind', widget._w, sequence))
+    prefix = f'if {{"[{funcid} '
+    keep = '\n'.join(line for line in script.split('\n') if not line.startswith(prefix))
+    widget.tk.call('bind', widget._w, sequence, keep if keep.strip() else '')
+    try:
+        widget.deletecommand(funcid)
+    except tk.TclError:
+        pass
 
 
 class FrameJob:

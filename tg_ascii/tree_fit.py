@@ -18,11 +18,15 @@ TEXT_INSET = 36   # tree indicator area + padding when a row has no picture
 
 
 def _measure(tree):
+    """The tree's font (its own style's, else Treeview's) and a width cache. Whoever changes the
+    font of a tree's style drops its ``_fit_cache`` (see Desktop.chat_list_font)."""
     cache = vars(tree).get('_fit_cache')
     if cache is None:
         try:
-            name = ttk.Style(tree).lookup('Treeview', 'font') or 'TkDefaultFont'
-            face = tkfont.Font(root=tree, font=name)
+            style = ttk.Style(tree)
+            name = str(tree.cget('style') or '') or 'Treeview'
+            spec = style.lookup(name, 'font') or style.lookup('Treeview', 'font') or 'TkDefaultFont'
+            face = tkfont.Font(root=tree, font=spec)
         except tk.TclError:
             face = tkfont.nametofont('TkDefaultFont', root=tree)
         cache = tree._fit_cache = {'font': face, 'widths': {}}
@@ -46,7 +50,10 @@ def _has_pictures(tree):
 def text_width(tree):
     """Pixels available for the label text of column #0."""
     try:
-        inset = IMAGE_SPACE if _has_pictures(tree) else TEXT_INSET
+        # 5.1.1: the photo grows with «Tamaño de los chats» (30 px before).
+        picture = vars(tree).get('_avatar_px')
+        image_space = IMAGE_SPACE if picture is None else int(picture) + IMAGE_SPACE - 30
+        inset = image_space if _has_pictures(tree) else TEXT_INSET
         return max(40, int(tree.winfo_width()) - _other_columns(tree) - inset)
     except (tk.TclError, TypeError, ValueError):
         return 200
@@ -112,12 +119,40 @@ def _wrap(face, label, width):
     return lines
 
 
-def fit_row_height(tree, labels, base, style_name):
+def preview_lines(tree, text, width=None, lines=1):
+    """5.1.1: the last message of a chat in at most ``lines`` lines of ``width`` pixels.
+
+    It never widens the column: what does not fit ends with an ellipsis. Before the list is laid out
+    (``width`` None) it is cut by characters; <Configure> draws it again at the real width."""
+    text = ' '.join(str(text or '').split())
+    if not text:
+        return ''
+    if width is None:
+        limit = 48 * max(1, lines)
+        return text if len(text) <= limit else text[:limit - 1].rstrip() + '…'
+    face = _measure(tree)['font']
+    wrapped = _wrap(face, text, max(20, width))
+    if len(wrapped) <= lines:
+        return '\n'.join(wrapped)
+    last = ' '.join(wrapped[lines - 1:])
+    while last and face.measure(last + '…') > width:
+        last = last[:-1]
+    return '\n'.join(wrapped[:lines - 1] + [last.rstrip() + '…'])
+
+
+def reserve_lines(text, lines):
+    """Exactly ``lines`` lines: a short last message keeps the place of the others, so every row of
+    the list has the same lines and its text sits at the same height."""
+    rows = str(text or '').split('\n')[:max(1, lines)]
+    return '\n'.join(rows + [''] * (max(1, lines) - len(rows)))
+
+
+def fit_row_height(tree, labels, base, style_name, padding=6):
     """Rows tall enough for the longest wrapped label (chat list style only)."""
     try:
         lines = max((label.count('\n') + 1 for label in labels), default=1)
         linespace = _measure(tree)['font'].metrics('linespace')
-        height = max(base, lines * linespace + 6)
+        height = max(base, lines * linespace + padding)
         style = ttk.Style(tree)
         if str(style.lookup(style_name, 'rowheight')) != str(height):
             style.configure(style_name, rowheight=height)

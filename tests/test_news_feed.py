@@ -14,16 +14,16 @@ class NewsFeedTests(IsolatedAsyncioTestCase):
 
     async def test_added_cursor_uses_oldest_and_preserves_channel_identity(self):
         rows = [self.message(12, 4), self.message(10, 4), self.message(10, 4)]
-        feed = types.feed.FeedMessages(rows, [], [])
+        feed = types.feed.FeedMessages(types.FeedSettings([]), rows, [], [])
         client = AsyncMock(side_effect=[feed, types.messages.SponsoredMessagesEmpty(), feed])
         first = await news_page(client, 'added', limit=3)
         self.assertEqual([(r['peer'],r['id']) for r in first['rows']], [(-1000000000012,4),(-1000000000010,4)])
-        self.assertEqual(first['cursor'], [123,10,4])
+        self.assertEqual(first['cursor'], [123,12,4])
         again = await news_page(client, 'added', first['cursor'], limit=3, first=False)
         self.assertFalse(again['more'])
         self.assertEqual([type(call.args[0]).__name__ for call in client.await_args_list],
                          ['GetFeedRequest','GetSponsoredMessagesRequest','GetFeedRequest'])
-        self.assertEqual(client.await_args_list[-1].args[0].offset_position.peer.channel_id, 10)
+        self.assertEqual(client.await_args_list[-1].args[0].offset_position.peer.channel_id, 12)
 
     async def test_for_you_flattens_groups_without_changing_subjects_or_read_state(self):
         message = self.message(1, 26)
@@ -41,11 +41,24 @@ class NewsFeedTests(IsolatedAsyncioTestCase):
         message.message = 'See 🎉surprise'
         message.entities = [types.MessageEntitySpoiler(4,10)]
         message.media = types.MessageMediaPhoto(spoiler=True)
-        client = AsyncMock(return_value=types.feed.FeedMessages([message], [], []))
+        client = AsyncMock(return_value=types.feed.FeedMessages(types.FeedSettings([]), [message], [], []))
         row = (await news_page(client, 'added', first=False))['rows'][0]
         self.assertEqual(row['text'], 'See ' + '•' * 10)
         self.assertFalse(row['preview_safe'])
         self.assertFalse(row['can_share'])
+
+    async def test_rows_carry_telegram_restrictions_only_when_present(self):
+        plain, restricted = self.message(10, 4), self.message(10, 5)
+        restricted.restriction_reason = [types.RestrictionReason('ios', 'porn', 'Not available on iOS.')]
+        channel = types.Channel(10, 'Synthetic', types.ChatPhotoEmpty(), datetime.fromtimestamp(1, timezone.utc),
+                                broadcast=True, access_hash=1,
+                                restriction_reason=[types.RestrictionReason('all', 'terms', 'Blocked.')])
+        client = AsyncMock(return_value=types.feed.FeedMessages(types.FeedSettings([]), [plain, restricted], [channel], []))
+        rows = (await news_page(client, 'added', first=False))['rows']
+        self.assertEqual(rows[0]['restrictions'], [['all', 'terms', 'Blocked.']])
+        self.assertEqual(rows[1]['restrictions'], [['ios', 'porn', 'Not available on iOS.'], ['all', 'terms', 'Blocked.']])
+        bare = AsyncMock(return_value=types.feed.FeedMessages(types.FeedSettings([]), [self.message(12, 6)], [], []))
+        self.assertNotIn('restrictions', (await news_page(bare, 'added', first=False))['rows'][0])
 
     async def test_free_account_has_explicit_status(self):
         client = AsyncMock(side_effect=errors.PremiumAccountRequiredError(None))

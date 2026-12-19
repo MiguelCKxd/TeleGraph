@@ -33,7 +33,9 @@ def open_channel_calls(app):
             if valid():ready(result)
         def failed(error):
             state['future']=None
-            if valid():status.configure(text=str(error))
+            if valid():
+                status.configure(text=str(error))
+                if state['info'] is None:heading.configure(text=tr('Group call'))  # Not "Loading..." for ever.
         state['future']=app.worker.submit(factory(),done,failed)
     def refresh():launch(lambda:controls.info(peer),render)
     def change(action,expected,**kwargs):

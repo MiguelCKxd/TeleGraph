@@ -576,6 +576,8 @@ from .translations_v35_desktop import extend as extend_v35_desktop
 extend_v35_desktop(CATALOGUES)
 from .translations_v351 import extend as extend_v351
 extend_v351(CATALOGUES)
+from .translations_v511 import extend as extend_v511
+extend_v511(CATALOGUES)
 for _code, _message in {
     'es': 'La llamada continúa en segundo plano.', 'ca': 'La trucada continua en segon pla.',
     'ca-valencia': 'La telefonada continua en segon pla.', 'ru': 'Звонок продолжается в фоновом режиме.',
@@ -602,3 +604,6 @@ for _language, _accent_label in {
     'de': 'Akzentfarbe',
 }.items():
     CATALOGUES[_language]['Accent color'] = _accent_label
+
+from .translations_contact_facts import install as install_contact_facts
+install_contact_facts(CATALOGUES)

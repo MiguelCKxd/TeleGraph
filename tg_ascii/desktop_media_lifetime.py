@@ -8,6 +8,7 @@ import tkinter as tk
 
 from .i18n import tr
 from .media_cache import has_expiry, media_identity
+from .ui_work import unbind_one
 
 
 def owner_of(app):
@@ -157,7 +158,7 @@ class ViewerMedia:
 
     def attach(self, window):
         if self.destroy_binding is not None:
-            try:self.window.unbind('<Destroy>', self.destroy_binding)
+            try:unbind_one(self.window, '<Destroy>', self.destroy_binding)
             except tk.TclError:pass
         if self.timer is not None:
             try:self.window.after_cancel(self.timer)
@@ -239,7 +240,7 @@ class ViewerMedia:
         self.closed = True
         if getattr(self,'once',False):
             getattr(owner_of(self.app),'_private_media_deadlines',{})[self.view_key] = time.time()
-        try:self.window.unbind('<Destroy>', self.destroy_binding)
+        try:unbind_one(self.window, '<Destroy>', self.destroy_binding)
         except tk.TclError:pass
         if self.timer is not None:
             try:self.window.after_cancel(self.timer)

@@ -8,6 +8,7 @@ a damaged or edited file can only produce data, never run code.
 import base64
 from dataclasses import fields, is_dataclass
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
 
@@ -65,21 +66,31 @@ def decode(value):
     return {key: decode(item) for key, item in value.items()}
 
 
-def encode_record(item, drop=()):
-    """A dataclass as a dict; fields that cannot be stored become None."""
+@lru_cache(maxsize=32)
+def _schema(cls):
+    # A full offline copy has thousands of instances of the same two dataclasses.
+    columns = fields(cls)
+    return columns, frozenset(field.name for field in columns)
+
+
+def encode_record(item, drop=(), *, compact=False):
+    """Omit unchanged defaults only for snapshots whose reader uses the dataclass constructor."""
     record = {}
-    for field in fields(item):
+    for field in _schema(type(item))[0]:
         if field.name in drop:
             continue
+        value = getattr(item, field.name)
+        if compact and value is field.default:
+            continue
         try:
-            record[field.name] = encode(getattr(item, field.name))
+            record[field.name] = encode(value)
         except Unsupported:
             record[field.name] = None
     return record
 
 
 def decode_record(cls, record):
-    known = {field.name for field in fields(cls)}
+    known = _schema(cls)[1]
     return cls(**{key: decode(value) for key, value in record.items() if key in known})
 
 

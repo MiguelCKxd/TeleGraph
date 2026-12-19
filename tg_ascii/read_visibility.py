@@ -16,7 +16,10 @@ def _bubble_ids(canvas):
     width = max(1, canvas.winfo_width())
     ids = set()
     for item in canvas.find_overlapping(0, top + 2, width, bottom - 2):
-        for tag in canvas.gettags(item):
+        tags = canvas.gettags(item)
+        if 'day_divider' in tags:
+            continue  # The date above a message is not the message itself.
+        for tag in tags:
             if tag.startswith('message:'):
                 try:
                     ids.add(int(tag.split(':', 1)[1]))

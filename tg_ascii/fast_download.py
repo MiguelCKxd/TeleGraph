@@ -8,12 +8,14 @@ its exact file offset (zero out-of-order memory buffering), with optional
 512 KiB-aligned byte resumption for pause/resume.
 """
 import asyncio
+from contextlib import asynccontextmanager, suppress
 import inspect
 import os
 import threading
 from telethon import TelegramClient, types
 
 from . import resources
+from .transfers import owned_thread
 
 BLOCK_SIZE = 512 * 1024
 
@@ -67,7 +69,22 @@ def eligible(client, media, thumb):
     return document
 
 
-async def download_document_parallel(client, media, stream, *, progress_callback=None, resume_offset=0):
+@asynccontextmanager
+async def closing_download(iterator):
+    """Preserve transport and cancellation errors from partially opened senders."""
+    try:
+        yield
+    except BaseException:
+        # Telethon may fail to close if borrowing a remote sender itself failed.
+        with suppress(Exception):
+            await iterator.close()
+        raise
+    else:
+        await iterator.close()
+
+
+async def download_document_parallel(client, media, stream, *, progress_callback=None, resume_offset=0,
+                                     checkpoint_ready=None):
     document = eligible(client, media, None)
     if document is None:
         return None
@@ -87,6 +104,9 @@ async def download_document_parallel(client, media, stream, *, progress_callback
     stride = workers * BLOCK_SIZE
     write_at = _write_at_factory(stream)
     received = aligned_resume
+    # Size on disk is a high-water mark, not a checkpoint. Only offsets
+    # before the first unwritten block in *every* stripe are safe to reuse.
+    next_offsets = [(start_block + lane) * BLOCK_SIZE for lane in range(workers)]
 
     async def report():
         if progress_callback is not None:
@@ -99,34 +119,33 @@ async def download_document_parallel(client, media, stream, *, progress_callback
 
     async def stripe(lane):
         nonlocal received
-        first_offset = (start_block + lane) * BLOCK_SIZE
-        if first_offset >= total:
+        offset = next_offsets[lane]
+        if offset >= total:
             return
-        offset = first_offset
         iterator = client.iter_download(
             media,
-            offset=first_offset,
+            offset=offset,
             stride=stride,
             chunk_size=BLOCK_SIZE,
             request_size=BLOCK_SIZE,
             file_size=total,
         )
-        try:
+        async with closing_download(iterator):
             async for chunk in iterator:
                 expected = min(BLOCK_SIZE, total - offset)
-                if expected <= 0:
-                    break
-                payload = bytes(chunk)
-                if len(payload) != expected:
-                    raise OSError('Incomplete Telegram document chunk')
-                await asyncio.to_thread(write_at, offset, payload)
-                received += len(payload)
+                if len(chunk) != expected:
+                    raise ConnectionError('Incomplete Telegram document chunk')
+                # A cancelled to_thread can still write through a reused fd.
+                # Wait for the worker before closing or truncating this stream.
+                await owned_thread(write_at, offset, chunk)
+                received += expected
                 offset += stride
+                next_offsets[lane] = offset
                 await report()
+                if offset >= total:
+                    break  # Telethon's default limit counts the whole file per lane.
             if offset < total:
-                raise OSError('Incomplete Telegram striped download')
-        finally:
-            await iterator.close()
+                raise ConnectionError('Incomplete Telegram striped download')
 
     tasks = [asyncio.create_task(stripe(lane)) for lane in range(workers)]
     try:
@@ -135,7 +154,13 @@ async def download_document_parallel(client, media, stream, *, progress_callback
         for task in tasks:
             if not task.done():
                 task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            # Even a second cancellation during cleanup must leave a safe prefix.
+            await owned_thread(stream.truncate, min(total, min(next_offsets)))
+            if checkpoint_ready is not None:
+                checkpoint_ready()
         raise
     stream.flush()
     actual = os.fstat(stream.fileno()).st_size

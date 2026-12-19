@@ -398,7 +398,9 @@ def lock_app(app,show=True):
         gate.destroy()
         for window,binding in owner._lock_bindings:
             try:
-                if window.winfo_exists():window.unbind('<Map>',binding)
+                if window.winfo_exists():
+                    from .ui_work import unbind_one
+                    unbind_one(window,'<Map>',binding)
             except tk.TclError:pass
         for cover in owner._lock_covers:
             try:

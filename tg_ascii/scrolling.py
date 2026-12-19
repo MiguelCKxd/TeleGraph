@@ -365,13 +365,15 @@ def fit_to_content(window, viewport, margin=(48, 96)):
             if have_w <= 1 and attempt < 5:
                 viewport._fit_job = viewport.after(60, lambda: run(attempt + 1))
                 return
-            max_w = window.winfo_screenwidth() - margin[0]
-            max_h = window.winfo_screenheight() - margin[1]
+            from .monitors import window_area
+            left, top, right, bottom = window_area(window)  # The window's own monitor.
+            max_w = right - left - margin[0]
+            max_h = bottom - top - margin[1]
             width = min(max_w, max(have_w, need_w))
             height = min(max_h, max(have_h, need_h))
             if (width, height) != (have_w, have_h):
-                x = min(max(0, window.winfo_x()), max(0, window.winfo_screenwidth() - width - 8))
-                y = min(max(0, window.winfo_y()), max(0, window.winfo_screenheight() - height - 48))
+                x = min(max(left, window.winfo_x()), max(left, right - width - 8))
+                y = min(max(top, window.winfo_y()), max(top, bottom - height - 48))
                 window.geometry(f'{width}x{height}+{x}+{y}')
         except tk.TclError:
             pass
@@ -380,5 +382,51 @@ def fit_to_content(window, viewport, margin=(48, 96)):
         if pending is not None:
             viewport.after_cancel(pending)
         viewport._fit_job = viewport.after(80, run)
+    except tk.TclError:
+        pass
+
+
+def near_bottom(view):
+    """True when a chat view shows its end or is within a short distance of it.
+
+    A fraction of the whole history (0.98) meant thousands of pixels in a long
+    chat: readers far above were pulled down by every new message.
+    """
+    try:
+        first, last = (float(value) for value in view.yview())
+        if last >= 0.999:
+            return True
+        height = max(1, view.winfo_height())
+        total = height / max(1e-6, last - first)
+        return (1 - last) * total <= max(60, min(240, height * 0.25))
+    except (tk.TclError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def text_anchor(text):
+    """The message at the top of a chat Text and how far it is scrolled past."""
+    try:
+        top = text.index('@0,0')
+        mark = text.mark_previous(f'{top} +1c')
+        while mark is not None and not mark.startswith('message_'):
+            mark = text.mark_previous(mark)
+        if mark is None:
+            return None
+        offset = text.count(mark, top, 'ypixels')
+        offset = offset[0] if isinstance(offset, tuple) else offset
+        return mark, int(offset or 0)
+    except (tk.TclError, ValueError, TypeError):
+        return None
+
+
+def restore_text_anchor(text, anchor, fallback):
+    """Put the anchor message back where it was; otherwise the old fraction."""
+    try:
+        if anchor is not None and anchor[0] in text.mark_names():
+            text.yview(anchor[0])
+            if anchor[1]:
+                text.yview_scroll(anchor[1], 'pixels')
+            return
+        text.yview_moveto(fallback)
     except tk.TclError:
         pass

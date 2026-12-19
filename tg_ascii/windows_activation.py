@@ -5,7 +5,7 @@ card after TeleGraph quit, Windows instead starts the program registered as the 
 activator and calls Activate with the text typed into the card. TeleGraph registers itself, per user
 and without administrator rights:
 
-    HKCU\\Software\\Classes\\CLSID\\{CLSID}\\LocalServer32 = "<this TG-ASCII.exe>"
+    HKCU\\Software\\Classes\\CLSID\\{CLSID}\\LocalServer32 = "<this TeleGraph.exe>"
     HKCU\\Software\\Classes\\AppUserModelId\\<AUMID>    CustomActivator = {CLSID}
 
 Windows appends -Embedding when it starts the program for COM. The class object is registered first

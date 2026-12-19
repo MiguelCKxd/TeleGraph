@@ -110,7 +110,8 @@ class DesktopSettings:
             except tk.TclError:return
             sample.configure(bg=palette['bg']);sample.delete('all')
             width=max(200,sample.winfo_width())
-            row_height=min(70,max(26,spacing['chat_row_height'] or (26 if self.preferences.values.get('compact') else 38)))
+            from .chat_list_size import metrics as list_metrics
+            row_height=min(90,max(26,spacing['chat_row_height'] or max(26,list_metrics(self.preferences.values)['avatar']+2*list_metrics(self.preferences.values)['padding'])))
             sample.create_rectangle(0,0,width,row_height,fill=palette['panel'],outline='')
             sample.create_text(10,8,anchor='nw',text=APP_NAME,fill=palette['strong'])
             sample.create_line(0,row_height,width,row_height,fill=palette['line'])
@@ -247,7 +248,7 @@ class DesktopSettings:
         ttk.Checkbutton(chats,text=tr('Use Telegram chat backgrounds'),variable=flags['telegram_backgrounds'],style='Settings.TCheckbutton').pack(fill='x',pady=6)
         from .telegram_wallpapers import open_gallery
         ttk.Button(chats,text=tr('Telegram backgrounds'),command=lambda:open_gallery(self,enabled=flags['telegram_backgrounds'].get())).pack(fill='x',pady=4)
-        for key,label,parent in [('show_seconds','Show seconds in timestamps',chats),('ascii_text','Mostrar texto en ASCII (oculta emojis)',appearance),('enter_send','Enter envia mensajes',chats),('compact','Lista de chats compacta',chats),('bubbles','Message bubbles',chats),('inline_media','Show media previews inside chats',chats),('photo_previews',caption('Show photo previews','Mostrar previsualización de fotos'),chats),('local_pins','Unlimited local pins (not synchronized)',chats),('background_notifications','Keep connected when closing the window',sections['Notifications'])]:
+        for key,label,parent in [('show_seconds','Show seconds in timestamps',chats),('ascii_text','Mostrar texto en ASCII (oculta emojis)',appearance),('enter_send','Enter envia mensajes',chats),('bubbles','Message bubbles',chats),('inline_media','Show media previews inside chats',chats),('photo_previews',caption('Show photo previews','Mostrar previsualización de fotos'),chats),('local_pins','Unlimited local pins (not synchronized)',chats),('background_notifications','Keep connected when closing the window',sections['Notifications'])]:
             flags[key]=tk.BooleanVar(value=self.preferences.values[key]);ttk.Checkbutton(parent,text=tr(label),variable=flags[key],style='Settings.TCheckbutton').pack(fill='x',pady=6)
         # 1.4.1: keyboard shortcuts for sending and for a new line.
         from .composer_keys import options as shortcut_options, LABELS as SHORTCUT_LABELS
@@ -261,6 +262,31 @@ class DesktopSettings:
             box.pack(side='right')
             option_values[key]=(box,values)
             return box
+        # 5.1.1: «Tamaño de los chats», a percentage (100: Telegram's row); it replaces «Lista de chats compacta».
+        from .chat_list_size import MINIMUM as SIZE_MIN, MAXIMUM as SIZE_MAX, STEP as SIZE_STEP, DEFAULT as SIZE_DEFAULT, list_size
+        list_size_value=tk.IntVar(value=list_size(self.preferences.values))
+        size_row=ttk.Frame(chats);size_row.pack(fill='x',pady=4)
+        ttk.Label(size_row,text=tr('Chat size')).pack(side='left')
+        size_text=tk.StringVar()
+        def show_size(value=None):
+            snapped=int(SIZE_STEP*round(float(list_size_value.get() if value is None else value)/SIZE_STEP))
+            snapped=min(SIZE_MAX,max(SIZE_MIN,snapped))
+            if list_size_value.get()!=snapped:list_size_value.set(snapped)
+            size_text.set(f'{snapped} %')
+        ttk.Button(size_row,text=tr('Normal'),command=lambda:(list_size_value.set(SIZE_DEFAULT),show_size())).pack(side='right')
+        ttk.Label(size_row,textvariable=size_text,width=6,anchor='e').pack(side='right',padx=(6,6))
+        ttk.Scale(size_row,from_=SIZE_MIN,to=SIZE_MAX,orient='horizontal',variable=list_size_value,command=show_size).pack(side='right',fill='x',expand=True,padx=(10,0))
+        show_size()
+        # 5.1.1: lines of the last message in the chat list, apart from the size (the text adapts).
+        from .chat_list_size import PREVIEW_LINES, chosen_preview_lines
+        lines_row=ttk.Frame(chats);lines_row.pack(fill='x',pady=4)
+        ttk.Label(lines_row,text=tr('Preview lines')).pack(side='left')
+        preview_lines_box=ttk.Combobox(lines_row,state='readonly',width=4,values=[str(n) for n in range(PREVIEW_LINES[0],PREVIEW_LINES[1]+1)])
+        preview_lines_box.set(str(chosen_preview_lines(self.preferences.values)))
+        preview_lines_box.pack(side='right')
+        # 5.1.1: the search window of earlier versions instead of the bar in the chat header (off by default).
+        flags['classic_chat_search']=tk.BooleanVar(value=self.preferences.values.get('classic_chat_search',False))
+        ttk.Checkbutton(chats,text=tr('Classic chat search'),variable=flags['classic_chat_search'],style='Settings.TCheckbutton').pack(fill='x',pady=6)
         shortcuts=shortcut_options()
         option_row(chats,'shortcut_send','Send message with',shortcuts,SHORTCUT_LABELS)
         option_row(chats,'shortcut_newline','New line with',shortcuts,SHORTCUT_LABELS)
@@ -377,6 +403,8 @@ class DesktopSettings:
                     raise ValueError(tr('Value out of range.'))
                 values['app_display_name'] = name
                 values['interface_background']=background.get()
+                values['list_size']=list_size_value.get()
+                values['preview_lines']=int(preview_lines_box.get())
                 for key,(box,options) in option_values.items():
                     if box.winfo_exists() and box.current()>=0:values[key]=options[box.current()]
                 values['menu_custom']={kind:('system' if box.current()==0 else 'app') for kind,box in menu_boxes.items() if box.winfo_exists()}

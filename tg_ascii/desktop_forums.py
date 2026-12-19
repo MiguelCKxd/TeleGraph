@@ -1,7 +1,7 @@
 """Desktop interface for forum topics and channel discussions (3.3).
 
-The Telegram work lives in the shared core (forum_topics.py, owned by the
-Codex team). This module only presents it, following the published contract:
+The Telegram work lives in the shared core (forum_topics.py). This module only
+presents it, following the published contract:
 ``forum_topics``, ``forum_topic``, ``forum_create``, ``forum_edit``,
 ``forum_pin``, ``forum_delete`` and ``linked_discussion`` on the backend of
 one account, and ``on_change('forum_topics', (peer, topic_id_or_None))``.

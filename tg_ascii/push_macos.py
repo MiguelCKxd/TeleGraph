@@ -89,7 +89,7 @@ def capability(bundle_path=None):
         return PushCapability(False, 'El transporte APNs experimental está disponible sólo en macOS.')
     bundle = Path(bundle_path) if bundle_path is not None else _bundle_path()
     if bundle is None:
-        return PushCapability(False, 'APNs necesita el paquete TG-ASCII.app compilado.')
+        return PushCapability(False, 'APNs necesita el paquete TeleGraph.app compilado.')
     env = _entitlement_environment(bundle)
     if env is None:
         return PushCapability(False, 'APNs necesita un perfil de aprovisionamiento de Apple Developer con capacidad push; esta compilación usa firma local.')

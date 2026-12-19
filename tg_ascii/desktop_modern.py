@@ -33,6 +33,46 @@ def privacy_global_fields(premium, config, settings):
     return fields
 
 
+def _keep_end_on_resize(self,last):
+    """A chat shown up to its last message stays there when the view gets
+    shorter (reply bar, attachments, a taller composer, a smaller window):
+    Tk keeps the top edge and the newest message used to be cut off."""
+    view=getattr(self,'bubble_view',None) if getattr(self,'_canvas_chat_view',False) else getattr(self,'history',None)
+    root=getattr(self,'root',None)
+    if view is None or root is None:return
+    try:height=view.winfo_height()
+    except (tk.TclError,AttributeError):return
+    at_end=float(last)>=.999
+    previous=getattr(view,'_end_state',None)
+    if previous is not None and previous[0]!=height and previous[1] and not at_end:
+        view._end_state=(height,True)
+        def settle():
+            try:
+                if view.winfo_exists():view.yview_moveto(1)
+            except tk.TclError:pass
+        root.after_idle(settle)
+        return
+    view._end_state=(height,at_end)
+
+
+def _retry_older_later(self,delay=0.6):
+    """Someone waiting at the top of a chat gets the older page once the
+    app is free again, without having to scroll once more."""
+    if getattr(self,'_older_retry_timer',None) is not None or self.demo:return
+    scope=(self.ui_account,self.active)
+    def again():
+        self._older_retry_timer=None
+        if (self.ui_account,self.active)!=scope or getattr(self,'closed',False):return
+        view=self.bubble_view if getattr(self,'_canvas_chat_view',False) else self.history
+        try:at_top=float(view.yview()[0])<.01 and view.winfo_ismapped()
+        except tk.TclError:return
+        if at_top and getattr(self,'_allow_history_load',False):self.load_older()
+    root=getattr(self,'root',None)
+    if root is None:return
+    try:self._older_retry_timer=root.after(max(100,int(delay*1000)),again)
+    except tk.TclError:self._older_retry_timer=None
+
+
 class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
     def init_modern(self):
         self.message_palettes={}; self.palette_pending=set(); self.reply_cache={}; self.reply_pending=set()
@@ -92,6 +132,10 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             button.pack(side='right')
             setattr(self, name, button)
             self.action_buttons[title] = button
+        # 5.1.1: search inside the chat from its header (Ctrl+F / ⌘F), as in Telegram Desktop.
+        ttk.Button(self.header_details, text=tr('Search'), command=self.search_chat).pack(side='right')
+        from .desktop_chat_search import install as install_chat_search
+        install_chat_search(self, conversation, self.header_details)
         if sidebar is not None:
             self.search.trace_add('write',lambda *_:self.schedule_global_search())
             self.global_results=ttk.Treeview(sidebar,show='tree',height=5,selectmode='browse')
@@ -110,12 +154,15 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         target.yview(*args)
     def scroll_position(self,first,last):
         self.history_bar.set(first,last)
+        _keep_end_on_resize(self,last)
         canvas=getattr(self,'bubble_view',None)
         if canvas is not None:
             from .interface_background import pin_canvas_background
             pin_canvas_background(canvas)
         if hasattr(self,'down_button'):
-            if float(last)<.97: self.down_button.place(relx=1,rely=1,x=-28,y=-12,anchor='se')
+            from .scrolling import near_bottom
+            view=getattr(self,'bubble_view',None) if getattr(self,'_canvas_chat_view',False) else getattr(self,'history',None)
+            if float(last)<.97 and not near_bottom(view): self.down_button.place(relx=1,rely=1,x=-28,y=-12,anchor='se')
             else: self.down_button.place_forget()
         if float(first)<.01 and getattr(self,'_allow_history_load',False): self.load_older()
         if hasattr(self,'preview_cache'):
@@ -124,15 +171,27 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
     def latest_messages(self):
         if not self.demo and getattr(self,'_jumped',False):
             account,peer,backend=self.ui_account,self.active,self.service.backend
+            if getattr(self,'_latest_loading',None)==(account,peer):return
+            self._latest_loading=(account,peer)
             def loaded(items):
-                if (account,peer)!=(self.ui_account,self.active): return
+                self._latest_loading=None
+                if (account,peer)!=(self.ui_account,self.active) or not getattr(self,'_jumped',False): return
                 self.messages=items; self._jumped=False; self.render_messages(True)
-            self.call(backend.history(peer),loaded,tr('Loading...'))
+            def failed(exc):
+                self._latest_loading=None
+                self.show_error(exc)
+            self.call(backend.history(peer),loaded,tr('Loading...'),failed)
         elif getattr(self,'_canvas_chat_view',self.preferences.values['bubbles']): self.bubble_view.yview_moveto(1)
         else: self.history.see('end')
+    def retry_older_later(self,delay=0.6):
+        _retry_older_later(self,delay)
     def load_older(self):
-        if self.busy or self.demo or not self.messages: return
+        if self.demo or not self.messages: return
+        if self.busy: _retry_older_later(self); return
         account,peer,backend=self.ui_account,self.active,self.service.backend
+        # While a chat opens on its saved messages, its fresh history replaces
+        # them: an older page fetched meanwhile would be dropped.
+        if getattr(self,'_history_loading',None)==(account,peer): _retry_older_later(self); return
         visit=getattr(self,'_history_request_token',None)
         scope=(account,peer,backend,visit)
         if getattr(self,'_older_scope',None)!=scope:
@@ -142,7 +201,8 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         if getattr(self,'_older_pending',False):return
         # After a failed page (offline, rate limit) every scroll event at the
         # top used to repeat the request immediately. Back off briefly instead.
-        if time.monotonic()<getattr(self,'_older_retry_at',0): return
+        wait=getattr(self,'_older_retry_at',0)-time.monotonic()
+        if wait>0: _retry_older_later(self,wait); return
         before=min(m.id for m in self.messages)
         if getattr(self,'_oldest_loaded',None)==(account,peer,before): return
         self._older_pending=True
@@ -155,9 +215,10 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             if not current():return
             self._older_pending=False;self._older_job=None
             if not items: self._oldest_loaded=(account,peer,before); return
-            old=self.messages[0].id if self.messages else before
             self.messages=sorted({m.id:m for m in items+self.messages}.values(),key=lambda m:m.id)
-            self.render_messages(False); self.jump_loaded(old)
+            # Both views keep the message being read in place (no half-screen
+            # jump in the text view, no jump at all if the user scrolled away).
+            self.render_messages(False)
         def failed(exc):
             if not current():return
             self._older_pending=False;self._older_job=None
@@ -461,6 +522,9 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             from .backend import Chat
             if not any(c.id==peer for c in self.chats): self.chats.append(Chat(peer,data[1],entity=data[2]))
             self.active=peer; self.messages=data[0]; self._jumped=True
+            # A chat still opening must not replace this context when it arrives.
+            self._history_request_token=object(); self._history_loading=None
+            self._history_key,self._history_changes=None,[]
             self.restore_draft(); self.render_messages(False)
             def reveal():
                 if self.active==peer and self.jump_loaded(ident):
@@ -515,6 +579,8 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         if self.messages:
             cache=self.__dict__.setdefault('_history_cache',{})
             cache[(self.ui_account,peer)]=list(self.messages)[-200:]
+        from .desktop_chat_search import close_search
+        close_search(self)
         self.active=None;self.messages=[];self._history_key,self._history_changes=None,[]
         self.title.set(tr('Elige un chat'))
         self.editor.delete('1.0','end');self.attachment=None;self.update_attachment()
@@ -870,12 +936,38 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
                 self.attachment=value;self.update_attachment()
         self.preview_attachment(paths[0],accepted)
 
+    def paste_clipboard_files(self):
+        """Attach a copied picture or copied files. Reading the clipboard
+        may start a helper program, so it runs off the window thread."""
+        if self.busy or self.active is None or getattr(self,'stage',None)!='ready' or self.demo:return
+        if getattr(self,'_clipboard_paste',False):return
+        account,peer=self.ui_account,self.active
+        folder=Path(self.preview_dir)
+        def grab():
+            from PIL import Image, ImageGrab
+            content=ImageGrab.grabclipboard()
+            if isinstance(content,list):
+                return [str(item) for item in content if Path(item).is_file()]
+            if isinstance(content,Image.Image):
+                import time
+                target=folder/f'clipboard-{int(time.time()*1000)}.png'
+                try:content.save(target,'PNG')
+                finally:content.close()
+                return [str(target)]
+            return []
+        def done(paths):
+            self._clipboard_paste=False
+            if paths and (account,peer)==(self.ui_account,self.active):self.dropped_files(paths)
+        def failed(_):
+            self._clipboard_paste=False  # Nothing usable to paste: same as before.
+        self._clipboard_paste=True
+        self.worker.submit(asyncio.to_thread(grab),done,failed)
+
     def native_emoji(self):
-        self.editor.focus_set()
-        try:
-            from .native_emoji import open_palette
-            open_palette()
-        except (OSError,RuntimeError,ImportError,AttributeError) as exc: self.show_error(exc)
+        # The same choice as every other emoji button (Settings › Menus), and
+        # the app's own palette where the system has none to open (Linux).
+        from .native_emoji import open_for
+        open_for(self.editor,self.show_error)
 
     def privacy_dialog(self):
         if self.busy or self.demo: return
@@ -1208,7 +1300,8 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             if not path or not current():return
             def painted(emoji):
                 from PIL import Image,ImageTk
-                canvas=Image.new('RGBA',(56,32),(0,0,0,0))
+                px=getattr(self,'_avatar_px',30)
+                canvas=Image.new('RGBA',(px+26,max(px,20)+2),(0,0,0,0))
                 avatar=self.avatar_images.get(key)
                 try:
                     if avatar:
@@ -1216,7 +1309,7 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
                         try:canvas.alpha_composite(image,(0,0))
                         finally:image.close()
                     image=ImageTk.getimage(emoji)
-                    try:canvas.alpha_composite(image,(34,6))
+                    try:canvas.alpha_composite(image,(px+4,max(0,(px-20)//2+1)))
                     finally:image.close()
                     photo=ImageTk.PhotoImage(canvas,master=self.root)
                 finally:canvas.close()

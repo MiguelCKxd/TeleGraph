@@ -1,5 +1,6 @@
 """Delayed queue outcomes must not corrupt a replacement or hide disk errors."""
 import asyncio
+import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace as NS
@@ -71,6 +72,26 @@ class QueueLifecycleTests(unittest.IsolatedAsyncioTestCase):
             await flushing
             answered.assert_not_called()
             self.assertEqual(queue.records, [])
+
+    async def test_mobile_style_roundtrip_never_sends_plain_text_without_a_writer(self):
+        with tempfile.TemporaryDirectory() as root:
+            app = NS(service=NS(root=root), demo=False, closed=True, root=Mock(), worker=Mock())
+            box = Outbox(app)
+            box.add(Pending('a', 1, text='ordinary'))
+            style = {'language': 'af'}
+            styled = box.add(Pending('a', 2, text='original', ai_style=style))
+            rows = json.loads(box.path.read_text(encoding='utf-8'))
+            self.assertNotIn('ai_style', rows[0])
+            self.assertEqual(rows[1]['ai_style'], style)
+            restored = Outbox(app)
+            self.assertIsNone(restored.items[0].ai_style)
+            item = restored.items[1]
+            self.assertEqual((item.ai_style, item.random_ids), (style, styled.random_ids))
+            with patch('tg_ascii.outbox.build_operation') as build:
+                restored.start(item, object())
+                with self.assertRaises(ValueError):
+                    await app.worker.submit.call_args.args[0]
+                build.assert_not_called()
 
     async def test_cancelling_unstarted_send_does_not_create_backend_coroutine(self):
         app = NS(service=NS(root=Path('.')), demo=True, root=Mock(), worker=Mock())
