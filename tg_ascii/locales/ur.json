@@ -1581,5 +1581,11 @@
   "Classic chat search": "کلاسک چیٹ تلاش",
   "{current} of {total}": "{total} میں سے {current}",
   "Voice message": "صوتی پیغام",
-  "Preview lines": "پیش منظر کی سطریں"
+  "Preview lines": "پیش منظر کی سطریں",
+  "Photo size": "تصاویر کا سائز",
+  "Forwarded from {name}": "{name} سے فارورڈ کیا گیا",
+  "The account was hidden by the user.": "صارف نے اپنا اکاؤنٹ چھپا لیا ہے۔",
+  "This channel is private.": "یہ چینل نجی ہے۔",
+  "This group is private.": "یہ گروپ نجی ہے۔",
+  "The original message is not available.": "اصل پیغام دستیاب نہیں ہے۔"
 }

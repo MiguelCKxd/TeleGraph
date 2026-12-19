@@ -1581,5 +1581,11 @@
   "Classic chat search": "Perinteinen haku keskustelussa",
   "{current} of {total}": "{current}/{total}",
   "Voice message": "Ääniviesti",
-  "Preview lines": "Esikatselurivit"
+  "Preview lines": "Esikatselurivit",
+  "Photo size": "Kuvien koko",
+  "Forwarded from {name}": "Välitetty: {name}",
+  "The account was hidden by the user.": "Käyttäjä on piilottanut tilinsä.",
+  "This channel is private.": "Tämä kanava on yksityinen.",
+  "This group is private.": "Tämä ryhmä on yksityinen.",
+  "The original message is not available.": "Alkuperäinen viesti ei ole saatavilla."
 }

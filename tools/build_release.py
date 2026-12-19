@@ -73,6 +73,7 @@ SOURCE_MODULES += ['desktop_export.py', 'chat_export.py', 'linux_notifications.p
 SOURCE_MODULES += ['story_actions.py', 'desktop_stories.py', 'translations_v351.py']
 # 5.1.1: «Tamaño de los chats» and the search bar of a chat.
 SOURCE_MODULES += ['chat_list_size.py', 'chat_search.py', 'desktop_chat_search.py', 'translations_v511.py']
+SOURCE_MODULES += ['forward_origin.py', 'translations_v5112.py']  # 5.1.1 (2)
 # 1.4.1 / 1.5. A test checks that every tg_ascii module is listed.
 SOURCE_MODULES += ['outbox.py', 'read_visibility.py', 'composer_keys.py', 'message_window.py', 'line_breaking.py',
                    'translations_v15.py', 'resources.py', 'preload.py', 'tree_fit.py', 'row_emoji.py', 'pane_memory.py', 'menu_style.py', 'app_menus.py', 'translations_v151.py', 'custom_menus.py', 'tl_codec.py', 'offline_store.py', 'pending_actions.py', 'app_data.py', 'translations_v153.py', 'autostart.py', 'saved_windows.py', 'window_settings.py', 'translations_v154.py', 'spanish_latam.py', 'linux_runtime.py', 'decode_pool.py', 'translations_v155.py', 'gpu_video.py', 'translations_v155_gpu.py', 'translations_v155_archive.py', 'translations_v156.py', 'devices.py', 'desktop_devices.py', 'emoji_usage.py', 'service_messages.py', 'translations_v30.py', 'secret_tl.py', 'secret_chats.py', 'translations_v3002.py']

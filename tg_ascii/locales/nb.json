@@ -1581,5 +1581,11 @@
   "Classic chat search": "Klassisk søk i chatten",
   "{current} of {total}": "{current} av {total}",
   "Voice message": "Talemelding",
-  "Preview lines": "Forhåndsvisningslinjer"
+  "Preview lines": "Forhåndsvisningslinjer",
+  "Photo size": "Bildestørrelse",
+  "Forwarded from {name}": "Videresendt fra {name}",
+  "The account was hidden by the user.": "Brukeren har skjult kontoen sin.",
+  "This channel is private.": "Denne kanalen er privat.",
+  "This group is private.": "Denne gruppen er privat.",
+  "The original message is not available.": "Den opprinnelige meldingen er ikke tilgjengelig."
 }

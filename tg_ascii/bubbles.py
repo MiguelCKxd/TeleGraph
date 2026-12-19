@@ -63,7 +63,8 @@ def message_signature(message, app=None):
             bytes(message.reply_markup) if message.reply_markup is not None else None,
             message.keyboard_applicable, getattr(message, 'comments_count', None),
             getattr(message, 'edited_at', None),getattr(message,'protected',False),
-            getattr(message,'ttl_period',0),getattr(message.media,'ttl_seconds',0))
+            getattr(message,'ttl_period',0),getattr(message.media,'ttl_seconds',0),
+            getattr(message,'forward_from',''))
 
 
 def layout_text_run(text,x,y,left,right,line,measure):
@@ -333,6 +334,8 @@ class BubbleView(tk.Canvas):
             if translation_key: measured=max(measured,measure_small(tr(translation_label))+28)
             if m.media: measured=max(measured,280)
             if m.reply_to_id: measured=max(measured,260)
+            if getattr(m,'forward_from',''):
+                measured=max(measured,measure_small(tr('Forwarded from {name}').format(name=self.app.text_display(m.forward_from,True)))+28)
             if type(getattr(m,'reply_markup',None)).__name__=='ReplyInlineMarkup': measured=max(measured,300)
             bw=min(max_width-author_gutter,measured) if use_bubbles else max_width
             tag=f'message:{m.id}'; x=(bubble_left(width,bw,m.outgoing)+author_gutter) if use_bubbles else 16; start=y; self.locations[m.id]=y
@@ -354,6 +357,13 @@ class BubbleView(tk.Canvas):
                 y=max(y+31,self.bbox(sender_item)[3]+10)
             else:
                 y+=12  # Later messages of a run: Telegram shows the name only once.
+            if getattr(m,'forward_from',''):
+                # 5.1.1 (2): «Forwarded from X» under the name; a click opens the original (forward_origin.py).
+                from . import forward_origin
+                label=tr('Forwarded from {name}').format(name=self.app.text_display(m.forward_from,True))
+                forward_item=canvas_text(self,x+14,y,text=label,anchor='nw',font=small,width=max(30,bw-28),fill=accent[0],tags=tag)
+                self.interactive(forward_item,lambda item=m:forward_origin.open_origin(self.app,item))
+                y=self.bbox(forward_item)[3]+6
             if m.reply_to_id:
                 quote_y=y
                 from .rich_preview import draw_line
