@@ -24,14 +24,14 @@ class AvatarProjectTests(unittest.TestCase):
     def test_both_targets_receive_identical_helper_and_keep_signing_capabilities(self):
         with TemporaryDirectory() as folder:
             xcode = Path(folder)
-            phone = xcode / 'TGASCII'
+            phone = xcode / 'TeleGraph'
             phone.mkdir()
             (phone / 'main.m').write_text('int main(void) { return 0; }\n')
-            (phone / 'TGASCII-Info.plist').write_bytes(plistlib.dumps({}))
+            (phone / 'TeleGraph-Info.plist').write_bytes(plistlib.dumps({}))
             capabilities = {'aps-environment': 'development', 'com.apple.developer.usernotifications.communication': True}
             (xcode / 'TeleGraphPush.entitlements').write_bytes(plistlib.dumps(capabilities))
-            (xcode / 'TG-ASCII.xcodeproj').mkdir()
-            project = xcode / 'TG-ASCII.xcodeproj/project.pbxproj'
+            (xcode / 'TeleGraph.xcodeproj').mkdir()
+            project = xcode / 'TeleGraph.xcodeproj/project.pbxproj'
             project.write_text('''/* Begin PBXFileReference section */
 /* End PBXFileReference section */
 \t\tAAAAAAAAAAAAAAAAAAAAAAAA /* Root */ = {

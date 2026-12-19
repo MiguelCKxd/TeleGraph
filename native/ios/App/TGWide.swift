@@ -1676,6 +1676,14 @@ private struct TGHomeKeys: View {
             Button(store.t("Nuevo chat"), action: compose).keyboardShortcut("n", modifiers: .command)
             Button(store.t("Previous")) { router.step(-1, in: rows) }.keyboardShortcut(.upArrow, modifiers: .option)
             Button(store.t("Next")) { router.step(1, in: rows) }.keyboardShortcut(.downArrow, modifiers: .option)
+            // 5.1.1: on a Mac also ↑ / ↓ alone while nothing is being typed (a text field keeps its arrows), and
+            // ⌃Tab / ⌃⇧Tab, as Telegram for macOS.
+            if TGMac.running {
+                Button(store.t("Previous")) { router.step(-1, in: rows) }.keyboardShortcut(.upArrow, modifiers: [])
+                Button(store.t("Next")) { router.step(1, in: rows) }.keyboardShortcut(.downArrow, modifiers: [])
+                Button(store.t("Previous")) { router.step(-1, in: rows) }.keyboardShortcut(.tab, modifiers: [.control, .shift])
+                Button(store.t("Next")) { router.step(1, in: rows) }.keyboardShortcut(.tab, modifiers: .control)
+            }
         }
         .frame(width: 0, height: 0)
         .opacity(0)
@@ -1775,6 +1783,14 @@ enum TGTabModels {
         field.resignFirstResponder()
         return true
     }
+
+    /// 5.1.1: a word is being composed in the field being typed in (an input method's marked text).
+    static func composing() -> Bool {
+        found = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.tgReportFirstResponder), to: nil, from: nil, for: nil)
+        defer { found = nil }
+        return (found as? UITextInput)?.markedTextRange != nil
+    }
 }
 
 extension UIResponder {
@@ -1793,6 +1809,54 @@ struct TGSendKey: View {
             .opacity(0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+    }
+}
+
+/// 5.1.1: TeleGraph running on a Mac (the iPhone and iPad app on Apple silicon, or a Mac Catalyst build). Fixed for the
+/// process, so a view that branches on it keeps one structure: nothing changes on an iPhone or an iPad.
+enum TGMac {
+    static let running = ProcessInfo.processInfo.isiOSAppOnMac || ProcessInfo.processInfo.isMacCatalystApp
+
+    /// Whether stickers, animated emoji and other loops play in a window in this phase. On an iPhone or an iPad only the
+    /// background stops them (Control Center or a notification pulled down leave the scene inactive for a moment). On a
+    /// Mac a window stays inactive for as long as another app is in front, which is most of the time: there they play
+    /// in the window being used only, as Telegram for macOS does, and the app stops drawing 30 times a second for
+    /// each one while it sits behind another window.
+    static func plays(in phase: ScenePhase) -> Bool { running ? phase == .active : phase != .background }
+}
+
+@available(iOS 17.0, *)
+extension View {
+    /// 5.1.1: lights up under an iPad's pointer. Not on a Mac: there the system draws no pointer effects, and each one
+    /// still made every move of the mouse (and every frame of a scroll under a still pointer) hit-test the whole chat.
+    @ViewBuilder func tgHoverHighlight() -> some View {
+        if TGMac.running { self } else { hoverEffect(.highlight) }
+    }
+
+    /// 5.1.1: as `tgHoverHighlight()`, in `shape`.
+    @ViewBuilder func tgHoverHighlight<S: Shape>(_ shape: S) -> some View {
+        if TGMac.running { self } else { contentShape(.hoverEffect, shape).hoverEffect(.highlight) }
+    }
+
+    /// 5.1.1: `changed` runs when the window's scene phase changes, without this view reading it. A whole screen that
+    /// read it (the chat, the home, the wallpaper) was made again each time a Mac window gained or lost the focus.
+    func tgOnScenePhase(_ changed: @escaping (ScenePhase) -> Void) -> some View {
+        background { TGScenePhaseWatch(changed: changed) }
+    }
+}
+
+/// 5.1.1: reads the scene phase for `tgOnScenePhase`, so only this empty view is made again when it changes.
+@available(iOS 17.0, *)
+struct TGScenePhaseWatch: View {
+    let changed: (ScenePhase) -> Void
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: phase) { _, now in changed(now) }
     }
 }
 

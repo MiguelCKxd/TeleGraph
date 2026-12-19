@@ -126,6 +126,7 @@ val TG_METHODS: List<String> = listOf(
     "forum_topics",
     "forward",
     "forward_many",
+    "forward_origin",
     "frequent_peers",
     "gallery_origin",
     "global_privacy",
@@ -779,6 +780,12 @@ class TGApi(private val client: TGClient) {
         client.call("forward", params("peer" to peer, "id" to id, "destination" to destination, "account" to account, "topic_id" to topicId))
     suspend fun forwardMany(peer: Any?, ids: Any?, destination: Any?, account: Any? = Unset, topicId: Any? = Unset): Any? =
         client.call("forward_many", params("peer" to peer, "ids" to ids, "destination" to destination, "account" to account, "topic_id" to topicId))
+    /**
+     * Where a forwarded message's «Reenviado de» header leads: ``{'chat': …, 'message': id or None}`` to
+     * open, or ``{'notice': text, 'reason': 'hidden' | 'private' | 'unavailable'}`` to show instead.
+     */
+    suspend fun forwardOrigin(peer: Any?, id: Any?, account: Any? = Unset): Any? =
+        client.call("forward_origin", params("peer" to peer, "id" to id, "account" to account))
     suspend fun frequentPeers(account: Any?): Any? =
         client.call("frequent_peers", params("account" to account))
     /**

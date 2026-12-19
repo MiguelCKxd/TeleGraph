@@ -26,9 +26,16 @@ public struct TGPresentation: Equatable, Sendable {
     public var listAvatars = true, listTimes = true, listBadges = true
     /// 5.1.1: «Tamaño de los chats», a percentage (70 to 150) of Telegram's own row: 1 is Telegram's size.
     public var listScale = 1.0
+    /// 5.1.1 (2): «Tamaño de las fotos», a percentage (70 to 150) of Telegram's photo at the chosen chat size.
+    public var avatarScale = 1.0
+    /// 5.1.1 (2): the «Archivados» row over the chat list (hidden from its own menu, as in Telegram).
+    public var archiveRow = true
     /// The preview lines of a row, chosen in «Líneas de previsualización» whatever the size (two, as in Telegram, by
     /// default): the text grows or shrinks to fit them (TGTheme.listRowTheme).
     public var listPreviewLines: Int { previewLines }
+    /// 5.1.1 (2): the message lines a row shows. As in Telegram, the folder tags take the last of the lines under the
+    /// name when they are on (two lines: one of message and the tags), but there is always at least one of message.
+    public func listPreviewLines(tags: Bool) -> Int { tags ? max(1, previewLines - 1) : previewLines }
     /// 5.1.1: the black bands over the top and/or bottom safe area that 5.1 removed, back on request.
     public var bandTop = false, bandBottom = false
     /// 5.1.1: «Búsqueda clásica en el chat»: the search sheet of 5.1 instead of Telegram's search in the chat itself.
@@ -68,6 +75,8 @@ public struct TGPresentation: Equatable, Sendable {
         let percent = value["list_size"]?.double ?? value["list_size"]?.string.flatMap { sizes[$0] }
             ?? (value["compact_list"]?.bool == true ? 85 : 100)
         listScale = min(max(percent, 70), 150) / 100
+        avatarScale = min(max(value["list_avatar_size"]?.double ?? 100, 70), 150) / 100
+        archiveRow = flag("archive_row")
         let bands = value["margin_bands"]?.string ?? "none"
         bandTop = bands == "top" || bands == "both"
         bandBottom = bands == "bottom" || bands == "both"
@@ -504,14 +513,25 @@ struct TGTextShadows: ViewModifier {
 
 @available(iOS 17.0, *)
 extension TGTheme {
-    /// 5.1.1: a chat's photo in the list for «Tamaño de los chats»: at 100 % Telegram's, beside the name and two lines
-    /// of the last message in a low row; it grows and shrinks with the percentage.
+    /// 5.1.1 (2): Telegram's chat list row and photo on iPhone, in points, measured on Miguel's iPhone 17 Pro: 56 between
+    /// separators with a 49 photo, 16 from the edge, and the text 11 after it.
+    static let telegramRow: CGFloat = 56, telegramAvatar: CGFloat = 49, telegramAvatarGap: CGFloat = 11
+
+    /// 5.1.1: a chat's photo in the list: at 100 % of «Tamaño de los chats» and «Tamaño de las fotos» Telegram's; it
+    /// grows and shrinks with both percentages. A size in px from before 5.1.1 (2) only counts while the new one is unset.
     func listAvatar(modern: Bool) -> CGFloat {
         let look = presentation
-        if look.avatarSize > 0 { return look.avatarSize }
-        let scale = look.listScale
-        if modern { return (54 * scale).rounded() }
-        return min(listBase.emLength(2.3 * scale), (54 * scale).rounded())
+        if look.avatarSize > 0 && look.avatarScale == 1 { return look.avatarSize }
+        let side = (Self.telegramAvatar * look.listScale * look.avatarScale).rounded()
+        if modern { return side }
+        return min(listBase.emLength(2.1 * look.listScale * look.avatarScale), side)
+    }
+
+    /// 5.1.1 (2): the height of a chat list row for «Tamaño de los chats», Telegram's at 100 %; a bigger photo makes the
+    /// row taller instead of overflowing it.
+    func listRowHeight(modern: Bool) -> CGFloat {
+        let row = (Self.telegramRow * presentation.listScale).rounded()
+        return presentation.listAvatars ? max(row, listAvatar(modern: modern) + 4) : row
     }
 
     /// The theme before listRowTheme scaled the row's text.
@@ -525,17 +545,18 @@ extension TGTheme {
     /// 100 %, none at the smallest, more as the rows grow.
     func listPadding(modern: Bool) -> CGFloat {
         let grown = presentation.listScale - 1
-        if modern { return max(0, (2 + grown * 16).rounded()) }
+        if modern { return max(0, (grown * 8).rounded()) }
         return min(listBase.emLength(max(0.05, 0.3 + grown)), max(1, (7 + grown * 22).rounded()))
     }
 
-    /// 5.1.1: how much a row's text grows or shrinks so the name, the chosen preview lines and the folder tags (when
-    /// they are on) fit the row of «Tamaño de los chats»: 1 at 100 % with two lines and no tags. Between 0.6 and 1.6,
-    /// so it stays readable and never huge; past them the row grows instead of anything spilling out of it.
+    /// 5.1.1 (2): how much a row's text grows or shrinks so the name, the message lines and the folder tags (when they
+    /// are on) fit the row of «Tamaño de los chats». At 100 % with Telegram's two lines under the name it is Telegram's
+    /// text (name 13 pt, message 12 pt). Between 0.5 and 1.6, so it stays legible and never huge; past them the row
+    /// grows instead of anything spilling out of it.
     var listTextFactor: CGFloat {
         let look = presentation
-        let needed = 1.15 + CGFloat(look.listPreviewLines) + (folderTags ? 0.9 : 0)
-        return min(max(look.listScale * 3.15 / needed, 0.6), 1.6)
+        let needed = 1.15 + CGFloat(look.listPreviewLines(tags: folderTags)) + (folderTags ? 0.9 : 0)
+        return min(max(look.listScale * 2.39 / needed, 0.5), 1.6)
     }
 
     /// 5.1.1: the theme of a chat list row: its text scaled by listTextFactor.

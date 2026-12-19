@@ -13,7 +13,6 @@ struct TGWindowWorkspace: ViewModifier {
     @ObservedObject var store: TGStore
     @ObservedObject var windows: TGWindows
     let openChat: (TGChat) -> Void
-    @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.layoutDirection) private var direction
 
@@ -61,7 +60,8 @@ struct TGWindowWorkspace: ViewModifier {
             .onChange(of: geo.size, initial: true) { _, size in windows.measure(size) }
             .onChange(of: typeSize, initial: true) { _, size in windows.measure(text: size) }
         }
-        .onChange(of: phase) { _, next in if next != .active { Task { await windows.flushDrafts() } } }
+        // 5.1.1: watched apart, so a Mac window's focus does not lay the home out again.
+        .tgOnScenePhase { next in if next != .active { Task { await windows.flushDrafts() } } }
         .sheet(isPresented: $windows.listing) { TGWindowList(store: store, windows: windows) }
     }
 }
@@ -362,7 +362,6 @@ struct TGSystemChatScene: View {
     @ObservedObject private var windows: TGWindows
     let peer: Int64
     let account: String
-    @Environment(\.scenePhase) private var phase
     init(store: TGStore, peer: Int64, account: String) {
         self.store = store
         windows = store.windows
@@ -393,6 +392,7 @@ struct TGSystemChatScene: View {
         .onAppear { store.start() }
         .onDisappear { store.stop() }
         .onChange(of: store.revision, initial: true) { _, _ in windows.openScene(peer: peer, account: account) }
-        .onChange(of: phase) { _, next in if next != .active { Task { await windows.flushDrafts() } } }
+        // 5.1.1: watched apart, so a Mac window's focus does not lay the home out again.
+        .tgOnScenePhase { next in if next != .active { Task { await windows.flushDrafts() } } }
     }
 }

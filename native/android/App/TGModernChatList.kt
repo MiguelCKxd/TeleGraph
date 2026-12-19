@@ -31,6 +31,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -248,12 +249,19 @@ internal val TGTheme.modernBadge get() = presentation.badgeColor ?: strong
 /** A row's height: «Row height» when taller, and room for «Preview lines». 5.0.1.1: «Lista de chats compacta»
  *  has the height of the picker's compact rows and a single line of preview. */
 private val TGTheme.modernRowHeight: Dp
-    get() = maxOf(presentation.rowHeight.dp, RowHeight * presentation.listScale)
+    get() = maxOf(presentation.rowHeight.dp, RowHeight * presentation.listScale,
+        // 5.1.1 (2): a photo bigger than the row makes the row taller instead of spilling out of it.
+        if (presentation.listAvatars) modernListAvatar + 8.dp else 0.dp)
 
-/** 5.1.1: a chat's photo in Moderno's list, growing and shrinking with «Tamaño de los chats» (100 % is Telegram's). */
+/** 5.1.1 (2): Telegram's photo in the chat list on Android at 100 % (54 dp). */
+private val TelegramAvatar = 54.dp
+
+/** 5.1.1 (2): a chat's photo in Moderno's list: at 100 % of «Tamaño de los chats» and «Tamaño de las fotos»
+ *  Telegram's; it grows and shrinks with both percentages. A size in px from before 5.1.1 (2) only counts while the
+ *  new one is unset. */
 internal val TGTheme.modernListAvatar: Dp
-    get() = if (presentation.avatarSize > 0) presentation.avatarSize.dp
-            else 54.dp * presentation.listScale
+    get() = if (presentation.avatarSize > 0 && presentation.avatarScale == 1f) presentation.avatarSize.dp
+            else TelegramAvatar * presentation.listScale * presentation.avatarScale
 
 private val CompactRowHeight = 60.dp
 
@@ -825,6 +833,10 @@ private fun TGModernListBar(
                             store.contacts.show(TGContactForm.Community(channel = true))
                         }
                         item(store.t("Archivados"), TGModernIcons.Archive) { menu = false; open(TGModernRoute.Archive) }
+                        // 5.1.1 (2): the archive's row, hidden from its own menu, comes back from here (as in Telegram).
+                        if (!theme.presentation.archiveRow) {
+                            item(store.t("Show archived chats"), TGModernIcons.Eye) { menu = false; store.showArchiveRow(true) }
+                        }
                         // 4.2: with every tab hidden the bar is gone, so they come back from here (only when one is hidden).
                         if (theme.tabBar && TGHiddenTabs.names.isNotEmpty()) {
                             item(store.t("Show hidden tabs"), TGModernIcons.Eye) { menu = false; TGHiddenTabs.set(emptySet()) }
@@ -933,8 +945,12 @@ private fun TGModernChatRows(
     // The list keeps its place by key: when the first rows change order (a pin carried down, a new
     // message on top) it would follow the old first row down. At the top, the top stays in view.
     val atTop by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 } }
+    // 5.1.1 (2): the archive row counts as the first row, so showing it again from the menu at the top brings it
+    // into view instead of opening above the first chat.
+    val archiveItem = !archive && chats.folder == null && chats.archiveSummary.shown && theme.presentation.archiveRow && !searching &&
+        selection.ids.isEmpty()
     val first = remember { TGModernFirstRow() }
-    val firstId = shown.firstOrNull()?.id
+    val firstId = if (archiveItem) Long.MIN_VALUE else shown.firstOrNull()?.id
     if (firstId != first.id) {
         if (atTop && first.id != null) list.requestScrollToItem(0)
         first.id = firstId
@@ -965,10 +981,20 @@ private fun TGModernChatRows(
                 }
                 // 5.1: the archive with news, as a row over «Todos los chats» (as in Telegram), while nothing is
                 // searched or chosen.
-                if (!archive && chats.folder == null && chats.archiveSummary.shown && !searching && selection.ids.isEmpty()) {
+                // 5.1.1 (2): unless it was hidden: held, the row offers to hide it, and the list's menu shows it again, as
+                // Telegram does.
+                if (archiveItem) {
                     item("archive", contentType = "archive") {
-                        TGModernArchiveRow(store, chats.archiveSummary, Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
-                            .clickable { open(TGModernRoute.Archive) })
+                        var archiveMenu by remember { mutableStateOf(false) }
+                        Box(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) {
+                            TGModernArchiveRow(store, chats.archiveSummary, Modifier.combinedClickable(
+                                onClickLabel = store.t("Archivados"), onLongClickLabel = store.t("Hide archived chats"),
+                                onLongClick = { archiveMenu = true },
+                                onClick = { open(TGModernRoute.Archive) }))
+                            TGPlainDropdown(archiveMenu, { archiveMenu = false }) {
+                                item(store.t("Hide archived chats"), TGModernIcons.EyeOff) { store.showArchiveRow(false) }
+                            }
+                        }
                     }
                 }
                 items(shown, key = { it.id }, contentType = { "chat" }) { chat ->
@@ -1296,8 +1322,9 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
                             emoji = if ((active && theme.listActivity)) emptyList() else if (chat.draft.isNotEmpty()) chat.draftEmoji else chat.previewEmoji,
                     style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary)
                                 .let { if (look.previewFontSize > 0) it.copy(fontSize = look.previewFontSize.sp) else it },
-                            maxLines = if (largeText) Int.MAX_VALUE else look.listPreviewLines, overflow = TextOverflow.Ellipsis,
-                            minLines = if (largeText) 1 else look.listPreviewLines,
+                            // 5.1.1 (2): with the chat's folder tags, they take the last of the lines, as in Telegram.
+                            maxLines = if (largeText) Int.MAX_VALUE else look.listPreviewLines(tags.isNotEmpty()), overflow = TextOverflow.Ellipsis,
+                            minLines = if (largeText) 1 else look.listPreviewLines(tags.isNotEmpty()),
                         )
                     }
                 }

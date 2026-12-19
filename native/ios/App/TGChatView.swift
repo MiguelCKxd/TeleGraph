@@ -933,7 +933,6 @@ struct TGChatScreen: View {
     /// 5.1: the chat beside the list on iPad is its column's root: no «<» to go back from.
     @Environment(\.tgBesideList) private var besideList
     @StateObject private var messageMenu = TGMessageMenuHost()
-    @Environment(\.scenePhase) private var scenePhase
     /// Phase 3j: «Clear history», «Leave» or «Delete chat», asked before it happens.
     @State private var ending: TGEnding?
     @State private var profile = false
@@ -1306,7 +1305,9 @@ struct TGChatScreen: View {
         .onChange(of: conversation.peer) { messageMenu.dismiss() }
         .onChange(of: store.revision) { messageMenu.dismiss() }
         // 5.1: the draft is saved as the app leaves (it waited 0.8 s, and a phone call or the Home gesture lost it).
-        .onChange(of: scenePhase) { _, phase in
+        // 5.1.1: watched apart (`tgOnScenePhase`): read by this screen, it was made again whole each time a Mac window
+        // gained or lost the focus.
+        .tgOnScenePhase { phase in
             if phase != .active { messageMenu.dismiss(); conversation.flushDraft() } else { conversation.refreshPinnedSoon() }
         }
     }
@@ -1373,6 +1374,7 @@ struct TGChatScreen: View {
                                   picked: message.visualAlbum ? chosen : nil,
                                   pick: { conversation.toggleSelected([$0]) },
                                   jump: { if let id = message.replyTo { conversation.returnTo.append(message.id); Task { await conversation.jump(id) } } },
+                                  forward: { conversation.openForwardOrigin(message.id, navigate: navigate) },
                                   look: look)
                     .equatable()
                     .allowsHitTesting(!selecting || message.visualAlbum)
@@ -1504,6 +1506,8 @@ struct TGChatMessageView: View, Equatable {
     var pick: ((Int64) -> Void)?
     /// Goes to the message this one answers.
     var jump: (() -> Void)?
+    /// 5.1.1: opens the chat or channel it was forwarded from («Reenviado de X»).
+    var forward: (() -> Void)?
     /// 5.1: what it takes from the store (TGRowLook).
     var look = TGRowLook()
     @Environment(\.tgTheme) private var theme
@@ -1591,6 +1595,7 @@ struct TGChatMessageView: View, Equatable {
             }
             if message.forwarded != nil {
                 Text("» " + message.forwardLine(store)).font(theme.ems(0.8)).foregroundStyle(ink ?? theme.muted).lineLimit(2)
+                    .tgForwardHeader(store, open: forward)
             }
             if message.replyTo != nil {
                 TGReplyPreview(store: store, chat: chat, original: replied, reply: message,
@@ -1677,7 +1682,7 @@ struct TGChatMessageView: View, Equatable {
                    value: pressing)
         .contentShape(Rectangle())
         // 5.1: under an iPad's pointer the message lights up, as the system's lists do.
-        .hoverEffect(.highlight)
+        .tgHoverHighlight()
         .onTapGesture(count: 2, perform: quickReact)
         .onLongPressGesture(minimumDuration: 0.45) {
             guard let menu else { return }
@@ -1730,7 +1735,7 @@ struct TGReactionsRow: View {
                 .padding(.horizontal, theme.emLength(0.35)).padding(.vertical, theme.emLength(0.1))
                 .overlay(theme.buttonShape.stroke(reaction.chosen ? theme.strong : theme.line, lineWidth: 1))
                 .contentShape(Rectangle())
-                .hoverEffect(.highlight)
+                .tgHoverHighlight()
                 .onTapGesture { react(reaction.value) }
                 .onLongPressGesture(minimumDuration: 0.45) {
                     TGHaptics.tap()
@@ -2490,11 +2495,17 @@ struct TGChatComposer: View {
         }
     }
 
+    /// 5.1.1: Return on a Mac sends what the send button would (TGComposerField); waiting for slow mode, it does nothing.
+    private func returnSends() {
+        guard conversation.canSubmit, conversation.editing != nil || conversation.slowLeft() <= 0 else { return }
+        Task { await conversation.submit() }
+    }
+
     /// The field, up to six lines.
     private var field: some View {
         TGComposerField(text: menu.draft($text), choice: $choice, caret: $caret,
                         prompt: TGPrompt(conversation.composerPrompt(store.t("Escribe un mensaje")), theme),
-                        focus: $focused, store: store, emoji: conversation.visibleEmoji(in: text))
+                        focus: $focused, store: store, emoji: conversation.visibleEmoji(in: text), send: returnSends)
             .modifier(TGComposerLineLimit())
             .modifier(TGAIWriterMeasure(visible: $showWriter))
             .textInputAutocapitalization(.sentences)
@@ -2843,7 +2854,6 @@ struct TGChatAudioScope: ViewModifier {
     @State private var video = TGNoteSession()
     let revision: Int
     let active: Bool
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var audio = TGChatAudio()
 
@@ -2863,7 +2873,6 @@ struct TGChatAudioScope: ViewModifier {
             .overlay { if video.active { TGNoteOverlay(store: store, note: video) } }
             .environment(video)
             .onChange(of: video.active) { if video.active { audio.stop() } }
-            .onChange(of: scenePhase) { if scenePhase == .background { video.cancel() } }
             .onChange(of: active) { if !active { video.cancel() } }
             .onChange(of: revision) { video.cancel() }
             .onDisappear { video.cancel() }
@@ -2876,7 +2885,12 @@ struct TGChatAudioScope: ViewModifier {
             .onChange(of: active) { if !active { audio.stop() } }
             // 5.1: a voice message keeps playing with the phone locked (the lock screen controls it); a round note,
             // a video, stops.
-            .onChange(of: scenePhase) { if scenePhase == .background, audio.round { audio.stop() } }
+            // 5.1.1: watched apart, so a Mac window's focus does not make the chat's content again.
+            .tgOnScenePhase { phase in
+                guard phase == .background else { return }
+                video.cancel()
+                if audio.round { audio.stop() }
+            }
             .onAppear { audio.following = { [store] in Self.next(after: $0, store) } }
             // 5.1 (B16): a message that starts playing (by a tap or after the one before) is played: its dot goes.
             .onChange(of: audio.track) { _, track in

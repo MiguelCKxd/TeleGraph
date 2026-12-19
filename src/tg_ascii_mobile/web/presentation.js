@@ -68,14 +68,17 @@
     html.toggleAttribute('data-hide-list-badges', p.list_badges === false);
     // 5.1.1: «Tamaño de los chats», a percentage of Telegram's row (presentation.list_size), sets the row, the photo
     // and the room around it; the preview lines are chosen apart and the row's text grows or shrinks so they fit
-    // (between 0.6 and 1.6 times; past that the row grows instead of anything spilling out of it).
+    // (between 0.5 and 1.6 times; past that the row grows instead of anything spilling out of it).
     const named = {smallest:70, smaller:85, default:100, larger:120, largest:140}[p.list_size];
     const percent = Number.isFinite(p.list_size) ? p.list_size : named || (p.compact_list === true ? 85 : 100);
     const scale = Math.min(Math.max(percent, 70), 150) / 100;
+    // 5.1.1 (2): «Tamaño de las fotos», a percentage of the photo at that chat size; a bigger photo makes the row
+    // taller (the row is as tall as its photo) instead of spilling out of it.
+    const photo = Math.min(Math.max(Number(p.list_avatar_size) || 100, 70), 150) / 100;
     const lines = Math.min(Math.max(Number(p.preview_lines) || 2, 1), 4);
-    const text = Math.min(Math.max(scale * 3.15 / (1.15 + lines), 0.6), 1.6);
+    const text = Math.min(Math.max(scale * 3.15 / (1.15 + lines), 0.5), 1.6);
     style.setProperty('--list-text', text.toFixed(3));
-    style.setProperty('--list-avatar', `${(2.3 * scale / text).toFixed(3)}em`);
+    style.setProperty('--list-avatar', `${(2.3 * scale * photo / text).toFixed(3)}em`);
     style.setProperty('--list-pad', `${(Math.max(0.05, 0.3 + scale - 1) / text).toFixed(3)}em`);
     html.toggleAttribute('data-message-gap', !!p.message_gap);
     html.dataset.bubbleAlignment = p.bubble_alignment || 'direction';
@@ -84,7 +87,8 @@
       if (p[key]) style.setProperty(variable, p[key]); else style.removeProperty(variable);
     }
     for (const [key, variable] of [['row_height','--ui-row-height'], ['avatar_size','--ui-avatar-size'], ['separator_inset','--ui-separator-inset']]) {
-      if (p[key]) style.setProperty(variable, p[key] + 'px'); else style.removeProperty(variable);
+      // 5.1.1 (2): a photo size in px from before «Tamaño de las fotos» only counts while that one is unset.
+      if (p[key] && !(key === 'avatar_size' && photo !== 1)) style.setProperty(variable, p[key] + 'px'); else style.removeProperty(variable);
     }
     for (const [key, variable] of [['message_font_size','--ui-message-font'], ['header_font_size','--ui-header-font'],
       ['name_font_size','--ui-name-font'], ['preview_font_size','--ui-preview-font'], ['metadata_font_size','--ui-metadata-font'],
@@ -259,12 +263,15 @@
         number('button_height','Altura mínima de botones (px)',44,44,80),
         toggle('show_online','Mostrar estado en línea de la conexión'), toggle('text_decoration','Decoración de títulos y menús')),
       group('list','Lista de chats',
-        number('row_height','Altura mínima de chats (px)',0,0,160), number('avatar_size','Tamaño de fotos en la lista (px)',0,0,96),
+        // 5.1.1 (2): the three that shape a row, together and first: chat size and photo size in percent of Telegram's
+        // (100 % is Telegram's), and the lines under the name; the text adapts to fit them.
+        number('list_size','Chat size (%)',100,70,150), number('list_avatar_size','Photo size (%)',100,70,150),
         number('preview_lines','Líneas de previsualización',2,1,4),
+        number('row_height','Altura mínima de chats (px)',0,0,160),
         choose('separators','Separadores de chats',[['dashed','Discontinuos'],['solid','Continuos'],['none','Ninguno']], 'dashed'),
         number('separator_inset','Margen de separadores (px)',0,0,160),
         toggle('list_avatars','Fotos en la lista de chats'), toggle('list_times','Horas en la lista de chats'),
-        toggle('list_badges','Contadores en la lista de chats'), number('list_size','Chat size (%)',100,70,150)),
+        toggle('list_badges','Contadores en la lista de chats'), toggle('archive_row','Archived chats in the chat list')),
       group('messages','Mensajes y burbujas',
         choose('bubble_alignment','Alineación de burbujas', [['direction','Según remitente'], ['start','Todas al inicio'],
           ['end','Todas al final'], ['center','Centradas']], 'direction'),

@@ -90,7 +90,8 @@ class ChatListRows51(unittest.TestCase):
             source = (ANDROID / name).read_text('utf-8')
             self.assertIn(marks, source)
             self.assertIn(row, source)
-            self.assertIn('chats.archiveSummary.shown && !searching && selection.ids.isEmpty()', source)
+            # 5.1.1 (2): unless it was hidden from its own menu.
+            self.assertIn('chats.archiveSummary.shown && theme.presentation.archiveRow && !searching &&\n', source)
             self.assertIn('look.listBadges && chat.mentions > 0', source)
             self.assertIn('look.listBadges && chat.reactions > 0', source)
             self.assertIn('store.t("Secret chat")', source)

@@ -1048,14 +1048,17 @@ private struct TGSecondaryClickTarget: ViewModifier {
 /// context menu («Moderno») sit deeper and answer first.
 @MainActor
 final class TGSecondaryClicks: NSObject, UIContextMenuInteractionDelegate {
-    static let enabled = ProcessInfo.processInfo.isiOSAppOnMac || ProcessInfo.processInfo.isMacCatalystApp
+    static var enabled: Bool { TGMac.running }
     static let shared = TGSecondaryClicks()
     private var targets: [UUID: (frame: CGRect, action: () -> Void)] = [:]
     private var windows: [ObjectIdentifier] = []
 
+    /// 5.1.1: called for every place on every frame it moves (a scroll, a window's resize); only a new place looks for
+    /// windows without the interaction (each call walked every scene and window).
     func set(_ id: UUID, frame: CGRect, action: @escaping () -> Void) {
+        let new = targets[id] == nil
         targets[id] = (frame, action)
-        install()
+        if new { install() }
     }
 
     func remove(_ id: UUID) { targets[id] = nil }

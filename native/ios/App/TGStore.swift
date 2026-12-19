@@ -547,6 +547,24 @@ public final class TGStore: ObservableObject {
     /// Phase 3n: the native look again, after Settings saved the appearance (api_appearance sends no event).
     func refreshLook() async { await loadLook() }
 
+    /// 5.1.1 (2): the «Archivados» row over the chat list hidden (from its menu) or shown again (from the list's), as
+    /// in Telegram; kept with the rest of «Lista de chats» (presentation «archive_row»).
+    func showArchiveRow(_ shown: Bool) {
+        guard let owner = account, !locked else { return }
+        let api = client.bound(to: owner)
+        Task { [weak self] in
+            do {
+                _ = try await api.appearance(values: ["presentation_changes": .object(["archive_row": .bool(shown)])],
+                                             account: .string(owner))
+            } catch {
+                guard let self, self.account == owner else { return }
+                self.toast = self.failureText(error)
+            }
+            guard let self, self.account == owner else { return }
+            await self.refreshLook()
+        }
+    }
+
     /// Phase 3p: the other native design, chosen in Settings, opens `reopen`'s screen again (if it comes soon).
     var reopen: TGReopen?
 
@@ -953,6 +971,10 @@ public final class TGStore: ObservableObject {
         // 5.1.1: Telegram's search in the chat and the option that keeps the old one.
         "Classic in-chat search", "{current} of {total}", "No results", "Previous result", "Next result",
         "Show results as a list", "Show results in the chat", "Jump to date",
+        // 5.1.1: what VoiceOver says a forwarded message's «Reenviado de» header does.
+        "Open the original message",
+        // 5.1.1 (2): «Tamaño de las fotos» and the «Archivados» row that can be hidden.
+        "Photo size (%)", "Archived chats in the chat list", "Hide archived chats", "Show archived chats",
     ]
 }
 

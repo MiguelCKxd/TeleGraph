@@ -323,7 +323,7 @@ struct TGChatListView: View {
     private var query: String { archive ? archiveQuery : chats.query }
     /// 5.1: the archive with news, as a row over «Todos los chats» (as in Telegram), while nothing is searched or chosen.
     private var showsArchiveRow: Bool {
-        !archive && chats.folder == nil && chats.archiveSummary.shown && chats.selection.isEmpty
+        !archive && chats.folder == nil && chats.archiveSummary.shown && theme.presentation.archiveRow && chats.selection.isEmpty
             && query.trimmingCharacters(in: .whitespaces).isEmpty
     }
     private func search(_ text: String) {
@@ -658,6 +658,14 @@ struct TGChatListView: View {
                 if showsArchiveRow {
                     Button { push(.archive) } label: { TGArchiveRow(store: store, summary: chats.archiveSummary, modern: false).environment(\.tgTheme, theme.listRowTheme) }
                         .buttonStyle(TGItemPressStyle())
+                        // 5.1.1 (2): as in Telegram, swiped or held, the row hides itself; the list's menu shows it again.
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button { store.showArchiveRow(false) } label: { Label(store.t("Hide archived chats"), systemImage: "eye.slash") }
+                                .tint(theme.muted)
+                        }
+                        .contextMenu {
+                            Button { store.showArchiveRow(false) } label: { Label(store.t("Hide archived chats"), systemImage: "eye.slash") }
+                        }
                         .plainRow(theme)
                 }
                 ForEach(rows) { chat in row(chat) }
@@ -739,7 +747,7 @@ struct TGChatListView: View {
                 guard !editing.isEditing else { return }
                 menu = TGMenuRequest(chat: chat)
             })
-            .hoverEffect(.highlight)
+            .tgHoverHighlight()
             .plainRow(theme)
             .moveDisabled(!chat.pinned || searching)
             .swipeActions(edge: .leading, allowsFullSwipe: true) { swipe(leading, chat) }
@@ -901,6 +909,10 @@ struct TGListMenu: View {
         TGSheetItem(store.t("Nuevo grupo")) { dismiss(); later { store.contacts.form = .community(channel: false) } }
         TGSheetItem(store.t("New channel")) { dismiss(); later { store.contacts.form = .community(channel: true) } }
         TGSheetItem(store.t("Archivados")) { open(.archive); dismiss() }
+        // 5.1.1 (2): the archive's row, hidden from its own menu, comes back from here (as in Telegram).
+        if !theme.presentation.archiveRow {
+            TGSheetItem(store.t("Show archived chats")) { store.showArchiveRow(true); dismiss() }
+        }
         // 4.2: with every tab hidden the bar is gone, so they come back from here (only when one is hidden).
         if theme.tabBar && !store.hiddenTabs.isEmpty {
             TGSheetItem(store.t("Show hidden tabs")) { store.hiddenTabs = []; dismiss() }
@@ -992,7 +1004,7 @@ struct TGChatRow: View {
                             .font(theme.ems(1, px: look.previewFontSize))
                             // 5.1: every row keeps room for its preview lines, so one short message does not make a
                             // shorter row and the names below stop lining up.
-                            .modifier(TGPreviewLines(lines: typeSize.isAccessibilitySize ? nil : look.listPreviewLines))
+                            .modifier(TGPreviewLines(lines: typeSize.isAccessibilitySize ? nil : look.listPreviewLines(tags: theme.folderTags)))
                             .frame(maxWidth: .infinity, alignment: .leading)
                         let flags = (chat.pinned ? "*" : "") + (chat.muted ? "~" : "")
                         if !flags.isEmpty {
@@ -1106,7 +1118,7 @@ struct TGArchiveRow: View {
         let look = theme.presentation
         // The same photo size, paddings and height as a chat's row in each design, so nothing jumps under it.
         let side = theme.listAvatar(modern: modern)
-        return HStack(spacing: modern ? 12 : min(theme.emLength(0.6), 12)) {
+        return HStack(spacing: modern ? (TGTheme.telegramAvatarGap * look.listScale).rounded() : min(theme.emLength(0.6), 12)) {
             if look.listAvatars {
                 Image(systemName: "archivebox.fill")
                     .font(.system(size: side * 0.4, weight: .semibold))
@@ -1136,7 +1148,8 @@ struct TGArchiveRow: View {
         }
         .padding(.horizontal, modern ? 0 : min(theme.emLength(0.7), 16))
         .padding(.vertical, theme.listPadding(modern: modern) + (modern ? 2 : 0))
-        .frame(minHeight: look.rowHeight)
+        // 5.1.1 (2): in Moderno as tall as a chat's row (Telegram's 56 pt at 100 %), with its photo.
+        .frame(minHeight: modern ? max(look.rowHeight, theme.listRowHeight(modern: true)) : look.rowHeight)
         .contentShape(Rectangle())
         .animation(theme.spring, value: summary)
         .accessibilityElement(children: .combine)
@@ -1390,8 +1403,9 @@ struct TGFolderTags: View {
             ForEach(tags) { folder in
                 let color = folder.color.map { TGFolder.tagColor($0) } ?? theme.muted
                 if modern {
-                    Text(folder.tag).font(.system(size: 11, weight: .semibold)).foregroundStyle(color).lineLimit(1)
-                        .padding(.horizontal, 5).padding(.vertical, 1.5)
+                    // 5.1.1 (2): the labels follow the row's text, so they fit any «Tamaño de los chats».
+                    Text(folder.tag).font(.system(size: (11 * theme.listText).rounded(), weight: .semibold)).foregroundStyle(color).lineLimit(1)
+                        .padding(.horizontal, 5 * theme.listText).padding(.vertical, 1.5 * theme.listText)
                         .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 } else {
                     Text("[" + folder.tag + "]").font(theme.ems(0.75)).foregroundStyle(color).lineLimit(1)

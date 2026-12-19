@@ -8,7 +8,6 @@ import SwiftUI
 @available(iOS 17.0, *)
 struct TGModernChatScreen: View {
     @Environment(\.tgWindowWide) private var wideWindows
-    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var store: TGStore
     let chats: TGChatList
     /// 5.0.1: this chat's entry and «typing», not the whole list (see TGChatWatch).
@@ -83,7 +82,9 @@ struct TGModernChatScreen: View {
             .onChange(of: conversation.peer) { messageMenu.dismiss() }
             .onChange(of: store.revision) { messageMenu.dismiss() }
             // 5.1: the draft is saved as the app leaves (it waited 0.8 s, and a phone call or the Home gesture lost it).
-            .onChange(of: scenePhase) { _, phase in
+            // 5.1.1: watched apart (`tgOnScenePhase`): read by this screen, it was made again whole each time a Mac
+            // window gained or lost the focus.
+            .tgOnScenePhase { phase in
                 if phase != .active { messageMenu.dismiss(); conversation.flushDraft() } else { conversation.refreshPinnedSoon() }
             }
             .modifier(TGChatAudioScope(store: store, revision: store.revision, active: mine && viewer == nil && stickerPhoto == nil))
@@ -262,6 +263,7 @@ struct TGModernChatScreen: View {
                                                 picked: message.visualAlbum ? chosen : nil,
                                                 pick: { conversation.toggleSelected([$0]) },
                                                 jump: { if let id = message.replyTo { conversation.returnTo.append(message.id); Task { await conversation.jump(id) } } },
+                                                forward: { conversation.openForwardOrigin(message.id, navigate: navigate) },
                                                 look: look, top: run.top, bottom: run.bottom)
                                 .equatable()
                                 .allowsHitTesting(!selecting || message.visualAlbum)
@@ -615,6 +617,8 @@ struct TGModernMessageView: View, Equatable {
     var pick: ((Int64) -> Void)?
     /// Goes to the message this one answers.
     var jump: (() -> Void)?
+    /// 5.1.1: opens the chat or channel it was forwarded from («Reenviado de X»).
+    var forward: (() -> Void)?
     /// 5.1: what it takes from the store (TGRowLook).
     var look = TGRowLook()
     /// 5.1: first and last of a run of the same author's messages (TGChatRows.run): the name only on the first, and
@@ -725,6 +729,7 @@ struct TGModernMessageView: View, Equatable {
             if message.forwarded != nil {
                 Label(message.forwardLine(store), systemImage: "arrowshape.turn.up.right.fill")
                     .font(theme.font(.footnote)).foregroundStyle(quiet)
+                    .tgForwardHeader(store, open: forward)
             }
             if message.replyTo != nil {
                 TGReplyPreview(store: store, chat: chat, original: replied, reply: message,
@@ -806,8 +811,7 @@ struct TGModernMessageView: View, Equatable {
                                 .background(reaction.chosen ? (tinted ? ink : theme.strong) : ink.opacity(0.1), in: Capsule())
                                 // 4.3: a long press here lists who reacted (TGMessageMenuHost asks).
                                 .background(TGReactionChip(value: reaction.value))
-                                .contentShape(.hoverEffect, Capsule())
-                                .hoverEffect(.highlight)
+                                .tgHoverHighlight(Capsule())
                         }
                         .buttonStyle(.plain)
                         .accessibilityAction(named: store.t("Reactions")) {
@@ -827,7 +831,7 @@ struct TGModernMessageView: View, Equatable {
         .tgMenuTarget()
         .contentShape(shape)
         // 5.1: under an iPad's pointer the message lights up, as the system's lists do.
-        .hoverEffect(.highlight)
+        .tgHoverHighlight()
         .onTapGesture(count: 2, perform: quickReact)
         .accessibilityElement(children: message.ownButtons ? .contain : .combine)
         .accessibilityAction(named: store.t("React"), quickReact)
@@ -996,7 +1000,8 @@ struct TGModernComposer: View {
                 HStack(alignment: .bottom, spacing: 0) {
                     TGComposerField(text: menu.draft($text), choice: $choice, caret: $caret,
                                     prompt: TGPrompt(conversation.composerPrompt(store.t("Escribe un mensaje")), theme),
-                                    focus: $focused, store: store, emoji: conversation.visibleEmoji(in: text))
+                                    focus: $focused, store: store, emoji: conversation.visibleEmoji(in: text),
+                                    send: returnSends)
                         .modifier(TGComposerLineLimit())
                         .modifier(TGAIWriterMeasure(visible: $showWriter))
                         .font(theme.font(.body))
@@ -1069,6 +1074,12 @@ struct TGModernComposer: View {
     }
 
     /// «Telegram AI», «Send without sound» and «Schedule message».
+    /// 5.1.1: Return on a Mac sends what the send button would (TGComposerField); waiting for slow mode, it does nothing.
+    private func returnSends() {
+        guard conversation.canSubmit, conversation.editing != nil || conversation.slowLeft() <= 0 else { return }
+        Task { await conversation.submit() }
+    }
+
     @ViewBuilder private var sendMenu: some View {
         let choices = conversation.sendChoices(chat)
         if choices.contains(.ai) {

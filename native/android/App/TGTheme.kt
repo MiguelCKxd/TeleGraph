@@ -75,6 +75,10 @@ data class TGPresentation(
     val listBadges: Boolean = true,
     /** 5.1.1: «Tamaño de los chats», a percentage (70 to 150) of Telegram's own row: 1 is Telegram's size. */
     val listScale: Float = 1f,
+    /** 5.1.1 (2): «Tamaño de las fotos», a percentage (70 to 150) of Telegram's photo at the chosen chat size. */
+    val avatarScale: Float = 1f,
+    /** 5.1.1 (2): the «Archivados» row over the chat list (hidden from its own menu, as in Telegram). */
+    val archiveRow: Boolean = true,
     /** 5.1.1: «Búsqueda clásica en el chat»: the search sheet of 5.1 instead of Telegram's search in the chat itself. */
     val classicChatSearch: Boolean = false,
     val titleColor: Color? = null,
@@ -94,6 +98,10 @@ data class TGPresentation(
     /** The preview lines of a row, chosen in «Líneas de previsualización» whatever the size (two, as in Telegram, by
      *  default): the text grows or shrinks to fit them (TGTheme.listRowTheme). */
     val listPreviewLines: Int get() = previewLines
+
+    /** 5.1.1 (2): the message lines a row shows. As in Telegram, the folder tags take the last of the lines under the
+     *  name when they are on (two lines: one of message and the tags), but there is always at least one of message. */
+    fun listPreviewLines(tags: Boolean): Int = if (tags) maxOf(1, previewLines - 1) else previewLines
 
     companion object {
         fun from(source: Any?): TGPresentation {
@@ -116,6 +124,9 @@ data class TGPresentation(
                         "smallest" -> 70f; "smaller" -> 85f; "larger" -> 120f; "largest" -> 140f
                         "default" -> 100f; else -> if (flag("compact_list", false)) 85f else 100f
                     }).let { if (it.isNaN()) 100f else it.coerceIn(70f, 150f) } / 100f,
+                avatarScale = ((lookup(source, "list_avatar_size") as? Number)?.toFloat() ?: 100f)
+                    .let { if (it.isNaN()) 100f else it.coerceIn(70f, 150f) } / 100f,
+                archiveRow = flag("archive_row", true),
                 classicChatSearch = flag("classic_chat_search", false),
                 titleColor = color("title_color"), secondaryColor = color("secondary_color"), panelColor = color("panel_color"),
                 separatorColor = color("separator_color"), badgeColor = color("badge_color"), controlColor = color("control_color"),
@@ -206,12 +217,12 @@ data class TGTheme(
 
     val modern: Boolean get() = design == "modern"
 
-    /** 5.1.1: how much a row's text grows or shrinks so the name, the chosen preview lines and the folder tags (when
-     *  they are on) fit the row of «Tamaño de los chats»: 1 at 100 % with two lines and no tags. Between 0.6 and 1.6,
-     *  so it stays readable and never huge; past them the row grows instead of anything spilling out of it. */
+    /** 5.1.1 (2): how much a row's text grows or shrinks so the name, the message lines and the folder tags (when
+     *  they are on) fit the row of «Tamaño de los chats»: 1 at 100 % with Telegram's two lines under the name. Between
+     *  0.5 and 1.6, so it stays legible and never huge; past them the row grows instead of anything spilling out of it. */
     val listTextFactor: Float get() {
-        val needed = 1.15f + presentation.listPreviewLines + (if (folderTags) 0.9f else 0f)
-        return (presentation.listScale * 3.15f / needed).coerceIn(0.6f, 1.6f)
+        val needed = 1.15f + presentation.listPreviewLines(folderTags) + (if (folderTags) 0.9f else 0f)
+        return (presentation.listScale * 3.15f / needed).coerceIn(0.5f, 1.6f)
     }
 
     /** 5.1.1: the theme of a chat list row: its text scaled by [listTextFactor]. */

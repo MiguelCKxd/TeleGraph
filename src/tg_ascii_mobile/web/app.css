@@ -96,6 +96,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--text); }
 .msg .reply { font-size: .82em; color: var(--muted); border-inline-start: 2px solid var(--muted); padding-inline-start: .4em; margin: .15em 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg .meta { font-size: .75em; color: var(--muted); }
+/* 5.1.1: «Reenviado de X» opens the original chat. */
+.msg .meta.forward-origin { cursor: pointer; }
 .msg.service { align-self: center; text-align: center; color: var(--muted); font-size: .85em; border: 0; }
 .msg.selected { background: var(--selected); }
 .msg.pending .meta, .msg.failed .meta { color: var(--danger); }
