@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import shutil
 
+from app_names import IOS_PROJECT, IOS_SOURCES
 from add_watch_target import IOS_TARGET, add_to_list, add_to_section
 
 
@@ -43,8 +44,8 @@ def configure_glass(xcode):
     if len(set(source_names)) != len(source_names):
         raise ValueError('Two Swift sources share a name')
     for source in sources:
-        shutil.copyfile(source, xcode / 'TGASCII' / source.name)
-    project = xcode / 'TG-ASCII.xcodeproj' / 'project.pbxproj'
+        shutil.copyfile(source, xcode / IOS_SOURCES / source.name)
+    project = xcode / IOS_PROJECT / 'project.pbxproj'
     prefix = '34A61A55'
     text = '\n'.join(line for line in project.read_text().split('\n') if prefix not in line)
 
@@ -58,7 +59,7 @@ def configure_glass(xcode):
         build_id = file_id + 1
         builds.append(build_id)
         for section, number, fields in (
-            ('PBXFileReference', file_id, f'lastKnownFileType = sourcecode.swift; path = TGASCII/{name}; sourceTree = SOURCE_ROOT;'),
+            ('PBXFileReference', file_id, f'lastKnownFileType = sourcecode.swift; path = {IOS_SOURCES}/{name}; sourceTree = SOURCE_ROOT;'),
             ('PBXBuildFile', build_id, f'fileRef = {uid(file_id)};'),
         ):
             text = add_to_section(text, section, f'\t\t{uid(number)} /* {name} */ = {{isa = {section}; {fields} }};\n')

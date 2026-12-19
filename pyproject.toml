@@ -1,5 +1,5 @@
 [tool.briefcase]
-project_name = "TG-ASCII"
+project_name = "TeleGraph"
 bundle = "org.tgas"
 version = "5.1.1"
 url = "https://github.com/MiguelCKxd/TeleGraph"
@@ -8,7 +8,8 @@ author = "TeleGraph"
 author_email = "build@telegraph.invalid"
 
 [tool.briefcase.app.tg_ascii_mobile]
-formal_name = "TG-ASCII"
+# 5.1.1: Briefcase names the iOS project, TeleGraph.app and the APK after it (tools/app_names.py).
+formal_name = "TeleGraph"
 description = "TeleGraph, a lightweight Telegram client for phones and tablets"
 long_description = "TeleGraph for Android and iOS shares its messaging core with the desktop app."
 icon = "icons/tg-ascii"
@@ -22,7 +23,7 @@ requires = ["toga-cocoa~=0.5.7"]
 [tool.briefcase.app.tg_ascii_mobile.iOS]
 requires = ["toga-iOS~=0.5.7"]
 # iPhone, iPad, Watch and notification extension share the candidate build.
-info."CFBundleVersion" = "1"
+info."CFBundleVersion" = "2"
 # Only standard encryption (HTTPS/MTProto via system and Python libraries): exempt, as in TestFlight 3.4–3.5.
 info."ITSAppUsesNonExemptEncryption" = false
 info."NSAppTransportSecurity" = { NSAllowsLocalNetworking = true }
@@ -49,7 +50,7 @@ build_gradle_dependencies = [
 # Wear OS: a standalone watch app with the same core and a native (Toga) interface;
 # watches have no WebView.
 [tool.briefcase.app.tg_ascii_watch]
-formal_name = "TG-ASCII Watch"
+formal_name = "TeleGraph Watch"
 description = "TeleGraph, a Telegram client for Wear OS"
 long_description = "Read chats, send messages and reply from your watch with TeleGraph."
 icon = "icons/tg-ascii"

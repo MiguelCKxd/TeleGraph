@@ -142,7 +142,7 @@ const t = (key, vars) => {
 
 const state = {
   stage: 'loading', error: '', connection: 'connecting', accounts: [], settings: {}, version: '',
-  chats: [], archived: null, view: 'chats', open: null, reply: null, editing: null, search: '',
+  chats: [], archived: null, archiveSummary: null, view: 'chats', open: null, reply: null, editing: null, search: '',
   qr: null, busy: false, selected: null, forwarding: null, results: null, attachments: [], uploading: 0, formats: {}, formatBar: false,
   folders: [], folder: null, global: null, contacts: null, profile: null, drafts: {},
   customEmoji: {}, locked: false, lock_enabled: false, selection: null, accountRevision: 0, me: null, keepUnlocked: false,
@@ -572,6 +572,12 @@ const EVENTS = {
         state.chats = chats; drawChatList();
         if (WINDOW_CHAT === null) restoreWindows();
       }, () => {});
+      // 5.1.1 (2): the «Archivados» row over the list, as in the native designs.
+      state.archiveSummary = null;
+      api('archived_unread').then((summary) => {
+        if (state.account !== account || revision !== state.accountRevision || state.locked) return;
+        state.archiveSummary = summary; queueChatList();
+      }, () => {});
       if (WINDOW_CHAT === null) refreshCallState(); else openChat(WINDOW_CHAT, true);
     }
     if (!(wasReady && state.stage === 'ready')) render();
@@ -601,6 +607,8 @@ const EVENTS = {
       fetchFolders(false).catch(() => {});
     }
   },
+  // 5.1.1 (2): how many archived chats have news, for the «Archivados» row over the list.
+  archived_unread(summary) { state.archiveSummary = summary; queueChatList(); },
   // A chat changed without moving (read receipts, pending messages).
   chat_patch(chat) {
     if (chat.forum) showFloatingForum(state.windows.find(win => win.peer === chat.id), chat);
@@ -1605,10 +1613,41 @@ function drawChatList() {
   // The results from Telegram stay mounted below the chats: a list update (typing, a new message)
   // must not rebuild them or clamp the scroll of someone reading them.
   const global = query.length >= 2 && mode === 'chats' ? globalSection(query) : null;
-  reconcile(list, global ? [...rows, global] : rows);
+  const archive = mode === 'chats' && !folder && !query && !selecting ? archiveRow() : null;
+  reconcile(list, [...(archive ? [archive] : []), ...rows, ...(global ? [global] : [])]);
   watchImages(list);
   reviveAnimations(list);
   if (list.scrollTop !== top) list.scrollTop = top;
+}
+
+// 5.1.1 (2): the «Archivados» row over the chat list while the archive holds a chat, as in Telegram and the native
+// designs: how many archived chats have news (grey when all of them are muted). Held (or its menu key), it offers to
+// hide itself; the list's menu and «Lista de chats» show it again.
+let archiveRowNode = null;
+function archiveRow() {
+  const summary = state.archiveSummary;
+  if (!summary?.total || state.appearance?.presentation?.archive_row === false) return null;
+  const count = summary.chats > 999 ? '999+' : String(summary.chats || '');
+  const key = [state.account, state.language, count, !!summary.unmuted].join('|');
+  if (archiveRowNode?.dataset.key === key) return archiveRowNode;
+  const hold = holdContextMenu(() => sheet(t('Archivados'), [[t('Hide archived chats'), () => showArchiveRow(false)]]), 550);
+  const spoken = summary.chats === 1 ? t('1 chat') : t('%d chats').replace('%d', String(summary.chats || 0));
+  archiveRowNode = h('div', {class: 'row archive-row', role: 'button', tabindex: 0, 'data-key': key, ...hold.events,
+    onclick: () => { if (!hold.fired) go('archived', {archived: null, search: ''}); },
+    onkeydown: event => {
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); go('archived', {archived: null, search: ''}); }
+      else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+        event.preventDefault(); sheet(t('Archivados'), [[t('Hide archived chats'), () => showArchiveRow(false)]]);
+      }
+    }},
+    h('div', {class: 'avatar archive-avatar', 'aria-hidden': 'true'}, h('span', {}, '▤')),
+    h('div', {class: 'body'}, h('div', {class: 'top'}, h('span', {class: 'name'}, t('Archivados'))),
+      h('div', {class: 'bottom'}, h('span', {class: 'preview'}),
+        summary.chats ? h('span', {class: summary.unmuted ? 'badge' : 'badge muted', 'aria-label': spoken}, count) : null)));
+  return archiveRowNode;
+}
+function showArchiveRow(shown) {
+  return saveLook({presentation_changes: {archive_row: shown}});
 }
 
 // global search (chats, people and messages on Telegram) -----------------------------
@@ -1668,6 +1707,8 @@ function chatsMenu() {
     [t('Nuevo grupo'), () => createCommunity(false)],
     [t('New channel'), () => createCommunity(true)],
     [t('Archivados'), () => go('archived', { archived: null, search: '' })],
+    // 5.1.1 (2): the archive's row, hidden from its own menu, comes back from here (as in Telegram).
+    ...(state.appearance?.presentation?.archive_row === false ? [[t('Show archived chats'), () => showArchiveRow(true)]] : []),
     [t('Ajustes'), () => go('settings')],
     ...state.accounts.filter((item) => !item.current && item.label).map((item) =>
       [t('Usar') + ': ' + (item.alias || item.label), () => switchAccount(item.key)]),
@@ -2723,7 +2764,10 @@ function messageNode(message) {
     } },
     h('div', { class: 'head' }, state.selection ? h('span', { class: 'mark' }, state.selection.has(message.id) ? '☑ ' : '☐ ') : null,
       h('span', { class: 'who' }, message.sender), h('time', {class: 'header-clock'}, message.time)),
-    message.forwarded ? h('div', { class: 'meta' }, '» ' + t('reenviado')) : null,
+    // 5.1.1: «Reenviado de X» opens the original chat at the original message, as in Telegram.
+    message.forwarded ? h('div', { class: 'meta forward-origin', role: 'button', title: t('Open the original message'),
+      onclick: (event) => { event.stopPropagation(); if (!state.selection) openForwardOrigin(message); } },
+      '» ' + t('reenviado') + (message.forward_from ? ' · ' + message.forward_from : '')) : null,
     message.reply_to ? h('div', { class: 'reply', role: 'button', onclick: (event) => { event.stopPropagation(); jumpTo(message.reply_to); } },
       replied ? [replied.sender + ': ', richText((replied.text || '').replace(/\s+/g, ' '), replied.custom_emojis || [], false)] : '↩ ' + t('Go to message')) : null,
     message.visual ? mediaNode(message) : null,
@@ -3729,6 +3773,24 @@ async function openTelegramName(name) {
     const chat = await api('resolve', {value: '@' + name});
     if (account === state.account) await openChat(chat.id, true, chat);
   } catch (error) { if (account === state.account) toast(error.message, 'error'); }
+}
+
+// 5.1.1: where a forwarded message came from (forward_origin.py): that chat or channel at that message (a public
+// channel not joined opens as a preview with «Join»), or Telegram's notice when it is hidden or private.
+async function openForwardOrigin(message) {
+  const open = state.open, account = state.account;
+  if (!open || open.forumList || state.selection || open.forwardOpening) return;
+  open.forwardOpening = true;
+  let found;
+  try { found = await api('forward_origin', {peer: open.peer, id: message.id, account}); }
+  catch (error) { if (account === state.account) toast(error.message, 'error'); return; }
+  finally { open.forwardOpening = false; }
+  if (account !== state.account || state.open !== open || !found) return;
+  if (found.notice) { toast(found.notice); return; }
+  if (!found.chat) return;
+  if (found.chat.id !== open.peer) await openChat(found.chat.id, true, found.chat);
+  else if (found.message === message.id) return;
+  if (found.message && account === state.account && state.open?.peer === found.chat.id) jumpTo(found.message);
 }
 
 async function openUrl(url) {

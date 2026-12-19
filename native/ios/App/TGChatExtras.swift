@@ -250,3 +250,18 @@ struct TGJoinBar: View {
         .transition(.opacity)
     }
 }
+
+// MARK: «Reenviado de X»
+
+@available(iOS 17.0, *)
+extension View {
+    /// 5.1.1: a forwarded message's header opens where it came from (TGConversation.openForwardOrigin), as in
+    /// Telegram. VoiceOver reads it as a button that opens the original message.
+    func tgForwardHeader(_ store: TGStore, open: (() -> Void)?) -> some View {
+        contentShape(Rectangle())
+            .onTapGesture { open?() }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(open == nil ? [] : .isButton)
+            .accessibilityHint(open == nil ? "" : store.t("Open the original message"))
+    }
+}

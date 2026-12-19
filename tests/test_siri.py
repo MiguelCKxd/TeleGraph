@@ -18,14 +18,14 @@ class SiriProjectTests(TestCase):
     def configure(self, info):
         with tempfile.TemporaryDirectory() as folder:
             xcode = Path(folder)
-            phone = xcode / 'TGASCII'
+            phone = xcode / 'TeleGraph'
             phone.mkdir()
             (phone / 'main.m').write_text('int main(void) { return 0; }\n')
-            (phone / 'TGASCII-Info.plist').write_bytes(plistlib.dumps(info))
+            (phone / 'TeleGraph-Info.plist').write_bytes(plistlib.dumps(info))
             (xcode / 'TeleGraphPush.entitlements').write_bytes(plistlib.dumps({}))
             configure_siri(xcode)
             configure_siri(xcode)  # A rebuild of the same project must not duplicate anything.
-            return plistlib.loads((phone / 'TGASCII-Info.plist').read_bytes())
+            return plistlib.loads((phone / 'TeleGraph-Info.plist').read_bytes())
 
     def test_messaging_intents_need_an_unlocked_iphone(self):
         info = self.configure({})

@@ -84,6 +84,9 @@ html[data-hide-list-badges] :is(#chatlist, .presentation-preview-list) .row .bad
   white-space: normal; overflow-wrap: anywhere; overflow: hidden;
   min-block-size: calc(var(--ui-preview-lines, 2) * 1lh);
 }
+/* 5.1.1 (2): the «Archivados» row over the list: the archive's box in the muted colour, as tall as a chat's row. */
+#chatlist .archive-row { cursor: pointer; }
+#chatlist .archive-row .archive-avatar { background: var(--muted); color: var(--bg); }
 html[data-bubble-alignment=start] .bubbles .msg:not(.service) { align-self: flex-start; }
 html[data-bubble-alignment=end] .bubbles .msg:not(.service) { align-self: flex-end; }
 html[data-bubble-alignment=center] .bubbles .msg:not(.service) { align-self: center; }

@@ -142,7 +142,6 @@ struct TGWallpaperPicture: View {
     @State private var drawnKey: NSString?
     /// 5.1: kept, not observed: only the tilt's own layer follows the sensor, not the whole picture 30 times a second.
     @State private var tilt = TGTilt()
-    @Environment(\.scenePhase) private var phase
 
     private var moving: Bool { motion && !theme.reduceMotion }
 
@@ -161,7 +160,7 @@ struct TGWallpaperPicture: View {
         .onChange(of: moving, initial: true) { _, on in if on { tilt.start() } else { tilt.stop() } }
         // 5.1: only the background stops the sensor. Pulling down Control Center or the notifications (inactive) set
         // the picture back to the middle at once, and it jumped back when they went.
-        .onChange(of: phase) { _, now in
+        .tgOnScenePhase { now in
             if now == .background { tilt.pause() } else if moving { tilt.start() }
         }
         .onDisappear { tilt.stop() }

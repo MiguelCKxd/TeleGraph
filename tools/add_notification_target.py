@@ -4,6 +4,7 @@ import plistlib
 import re
 import shutil
 
+from app_names import IOS_PROJECT
 from add_watch_target import IOS_TARGET, add_to_list, add_to_section
 
 
@@ -34,7 +35,7 @@ def add_notification_target(xcode, version, build, bundle):
         'NSExtension': {'NSExtensionPointIdentifier': 'com.apple.usernotifications.service',
                         'NSExtensionPrincipalClass': name}}))
 
-    project = xcode / 'TG-ASCII.xcodeproj' / 'project.pbxproj'
+    project = xcode / IOS_PROJECT / 'project.pbxproj'
     prefix = '301A9FCE'
     text = '\n'.join(line for line in project.read_text().split('\n') if prefix not in line)
     root = text.split('rootObject = ', 1)[1].split(' ', 1)[0]

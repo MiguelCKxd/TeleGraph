@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -788,6 +789,8 @@ private fun TGListMenu(store: TGStore, open: (TGRoute) -> Unit, compose: () -> U
             TGSheetItem(store.t("Nuevo grupo")) { finish { delay(250); store.contacts.show(TGContactForm.Community(channel = false)) } }
             TGSheetItem(store.t("New channel")) { finish { delay(250); store.contacts.show(TGContactForm.Community(channel = true)) } }
             TGSheetItem(store.t("Archivados")) { finish { open(TGRoute.Archive) } }
+            // 5.1.1 (2): the archive's row, hidden from its own menu, comes back from here (as in Telegram).
+            if (!theme.presentation.archiveRow) TGSheetItem(store.t("Show archived chats")) { finish { store.showArchiveRow(true) } }
             // 4.2: with every tab hidden the bar is gone, so they come back from here (only when one is hidden).
             if (theme.tabBar && TGHiddenTabs.names.isNotEmpty()) TGSheetItem(store.t("Show hidden tabs")) { finish { TGHiddenTabs.set(emptySet()) } }
             TGSheetItem(store.t("Windows")) { finish { store.windows.listing(true) } }
@@ -839,8 +842,12 @@ private fun TGChatRows(
     // The list keeps its place by key: when the first rows change order (a pin carried down, a new
     // message on top) it would follow the old first row down. At the top, the top stays in view.
     val atTop by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 } }
+    // 5.1.1 (2): the archive row counts as the first row, so showing it again from the menu at the top brings it
+    // into view instead of opening above the first chat.
+    val archiveItem = !archive && chats.folder == null && chats.archiveSummary.shown && theme.presentation.archiveRow && !searching &&
+        selection.ids.isEmpty()
     val first = remember { TGFirstRow() }
-    val firstId = shown.firstOrNull()?.id
+    val firstId = if (archiveItem) Long.MIN_VALUE else shown.firstOrNull()?.id
     if (firstId != first.id) {
         if (atTop && first.id != null) list.requestScrollToItem(0)
         first.id = firstId
@@ -872,10 +879,20 @@ private fun TGChatRows(
             }
             // 5.1: the archive with news, as a row over «Todos los chats» (as in Telegram), while nothing is searched
             // or chosen.
-            if (!archive && chats.folder == null && chats.archiveSummary.shown && !searching && selection.ids.isEmpty()) {
+            // 5.1.1 (2): unless it was hidden: held, the row offers to hide it, and the list's menu shows it again, as
+            // Telegram does.
+            if (archiveItem) {
                 item("archive", contentType = "archive") {
-                    TGArchiveRow(store, chats.archiveSummary, Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
-                        .clickable { open(TGRoute.Archive) })
+                    var archiveMenu by remember { mutableStateOf(false) }
+                    Box(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) {
+                        TGArchiveRow(store, chats.archiveSummary, Modifier.combinedClickable(
+                            onClickLabel = store.t("Archivados"), onLongClickLabel = store.t("Hide archived chats"),
+                            onLongClick = { archiveMenu = true },
+                            onClick = { open(TGRoute.Archive) }))
+                        TGPlainDropdown(archiveMenu, { archiveMenu = false }) {
+                            item(store.t("Hide archived chats")) { store.showArchiveRow(false) }
+                        }
+                    }
                 }
             }
             items(shown, key = { it.id }, contentType = { "chat" }) { chat ->
@@ -1111,8 +1128,7 @@ fun TGChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier: Modif
             .padding(horizontal = theme.emDp(0.7f), vertical = base.emDp(maxOf(0.05f, 0.3f + look.listScale - 1f))),
         horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.6f)),
     ) {
-        if (look.listAvatars) TGChatAvatar(store, chat, if (look.avatarSize > 0) look.avatarSize.dp else base.emDp(2.3f * look.listScale),
-            online = theme.listActivity && chat.online)
+        if (look.listAvatars) TGChatAvatar(store, chat, base.classicListAvatar, online = theme.listActivity && chat.online)
         Column(Modifier.weight(1f)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -1178,8 +1194,9 @@ fun TGChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier: Modif
                     emoji = if ((theme.listActivity && doing != null)) emptyList() else if (chat.draft.isNotEmpty()) chat.draftEmoji else chat.previewEmoji,
                     style = theme.style(TGTextStyle.BODY, color = theme.secondary)
                         .copy(fontSize = theme.sized(look.previewFontSize, theme.ems(1f))),
-                    maxLines = if (largeText) Int.MAX_VALUE else look.listPreviewLines, overflow = TextOverflow.Ellipsis,
-                            minLines = if (largeText) 1 else look.listPreviewLines, modifier = Modifier.weight(1f),
+                    // 5.1.1 (2): with the chat's folder tags, they take the last of the lines, as in Telegram.
+                    maxLines = if (largeText) Int.MAX_VALUE else look.listPreviewLines(tags.isNotEmpty()), overflow = TextOverflow.Ellipsis,
+                            minLines = if (largeText) 1 else look.listPreviewLines(tags.isNotEmpty()), modifier = Modifier.weight(1f),
                 )
                 val flags = (if (chat.pinned) "*" else "") + (if (chat.muted) "~" else "")
                 if (flags.isNotEmpty()) {
@@ -1257,7 +1274,7 @@ private fun TGArchiveRow(store: TGStore, summary: TGArchiveSummary, modifier: Mo
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (look.listAvatars) {
-            val side = if (look.avatarSize > 0) look.avatarSize.dp else base.emDp(2.3f * look.listScale)
+            val side = base.classicListAvatar
             Box(Modifier.size(side).clip(CircleShape).background(theme.muted), contentAlignment = Alignment.Center) {
                 Icon(TGModernIcons.Archive, null, tint = theme.background, modifier = Modifier.size(side * 0.45f))
             }
@@ -1273,6 +1290,13 @@ private fun TGArchiveRow(store: TGStore, summary: TGArchiveSummary, modifier: Mo
     }
 }
 
+/** 5.1.1 (2): a chat's photo in Clásico's list for «Tamaño de los chats» and «Tamaño de las fotos» (of the list's
+ *  theme, not the row's scaled text). The row is as tall as its photo, so a bigger one makes the row grow. A size in px
+ *  from before 5.1.1 (2) only counts while the new one is unset. */
+internal val TGTheme.classicListAvatar: Dp
+    get() = if (presentation.avatarSize > 0 && presentation.avatarScale == 1f) presentation.avatarSize.dp
+            else emDp(2.3f * presentation.listScale * presentation.avatarScale)
+
 /** 4.0.1: «en línea» on a chat's photo: a green dot ringed with the list's background, as Telegram draws it. */
 @Composable
 internal fun TGOnlineDot(size: Dp, ring: Color, label: String, modifier: Modifier = Modifier) {
@@ -1287,14 +1311,16 @@ internal fun TGOnlineDot(size: Dp, ring: Color, label: String, modifier: Modifie
 @Composable
 internal fun TGFolderTags(tags: List<TGFolder>, modern: Boolean) {
     val theme = LocalTGTheme.current
-    Row(Modifier.fillMaxWidth().padding(top = 2.dp).semantics(mergeDescendants = true) {},
-        horizontalArrangement = Arrangement.spacedBy(if (modern) 4.dp else theme.emDp(0.35f))) {
+    val k = theme.listText
+    Row(Modifier.fillMaxWidth().padding(top = 2.dp * k).semantics(mergeDescendants = true) {},
+        horizontalArrangement = Arrangement.spacedBy(if (modern) 4.dp * k else theme.emDp(0.35f))) {
         tags.forEach { folder ->
             val color = folder.color?.let { Color(TGFolder.tagColors[it]) } ?: theme.muted
             if (modern) {
-                Text(folder.tag, style = theme.style(TGTextStyle.CAPTION, bold = true, color = color).copy(fontSize = 11.sp),
-                    maxLines = 1, modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(color.copy(alpha = 0.14f))
-                        .padding(horizontal = 5.dp, vertical = 1.dp))
+                // 5.1.1 (2): the labels follow the row's text, so they fit any «Tamaño de los chats».
+                Text(folder.tag, style = theme.style(TGTextStyle.CAPTION, bold = true, color = color).copy(fontSize = (11 * k).sp),
+                    maxLines = 1, modifier = Modifier.clip(RoundedCornerShape(4.dp * k)).background(color.copy(alpha = 0.14f))
+                        .padding(horizontal = 5.dp * k, vertical = 1.dp * k))
             } else {
                 Text("[" + folder.tag + "]", style = theme.small(0.75f, color), maxLines = 1)
             }

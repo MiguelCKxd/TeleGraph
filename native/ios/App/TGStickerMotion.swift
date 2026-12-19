@@ -261,7 +261,8 @@ struct TGStickerFrames<Content: View>: View {
         // 5.1: paused only in the background. Pulling Control Center or Notification Center (the scene inactive)
         // dropped every sticker and emoji to its still picture and back.
         // 5.1: still in Low Power Mode too, as Telegram.
-        let source = phase != .background && !theme.reduceMotion && !TGPowerSaving.shared.on
+        // 5.1.1: on a Mac, in the window being used only (TGMac.plays).
+        let source = TGMac.plays(in: phase) && !theme.reduceMotion && !TGPowerSaving.shared.on
             ? url.map { Source(url: $0, size: size) } : nil
         // A loop decoded before is drawn in the first frame (scrolled back into view, the chat opened again),
         // never its fallback first: that one is often another size, and the row jumped twice.

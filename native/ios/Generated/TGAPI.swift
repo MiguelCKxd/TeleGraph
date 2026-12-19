@@ -125,6 +125,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case forumTopics = "forum_topics"
     case forward = "forward"
     case forwardMany = "forward_many"
+    case forwardOrigin = "forward_origin"
     case frequentPeers = "frequent_peers"
     case galleryOrigin = "gallery_origin"
     case globalPrivacy = "global_privacy"
@@ -1319,6 +1320,16 @@ public extension TGClient {
         if let account { params["account"] = account }
         if let topicId { params["topic_id"] = topicId }
         return try await call("forward_many", params)
+    }
+    /// Where a forwarded message's «Reenviado de» header leads: ``{'chat': …, 'message': id or None}`` to
+    /// open, or ``{'notice': text, 'reason': 'hidden' | 'private' | 'unavailable'}`` to show instead.
+    @discardableResult
+    func forwardOrigin(peer: JSONValue, id: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["peer"] = peer
+        params["id"] = id
+        if let account { params["account"] = account }
+        return try await call("forward_origin", params)
     }
     @discardableResult
     func frequentPeers(account: JSONValue) async throws -> JSONValue {
