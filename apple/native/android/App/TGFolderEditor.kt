@@ -24,12 +24,18 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccountBox
@@ -40,7 +46,6 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
@@ -77,6 +82,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -148,8 +154,21 @@ internal class TGFolderManager(val store: TGStore) {
         private set
     var busy by mutableStateOf(false)
         private set
+    /** 5.1: the overview could not be loaded (offline): the screen offers to try again instead of turning for good. */
+    var failed by mutableStateOf(false)
+        private set
+    /** 5.1: an action launched and not finished yet; see [once]. */
+    private var acting = false
 
     val api get() = store.client.api
+
+    /** 5.1: a second tap before the first call had started (a double tap on ✓ or «Save») sent it twice, and a new
+     *  folder or invite link was made twice; until the first one is over, another tap does nothing. */
+    fun once(scope: kotlinx.coroutines.CoroutineScope, work: suspend () -> Unit) {
+        if (acting) return
+        acting = true
+        scope.launch { work() }.invokeOnCompletion { acting = false }
+    }
     val account: Any? get() = owner ?: Unset
     val current get() = store.state.value.account == owner
     fun t(key: String) = store.t(key)
@@ -189,7 +208,12 @@ internal class TGFolderManager(val store: TGStore) {
     }
 
     suspend fun load() {
-        val value = run { api.folderOverview(account = account) } as? JSONObject ?: return
+        failed = false
+        val value = run { api.folderOverview(account = account) } as? JSONObject
+        if (value == null) {
+            failed = !loaded
+            return
+        }
         adopt(value.optJSONArray("folders"))
         allChats = value.optInt("all_chats")
         tags = value.optBoolean("tags")
@@ -235,7 +259,8 @@ private fun TGFolderBar(store: TGStore, title: String, close: () -> Unit, back: 
     val theme = LocalTGTheme.current
     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(close) {
-            if (back) Icon(Icons.Filled.KeyboardArrowRight, store.t("Back"), tint = theme.controlStrong, modifier = Modifier.graphicsLayer { rotationZ = 180f })
+            // 5.1: mirrored in right-to-left layouts (a turned «>» pointed the wrong way there).
+            if (back) Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, store.t("Back"), tint = theme.controlStrong)
             else Icon(Icons.Filled.Close, store.t("Cancelar"), tint = theme.controlStrong)
         }
         Text(title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), textAlign = TextAlign.Center,
@@ -258,7 +283,8 @@ internal fun TGFoldersScreen(store: TGStore, modern: Boolean, onGone: () -> Unit
     var deleting by remember { mutableStateOf<TGFolder?>(null) }
     var leaving by remember { mutableStateOf<List<TGFolderPeer>>(emptyList()) }
     val chats by store.chats.state.collectAsState()
-    LaunchedEffect(manager) { manager.load() }
+    var attempt by remember { mutableIntStateOf(0) }
+    LaunchedEffect(manager, attempt) { manager.load() }
     // 4.2: folders changed in another Telegram app (or by this one) show here at once.
     LaunchedEffect(chats.folders) { manager.mirror(chats.folders) }
     val ask: (TGFolder) -> Unit = { folder ->
@@ -273,7 +299,11 @@ internal fun TGFoldersScreen(store: TGStore, modern: Boolean, onGone: () -> Unit
                 }
             }
             if (!manager.loaded) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = theme.strong) }
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    if (manager.failed) TextButton({ attempt++ }) {
+                        Text(t("Reintentar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                    } else CircularProgressIndicator(color = theme.strong)
+                }
                 return@Column
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 32.dp)) {
@@ -311,7 +341,7 @@ internal fun TGFoldersScreen(store: TGStore, modern: Boolean, onGone: () -> Unit
                                     Text(suggestion.optString("title"), style = theme.style(TGTextStyle.BODY))
                                     Text(suggestion.optString("description"), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.muted))
                                 }
-                                TextButton({ scope.launch { manager.add(suggestion) } }, enabled = !manager.busy,
+                                TextButton({ manager.once(scope) { manager.add(suggestion) } }, enabled = !manager.busy,
                                     modifier = Modifier.clip(RoundedCornerShape(50)).background(theme.controlStrong.copy(alpha = 0.18f))) {
                                     Text(t("Add").uppercase(), style = theme.style(TGTextStyle.FOOTNOTE, bold = true, color = theme.controlStrong))
                                 }
@@ -357,16 +387,22 @@ private fun TGFolderDragList(store: TGStore, manager: TGFolderManager, modern: B
                              delete: (TGFolder) -> Unit, moved: (List<TGFolder>) -> Unit) {
     val theme = LocalTGTheme.current
     val rowHeight = 52.dp
-    val step = with(LocalDensity.current) { rowHeight.toPx() }
+    // 5.1: rows grow with large text instead of cutting their names; a swap follows the row's measured height.
+    var measuredStep by remember { mutableFloatStateOf(0f) }
+    val fixedStep = with(LocalDensity.current) { rowHeight.toPx() }
     // While dragging: the order shown, the folder held and how far it moved from its slot.
     var order by remember { mutableStateOf<List<TGFolder>?>(null) }
     var held by remember { mutableStateOf<Long?>(null) }
     var offset by remember { mutableFloatStateOf(0f) }
-    val shown = order ?: manager.folders.toList()
+    // 5.1: «Done» tapped while a folder was held took its handle away mid-drag, and the list stayed frozen in that
+    // order, no longer following the folders.
+    LaunchedEffect(editing) { if (!editing) { order = null; held = null; offset = 0f } }
+    val shown = (if (editing) order else null) ?: manager.folders.toList()
     shown.forEachIndexed { index, folder ->
         if (index > 0) TGEditDivider(modern)
         val lifted = held == folder.id
-        Row(Modifier.fillMaxWidth().height(rowHeight)
+        Row(Modifier.fillMaxWidth().heightIn(min = rowHeight)
+            .onSizeChanged { if (it.height > 0) measuredStep = it.height.toFloat() }
             .graphicsLayer { if (lifted) { translationY = offset; shadowElevation = 8f } }
             .then(if (lifted) Modifier.background(theme.fill(theme.panel)) else Modifier)
             .then(if (!editing) Modifier.clickable(role = Role.Button) { open(folder) } else Modifier),
@@ -395,6 +431,7 @@ private fun TGFolderDragList(store: TGStore, manager: TGFolderManager, modern: B
                         ) { change, drag ->
                             change.consume()
                             offset += drag.y
+                            val step = if (measuredStep > 0f) measuredStep else fixedStep
                             val list = order?.toMutableList() ?: return@detectDragGestures
                             val at = list.indexOfFirst { it.id == folder.id }
                             // Past half a row: it swaps with its neighbour and its offset is measured from its new slot.
@@ -406,7 +443,7 @@ private fun TGFolderDragList(store: TGStore, manager: TGFolderManager, modern: B
                         }
                     })
             } else {
-                Icon(Icons.Filled.KeyboardArrowRight, null, tint = theme.muted, modifier = Modifier.padding(start = 6.dp))
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = theme.muted, modifier = Modifier.padding(start = 6.dp))
             }
         }
     }
@@ -452,7 +489,7 @@ private fun TGFolderKindTile(kind: TGFolderKind) {
 @Composable
 private fun TGFolderPeerRow(store: TGStore, peer: TGFolderPeer, trailing: (@Composable () -> Unit)? = null, action: (() -> Unit)? = null) {
     val theme = LocalTGTheme.current
-    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).then(if (action != null) Modifier.clickable(onClick = action) else Modifier),
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).then(if (action != null) Modifier.clickable(role = Role.Button, onClick = action) else Modifier),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.padding(end = 12.dp)) { TGModernChatAvatar(store, peer.chat, 30.dp) }
         Text(peer.name, style = theme.style(TGTextStyle.BODY), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -530,7 +567,7 @@ private fun TGFolderForm(store: TGStore, manager: TGFolderManager, folder: Long?
         title = text
     }
 
-    fun save() = scope.launch {
+    fun save() = manager.once(scope) {
         val name = title.trim()
         val lead = title.length - title.trimStart().length
         val pairs = JSONArray(emoji.filter { it.at >= lead }.sortedBy { it.at }.map { JSONArray(listOf(it.id, it.alt)) })
@@ -538,7 +575,7 @@ private fun TGFolderForm(store: TGStore, manager: TGFolderManager, folder: Long?
             manager.api.saveFolder(title = name, include = JSONArray(include.value.map { it.id }), exclude = JSONArray(exclude.value.map { it.id }),
                 rules = JSONObject(rules.value), icon = icon, color = colour ?: JSONObject.NULL, folder = folder ?: JSONObject.NULL,
                 emojis = pairs, still = still, account = manager.account)
-        } as? JSONObject ?: return@launch
+        } as? JSONObject ?: return@once
         manager.adopt(value.optJSONArray("folders"))
         store.play(TGHaptic.SUCCESS)
         close()
@@ -625,7 +662,8 @@ private fun TGFolderForm(store: TGStore, manager: TGFolderManager, folder: Long?
                     }
                 }
                 TGFolderHeader(t("Folder color")) {
-                    colour?.takeIf { it >= 0 && title.isNotBlank() }?.let { index ->
+                    // 5.1: a colour this app does not know (a newer Telegram's) closed the screen; no preview then.
+                    colour?.takeIf { it in TGFolder.tagColors.indices && title.isNotBlank() }?.let { index ->
                         val tint = Color(TGFolder.tagColors[index])
                         TGInlineLabel(store, title.uppercase(), emoji, style = theme.style(TGTextStyle.CAPTION, bold = true, color = tint), maxLines = 1,
                             modifier = Modifier.clip(RoundedCornerShape(5.dp)).background(tint.copy(alpha = 0.18f)).padding(horizontal = 6.dp, vertical = 2.dp))
@@ -729,7 +767,10 @@ private fun TGFolderChatPicker(store: TGStore, included: Boolean, rules: android
     val t = store::t
     var query by remember { mutableStateOf("") }
     val list by store.chats.state.collectAsState()
-    val chats = list.chats.filter { query.isBlank() || it.name.contains(query.trim(), ignoreCase = true) }
+    // 5.1: filtered once per list or query (it was on every tick), and shown in a lazy list: every chat of the account
+    // was composed at once, each asking for its photo, and opening «Add chats» stalled with a long list.
+    val chats = remember(list.chats, query) { list.chats.filter { query.isBlank() || it.name.contains(query.trim(), ignoreCase = true) } }
+    val chosenIds = remember(chosen.value) { chosen.value.mapTo(HashSet()) { it.id } }
     Dialog(onGone, DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(theme.background).imePadding()) {
             TGFolderBar(store, if (included) t("Included chats") else t("Excluded chats"), onGone, back = false) {
@@ -741,35 +782,48 @@ private fun TGFolderChatPicker(store: TGStore, included: Boolean, rules: android
                 BasicTextField(query, { query = it }, singleLine = true, textStyle = theme.style(TGTextStyle.BODY), cursorBrush = SolidColor(theme.strong),
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = t("Search") })
             }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
-                val tick: @Composable (Boolean) -> Unit = { on ->
-                    Box(Modifier.size(24.dp).clip(CircleShape).then(if (on) Modifier.background(theme.controlStrong) else Modifier.border(2.dp, theme.muted, CircleShape)),
-                        contentAlignment = Alignment.Center) { if (on) Icon(Icons.Filled.Check, null, tint = theme.background, modifier = Modifier.size(16.dp)) }
-                }
-                if (query.isEmpty()) {
-                    TGFolderHeader(t("Chat types"))
-                    TGEditSection(true, null) {
-                        (if (included) tgFolderIncludeKinds else tgFolderExcludeKinds).forEach { kind ->
-                            val on = rules.value[kind.key] == true
-                            Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(role = Role.Checkbox) { rules.value = rules.value + (kind.key to !on) }
-                                .semantics { selected = on }, verticalAlignment = Alignment.CenterVertically) {
-                                TGFolderKindTile(kind)
-                                Text(t(kind.label), style = theme.style(TGTextStyle.BODY), modifier = Modifier.weight(1f))
-                                tick(on)
+            val tick: @Composable (Boolean) -> Unit = { on ->
+                Box(Modifier.size(24.dp).clip(CircleShape).then(if (on) Modifier.background(theme.controlStrong) else Modifier.border(2.dp, theme.muted, CircleShape)),
+                    contentAlignment = Alignment.Center) { if (on) Icon(Icons.Filled.Check, null, tint = theme.background, modifier = Modifier.size(16.dp)) }
+            }
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
+                if (query.isEmpty()) item("types") {
+                    Column {
+                        TGFolderHeader(t("Chat types"))
+                        TGEditSection(true, null) {
+                            (if (included) tgFolderIncludeKinds else tgFolderExcludeKinds).forEach { kind ->
+                                val on = rules.value[kind.key] == true
+                                Row(Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                                    .toggleable(on, role = Role.Checkbox) { rules.value = rules.value + (kind.key to !on) },
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    TGFolderKindTile(kind)
+                                    Text(t(kind.label), style = theme.style(TGTextStyle.BODY), modifier = Modifier.weight(1f))
+                                    tick(on)
+                                }
                             }
                         }
                     }
                 }
-                TGFolderHeader(t("Chats"))
-                TGEditSection(true, null) {
-                    chats.forEach { chat ->
-                        val on = chosen.value.any { it.id == chat.id }
-                        val blocked = chat.id in other
-                        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).graphicsLayer { alpha = if (blocked) 0.4f else 1f }
-                            .clickable(role = Role.Checkbox) {
+                item("chats-title") {
+                    Column {
+                        TGFolderHeader(t("Chats"))
+                        Spacer(Modifier.height(10.dp))
+                    }
+                }
+                // The section's rounded panel, drawn row by row: its corners on the first and the last chat.
+                itemsIndexed(chats, key = { _, chat -> chat.id }, contentType = { _, _ -> "chat" }) { index, chat ->
+                    val on = chat.id in chosenIds
+                    val blocked = chat.id in other
+                    val top = if (index == 0) 12.dp else 0.dp
+                    val bottom = if (index == chats.lastIndex) 12.dp else 0.dp
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom)).background(theme.fill(theme.panel))
+                        .padding(horizontal = 14.dp)) {
+                        if (index > 0) TGEditDivider(true)
+                        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).graphicsLayer { alpha = if (blocked && !on) 0.4f else 1f }
+                            .toggleable(on, enabled = on || !blocked, role = Role.Checkbox) {
                                 if (on) chosen.value = chosen.value.filter { it.id != chat.id }
                                 else if (!blocked) chosen.value = chosen.value + TGFolderPeer.of(chat)
-                            }.semantics { selected = on }, verticalAlignment = Alignment.CenterVertically) {
+                            }, verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.padding(end = 12.dp)) { TGModernChatAvatar(store, chat, 36.dp) }
                             TGInlineLabel(store, if (chat.isSelf) t("Saved Messages") else chat.name, chat.nameEmoji, style = theme.style(TGTextStyle.BODY),
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -821,10 +875,10 @@ private fun TGFolderLinkSheet(store: TGStore, manager: TGFolderManager, folder: 
         Column(Modifier.fillMaxSize().background(theme.background).imePadding()) {
             TGFolderBar(store, if (url == null) t("Create an invite link") else t("Invite link"), onGone, back = false) {
                 TextButton({
-                    scope.launch {
+                    manager.once(scope) {
                         val value = manager.run {
                             manager.api.saveFolderLink(folder = folder, peers = JSONArray(peers.toList()), title = name, url = url ?: JSONObject.NULL, account = manager.account)
-                        } ?: return@launch
+                        } ?: return@once
                         saved(value); onGone()
                     }
                 }, enabled = peers.isNotEmpty() && !manager.busy) { Text(t("Save"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
@@ -882,7 +936,8 @@ internal fun TGFolderJoinSheet(store: TGStore, url: String, modern: Boolean, onG
         preview = manager.run { manager.api.folderLinkPreview(url = url, account = manager.account) } as? JSONObject
         if (preview == null) onGone() else chosen = TGFolderPeer.list(preview?.optJSONArray("peers")).map { it.id }.toSet()
     }
-    val peers = TGFolderPeer.list(preview?.optJSONArray("peers"))
+    // 5.1: read once per answer, not on every tick of a chat.
+    val peers = remember(preview) { TGFolderPeer.list(preview?.optJSONArray("peers")) }
     val already = preview?.isNull("folder") == false
     Dialog(onGone, DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(theme.background)) {
@@ -909,8 +964,8 @@ internal fun TGFolderJoinSheet(store: TGStore, url: String, modern: Boolean, onG
                 }
             }
             TextButton({
-                scope.launch {
-                    val value = manager.run { manager.api.joinFolderLink(url = url, peers = JSONArray(chosen.toList()), account = manager.account) } ?: return@launch
+                manager.once(scope) {
+                    val value = manager.run { manager.api.joinFolderLink(url = url, peers = JSONArray(chosen.toList()), account = manager.account) } ?: return@once
                     manager.adopt(value)
                     store.play(TGHaptic.SUCCESS)
                     onGone()

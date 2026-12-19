@@ -15,6 +15,7 @@ struct TGWindowWorkspace: ViewModifier {
     let openChat: (TGChat) -> Void
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.layoutDirection) private var direction
 
     init(store: TGStore, openChat: @escaping (TGChat) -> Void) {
         self.store = store
@@ -33,7 +34,8 @@ struct TGWindowWorkspace: ViewModifier {
                         ScrollView(.horizontal) {
                             HStack(spacing: 1) {
                                 ForEach(docked) { chat in
-                                    TGWindowPanel(model: chat, windows: windows, docked: true, bounds: geo.size, openChat: openChat)
+                                    TGWindowPanel(model: chat, windows: windows, docked: true, bounds: geo.size, direction: direction,
+                                                  openChat: openChat)
                                         .frame(width: width)
                                 }
                             }.frame(maxHeight: .infinity)
@@ -43,9 +45,17 @@ struct TGWindowWorkspace: ViewModifier {
                         .background(store.theme.line, ignoresSafeAreaEdges: [])
                     }
                 }
-                ForEach(windows.items.filter { !windows.wide || !$0.frame.docked }) { chat in
-                    TGWindowPanel(model: chat, windows: windows, docked: false, bounds: geo.size, openChat: openChat)
+                // 5.1: the floating windows are placed from the left in any language. In a right-to-left one this layer
+                // was mirrored, so a window sat on the other side and moved against the finger; the layer is laid out
+                // left to right now, and each window's content in the app's direction (TGWindowPanel).
+                ZStack(alignment: .topLeading) {
+                    ForEach(windows.items.filter { !windows.wide || !$0.frame.docked }) { chat in
+                        TGWindowPanel(model: chat, windows: windows, docked: false, bounds: geo.size, direction: direction,
+                                      openChat: openChat)
+                    }
                 }
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                .environment(\.layoutDirection, .leftToRight)
             }
             .environment(\.tgWindowWide, windows.wide)
             .onChange(of: geo.size, initial: true) { _, size in windows.measure(size) }
@@ -90,6 +100,8 @@ private struct TGWindowPanel: View {
     @ObservedObject var windows: TGWindows
     let docked: Bool
     let bounds: CGSize
+    /// The app's direction, for the content (a floating window is placed in a left-to-right layer).
+    let direction: LayoutDirection
     let openChat: (TGChat) -> Void
     @Environment(\.tgTheme) private var theme
     @GestureState private var move = CGSize.zero
@@ -149,6 +161,7 @@ private struct TGWindowPanel: View {
         .shadow(color: .black.opacity(docked ? 0 : 0.22), radius: 5)
         .foregroundStyle(theme.text)
         .font(theme.modern ? theme.font(.subheadline) : theme.ems(0.9))
+        .environment(\.layoutDirection, direction)
         .offset(x: docked ? 0 : f.x, y: docked ? 0 : f.y)
         .simultaneousGesture(TapGesture().onEnded { if !docked { windows.bringForward(model) } })
     }
@@ -257,8 +270,10 @@ private struct TGWindowConversation: View {
             if msg.kind == "sticker", let id = msg.stickerID, store.inlineMedia {
                 TGStickerImage(store: store, id: id, emoji: store.t("Stickers"), side: 120, api: model.api)
             } else if msg.visual && store.inlineMedia {
-                AsyncImage(url: model.api.resource("/media", ["peer": String(model.id), "id": String(msg.id), "thumb": "1"])) { phase in
-                    if let image = phase.image { image.resizable().scaledToFit() } else { theme.line.opacity(0.3) }
+                // 5.1: through the app's thumbnail cache: an AsyncImage kept nothing, so each preview that scrolled back
+                // into this lazy list showed the grey box and loaded again.
+                TGCachedPicture(url: model.api.resource("/media", ["peer": String(model.id), "id": String(msg.id), "thumb": "1"])) { image in
+                    if let image { Image(uiImage: image).resizable().scaledToFit() } else { theme.line.opacity(0.3) }
                 }
                 // A fixed box: a picture that arrives after the jump to the end does not push the last messages out of sight.
                 .frame(width: 160, height: 100, alignment: .leading)
@@ -373,6 +388,8 @@ struct TGSystemChatScene: View {
         .tint(store.theme.controlStrong)
         .background(store.theme.background)
         .modifier(TGMiniAppPresenter(store: store))
+        // 5.1: this window's notices (a send that failed…) show here too; they had nowhere to appear.
+        .background { TGToastHost(store: store).frame(width: 0, height: 0).accessibilityHidden(true) }
         .onAppear { store.start() }
         .onDisappear { store.stop() }
         .onChange(of: store.revision, initial: true) { _, _ in windows.openScene(peer: peer, account: account) }

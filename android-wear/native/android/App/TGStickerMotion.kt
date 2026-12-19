@@ -6,9 +6,19 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.LruCache
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -35,46 +45,101 @@ private object StickerMotion {
         override fun sizeOf(key: String, value: StickerLoop) = value.cost
     }
     private val still = LruCache<String, Boolean>(800)
+
+    init {
+        // 5.1: the loops go when the system asks for memory back.
+        TGMediaMemory.onTrim { all -> if (all) cache.evictAll() else cache.trimToSize(cache.maxSize() / 2) }
+    }
+    /** 5.1: compiled once, not for every sticker that starts moving. */
+    private val LOCAL_ORIGIN = Regex("http://127[.]0[.]0[.]1:[0-9]+")
     private val gates = mutableMapOf<String, Mutex>()
     private val slots = Semaphore(3)
     private var page: WebView? = null
     private var location: String? = null
     private var serial = 0L
 
+    // 5.1: whether the page loaded. Before, a page that failed to load (or whose renderer died) was polled for 25 s
+    // by every sticker, each holding one of the three slots, so no sticker moved again until the app restarted.
+    private var loaded: CompletableDeferred<Boolean>? = null
+    private var failedAt = 0L
+
+    /** Drops [view] (the page failed or its renderer is gone); renders on it notice and give up. */
+    private fun drop(view: WebView) {
+        if (page !== view) return
+        page = null
+        location = null
+        loaded = null
+        failedAt = android.os.SystemClock.uptimeMillis()
+        runCatching { view.destroy() }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
-    private fun decoder(context: Context, origin: String): WebView {
+    private fun decoder(context: Context, origin: String): WebView? {
         val existing = page
         if (existing != null && location == origin) return existing
+        // A page that just failed is not built again at once for every sticker on screen: they stay still a while.
+        if (existing == null && android.os.SystemClock.uptimeMillis() - failedAt < 30_000 && failedAt != 0L) return null
         existing?.destroy()
         location = origin
+        val signal = CompletableDeferred<Boolean>()
+        loaded = signal
         return WebView(context.applicationContext).apply {
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             settings.javaScriptEnabled = true
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView, url: String?) { signal.complete(true) }
+                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                    if (request.isForMainFrame) signal.complete(false)
+                }
+                override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                    if (request.isForMainFrame) signal.complete(false)
+                }
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    signal.complete(false)
+                    drop(view)
+                    return true
+                }
+            }
             loadUrl(origin + "/sticker_frames.html")
             page = this
         }
     }
 
-    private suspend fun WebView.evaluate(script: String): String? =
+    /** 5.1: null when the page does not answer within 2 s (a destroyed page never calls back). */
+    private suspend fun WebView.evaluate(script: String): String? = withTimeoutOrNull(2_000) {
         suspendCancellableCoroutine { continuation ->
             evaluateJavascript(script) { result ->
                 if (continuation.isActive) continuation.resume(result?.takeUnless { it == "null" })
             }
         }
+    }
 
     private suspend fun render(context: Context, url: String, size: Int): String? {
         val origin = url.substringBefore("/sticker?")
-        if (!origin.matches(Regex("http://127[.]0[.]0[.]1:[0-9]+"))) return null
-        val view = decoder(context, origin)
+        if (!origin.matches(LOCAL_ORIGIN)) return null
+        val view = decoder(context, origin) ?: return null
+        val signal = loaded
+        // The first page can take a few seconds to start; one that failed says so at once.
+        if (withTimeoutOrNull(10_000) { signal?.await() } != true) {
+            drop(view)
+            return null
+        }
         val key = ++serial
         try {
             return withTimeoutOrNull(25_000) {
                 val start = "window.startSticker && startSticker(" + key + "," + JSONObject.quote(url) + "," + size + ")"
-                while (view.evaluate(start) != "true") delay(50)
+                // 5.1: a page that does not take the sticker within 2 s frees the slot (the still picture stays).
+                val started = withTimeoutOrNull(2_000) {
+                    while (page === view && view.evaluate(start) != "true") delay(50)
+                    page === view
+                }
+                if (started != true) return@withTimeoutOrNull null
                 var answer: String? = null
                 while (answer == null) {
                     delay(50)
+                    // The page was replaced (another port) or dropped: this render is over.
+                    if (page !== view) return@withTimeoutOrNull null
                     answer = view.evaluate("window.takeSticker && takeSticker(" + key + ")")
                 }
                 answer.removeSurrounding("\"")
@@ -132,7 +197,8 @@ internal fun stickerFrame(store: TGStore, url: String, size: Int = 64): State<Im
         store.state.map { it.animatedEmoji && !it.locked }.distinctUntilChanged()
     }.collectAsState(store.state.value.let { it.animatedEmoji && !it.locked })
     val window = LocalWindowInfo.current
-    val play = enabled && !LocalTGTheme.current.reduceMotion
+    // 5.1: still in Battery Saver too, as Telegram.
+    val play = enabled && !LocalTGTheme.current.reduceMotion && !rememberTGSaving().battery
     return key(url, play, size) {
         produceState<ImageBitmap?>(null) {
             if (!play) return@produceState
@@ -157,6 +223,25 @@ internal fun standardFrame(store: TGStore, emoji: String, size: Int = 64, client
         (owner?.let(client::forAccount) ?: client).resource("/sticker", mapOf("emoji" to emoji))
     }
     return stickerFrame(store, url, size)
+}
+
+/** 5.1: draws an animated frame (or [fallback] while there is none) fitted in the element. The frame is read
+ *  while drawing only: read in composition, each of its 24 frames a second composed the whole message again. */
+internal fun Modifier.tgStickerFrame(frame: State<ImageBitmap?>, fallback: ImageBitmap? = null): Modifier = drawBehind {
+    val image = frame.value ?: fallback ?: return@drawBehind
+    if (image.width <= 0 || image.height <= 0) return@drawBehind
+    val scale = minOf(size.width / image.width, size.height / image.height)
+    val width = (image.width * scale).roundToInt()
+    val height = (image.height * scale).roundToInt()
+    drawImage(image, dstOffset = IntOffset(((size.width - width) / 2).roundToInt(), ((size.height - height) / 2).roundToInt()),
+        dstSize = IntSize(width, height))
+}
+
+/** 5.1: whether [frame] has a picture, as a value that changes only when that does (not with every frame). */
+@Composable
+internal fun rememberHasFrame(frame: State<ImageBitmap?>): Boolean {
+    val has by remember(frame) { derivedStateOf { frame.value != null } }
+    return has
 }
 
 /** Photo exports need a real frame even when Telegram only supplies an outline. */

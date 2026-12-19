@@ -117,7 +117,14 @@ private fun TGClassicDevices(store: TGStore, devices: TGDevices, state: TGDevice
                 TGBarTitle(store.t("Devices"))
             }
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = theme.emDp(2f))) {
-                if (state.sessions == null) item("loading") {
+                val failed = state.failed
+                if (state.sessions == null && failed != null) item("failed") {
+                    // 5.1: a list that could not be read says why and can be asked for again.
+                    section("") {
+                        Text(failed, style = theme.small(0.9f, theme.danger))
+                        TGButton(store.t("Reintentar"), { store.launch { devices.load() } })
+                    }
+                } else if (state.sessions == null) item("loading") {
                     Box(Modifier.fillMaxWidth().height(120.dp)) { TGEmpty(store.t("Cargando..."), busy = true) }
                 } else {
                     item("mine") { section(store.t("This device")) { state.mine.forEach { TGClassicSession(store, devices, it) } } }
@@ -210,6 +217,18 @@ private fun TGModernDevices(store: TGStore, devices: TGDevices, state: TGDevices
                 Text(store.t("Devices"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), maxLines = tgReadableLines(),
                     modifier = Modifier.tgHeading().weight(1f))
             }
+            val failed = state.failed
+            if (state.sessions == null && failed != null) {
+                // 5.1: a list that could not be read says why and can be asked for again.
+                Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(failed, style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                    androidx.compose.material3.TextButton({ scope.launch { devices.load() } }) {
+                        Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong))
+                    }
+                }
+                return@Column
+            }
             if (state.sessions == null) {
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(color = theme.secondary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
@@ -218,7 +237,8 @@ private fun TGModernDevices(store: TGStore, devices: TGDevices, state: TGDevices
                 }
                 return@Column
             }
-            PullToRefreshBox(refreshing, { scope.launch { refreshing = true; devices.load(); refreshing = false } }, Modifier.fillMaxSize()) {
+            // 5.1: a failed or cancelled refresh left the pull spinner turning for good; it always stops now.
+            PullToRefreshBox(refreshing, { scope.launch { refreshing = true; try { devices.load() } finally { refreshing = false } } }, Modifier.fillMaxSize()) {
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp)) {
                     item("mine") {

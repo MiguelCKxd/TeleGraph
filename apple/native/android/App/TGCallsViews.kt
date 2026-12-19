@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -85,6 +86,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -113,6 +116,15 @@ internal fun TGCallLayer(store: TGStore, modern: Boolean) {
     val state by calls.state.collectAsState()
     val call = state.call
     val group = state.group
+    // 5.1: a call that rings while typing puts the keyboard away (the text stays), so its buttons have the room.
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    LaunchedEffect(call?.token) {
+        if (call != null) {
+            focus.clearFocus()
+            keyboard?.hide()
+        }
+    }
     when {
         call != null -> {
             // The screens under the call stay where they are: the system's back does not reach them.
@@ -127,11 +139,18 @@ internal fun TGCallLayer(store: TGStore, modern: Boolean) {
     }
 }
 
-/** A picture of the call, decoded once per frame. */
+/** A picture of the call, decoded once per frame.
+ *  5.1: decoded during composition on the main thread, and collected by the whole call screen. Now only this
+ *  picture follows its camera's bytes, decodes them away from the main thread and keeps the last frame meanwhile. */
 @Composable
-private fun rememberFrame(bytes: ByteArray?): ImageBitmap? = remember(bytes) {
-    bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() }
-}
+private fun rememberFrame(picture: TGCallPicture?): ImageBitmap? =
+    androidx.compose.runtime.produceState(picture?.decoded as? ImageBitmap, picture) {
+        picture?.bytes?.collect { bytes ->
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+            }?.let { value = it; picture.decoded = it }
+        }
+    }.value
 
 /** Taps on the dimmed screen around the call stay with it. */
 private fun Modifier.tgCallBlocker(): Modifier = clickable(MutableInteractionSource(), indication = null) {}
@@ -144,12 +163,14 @@ private fun TGCallPictures(frames: TGCallFrames, modern: Boolean) {
     val local = rememberFrame(frames.local)
     if (remote == null && local == null) return
     val shape = if (modern) RoundedCornerShape(18.dp) else theme.buttonShape
+    // 5.1: at most 40% of the screen's height: in landscape the picture pushed «Hang up» off the screen.
+    val tallest = minOf(if (modern) 420.dp else 260.dp, LocalConfiguration.current.screenHeightDp.dp * 0.4f)
     // A frame is a few hundred pixels: its own shape, as wide as there is room (as iOS's scaledToFit), not its size.
     fun ImageBitmap.ratio() = if (height > 0) width.toFloat() / height else 4f / 3f
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         if (remote != null) {
             Image(remote, null, contentScale = ContentScale.Fit,
-                modifier = Modifier.heightIn(max = if (modern) 420.dp else 260.dp).aspectRatio(remote.ratio()).clip(shape))
+                modifier = Modifier.heightIn(max = tallest).aspectRatio(remote.ratio()).clip(shape))
         } else Spacer(Modifier.fillMaxWidth().height(120.dp))
         if (local != null) {
             val small = if (modern) RoundedCornerShape(12.dp) else theme.buttonShape
@@ -170,9 +191,9 @@ private fun TGCallTiles(frames: TGCallFrames, modern: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         frames.tiles.chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                row.forEach { (ssrc, bytes) ->
+                row.forEach { (ssrc, camera) ->
                     key(ssrc) {
-                        val picture = rememberFrame(bytes)
+                        val picture = rememberFrame(camera)
                         Box(Modifier.weight(1f).height(110.dp).clip(shape).background(Color.Black)) {
                             if (picture != null) Image(picture, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                         }
@@ -193,9 +214,11 @@ private fun TGClassicPrivateCall(store: TGStore, calls: TGCalls, call: TGCall) {
     val theme = LocalTGTheme.current
     val frames by calls.frames.collectAsState()
     val act = { action: String, video: Boolean?, value: Boolean? -> store.launch { calls.act(action, video, value) } }
+    // 5.1: in landscape the panel was taller than the screen and its buttons («Hang up» too) were cut off; it scrolls.
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).tgCallBlocker(), contentAlignment = Alignment.BottomCenter) {
         Column(
             Modifier.fillMaxWidth().background(theme.fill(theme.panel)).tgTopLine(theme.text).tgCallBlocker().navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(theme.emDp(0.6f)).semantics { contentDescription = store.t("Call") },
             verticalArrangement = Arrangement.spacedBy(theme.emDp(0.45f)),
         ) {
@@ -242,7 +265,10 @@ private fun TGModernPrivateCall(store: TGStore, calls: TGCalls, call: TGCall) {
     Box(Modifier.fillMaxSize().background(Color.Black)
         .background(Brush.verticalGradient(listOf(theme.strong.copy(alpha = 0.35f), Color.Black.copy(alpha = 0.92f))))
         .tgCallBlocker().systemBarsPadding().padding(horizontal = 20.dp)) {
-        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // 5.1: it scrolls when it is taller than the screen (a phone in landscape cut off its buttons and «Hang up»);
+        // otherwise the weights still centre it.
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Spacer(Modifier.weight(1f))
             if (call.active && (frames.remote != null || frames.local != null)) TGCallPictures(frames, modern = true)
             else TGModernChatAvatar(store, store.chats.state.value.chat(call.peer) ?: TGChat(id = call.peer, name = name), 112.dp)
@@ -333,9 +359,11 @@ private fun TGClassicGroupCall(store: TGStore, calls: TGCalls, group: TGCall, de
     val act = { action: String, value: Boolean -> store.launch { calls.groupAct(action, value = value) } }
     val mine = details?.people?.firstOrNull { it.isSelf }
     val height = LocalConfiguration.current.screenHeightDp.dp
+    // 5.1: as the private call's panel, it scrolls when taller than the screen (landscape cut off its buttons).
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).tgCallBlocker(), contentAlignment = Alignment.BottomCenter) {
         Column(
             Modifier.fillMaxWidth().background(theme.fill(theme.panel)).tgTopLine(theme.text).tgCallBlocker().navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(theme.emDp(0.6f)).semantics { contentDescription = store.t("Group call") },
             verticalArrangement = Arrangement.spacedBy(theme.emDp(0.4f)),
         ) {
@@ -402,6 +430,13 @@ private fun TGModernGroupCall(store: TGStore, calls: TGCalls, group: TGCall, det
     val act = { action: String, value: Boolean -> store.launch { calls.groupAct(action, value = value) } }
     val mine = details?.people?.firstOrNull { it.isSelf }
     var more by remember { mutableStateOf(false) }
+    // 5.1: a phone in landscape has no room for «Hang up» under the controls: it goes at the end of their row.
+    val compact = LocalConfiguration.current.screenHeightDp < 480
+    val hangUp: @Composable () -> Unit = {
+        TGRoundCallButton(TGModernIcons.CallEnd, store.t(if (group.active) "Hang up" else "Cancelar"), tint = CALL_RED) {
+            store.launch { calls.leave() }
+        }
+    }
     TGModernMaterial {
         Box(Modifier.fillMaxSize().background(Color.Black)
             .background(Brush.verticalGradient(listOf(theme.strong.copy(alpha = 0.3f), Color.Black.copy(alpha = 0.94f))))
@@ -427,11 +462,24 @@ private fun TGModernGroupCall(store: TGStore, calls: TGCalls, group: TGCall, det
                     }
                 }
                 if (group.active) {
-                    TGCallPictures(frames, modern = true)
-                    TGCallTiles(frames, modern = true)
-                    LazyColumn(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.08f))) {
-                        itemsIndexed(details?.people ?: emptyList(), key = { _, person -> person.id }) { _, person ->
-                            TGModernCallPerson(store, calls, person)
+                    // 5.1: the pictures and the cameras scroll with the participants. Above the list, at their full
+                    // height, they pushed the list to nothing and the buttons off the screen in landscape.
+                    val people = details?.people ?: emptyList()
+                    val pictured = frames.remote != null || frames.local != null || frames.tiles.isNotEmpty()
+                    LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                        item(key = "cameras") {
+                            Column(Modifier.fillMaxWidth().padding(bottom = if (pictured) 12.dp else 0.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                TGCallPictures(frames, modern = true)
+                                TGCallTiles(frames, modern = true)
+                            }
+                        }
+                        itemsIndexed(people, key = { _, person -> person.id }) { index, person ->
+                            val shape = RoundedCornerShape(topStart = if (index == 0) 16.dp else 0.dp, topEnd = if (index == 0) 16.dp else 0.dp,
+                                bottomStart = if (index == people.lastIndex) 16.dp else 0.dp, bottomEnd = if (index == people.lastIndex) 16.dp else 0.dp)
+                            Box(Modifier.fillMaxWidth().clip(shape).background(Color.White.copy(alpha = 0.08f))) {
+                                TGModernCallPerson(store, calls, person)
+                            }
                         }
                     }
                     // As the private call: the controls on one row, «Hang up» under them.
@@ -467,16 +515,15 @@ private fun TGModernGroupCall(store: TGStore, calls: TGCalls, group: TGCall, det
                                 }
                             }
                         }
+                        if (compact) hangUp()
                     }
                 } else {
                     Spacer(Modifier.weight(1f))
                     CircularProgressIndicator(color = Color.White)
                     Spacer(Modifier.weight(1f))
                 }
-                TGRoundCallButton(TGModernIcons.CallEnd, store.t(if (group.active) "Hang up" else "Cancelar"), tint = CALL_RED) {
-                    store.launch { calls.leave() }
-                }
-                Spacer(Modifier.height(12.dp))
+                if (!group.active || !compact) hangUp()
+                Spacer(Modifier.height(if (compact) 4.dp else 12.dp))
             }
         }
     }
@@ -528,20 +575,50 @@ private fun TGCallBubble(store: TGStore, calls: TGCalls, group: TGCall, modern: 
         val edge = with(density) { 80.dp.toPx() }
         var right by remember { mutableStateOf(true) }
         var lift by remember { mutableFloatStateOf(0f) }
-        var drag by remember { mutableStateOf(Offset.Zero) }
-        val x = (if (right) width - side - margin else margin) + drag.x
-        val y = height * 0.62f - side / 2 + lift + drag.y
-        Box(Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }.size(64.dp).shadow(8.dp, CircleShape).clip(CircleShape)
+        fun homeX() = if (right) width - side - margin else margin
+        fun homeY() = height * 0.62f - side / 2 + lift
+        // 5.1: on release the bubble jumped to its side. It follows the finger 1:1, then a spring started from the
+        // release velocity carries it to the side it was thrown towards (velocity as well as distance), and a new
+        // touch catches it where it is. Modifier.offset was mirrored in RTL: absoluteOffset keeps it under the finger.
+        val scope = rememberCoroutineScope()
+        var px by remember { mutableFloatStateOf(Float.NaN) }
+        var py by remember { mutableFloatStateOf(Float.NaN) }
+        var settling by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+        LaunchedEffect(width, height) {
+            settling?.cancel()
+            lift = lift.coerceIn(-height * 0.62f + edge, height * 0.38f - edge)
+            px = homeX()
+            py = homeY()
+        }
+        val x = if (px.isNaN()) homeX() else px
+        val y = if (py.isNaN()) homeY() else py
+        fun settle(velocity: androidx.compose.ui.unit.Velocity) {
+            val fromX = if (px.isNaN()) homeX() else px
+            val fromY = if (py.isNaN()) homeY() else py
+            settling = scope.launch {
+                launch { androidx.compose.animation.core.animate(fromX, homeX(), velocity.x, theme.spring()) { value, _ -> px = value } }
+                launch { androidx.compose.animation.core.animate(fromY, homeY(), velocity.y, theme.spring()) { value, _ -> py = value } }
+            }
+        }
+        Box(Modifier.absoluteOffset { IntOffset(x.roundToInt(), y.roundToInt()) }.size(64.dp).shadow(8.dp, CircleShape).clip(CircleShape)
             .background(theme.controlStrong)
             .pointerInput(width, height) {
-                detectDragGestures(onDragEnd = {
-                    val end = (if (right) width - side - margin else margin) + drag.x + side / 2
-                    right = end > width / 2
-                    lift = (lift + drag.y).coerceIn(-height * 0.62f + edge, height * 0.38f - edge)
-                    drag = Offset.Zero
-                }, onDragCancel = { drag = Offset.Zero }) { change, amount ->
+                val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                detectDragGestures(onDragStart = {
+                    settling?.cancel()
+                    tracker.resetTracking()
+                    if (px.isNaN()) { px = homeX(); py = homeY() }
+                }, onDragEnd = {
+                    val velocity = tracker.calculateVelocity()
+                    // Where a fling would carry it in about a sixth of a second decides the side and the height.
+                    right = px + side / 2 + velocity.x * 0.16f > width / 2
+                    lift = (py + velocity.y * 0.16f - (height * 0.62f - side / 2)).coerceIn(-height * 0.62f + edge, height * 0.38f - edge)
+                    settle(velocity)
+                }, onDragCancel = { settle(androidx.compose.ui.unit.Velocity.Zero) }) { change, amount ->
                     change.consume()
-                    drag += amount
+                    px += amount.x
+                    py += amount.y
+                    tracker.addPosition(change.uptimeMillis, Offset(px, py))
                 }
             }
             .clickable(role = Role.Button, onClickLabel = store.t("Group call")) { calls.minimise(false) }
@@ -596,7 +673,11 @@ private fun TGCallVolumeSheet(store: TGStore, calls: TGCalls, person: TGCallPers
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var value by remember { mutableFloatStateOf(person.volume.toFloat()) }
     val name = person.name.ifEmpty { person.id.toString() }
-    val then: (Boolean) -> Unit = { save ->
+    // 5.1: a second tap while the sheet went down saved twice.
+    var closing by remember { mutableStateOf(false) }
+    val then: (Boolean) -> Unit = then@{ save ->
+        if (closing) return@then
+        closing = true
         val chosen = value.roundToInt()
         scope.launch { sheet.hide() }.invokeOnCompletion {
             gone()
@@ -642,8 +723,14 @@ private fun TGCallInviteSheet(store: TGStore, calls: TGCalls, people: List<TGCal
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember { mutableStateOf("") }
     val text = query.trim().lowercase()
-    val shown = people.filter { text.isEmpty() || "${it.name} ${it.username}".lowercase().contains(text) }.take(100)
-    val then: (TGCallContact?) -> Unit = { person ->
+    val shown = remember(people, text) {
+        people.filter { text.isEmpty() || "${it.name} ${it.username}".lowercase().contains(text) }.take(100)
+    }
+    // 5.1: a second tap while the sheet went down invited the person twice (two invitations, two notices).
+    var closing by remember { mutableStateOf(false) }
+    val then: (TGCallContact?) -> Unit = then@{ person ->
+        if (closing) return@then
+        closing = true
         scope.launch { sheet.hide() }.invokeOnCompletion {
             gone()
             if (person != null) store.launch { calls.invite(person) }
@@ -688,12 +775,17 @@ private val HISTORY_TABS = listOf("all" to "All", "missed" to "Missed")
 /** «Calls»: [openChat] goes to a call's chat, [close] back to the list of chats. */
 @Composable
 internal fun TGCallsScreen(store: TGStore, modern: Boolean, openChat: (TGChat) -> Unit, close: () -> Unit) {
-    val shell by store.state.collectAsState()
+    // 5.1: only the account (the whole shell recomposed the history on every toast or busy change).
+    val account by store.rememberShell { it.account }
     // Another account has other calls: the history starts again.
-    val history = remember(shell.account) { TGCallHistory(store) }
+    // 5.1: as a bottom tab its model lives in the store (TGStore.tabModel): going to another tab and back no longer
+    // loads the history from nothing.
+    val root = LocalTGTabRoot.current
+    val history = remember(account, root) { if (root) store.tabModel("calls") { TGCallHistory(store) } else TGCallHistory(store) }
     val state by history.state.collectAsState()
     val calls by store.calls.state.collectAsState()
-    LaunchedEffect(history) { history.appear() }
+    // 5.1: a kept tab shows its list at once and brings it up to date in place (new calls since it was last shown).
+    LaunchedEffect(history) { if (history.state.value.tried) history.load() else history.appear() }
     // A conference opens its invitation (while you can join it); any other call opens its chat.
     val open: (TGCallRecord) -> Unit = { record ->
         if (record.conference && calls.groupAvailable && store.calls.featureOn) {
@@ -782,7 +874,8 @@ private fun TGModernCallHistory(store: TGStore, history: TGCallHistory, state: T
                     }
                 }
             }
-            PullToRefreshBox(refreshing, { scope.launch { refreshing = true; history.load(); refreshing = false } }, Modifier.fillMaxSize()) {
+            // 5.1: a failed or cancelled refresh left the pull spinner turning for good; it always stops now.
+            PullToRefreshBox(refreshing, { scope.launch { refreshing = true; try { history.load() } finally { refreshing = false } } }, Modifier.fillMaxSize()) {
                 key(state.missed) {
                     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp)) {
                         val last = state.items.lastIndex

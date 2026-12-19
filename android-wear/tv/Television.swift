@@ -65,7 +65,7 @@ private struct TelevisionLook: Codable, Equatable {
 
     /// 3.2: the phone's typeface with Apple's system designs (SF Pro, SF Pro
     /// Rounded, SF Mono, New York), sized from the text style and scale.
-    func uiFont(_ style: UIFont.TextStyle, bold: Bool = false) -> UIFont {
+    @MainActor func uiFont(_ style: UIFont.TextStyle, bold: Bool = false) -> UIFont {
         let base = UIFont.preferredFont(forTextStyle: style)
         let size = base.pointSize * CGFloat(min(1.6, max(0.8, scale)))
         if font == "sf_compact" {
@@ -75,7 +75,9 @@ private struct TelevisionLook: Codable, Equatable {
                 if let name, let installed = UIFont(name: name, size: size) { return installed }
             }
         }
-        var weight: UIFont.Weight = bold ? .bold : .regular
+        // 5.1: with Bold Text on in the TV's accessibility settings, the theme's typeface gets heavier too.
+        let heavier = UIAccessibility.isBoldTextEnabled
+        var weight: UIFont.Weight = bold ? (heavier ? .heavy : .bold) : (heavier ? .semibold : .regular)
         var design: UIFontDescriptor.SystemDesign = .default
         var traits: UIFontDescriptor.SymbolicTraits = []
         switch font {
@@ -83,8 +85,8 @@ private struct TelevisionLook: Codable, Equatable {
         case "rounded", "sf_rounded", "casual": design = .rounded
         case "serif", "classic", "book", "new_york", "noto_serif": design = .serif
         case "handwriting": design = .serif; traits.insert(.traitItalic)
-        case "light": weight = bold ? .semibold : .light
-        case "medium": weight = bold ? .heavy : .medium
+        case "light": weight = bold ? .semibold : (heavier ? .regular : .light)
+        case "medium": weight = bold ? .heavy : (heavier ? .semibold : .medium)
         case "condensed": traits.insert(.traitCondensed)
         default: break  // "", sans, system, sf, sf_compact, humanist, smallcaps: SF Pro.
         }
@@ -94,10 +96,118 @@ private struct TelevisionLook: Codable, Equatable {
         return UIFont(descriptor: descriptor, size: size)
     }
 
+    /// WCAG relative luminance of a «#rrggbb» colour, or nil when it is not one.
+    static func luminance(_ hex: String) -> CGFloat? {
+        guard hex.count == 7, hex.first == "#", let rgb = UInt32(hex.dropFirst(), radix: 16) else { return nil }
+        func linear(_ channel: UInt32) -> CGFloat {
+            let value = CGFloat(channel & 255) / 255
+            return value <= 0.03928 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(rgb >> 16) + 0.7152 * linear(rgb >> 8) + 0.0722 * linear(rgb)
+    }
+
+    /// 5.1: the theme decides whether the system draws light or dark (alerts, keyboard, edge fades).
+    var isLight: Bool { (Self.luminance(bg) ?? 0) > 0.4 }
+
     static func color(_ hex: String) -> UIColor {
         guard hex.count == 7, hex.first == "#", let rgb = UInt32(hex.dropFirst(), radix: 16) else { return .label }
         return UIColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
                        blue: CGFloat(rgb & 255) / 255, alpha: 1)
+    }
+}
+
+/// 5.1: every row of the TV has a stable identity, so an update from the iPhone changes only what changed (the
+/// list no longer rebuilds and flashes) and the focus stays on the row being read instead of jumping elsewhere.
+private enum TelevisionRow: Hashable {
+    case connection, news, back, emptyNews, contact, export, reply
+    case shared(String)
+    /// The text and how many identical messages come before it, so repeated texts stay distinct.
+    case message(String, Int)
+}
+
+/// 5.1: a message, a contact card or an article opens full screen and scrolls with the remote, instead of an
+/// alert that cut long texts.
+private final class TelevisionReader: UIViewController {
+    private let heading: String
+    private let body: String
+    private let look: TelevisionLook
+    private let textView = UITextView()
+
+    init(title: String, body: String, look: TelevisionLook) {
+        heading = title
+        self.body = body
+        self.look = look
+        super.init(nibName: nil, bundle: nil)
+        overrideUserInterfaceStyle = look.isLight ? .light : .dark
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = TelevisionLook.color(look.bg)
+        let titleLabel = UILabel()
+        titleLabel.text = heading
+        titleLabel.font = look.uiFont(.title2, bold: true)
+        titleLabel.textColor = TelevisionLook.color(look.strong)
+        titleLabel.numberOfLines = 2
+        titleLabel.accessibilityTraits.insert(.header)
+        textView.text = body
+        textView.font = look.uiFont(.body)
+        textView.textColor = TelevisionLook.color(look.text)
+        textView.backgroundColor = .clear
+        // Selectable makes the text focusable on tvOS, and indirect touches let the remote's surface scroll it.
+        textView.isSelectable = true
+        textView.isScrollEnabled = true
+        textView.isUserInteractionEnabled = true
+        textView.panGestureRecognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
+        textView.textContainerInset = UIEdgeInsets(top: 8, left: 0, bottom: 40, right: 0)
+        textView.textContainer.lineFragmentPadding = 0
+        for item in [titleLabel, textView] as [UIView] {
+            item.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(item)
+        }
+        let guide = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            titleLabel.topAnchor.constraint(equalTo: guide.topAnchor, constant: 20),
+            titleLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 40),
+            titleLabel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -40),
+            textView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 30),
+            textView.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            textView.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+            textView.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
+        ])
+    }
+
+    override var preferredFocusEnvironments: [UIFocusEnvironment] { [textView] }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        UIAccessibility.post(notification: .screenChanged, argument: textView)
+    }
+
+    // Menu (Back) closes the reader here, so it never reaches the list underneath and leaves the chat too.
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if presses.contains(where: { $0.type == .menu }) { return }
+        super.pressesBegan(presses, with: event)
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if presses.contains(where: { $0.type == .menu }) {
+            if !isBeingDismissed { dismiss(animated: true) }
+            return
+        }
+        super.pressesEnded(presses, with: event)
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if presses.contains(where: { $0.type == .menu }) { return }
+        super.pressesCancelled(presses, with: event)
+    }
+
+    override func accessibilityPerformEscape() -> Bool {
+        dismiss(animated: true)
+        return true
     }
 }
 
@@ -107,6 +217,8 @@ final class Television: UITableViewController {
     } ?? TelevisionLook()
     private var savedAppearanceThisRun = false
     private var connection: NWConnection?
+    private var readingLink: ObjectIdentifier?
+    private var connectTimeout: Task<Void, Never>?
     private var pickerTask: Task<Void, Never>?
     private var selectionGeneration = UUID()
     private var chats: [SharedChat] = []
@@ -115,172 +227,410 @@ final class Television: UITableViewController {
     private var notices: [UUID: UUID] = [:]
     private var feedback: [UUID: String] = [:]
     private var showingNews = false
-    private var displayed: [SharedChat] { chats.filter { ($0.news_id != nil) == showingNews } }
+    /// 5.1: the latest chat or post shared comes first, where it is seen without scrolling.
+    private var displayed: [SharedChat] { chats.filter { ($0.news_id != nil) == showingNews }.reversed() }
     private var selected: String?
     private var chat: SharedChat? {
         guard let selected else { return nil }
         return chats.first { $0.key == selected }
     }
     private var status = "Conectar con el iPhone"
+    private var shownLogo: Data?
+    /// The row the focus should land on after a change of level; kept until the focus really gets there.
+    private var preferredRow: TelevisionRow?
+
+    private lazy var source = UITableViewDiffableDataSource<Int, TelevisionRow>(tableView: tableView) {
+        [weak self] table, indexPath, row in
+        let cell = table.dequeueReusableCell(withIdentifier: "row", for: indexPath)
+        self?.configure(cell, row)
+        return cell
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        applyAppearance()
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "row")
+        tableView.remembersLastFocusedIndexPath = false
+        // 5.1: rows grow with their text (the fixed height cut every message to one line).
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 96
+        tableView.dataSource = source
+        applyAppearance()
+        refresh(reset: true)
+        // 5.1: only on really leaving. Resigning active also happens for the TV's own overlays (Control Center,
+        // a notice, Siri), and the session the iPhone had shared was lost each time.
         NotificationCenter.default.addObserver(self, selector: #selector(clearSession),
-                                               name: UIApplication.willResignActiveNotification, object: nil)
+                                               name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(boldTextChanged),
+                                               name: UIAccessibility.boldTextStatusDidChangeNotification, object: nil)
     }
 
-    private func applyAppearance() {
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        applyWindowStyle()
+    }
+
+    @objc private func boldTextChanged() {
+        applyAppearance()
+        refresh()
+    }
+
+    /// 5.1: inside a chat or News, the remote's Menu (Back) button goes back one level, as in every tvOS app,
+    /// instead of leaving the app and dropping the session.
+    private var canGoBack: Bool { chat != nil || showingNews }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if canGoBack, presses.contains(where: { $0.type == .menu }) { return }
+        super.pressesBegan(presses, with: event)
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if canGoBack, presses.contains(where: { $0.type == .menu }) {
+            // A press that ends while something is on top of the list belongs to it.
+            if presentedViewController == nil { goBack() }
+            return
+        }
+        super.pressesEnded(presses, with: event)
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if canGoBack, presses.contains(where: { $0.type == .menu }) { return }
+        super.pressesCancelled(presses, with: event)
+    }
+
+    /// 5.1: going back lands on the chat or post just left (or on Noticias), not on the first row of the list.
+    private func goBack() {
+        let target: TelevisionRow
+        if let selected {
+            self.selected = nil
+            target = .shared(selected)
+        } else {
+            showingNews = false
+            target = .news
+        }
+        refresh(reset: true)
+        focus(on: target)
+    }
+
+    private func open(_ item: SharedChat) {
+        selected = item.key
+        refresh(reset: true)
+        // 5.1: a chat opens at its latest message, as in Telegram; the actions sit right below it.
+        let rows = source.snapshot().itemIdentifiers
+        focus(on: rows.last { if case .message = $0 { return true }; return false } ?? (rows.contains(.contact) ? .contact : .back))
+    }
+
+    private func toggleNews() {
+        showingNews.toggle()
+        refresh(reset: true)
+        focus(on: showingNews ? (displayed.first.map { .shared($0.key) } ?? .emptyNews) : .news)
+    }
+
+    private func focus(on row: TelevisionRow, announce: Bool = true) {
+        guard let indexPath = source.indexPath(for: row) else { return }
+        preferredRow = row
+        tableView.layoutIfNeeded()
+        // The cell has to exist for the focus engine to pick it.
+        tableView.scrollToRow(at: indexPath, at: .middle, animated: false)
+        tableView.layoutIfNeeded()
+        setNeedsFocusUpdate()
+        updateFocusIfNeeded()
+        if announce { UIAccessibility.post(notification: .screenChanged, argument: tableView.cellForRow(at: indexPath)) }
+    }
+
+    override func indexPathForPreferredFocusedView(in tableView: UITableView) -> IndexPath? {
+        preferredRow.flatMap { source.indexPath(for: $0) }
+    }
+
+    override func tableView(_ tableView: UITableView, didUpdateFocusIn context: UITableViewFocusUpdateContext,
+                            with coordinator: UIFocusAnimationCoordinator) {
+        if context.nextFocusedIndexPath != nil { preferredRow = nil }
+    }
+
+    private func rows() -> [TelevisionRow] {
+        if let chat {
+            var rows: [TelevisionRow] = [.back]
+            if chat.contact_card != nil { rows.append(.contact) }
+            var seen: [String: Int] = [:]
+            for text in chat.messages {
+                let repeated = seen[text, default: 0]
+                seen[text] = repeated + 1
+                rows.append(.message(text, repeated))
+            }
+            if chat.news_id == nil, let token = chat.export_token {
+                rows.append(.export)
+                if notices[token] != nil { rows.append(.reply) }
+            }
+            return rows
+        }
+        let items = displayed.map { TelevisionRow.shared($0.key) }
+        if showingNews { return [.back] + (items.isEmpty ? [.emptyNews] : items) }
+        return [.connection, .news] + items
+    }
+
+    /// Shows the current state. Within a level only the rows that changed move or update in place, so neither the
+    /// list nor the focus jumps; `reset` is for a change of level.
+    private func refresh(reset: Bool = false) {
         title = chat?.title ?? (showingNews ? "Noticias" : look.name)
-        tableView.backgroundColor = TelevisionLook.color(look.bg)
+        var snapshot = NSDiffableDataSourceSnapshot<Int, TelevisionRow>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(rows())
+        if reset {
+            source.applySnapshotUsingReloadData(snapshot)
+            return
+        }
+        let before = Set(source.snapshot().itemIdentifiers)
+        snapshot.reconfigureItems(snapshot.itemIdentifiers.filter(before.contains))
+        source.apply(snapshot, animatingDifferences: view.window != nil && !UIAccessibility.isReduceMotionEnabled)
+    }
+
+    private func preview(_ text: String) -> String {
+        let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
+        return line.count > 160 ? String(line.prefix(160)) + "…" : line
+    }
+
+    private func configure(_ cell: UITableViewCell, _ row: TelevisionRow) {
+        var content = cell.defaultContentConfiguration()
+        var bold = false
+        var lines = 3
+        switch row {
+        case .connection:
+            content.text = status
+        case .news:
+            content.text = "Noticias"
+            bold = true
+            let count = chats.lazy.filter { $0.news_id != nil }.count
+            if count > 0 { content.secondaryText = count == 1 ? "1 publicación" : "\(count) publicaciones" }
+        case .back:
+            content.text = chat == nil ? "Volver" : (showingNews ? "Volver a Noticias" : "Volver a los chats")
+        case .emptyNews:
+            content.text = "Desde Noticias en el iPhone, elige una publicación y pulsa Mostrar en Apple TV."
+        case let .shared(key):
+            guard let item = chats.first(where: { $0.key == key }) else { break }
+            content.text = item.title
+            bold = true
+            lines = 2
+            if let token = item.export_token, let message = feedback[token] ?? (notices[token] == nil ? nil : "Nuevo mensaje") {
+                content.secondaryText = message
+            } else {
+                // 5.1: like Telegram's list, each chat shows its latest message and each post its beginning, so
+                // several posts of the same channel can be told apart.
+                content.secondaryText = (item.news_id == nil ? item.messages.last : item.messages.first).map(preview)
+            }
+        case .contact:
+            content.text = chat?.contact_card?.title
+            bold = true
+        case let .message(text, _):
+            content.text = text
+        case .export:
+            content.text = "Exportar chat completo en el iPhone"
+            if let token = chat?.export_token { content.secondaryText = feedback[token] }
+        case .reply:
+            content.text = "Nuevo mensaje · Responder"
+            bold = true
+        }
+        content.textProperties.numberOfLines = lines
+        content.textProperties.font = look.uiFont(.body, bold: bold)
+        content.secondaryTextProperties.numberOfLines = 2
+        content.secondaryTextProperties.font = look.uiFont(.callout)
+        content.textToSecondaryTextVerticalPadding = 6
+        // 5.1: the theme colour stays for resting rows; the focused one is drawn on the system's light platter,
+        // so its text turns dark there (the theme's light text was unreadable on it).
+        let text = TelevisionLook.color(look.text)
+        cell.contentConfiguration = content
+        cell.configurationUpdateHandler = { cell, state in
+            let focused = state.isFocused || state.isHighlighted
+            var updated = content
+            updated.textProperties.color = focused ? .black : text
+            updated.secondaryTextProperties.color = (focused ? UIColor.black : text).withAlphaComponent(0.72)
+            cell.contentConfiguration = updated
+        }
+        cell.accessibilityTraits = row == .emptyNews ? .staticText : .button
+    }
+
+    /// The theme's colours, typeface and logo. Only what changed is replaced, so the bar does not flicker.
+    private func applyAppearance() {
+        let background = TelevisionLook.color(look.bg)
+        tableView.backgroundColor = background
+        navigationController?.view.backgroundColor = background
+        navigationController?.overrideUserInterfaceStyle = look.isLight ? .light : .dark
         navigationController?.view.tintColor = TelevisionLook.color(look.strong)
         let bar = UINavigationBarAppearance()
         bar.configureWithOpaqueBackground()
-        bar.backgroundColor = TelevisionLook.color(look.bg)
+        bar.backgroundColor = background
+        bar.shadowColor = .clear
         bar.titleTextAttributes = [.foregroundColor: TelevisionLook.color(look.strong), .font: look.uiFont(.headline, bold: true)]
         bar.largeTitleTextAttributes = [.foregroundColor: TelevisionLook.color(look.strong), .font: look.uiFont(.title1, bold: true)]
         navigationItem.standardAppearance = bar
         navigationItem.scrollEdgeAppearance = bar
-        if let data = look.logo, data.count <= 32768, let logo = UIImage(data: data) {
-            let image = UIImageView(image: logo)
-            image.contentMode = .scaleAspectFit
-            image.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([image.widthAnchor.constraint(equalToConstant: 64),
-                                         image.heightAnchor.constraint(equalToConstant: 64)])
-            navigationItem.leftBarButtonItem = UIBarButtonItem(customView: image)
+        applyWindowStyle()
+        let logo = look.logo.flatMap { $0.count <= 32768 ? $0 : nil }
+        guard logo != shownLogo || (logo != nil) != (navigationItem.leftBarButtonItem != nil) else { return }
+        shownLogo = logo
+        if let logo, let image = UIImage(data: logo) {
+            let view = UIImageView(image: image)
+            view.contentMode = .scaleAspectFit
+            view.translatesAutoresizingMaskIntoConstraints = false
+            view.isAccessibilityElement = true
+            view.accessibilityLabel = look.name
+            NSLayoutConstraint.activate([view.widthAnchor.constraint(equalToConstant: 64),
+                                         view.heightAnchor.constraint(equalToConstant: 64)])
+            navigationItem.leftBarButtonItem = UIBarButtonItem(customView: view)
         } else {
             navigationItem.leftBarButtonItem = nil
         }
+    }
+
+    /// 5.1: the window takes the theme too, so the tvOS edge fades and alerts match it instead of showing black
+    /// bands over a light theme.
+    private func applyWindowStyle() {
+        guard let window = viewIfLoaded?.window else { return }
+        window.backgroundColor = TelevisionLook.color(look.bg)
+        window.overrideUserInterfaceStyle = look.isLight ? .light : .dark
     }
 
     @objc private func clearSession() {
         close("Conectar con el iPhone")
     }
 
+    /// 5.1: a connection that drops says so and offers to reconnect instead of silently resetting.
+    private func connectionLost() {
+        close("Se perdió la conexión con el iPhone · Volver a conectar")
+        UIAccessibility.post(notification: .announcement, argument: "Se perdió la conexión con el iPhone")
+    }
+
     private func close(_ label: String) {
         selectionGeneration = UUID()
         pickerTask?.cancel()
         pickerTask = nil
+        connectTimeout?.cancel()
+        connectTimeout = nil
         let previous = connection
         connection = nil
+        readingLink = nil
         previous?.cancel()
         actionTimeout?.cancel()
         actionTimeout = nil
         pendingAction = nil
         notices.removeAll()
         feedback.removeAll()
-        if presentedViewController is UIAlertController || presentedViewController is DDDevicePickerViewController {
-            dismiss(animated: false)
-        }
+        // Nothing shared may stay on screen: an open message, reply or picker goes too.
+        if presentedViewController != nil { dismiss(animated: false) }
+        let wasInside = canGoBack, hadContent = wasInside || !chats.isEmpty
         chats.removeAll()
         showingNews = false
         selected = nil
-        applyAppearance()
         status = label
-        tableView.reloadData()
-    }
-
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        if let chat {
-            let rows = (chat.contact_card == nil ? 1 : 2) + chat.messages.count
-            guard chat.news_id == nil, let token = chat.export_token else { return rows }
-            return rows + 1 + (notices[token] == nil ? 0 : 1)
-        }
-        return showingNews ? 1 + max(1, displayed.count) : 2 + displayed.count
-    }
-
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "row", for: indexPath)
-        var text = cell.defaultContentConfiguration()
-        if let chat {
-            if indexPath.row == 0 {
-                text.text = showingNews ? "Volver a Noticias" : "Volver a los chats"
-            } else if let card = chat.contact_card, indexPath.row == 1 {
-                text.text = card.title
-            } else if indexPath.row < (chat.contact_card == nil ? 1 : 2) + chat.messages.count {
-                text.text = chat.messages[indexPath.row - (chat.contact_card == nil ? 1 : 2)]
-            } else if indexPath.row == (chat.contact_card == nil ? 1 : 2) + chat.messages.count {
-                text.text = "Exportar chat completo en el iPhone"
-            } else {
-                text.text = "Nuevo mensaje · Responder"
-            }
-            if indexPath.row == 0, let token = chat.export_token { text.secondaryText = feedback[token] }
-        } else {
-            if showingNews {
-                text.text = indexPath.row == 0 ? "Volver" : (displayed.isEmpty
-                    ? "Desde Noticias en el iPhone, elige una publicación y pulsa Mostrar en Apple TV."
-                    : displayed[indexPath.row - 1].title)
-            } else {
-                switch indexPath.row {
-                case 0: text.text = status
-                case 1: text.text = "Noticias"
-                default:
-                    let item = displayed[indexPath.row - 2]
-                    text.text = item.title
-                    if let token = item.export_token {
-                        text.secondaryText = feedback[token] ?? (notices[token] == nil ? nil : "Nuevo mensaje")
-                    }
-                }
-            }
-        }
-        text.textProperties.numberOfLines = 3
-        text.textProperties.color = TelevisionLook.color(look.text)
-        text.textProperties.font = look.uiFont(.body, bold: chat == nil && indexPath.row > 0)
-        cell.contentConfiguration = text
-        return cell
+        refresh(reset: wasInside)
+        // The focus goes to the row that reconnects, not to wherever the removed rows leave it.
+        if hadContent { focus(on: .connection, announce: false) }
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        if indexPath.row > 0, let chat {
-            let first = chat.contact_card == nil ? 1 : 2
-            if indexPath.row >= first + chat.messages.count {
-                guard chat.news_id == nil, let token = chat.export_token else { return }
-                if indexPath.row == first + chat.messages.count {
-                    requestAction(.export, chat: token, grant: token)
-                } else if let notice = notices[token] {
-                    compose(chat: chat, notice: notice)
-                }
-                return
-            }
-            let message: String
-            if let card = chat.contact_card, indexPath.row == 1 {
-                message = card.rows.joined(separator: "\n")
-            } else {
-                message = chat.messages[indexPath.row - first]
-            }
-            let reader = UIAlertController(title: chat.title, message: message, preferredStyle: .alert)
-            reader.addAction(UIAlertAction(title: "Volver", style: .default))
-            present(reader, animated: true)
-            return
+        guard let row = source.itemIdentifier(for: indexPath) else { return }
+        // A second click while something is still opening must not stack another screen.
+        guard presentedViewController == nil else { return }
+        switch row {
+        case .connection:
+            guard let connection else { choosePhone(); return }
+            // 5.1: disconnecting drops every shared chat, so it is confirmed; with nothing shared yet it just cancels.
+            guard !chats.isEmpty, connection.state == .ready else { clearSession(); return }
+            let ask = UIAlertController(title: "Desconectar el iPhone",
+                                        message: "Se quitarán de la TV los chats y publicaciones compartidos.",
+                                        preferredStyle: .alert)
+            ask.addAction(UIAlertAction(title: "Cancelar", style: .cancel))
+            ask.addAction(UIAlertAction(title: "Desconectar", style: .destructive) { [weak self] _ in self?.clearSession() })
+            present(ask, animated: true)
+        case .news:
+            toggleNews()
+        case .back:
+            if chat != nil { goBack() } else if showingNews { toggleNews() }
+        case .emptyNews:
+            break
+        case let .shared(key):
+            guard let item = chats.first(where: { $0.key == key }) else { return }
+            open(item)
+        case .contact, .message:
+            read(row)
+        case .export:
+            guard let chat, chat.news_id == nil, let token = chat.export_token else { return }
+            requestAction(.export, chat: token, grant: token)
+        case .reply:
+            guard let chat, let token = chat.export_token, let notice = notices[token] else { return }
+            compose(chat: chat, notice: notice)
         }
-        if chat != nil {
+    }
+
+    private func read(_ row: TelevisionRow) {
+        guard let chat, presentedViewController == nil else { return }
+        let body: String
+        switch row {
+        case .contact: body = chat.contact_card?.rows.joined(separator: "\n") ?? ""
+        case let .message(text, _): body = text
+        default: return
+        }
+        present(TelevisionReader(title: chat.title, body: body, look: look), animated: true)
+    }
+
+    /// 5.1: holding the remote's click on a shared chat offers to take it off the TV without disconnecting the
+    /// iPhone, for when others are watching; on a message it opens it whole.
+    @available(tvOS 17.0, *)
+    override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
+                            point: CGPoint) -> UIContextMenuConfiguration? {
+        guard let row = source.itemIdentifier(for: indexPath) else { return nil }
+        switch row {
+        case let .shared(key):
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                UIMenu(children: [
+                    UIAction(title: "Abrir", image: UIImage(systemName: "text.bubble")) { _ in
+                        guard let self, let item = self.chats.first(where: { $0.key == key }) else { return }
+                        self.open(item)
+                    },
+                    UIAction(title: "Quitar de la TV", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
+                        self?.remove(key)
+                    },
+                ])
+            }
+        case .contact, .message:
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                UIMenu(children: [UIAction(title: "Leer completo", image: UIImage(systemName: "doc.plaintext")) { _ in
+                    self?.read(row)
+                }])
+            }
+        default:
+            return nil
+        }
+    }
+
+    private func remove(_ key: String) {
+        guard let index = chats.firstIndex(where: { $0.key == key }) else { return }
+        let removed = chats.remove(at: index)
+        if let token = removed.export_token {
+            notices[token] = nil
+            feedback[token] = nil
+            if pendingAction?.chat == token {
+                actionTimeout?.cancel()
+                actionTimeout = nil
+                pendingAction = nil
+            }
+        }
+        let before = source.snapshot().itemIdentifiers
+        if selected == key {
             selected = nil
-            applyAppearance()
-            tableView.reloadData()
-            return
+            refresh(reset: true)
+            focus(on: showingNews ? .back : .connection, announce: false)
+        } else {
+            // The focus moves to the neighbouring row instead of jumping to the top.
+            let position = before.firstIndex(of: .shared(key))
+            refresh()
+            let after = source.snapshot().itemIdentifiers
+            if let position, !after.isEmpty { focus(on: after[min(position, after.count - 1)], announce: false) }
         }
-        if (showingNews && indexPath.row == 0) || (!showingNews && indexPath.row == 1) {
-            showingNews.toggle()
-            applyAppearance()
-            tableView.reloadData()
-            return
-        }
-        if indexPath.row > 0 {
-            let index = indexPath.row - (showingNews ? 1 : 2)
-            guard displayed.indices.contains(index) else { return }
-            let choice = displayed[index]
-            selected = choice.key
-            title = choice.title
-            tableView.reloadData()
-            return
-        }
-        if connection != nil { clearSession(); return }
-        choosePhone()
+        UIAccessibility.post(notification: .announcement, argument: "Se quitó \(removed.title) de la TV")
     }
 
     private func compose(chat: SharedChat, notice: UUID) {
-        guard let token = chat.export_token, notices[token] == notice, connection != nil else { return }
+        guard let token = chat.export_token, notices[token] == notice, connection != nil,
+              presentedViewController == nil else { return }
         let editor = UIAlertController(title: "Responder en " + chat.title,
                                       message: "La respuesta se enviará al mensaje que originó el aviso.",
                                       preferredStyle: .alert)
@@ -301,12 +651,13 @@ final class Television: UITableViewController {
     private func showFeedback(_ message: String, chat token: UUID) {
         guard let item = chats.first(where: { $0.export_token == token }) else { return }
         feedback[token] = message
-        tableView.reloadData()
-        UIAccessibility.post(notification: .announcement, argument: message)
+        refresh()
         if viewIfLoaded?.window != nil, presentedViewController == nil {
             let alert = UIAlertController(title: item.title, message: message, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "De acuerdo", style: .default))
             present(alert, animated: true)
+        } else {
+            UIAccessibility.post(notification: .announcement, argument: message)
         }
     }
 
@@ -332,6 +683,9 @@ final class Television: UITableViewController {
         }
         let request = UUID()
         pendingAction = PendingPhoneAction(request: request, chat: token, grant: grant, kind: kind)
+        // 5.1: the row says the request is on its way while the iPhone answers.
+        feedback[token] = kind == .export ? "Pidiendo la exportación al iPhone…" : "Enviando la respuesta…"
+        refresh()
         let frame = Self.actionFrame(grant: grant, request: request, text: text)
         actionTimeout = Task { @MainActor [weak self] in
             do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
@@ -357,8 +711,7 @@ final class Television: UITableViewController {
                   notices[token] != notice else { return true }
             notices[token] = notice
             feedback[token] = nil
-            tableView.reloadData()
-            UIAccessibility.post(notification: .announcement, argument: "Nuevo mensaje en " + item.title)
+            refresh()
             if viewIfLoaded?.window != nil, presentedViewController == nil {
                 let alert = UIAlertController(title: item.title, message: "Nuevo mensaje", preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "Después", style: .cancel))
@@ -366,6 +719,8 @@ final class Television: UITableViewController {
                     self?.compose(chat: item, notice: notice)
                 })
                 present(alert, animated: true)
+            } else {
+                UIAccessibility.post(notification: .announcement, argument: "Nuevo mensaje en " + item.title)
             }
             return true
         }
@@ -389,7 +744,14 @@ final class Television: UITableViewController {
     }
 
     private func choosePhone() {
-        guard pickerTask == nil, UIApplication.shared.applicationState == .active else { return }
+        // A picker that went away without answering must not block every later attempt.
+        if pickerTask != nil, !(presentedViewController is DDDevicePickerViewController) {
+            selectionGeneration = UUID()
+            pickerTask?.cancel()
+            pickerTask = nil
+        }
+        guard pickerTask == nil, connection == nil, presentedViewController == nil,
+              UIApplication.shared.applicationState != .background else { return }
         let descriptor = NWBrowser.Descriptor.applicationService(name: "telegraph-companion")
         let parameters = NWParameters.applicationService
         guard DDDevicePickerViewController.isSupported(descriptor, using: parameters),
@@ -400,23 +762,41 @@ final class Television: UITableViewController {
         let generation = selectionGeneration
         present(picker, animated: true)
         pickerTask = Task { @MainActor [weak self] in
+            let endpoint: NWEndpoint
             do {
-                let endpoint = try await picker.endpoint
-                guard let self, !Task.isCancelled, self.selectionGeneration == generation,
-                      UIApplication.shared.applicationState == .active else { return }
-                self.pickerTask = nil
-                picker.dismiss(animated: true)
-                let link = NWConnection(to: endpoint, using: parameters)
-                self.connection = link
-                self.status = "Esperando al iPhone · Desconectar"
-                self.tableView.reloadData()
-                self.observe(link)
-                link.start(queue: .main)
+                endpoint = try await picker.endpoint
             } catch {
                 guard let self, !Task.isCancelled, self.selectionGeneration == generation else { return }
-                picker.dismiss(animated: true)
-                self.clearSession()
+                if picker.presentingViewController != nil { picker.dismiss(animated: true) }
+                self.pickerTask = nil
+                self.status = "Conectar con el iPhone"
+                self.refresh()
+                return
             }
+            guard let self, !Task.isCancelled, self.selectionGeneration == generation else { return }
+            self.pickerTask = nil
+            if picker.presentingViewController != nil { picker.dismiss(animated: true) }
+            // 5.1: a system overlay (inactive, not in the background) no longer leaves the picker stuck and every
+            // later attempt to connect ignored.
+            guard UIApplication.shared.applicationState != .background else { self.clearSession(); return }
+            let link = NWConnection(to: endpoint, using: parameters)
+            self.connection = link
+            self.status = "Conectando con el iPhone… · Cancelar"
+            self.refresh()
+            self.observe(link)
+            self.startConnectTimeout(for: link)
+            link.start(queue: .main)
+        }
+    }
+
+    /// 5.1: a connection that never gets ready ends with a message instead of waiting forever.
+    private func startConnectTimeout(for link: NWConnection) {
+        connectTimeout?.cancel()
+        connectTimeout = Task { @MainActor [weak self, weak link] in
+            do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
+            guard let self, let link, self.connection === link, link.state != .ready else { return }
+            self.close("No se pudo conectar con el iPhone · Volver a intentar")
+            UIAccessibility.post(notification: .announcement, argument: "No se pudo conectar con el iPhone")
         }
     }
 
@@ -427,14 +807,24 @@ final class Television: UITableViewController {
                 guard let self, let link, self.connection === link else { return }
                 switch state {
                 case .ready:
-                    self.status = "iPhone conectado · Comparte un chat desde el teléfono · Desconectar"
-                    self.tableView.reloadData()
-                    self.readHeader(link)
+                    self.connectTimeout?.cancel()
+                    self.connectTimeout = nil
+                    self.status = self.chats.isEmpty
+                        ? "iPhone conectado · Comparte un chat desde el teléfono · Desconectar"
+                        : "Desconectar el iPhone"
+                    self.refresh()
+                    UIAccessibility.post(notification: .announcement, argument: "iPhone conectado")
+                    // 5.1: one reader per connection; a second one would split the frames and drop the session.
+                    let id = ObjectIdentifier(link)
+                    if self.readingLink != id {
+                        self.readingLink = id
+                        self.readHeader(link)
+                    }
                 case .waiting:
                     self.status = "Abre \(self.look.name) en el iPhone desbloqueado · Cancelar"
-                    self.tableView.reloadData()
+                    self.refresh()
                 case .failed, .cancelled:
-                    self.clearSession()
+                    self.connectionLost()
                 default: break
                 }
             }
@@ -463,7 +853,8 @@ final class Television: UITableViewController {
         }
         if let appearance = packet.appearance, appearance.name.count <= 60,
            appearance.logo.map({ $0.count <= 32768 }) ?? true {
-            let needsSave = !savedAppearanceThisRun || appearance != look
+            let changed = appearance != look
+            let needsSave = !savedAppearanceThisRun || changed
             look = appearance
             if needsSave {
                 savedAppearanceThisRun = false
@@ -472,29 +863,38 @@ final class Television: UITableViewController {
                     savedAppearanceThisRun = true
                 }
             }
-            applyAppearance()
+            if changed { applyAppearance() }
         }
         status = "Desconectar el iPhone"
-        tableView.reloadData()
+        refresh()
     }
 
     private func readHeader(_ link: NWConnection) {
+        // The connection runs on the main queue, so its callbacks are on the main actor.
         link.receive(minimumIncompleteLength: 4, maximumLength: 4) { [weak self] data, _, _, _ in
-            guard let self, self.connection === link else { return }
-            guard let data, data.count == 4 else { self.clearSession(); return }
-            let bytes = data.reduce(0) { ($0 << 8) | Int($1) }
-            guard (1...262144).contains(bytes) else { self.clearSession(); return }
-            link.receive(minimumIncompleteLength: bytes, maximumLength: bytes) { [weak self] body, _, ended, error in
+            MainActor.assumeIsolated {
                 guard let self, self.connection === link else { return }
-                guard error == nil, !ended, let body, body.count == bytes else { self.clearSession(); return }
-                guard let packet = try? JSONDecoder().decode(PhonePacket.self, from: body) else { self.clearSession(); return }
+                guard let data, data.count == 4 else { self.connectionLost(); return }
+                let bytes = data.reduce(0) { ($0 << 8) | Int($1) }
+                guard (1...262144).contains(bytes) else { self.connectionLost(); return }
+                self.readBody(link, bytes: bytes)
+            }
+        }
+    }
+
+    private func readBody(_ link: NWConnection, bytes: Int) {
+        link.receive(minimumIncompleteLength: bytes, maximumLength: bytes) { [weak self] body, _, ended, error in
+            MainActor.assumeIsolated {
+                guard let self, self.connection === link else { return }
+                guard error == nil, !ended, let body, body.count == bytes else { self.connectionLost(); return }
+                guard let packet = try? JSONDecoder().decode(PhonePacket.self, from: body) else { self.connectionLost(); return }
                 switch packet {
                 case let .action(action):
-                    guard self.receiveAction(action) else { self.clearSession(); return }
+                    guard self.receiveAction(action) else { self.connectionLost(); return }
                 case let .snapshot(chat):
                     guard chat.messages.count <= 50,
                           chat.news_id.map({ $0 > 0 && $0 <= Int64(Int32.max) && chat.topic_id == nil && chat.messages.count == 1 }) ?? true
-                    else { self.clearSession(); return }
+                    else { self.connectionLost(); return }
                     self.receiveSharedChat(chat)
                 }
                 self.readHeader(link)
@@ -502,6 +902,7 @@ final class Television: UITableViewController {
         }
     }
 }
+
 
 final class TVScene: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?

@@ -80,7 +80,7 @@ precondition(TGMiniEvent.color("#aBc128") == "#aBc128" && TGMiniEvent.color("gre
 
     @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('swiftc'), 'Requires WebKit')
     def test_resource_rules_compile_in_a_private_store(self):
-        rules = MINI[MINI.index('    private static func makeRules()'):MINI.index('    func run() async')]
+        rules = MINI[MINI.index('    private static func makeRules()'):MINI.index('    private func launch(')]
         rules = rules.replace('WKContentRuleListStore.default()',
                               'WKContentRuleListStore(url: URL(fileURLWithPath: CommandLine.arguments[1]))')
         program = '''

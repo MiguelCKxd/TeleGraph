@@ -85,6 +85,11 @@ public final class TGSharing: ObservableObject {
     private var account: String?
     private var cursor: JSONValue?
     private var topicQuery = ""
+    /// 5.1: each page of topics asked for; only the newest answer is used. A search typed while a page loaded was
+    /// dropped before (the load returned at once while busy), so the list stayed on the old search.
+    private var topicAsk = 0
+    /// A chat or topic is receiving it: nothing else is asked meanwhile.
+    private var sending = false
 
     init(store: TGStore) {
         self.store = store
@@ -126,6 +131,7 @@ public final class TGSharing: ObservableObject {
         problem = nil
         cursor = nil
         topicQuery = ""
+        sending = false
     }
 
     /// Follows the store: another account, the lock or signing out closes the sheet.
@@ -175,23 +181,26 @@ public final class TGSharing: ObservableObject {
 
     /// The forum's topics: the first page (again when the search changed), or the next one.
     public func loadTopics(reset: Bool = false) async {
-        guard let request, let forum, !busy else { return }
+        // «Cargar más» waits for the page loading; a new search goes through and replaces it.
+        guard let request, let forum, !sending, reset || !busy else { return }
+        topicAsk += 1
+        let asked = topicAsk
         if reset {
             cursor = nil
             topicQuery = query.trimmingCharacters(in: .whitespaces)
         }
         busy = true
-        defer { busy = false }
+        defer { if topicAsk == asked { busy = false } }
         do {
             let result = try await api.forumTopics(peer: Self.number(forum.id), query: .string(topicQuery), cursor: cursor ?? .null,
                                                    account: account.map(JSONValue.string))
-            guard current(request), self.forum == forum else { return }
+            guard current(request), self.forum == forum, topicAsk == asked else { return }
             let page = TGForumTopic.list(result["topics"]).filter(\.canSend)
             topics = reset ? page : (topics ?? []) + page.filter { new in !(topics ?? []).contains { $0.id == new.id } }
             cursor = result["next_cursor"]
             moreTopics = !(cursor == nil || cursor == .null)
         } catch {
-            guard current(request) else { return }
+            guard current(request), topicAsk == asked else { return }
             problem = store.failureText(error) ?? problem
             if topics == nil { topics = [] }
         }
@@ -199,6 +208,9 @@ public final class TGSharing: ObservableObject {
 
     private func send(_ request: TGShareRequest, to target: Int64, topic: Int64?) async {
         busy = true
+        sending = true
+        // A page of topics still on its way no longer clears `busy` while this sends.
+        topicAsk += 1
         problem = nil
         let account = self.account.map(JSONValue.string)
         let topicValue = topic.map(Self.number) ?? .null
@@ -228,6 +240,7 @@ public final class TGSharing: ObservableObject {
         } catch {
             guard current(request) else { return }
             busy = false
+            sending = false
             problem = store.failureText(error) ?? problem
             TGHaptics.error()
         }
@@ -330,7 +343,7 @@ struct TGShareSheet: View {
                     if sharing.forum != nil { classicTopics } else { classicChats }
                 }
             }
-            .frame(height: UIScreen.main.bounds.height * 0.5)
+            .frame(height: tgWindowHeight() * 0.5)
             .scrollDismissesKeyboard(.immediately)
             if sharing.forum != nil { TGSheetItem(store.t("Volver")) { sharing.leaveForum() } }
             TGSheetItem(store.t("Cancelar")) { sharing.cancel() }

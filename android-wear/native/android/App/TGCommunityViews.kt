@@ -149,7 +149,11 @@ private fun TGCommunityChoices(store: TGStore, modern: Boolean, title: String, i
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val then: (TGCommunityItem?) -> Unit = { item ->
+    // 5.1: a second tap while the sheet slid away ran the choice twice (two pickers, two changes).
+    var picked by remember { mutableStateOf(false) }
+    val then: (TGCommunityItem?) -> Unit = then@{ item ->
+        if (picked) return@then
+        picked = true
         scope.launch { sheet.hide() }.invokeOnCompletion {
             onGone()
             if (item != null) store.launch(item.work)
@@ -294,8 +298,14 @@ private fun TGCommunityChip(text: String, selected: Boolean, modern: Boolean, ac
 private fun TGCommunityInviteForm(store: TGStore, model: TGCommunity, modern: Boolean, sheet: TGCommunitySheet.Invite, onGone: () -> Unit) {
     var query by remember { mutableStateOf("") }
     val chosen = remember { mutableStateMapOf<Long, Boolean>() }
-    val words = searchWords(query)
-    val shown = sheet.contacts.filter { contact -> words.all { it in searchWords(contact.name + " " + contact.username).joinToString(" ") } }
+    // 5.1: each contact's words were normalised again (two regexes each) on every letter and every tick.
+    val haystacks = remember(sheet.contacts) {
+        sheet.contacts.associate { it.id to searchWords(it.name + " " + it.username).joinToString(" ") }
+    }
+    val shown = remember(sheet.contacts, query) {
+        val words = searchWords(query)
+        sheet.contacts.filter { contact -> words.all { it in haystacks[contact.id].orEmpty() } }
+    }
     val selected = chosen.filterValues { it }.keys
     TGComposeForm(store, store.t("Add members"), store.t("Confirm"), modern, selected.isNotEmpty(),
         { model.addMembers(sheet.contacts.map { it.id }.filter { it in selected }) }, onGone) {
@@ -318,10 +328,13 @@ private fun TGCommunityInviteForm(store: TGStore, model: TGCommunity, modern: Bo
     }
 }
 
+private val SEARCH_MARKS = Regex("\\p{M}+")
+private val SEARCH_SPACES = Regex("\\s+")
+
 /** The words of a search, without case or accents (app.js searchText). */
 private fun searchWords(text: String): List<String> =
-    java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
-        .split(Regex("\\s+")).filter { it.isNotEmpty() }
+    java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFD).replace(SEARCH_MARKS, "")
+        .split(SEARCH_SPACES).filter { it.isNotEmpty() }
 
 // ---- the members (communityMembers)
 
@@ -334,7 +347,8 @@ internal fun TGMembersScreen(store: TGStore, chats: TGChatsState, chat: TGChat, 
     // A row or a tab lets the search go, so the keyboard does not come back when a sheet closes.
     val focus = LocalFocusManager.current
     val members = remember(chat.id) { TGMembers(store, chat.id, info.memberTabs) }
-    val community = remember(chat.id) { TGCommunity(store, chat.id) { members.reload(0) } }
+    // 5.1: after a change the list comes again without first emptying into «Cargando...».
+    val community = remember(chat.id) { TGCommunity(store, chat.id) { members.reload(0, keep = true) } }
     community.info = info
     val state by members.state.collectAsState()
     LaunchedEffect(members) { if (state.items == null) members.reload(0) }
@@ -400,7 +414,8 @@ internal fun TGModernMembersScreen(store: TGStore, chats: TGChatsState, chat: TG
     val haptic = LocalHapticFeedback.current
     val focus = LocalFocusManager.current
     val members = remember(chat.id) { TGMembers(store, chat.id, info.memberTabs) }
-    val community = remember(chat.id) { TGCommunity(store, chat.id) { members.reload(0) } }
+    // 5.1: after a change the list comes again without first emptying into «Cargando...».
+    val community = remember(chat.id) { TGCommunity(store, chat.id) { members.reload(0, keep = true) } }
     community.info = info
     val state by members.state.collectAsState()
     LaunchedEffect(members) { if (state.items == null) members.reload(0) }

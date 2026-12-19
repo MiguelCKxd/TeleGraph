@@ -65,6 +65,8 @@ class TGDevices(private val store: TGStore) {
         val question: TGSettingsSheet.Confirm? = null,
         /** The system's photo picker is up. */
         val picking: Boolean = false,
+        /** 5.1: why the list could not be read, while there is none (the screen offers to try again). */
+        val failed: String? = null,
     ) {
         val mine: List<TGSession> get() = sessions?.filter { it.current }.orEmpty()
         val others: List<TGSession> get() = sessions?.filter { !it.current }.orEmpty()
@@ -94,12 +96,33 @@ class TGDevices(private val store: TGStore) {
     }
 
     suspend fun load() {
+        // 5.1: before, a first read that failed left «Cargando...» turning for good; now it says so and can be tried again.
+        if (mutable.value.sessions == null) {
+            if (!current()) return
+            mutable.update { it.copy(failed = null) }
+            val data = try {
+                api.devices() as? JSONObject
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (current() && mutable.value.sessions == null) mutable.update { it.copy(failed = tgFailure(store, error)) }
+                return
+            }
+            if (!current()) return
+            val list = data?.optJSONArray("sessions")
+            if (data == null || list == null) {
+                if (mutable.value.sessions == null) mutable.update { it.copy(failed = store.t("Error")) }
+                return
+            }
+            return adopt(data, list)
+        }
         val data = call { api.devices() as? JSONObject }?.getOrNull() ?: return
         val list = data.optJSONArray("sessions") ?: return
-        mutable.update {
-            it.copy(sessions = (0 until list.length()).mapNotNull { index -> list.optJSONObject(index)?.let(TGSession::from) },
-                ttl = data.optInt("ttl_days"))
-        }
+        adopt(data, list)
+    }
+
+    private fun adopt(data: JSONObject, list: JSONArray) = mutable.update {
+        it.copy(sessions = (0 until list.length()).mapNotNull { index -> list.optJSONObject(index)?.let(TGSession::from) },
+            ttl = data.optInt("ttl_days"), failed = null)
     }
 
     /** «Last active» and «Signed in», as the system writes a date and time in the app's language. */

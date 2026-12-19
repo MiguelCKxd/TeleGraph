@@ -126,11 +126,12 @@ internal fun TGStickerImage(store: TGStore, id: String, emoji: String, side: Dp,
     }
     val failed = remember(url) { mutableStateOf(false) }
     val still = rememberStickerPicture(url) { failed.value = true }
-    val frame by stickerFrame(store, url, if (side > 56.dp) 128 else 64)
-    val picture = frame ?: still
+    // 5.1: the frames are read while drawing only, so an animated emoji redraws instead of composing its row again.
+    val frame = stickerFrame(store, url, if (side > 56.dp) 128 else 64)
+    val moving = rememberHasFrame(frame)
     val size = with(LocalDensity.current) { (side * 0.6f).toSp() }
     Box(modifier.size(side).semantics { contentDescription = label ?: emoji }, contentAlignment = Alignment.Center) {
-        picture?.let { Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.matchParentSize()) }
+        (if (moving || still != null) Box(Modifier.matchParentSize().tgStickerFrame(frame, still)) else null)
             ?: label?.let { Text(it, style = LocalTGTheme.current.small(0.9f, LocalTGTheme.current.muted)) }
             ?: Text(emoji.ifEmpty { "◆" }, fontSize = size, modifier = Modifier.alpha(if (failed.value) 1f else 0.35f))
     }
@@ -142,8 +143,9 @@ internal fun TGReactionEmoji(store: TGStore, value: String, style: TextStyle, si
     // 5.0.1: TalkBack read the placeholder «◆» aloud.
     if (tgCustomReaction(value)) TGStickerImage(store, value, store.t("Reactions"), side, client = client)
     else {
-        val frame by standardFrame(store, value, client = client)
-        frame?.let { Image(it, value, Modifier.size(side)) } ?: Text(value, style = style)
+        val frame = standardFrame(store, value, client = client)
+        if (rememberHasFrame(frame)) Box(Modifier.size(side).semantics { contentDescription = value }.tgStickerFrame(frame))
+        else Text(value, style = style)
     }
 }
 
@@ -193,8 +195,8 @@ private fun TGStickerCell(store: TGStore, doc: TGStickerDoc, side: Dp, use: () -
     if (doc.standard || id == null) {
         val size = with(LocalDensity.current) { (side * 0.7f).toSp() }
         Box(touch.size(side).semantics { contentDescription = doc.emoji }, contentAlignment = Alignment.Center) {
-            val frame by standardFrame(store, doc.emoji)
-            frame?.let { Image(it, doc.emoji, Modifier.size(side)) } ?: Text(doc.emoji, fontSize = size)
+            val frame = standardFrame(store, doc.emoji)
+            if (rememberHasFrame(frame)) Box(Modifier.size(side).tgStickerFrame(frame)) else Text(doc.emoji, fontSize = size)
         }
     } else {
         TGStickerImage(store, id, doc.emoji, side, touch)
@@ -288,22 +290,30 @@ internal fun TGStickerSheet(
         ?.filter { it.chosen }?.map { it.value }?.toSet().orEmpty()
     val side = if (state.custom) 44.dp else 72.dp
     val title = pickTitle ?: store.t(if (state.custom) "Custom emoji" else "Stickers")
+    // 5.1: the sheet takes a moment to go; a second tap meanwhile sent the sticker twice or took the reaction back.
+    var leaving by remember { mutableStateOf(false) }
+    val leave: (() -> Unit) -> Unit = { after ->
+        if (!leaving) {
+            leaving = true
+            then(after)
+        }
+    }
     val close: () -> Unit = {
         picker.stop()
-        then {}
+        leave {}
     }
     var cursor by remember(tool) { mutableStateOf(tool.at) }
-    val choose: (() -> Unit) -> Unit = if (only || theme.closePicker) then else { work -> work() }
+    val choose: (() -> Unit) -> Unit = if (only || theme.closePicker) leave else { work -> work() }
     val use: (TGStickerDoc) -> Unit = { doc ->
         if (only || theme.closePicker) picker.stop()
         val id = doc.docId
         val reactTo = tool.reactTo
         when {
-            pickEmoji != null -> then { pickEmoji(if (doc.standard) "" else id.orEmpty(), doc.emoji) }
-            pick != null -> if (id != null && !doc.standard) then { pick(id) }
+            pickEmoji != null -> leave { pickEmoji(if (doc.standard) "" else id.orEmpty(), doc.emoji) }
+            pick != null -> if (id != null && !doc.standard) leave { pick(id) }
             reactTo != null -> {
                 val value = if (doc.standard) doc.emoji.takeIf { reactions?.values?.contains(it) == true } else id
-                if (value != null) then { run { store.conversation.react(reactTo, value) } }
+                if (value != null) leave { run { store.conversation.react(reactTo, value) } }
             }
             doc.standard || id == null || state.custom -> choose {
                 store.conversation.insertEmoji(doc.emoji, id.takeUnless { doc.standard }, cursor)
@@ -316,7 +326,7 @@ internal fun TGStickerSheet(
         doc.docId?.let { id ->
             picker.stop()
             val custom = state.custom
-            then { store.conversation.showTool(TGMessageTool.Pack(id, custom, cursor)) }
+            leave { store.conversation.showTool(TGMessageTool.Pack(id, custom, cursor)) }
         }
     }
     val search: (String) -> Unit = { value ->
@@ -364,6 +374,7 @@ internal fun TGStickerSheet(
                     }
                 }
                 Text(state.status, style = theme.small(0.82f, theme.muted))
+                if (state.failed) TGButton(store.t("Reintentar"), { scope.launch { picker.retry() } })
                 TGStickerGrid(store, state.documents, side, 0.36f, use, hold, chosen)
                 if (state.more) TGButton(store.t("More"), { scope.launch { picker.runSearch(page = true) } })
                 if (state.custom) Text(store.t("Some emoji require Telegram Premium."), style = theme.small(0.82f, theme.muted))
@@ -399,6 +410,11 @@ internal fun TGStickerSheet(
                     }
                 }
                 Text(state.status, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.muted))
+                if (state.failed) {
+                    TextButton({ scope.launch { picker.retry() } }, Modifier.fillMaxWidth()) {
+                        Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                    }
+                }
                 TGStickerGrid(store, state.documents, side, 0.5f, use, hold, chosen)
                 if (state.more) {
                     TextButton({ scope.launch { picker.runSearch(page = true) } }, Modifier.fillMaxWidth()) {
@@ -424,7 +440,12 @@ internal fun TGPackSheet(
     var status by remember { mutableStateOf(store.t("Cargando...")) }
     var saving by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(tool.id) {
+    // 5.1: a pack that did not come can be asked for again.
+    var attempt by remember { mutableStateOf(0) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(tool.id, attempt) {
+        failed = false
+        status = store.t("Cargando...")
         try {
             val found = store.conversation.packOf(tool.id)
             info = found
@@ -432,14 +453,23 @@ internal fun TGPackSheet(
         } catch (error: Exception) {
             if (error is kotlinx.coroutines.CancellationException) throw error
             status = (error as? TGClientError.Core)?.message ?: store.t("Pack unavailable.")
+            failed = true
         }
     }
     val emoji = info?.pack?.emoji ?: tool.custom
     val side = if (emoji) 44.dp else 72.dp
     val installed = info?.installed == true
-    val close: () -> Unit = { then {} }
+    // 5.1: one tap while the sheet goes; a second one sent the sticker twice.
+    var leaving by remember { mutableStateOf(false) }
+    val leave: (() -> Unit) -> Unit = { after ->
+        if (!leaving) {
+            leaving = true
+            then(after)
+        }
+    }
+    val close: () -> Unit = { leave {} }
     var cursor by remember(tool) { mutableStateOf(tool.at) }
-    val choose: (() -> Unit) -> Unit = if (theme.closePicker) then else { work -> work() }
+    val choose: (() -> Unit) -> Unit = if (theme.closePicker) leave else { work -> work() }
     val use: (TGStickerDoc) -> Unit = { doc ->
         doc.docId?.let { id ->
             if (emoji) choose {
@@ -472,6 +502,7 @@ internal fun TGPackSheet(
         TGSheet(gone, sheet, store.t("View pack")) {
             Column(Modifier.padding(horizontal = theme.emDp(0.4f)), verticalArrangement = Arrangement.spacedBy(theme.emDp(0.4f))) {
                 Text(status, style = theme.small(0.82f, theme.muted))
+                if (failed && info == null) TGButton(store.t("Reintentar"), { attempt++ })
                 TGStickerGrid(store, info?.documents.orEmpty(), side, 0.4f, use, null)
                 if (info != null) TGButton(label, save, primary = true, enabled = !installed && !saving)
                 notice?.let { Text(it, style = theme.small(0.85f, theme.text)) }
@@ -482,6 +513,11 @@ internal fun TGPackSheet(
         TGToolModernSheet(sheet, info?.pack?.title ?: store.t("View pack"), store.t("Cancelar"), close, gone) {
             Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(status, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.muted))
+                if (failed && info == null) {
+                    TextButton({ attempt++ }, Modifier.fillMaxWidth()) {
+                        Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                    }
+                }
                 TGStickerGrid(store, info?.documents.orEmpty(), side, 0.5f, use, null)
                 notice?.let { Text(it, style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.text)) }
                 if (info != null) {

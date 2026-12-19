@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -47,10 +48,12 @@ sealed class TGSettingRow {
     /** What it shows besides its label, which the search reads too. */
     open val shown: String get() = ""
 
-    data class Toggle(override val key: String, override val label: String, val on: Boolean, override val note: String = "") : TGSettingRow()
+    /** 5.1: [waiting] while what it shows is still being asked for: drawn in its place, greyed, and not tappable. */
+    data class Toggle(override val key: String, override val label: String, val on: Boolean, override val note: String = "",
+                      val waiting: Boolean = false) : TGSettingRow()
 
     data class Choice(override val key: String, override val label: String, val value: String, val options: List<TGSettingOption>,
-                      val numeric: Boolean = false, override val note: String = "") : TGSettingRow() {
+                      val numeric: Boolean = false, override val note: String = "", val waiting: Boolean = false) : TGSettingRow() {
         override val shown: String get() = options.firstOrNull { it.value == value }?.label ?: value
     }
 
@@ -94,6 +97,10 @@ sealed class TGSettingRow {
     /** Phase 3p: a picture of the core ([path] with [query]): the logo being chosen. */
     data class Picture(override val key: String, override val label: String, val path: String, val query: Map<String, String>) : TGSettingRow()
 }
+
+/** 5.1: a row drawn in its place while its value is still being asked for. */
+internal val TGSettingRow.waitingRow: Boolean
+    get() = (this as? TGSettingRow.Toggle)?.waiting == true || (this as? TGSettingRow.Choice)?.waiting == true
 
 /** A group of rows, maybe with a title (app.js section). */
 data class TGSettingSection(val title: String, val rows: List<TGSettingRow>)
@@ -177,8 +184,9 @@ sealed class TGSettingsSheet {
 
     data object News : TGSettingsSheet()
 
-    /** 4.3 (punto 21): a chat or person to add as an exception, with a search field. */
-    class Pick(val name: String, val title: String, val items: List<TGSettingItem>) : TGSettingsSheet()
+    /** 4.3 (punto 21): a chat or person to add as an exception, with a search field. 5.1: cancelling it shows [back]
+     *  again (the privacy form with the changes not saved yet, which were lost before), or nothing. */
+    class Pick(val name: String, val title: String, val items: List<TGSettingItem>, val back: TGSettingsSheet? = null) : TGSettingsSheet()
 
     /** 4.3 (punto 21): a privacy setting with its exceptions. */
     data class Privacy(val rule: TGPrivacyRule) : TGSettingsSheet()
@@ -188,7 +196,13 @@ sealed class TGSettingsSheet {
 }
 
 /** A choice of a sheet: its text, red when it cannot be undone, ticked when chosen; [work] starts once the sheet has gone. */
-class TGSettingItem(val text: String, val danger: Boolean = false, val chosen: Boolean = false, val work: suspend () -> Unit)
+class TGSettingItem(val text: String, val danger: Boolean = false, val chosen: Boolean = false, val work: suspend () -> Unit) {
+    /** 5.1: what the row stands for (a chat's id), so a long list keeps each row's place while its search changes. */
+    var id: Any? = null
+        private set
+
+    fun id(value: Any): TGSettingItem = apply { id = value }
+}
 
 /** The complex features (app.js MOBILE_FEATURES): key, label and note. */
 private val FEATURES = listOf(
@@ -224,14 +238,20 @@ private val PRESENTATION_DEFAULTS: Map<String, Any> = mapOf(
     "private_sender_names" to true, "bubble_border" to true, "bubble_width" to 88, "list_title" to "",
     "primary_action" to "menu", "text_decoration" to true, "message_font_size" to 0, "header_font_size" to 0,
     "name_font_size" to 0, "preview_font_size" to 0, "metadata_font_size" to 0, "message_line_height" to 0,
-    "message_gap" to 0, "message_padding_x" to 0, "message_padding_y" to 0, "button_height" to 44, "preview_lines" to 1,
+    "message_gap" to 0, "message_padding_x" to 0, "message_padding_y" to 0, "button_height" to 44, "preview_lines" to 2,
     "bubble_alignment" to "direction", "list_avatars" to true, "list_times" to true, "list_badges" to true, "compact_list" to false,
+    "list_size" to 100, "margin_bands" to "none",
+    "classic_chat_search" to false,
 )
+
+// 5.1: compiled once; the search built two of them for every row of every section on each keystroke.
+private val SEARCH_MARKS = Regex("\\p{M}+")
+private val SEARCH_SPACES = Regex("\\s+")
 
 /** The words of a search, without case or accents (app.js searchText). */
 internal fun tgSearchWords(text: String): List<String> =
-    java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
-        .split(Regex("\\s+")).filter { it.isNotEmpty() }
+    java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFD).replace(SEARCH_MARKS, "")
+        .split(SEARCH_SPACES).filter { it.isNotEmpty() }
 
 /** «Ajustes»: what it shows, its search and the sheet over it. [platform] is «Android» or «iOS». */
 class TGSettings(private val store: TGStore, private val platform: String = "Android") {
@@ -246,6 +266,8 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
         val query: String = "",
         val sheet: TGSettingsSheet? = null,
         val loaded: Boolean = false,
+        /** 5.1: the first load failed (it was an endless «Cargando...»): the screen offers «Retry». */
+        val failed: Boolean = false,
         /** «Comprobar notificaciones» or a history is asking the core. */
         val busy: Boolean = false,
         /** Phase 3o: «My profile» (api_my_profile), once asked. */
@@ -279,6 +301,8 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
     internal val device: String get() = platform
     /** Phase 3o: the tabs whose data is being asked for. */
     internal val asking = mutableSetOf<TGSettingsTab>()
+    /** 5.1: a screen over the list rather than the Settings bottom tab (an account switch opens it again). */
+    var pushed = false
 
     internal fun current(): Boolean = store.state.value.let { it.account == account && !it.locked }
     internal fun update(change: (State) -> State) = mutable.update(change)
@@ -308,9 +332,13 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
     /** The settings, the appearance, the languages and the cache's size. */
     suspend fun load(tab: TGSettingsTab? = null) {
         if (tab != null) mutable.update { it.copy(tab = tab) }
-        val values = call { api.settings() as? JSONObject }?.getOrNull() ?: return
+        mutable.update { it.copy(failed = false) }
+        val values = call { api.settings() as? JSONObject }?.getOrNull() ?: run {
+            if (current()) mutable.update { it.copy(failed = !it.loaded) }
+            return
+        }
         val look = call { api.appearance(account = account) as? JSONObject }?.getOrNull() ?: JSONObject()
-        mutable.update { it.copy(values = values, look = look, loaded = true) }
+        mutable.update { it.copy(values = values.withPending(look = false), look = look.withPending(look = true), loaded = true) }
         loadTab(mutable.value.tab)
         refreshLanguages()
         refreshCache()
@@ -374,7 +402,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
         TGSettingsTab.PREMIUM -> premiumSections(searching)
         TGSettingsTab.LOGOS -> logoSections()
         TGSettingsTab.ADVANCED -> listOf(TGSettingSection("", advanced()))
-        TGSettingsTab.DATA -> data()
+        TGSettingsTab.DATA -> data(searching)
     }
 
     private fun appearance(): List<TGSettingSection> {
@@ -418,7 +446,10 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             TGSettingRow.Choice("p:$key", t(label), shown(key).toString(), values.map { TGSettingOption(it.first, t(it.second)) })
         }
         val number = { key: String, label: String, min: Int, max: Int, nonzeroMin: Int ->
-            TGSettingRow.Number("p:$key", t(label), (shown(key) as? kotlin.Number)?.toInt() ?: 0, min, max, nonzeroMin = nonzeroMin)
+            // 5.1.1: a size of the first 5.1.1 builds, stored by name, is shown as its percentage until it is moved.
+            val unset = if (key == "list_size") mapOf("smallest" to 70, "smaller" to 85, "larger" to 120, "largest" to 140)
+                .getOrDefault(shown(key) as? String ?: "", 100) else 0
+            TGSettingRow.Number("p:$key", t(label), (shown(key) as? kotlin.Number)?.toInt() ?: unset, min, max, nonzeroMin = nonzeroMin)
         }
         val toggle = { key: String, label: String -> TGSettingRow.Toggle("p:$key", t(label), shown(key) != false) }
         val colour = { key: String, label: String, fallback: String ->
@@ -455,7 +486,8 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
                 toggle("list_avatars", "Fotos en la lista de chats"),
                 toggle("list_times", "Horas en la lista de chats"),
                 toggle("list_badges", "Contadores en la lista de chats"),
-                toggle("compact_list", "Compact chat list"),
+                // 5.1.1: «Tamaño de los chats» replaces «Lista de chats compacta»; «Normal» is Telegram's size.
+                number("list_size", "Chat size (%)", 70, 150, 70),
             )),
             TGSettingSection(t("Mensajes y burbujas"), listOf(
                 choose("bubble_alignment", "Alineación de burbujas", listOf("direction" to "Según remitente", "start" to "Todas al inicio",
@@ -466,6 +498,8 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
                 number("message_padding_y", "Relleno vertical de mensajes (px)", 0, 32, 0),
                 toggle("private_sender_names", "Nombres de remitentes en chats privados"),
                 toggle("bubble_border", "Bordes de burbujas"),
+                // 5.1.1: the search the app had until 5.1 (a sheet) instead of Telegram's, in the chat itself.
+                toggle("classic_chat_search", "Classic in-chat search"),
             )),
             TGSettingSection(t("Colores de interfaz y mensajes"), listOf(
                 colour("title_color", "Color de títulos", "strong"),
@@ -560,9 +594,11 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             t("The watch connects to Telegram by itself, with its own session approved by this app, and keeps working with the phone off. Off: the watch shows what this app receives."))
     }
 
-    private fun data(): List<TGSettingSection> = autoSaveSections() + autoDownloadSections() + listOf(
+    // 5.1: a search leaves out the rows still being asked for (greyed in the tab itself), as before.
+    private fun data(searching: Boolean = false): List<TGSettingSection> = (autoSaveSections() + autoDownloadSections() + listOf(
         TGSettingSection("", listOfNotNull(
-            TGSettingRow.Info("a:cache", t("Caché"), mutable.value.cache),
+            // 5.1: «…» until the size is known, so the row has its height from the first frame.
+            TGSettingRow.Info("a:cache", t("Caché"), mutable.value.cache.ifEmpty { "…" }),
             TGSettingRow.Button("a:clear_cache", t("Borrar caché")),
             TGSettingRow.Button("a:download_history", t("Historial de descargas")),
             TGSettingRow.Button("a:reconnect", t("Reconnect")),
@@ -575,7 +611,10 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             TGSettingRow.Info("a:version", "TeleGraph", store.state.value.version + " · " + platform),
             TGSettingRow.Button("a:privacy", t("Política de privacidad")),
         )),
-    )
+    )).let { sections ->
+        if (!searching) sections
+        else sections.map { section -> section.copy(rows = section.rows.filterNot { it.waitingRow }) }.filter { it.rows.isNotEmpty() }
+    }
 
     /** «Buscar en ajustes»: every row of every section with all the words, its section kept around it. */
     fun matches(query: String = mutable.value.query): List<TGSettingMatch> {
@@ -600,8 +639,54 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
     /** A switch: the setting, the appearance, the composition or a complex feature, the other way round. */
     suspend fun flip(row: TGSettingRow.Toggle) = set(row.key, !row.on)
 
+    // 5.1: a switch did not move until the core answered, three quick «+» counted from the same old value, and two
+    // quick «Composición» changes each sent a copy of the whole presentation, so the second undid the first. The
+    // settings, look and composition values now change here at once ([pending] keeps them over answers that
+    // arrive meanwhile) and the writes go one after another.
+    private val writes = kotlinx.coroutines.sync.Mutex()
+    private val pending = LinkedHashMap<String, Any>()
+
+    private fun optimistic(key: String, value: Any): Boolean =
+        key.substringBefore(':') in setOf("s", "f", "l", "p") && key != "s:language" && (value is Boolean || value is Number || value is String)
+
+    /** [this] (the settings or the look) with the values still on their way to the core. */
+    private fun JSONObject.withPending(look: Boolean): JSONObject {
+        val mine = pending.filterKeys { key -> key.substringBefore(':') in (if (look) setOf("l", "p") else setOf("s", "f")) }
+        if (mine.isEmpty()) return this
+        val copy = JSONObject(toString())
+        mine.forEach { (key, value) ->
+            val name = key.substringAfter(':')
+            when (key.substringBefore(':')) {
+                "s", "l" -> copy.put(name, value)
+                "f" -> copy.put("advanced_features", (copy.optJSONObject("advanced_features") ?: JSONObject()).put(name, value))
+                "p" -> copy.put("presentation", (copy.optJSONObject("presentation") ?: JSONObject()).put(name, value))
+            }
+        }
+        return copy
+    }
+
     /** Saves [value] where [key] says. */
     suspend fun set(key: String, value: Any): Boolean {
+        if (!optimistic(key, value)) return writes.withLock { write(key, value) }
+        pending[key] = value
+        mutable.update { it.copy(values = it.values.withPending(look = false), look = it.look.withPending(look = true)) }
+        val done = try {
+            writes.withLock { write(key, value) }
+        } finally {
+            if (pending[key] === value) pending.remove(key)
+        }
+        if (!done && current()) {
+            // The value the core keeps, again.
+            val values = runCatching { api.settings() as? JSONObject }.getOrNull()
+            val look = runCatching { api.appearance(account = account) as? JSONObject }.getOrNull()
+            if (current()) mutable.update {
+                it.copy(values = (values ?: it.values).withPending(look = false), look = (look ?: it.look).withPending(look = true))
+            }
+        }
+        return done
+    }
+
+    private suspend fun write(key: String, value: Any): Boolean {
         val name = key.substringAfter(':')
         return when (key.substringBefore(':')) {
             "s" -> save(JSONObject().put(name, value))
@@ -626,7 +711,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
     suspend fun save(values: JSONObject): Boolean {
         val before = text("language")
         val result = call { api.settings(values = values) as? JSONObject }?.getOrNull() ?: return false
-        mutable.update { it.copy(values = result) }
+        mutable.update { it.copy(values = result.withPending(look = false)) }
         if (values.has("language") && result.optString("language") != before) {
             store.relocalize()
             refreshLanguages()
@@ -644,13 +729,14 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
     /** Phase 3p: the appearance an answer brought (a background, a logo's picture); the native look follows it. */
     internal suspend fun adopt(look: Any?) {
         if (look !is JSONObject) return
-        mutable.update { it.copy(look = look) }
+        mutable.update { it.copy(look = look.withPending(look = true)) }
         store.windows.adopt(look)
         store.refreshLook()
     }
 
     /** A row was tapped: its sheet, its form or its action. */
     suspend fun tap(row: TGSettingRow) {
+        if (row.waitingRow) return
         when (row) {
             is TGSettingRow.Toggle -> flip(row)
             is TGSettingRow.Choice -> show(TGSettingsSheet.Choose(row))
@@ -666,7 +752,10 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
     /** A list's choice. */
     suspend fun choose(row: TGSettingRow.Choice, option: TGSettingOption) {
         if (option.value == row.value) return
-        set(row.key, if (row.numeric) option.value.toInt() else option.value)
+        // 5.1: «2 GB» and «4 GB» (the sizes of «Guardar en la galería» and «Automatic media download») do not fit an
+        // Int: toInt() threw and the whole app closed. Those go as a Long.
+        val value: Any = if (row.numeric) option.value.toIntOrNull() ?: option.value.toLongOrNull() ?: return else option.value
+        set(row.key, value)
     }
 
     /**
@@ -711,7 +800,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
     /** A colour chosen, or "" back at the theme's. */
     suspend fun colour(row: TGSettingRow.Colour, value: String): Boolean {
         val chosen = value.trim().lowercase()
-        if (chosen.isNotEmpty() && !Regex("#[0-9a-f]{6}").matches(chosen)) return false
+        if (chosen.isNotEmpty() && !TG_COLOR.matches(chosen)) return false
         return chosen == row.value.lowercase() || set(row.key, chosen)
     }
 
@@ -903,15 +992,19 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
 
     /** The notification or the download history. */
     suspend fun history(kind: String) {
+        // 5.1: a second tap while the first was still asking loaded (and opened) the history twice.
+        if (mutable.value.busy) return
         mutable.update { it.copy(busy = true) }
-        val rows = try {
-            call { if (kind == "downloads") api.downloadHistory(account = account) else api.notificationHistory(account = account) }
+        val shown = try {
+            val rows = call { if (kind == "downloads") api.downloadHistory(account = account) else api.notificationHistory(account = account) }
                 ?.getOrNull() as? JSONArray
+            // 5.1: a 90-day history is thousands of entries, each with its dates formatted: made away from the screen.
+            rows?.let { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { historyRows(kind, it) } }
         } finally {
             mutable.update { it.copy(busy = false) }
         }
-        rows ?: return
-        show(TGSettingsSheet.History(kind, historyRows(kind, rows)))
+        if (shown == null || !current()) return
+        show(TGSettingsSheet.History(kind, shown))
     }
 
     /** The rows as the sheet shows them: what happened, where from and when; or the file, its state, size and date. */

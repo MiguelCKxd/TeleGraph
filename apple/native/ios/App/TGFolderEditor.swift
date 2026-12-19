@@ -53,12 +53,17 @@ final class TGFolderManager: ObservableObject {
     let store: TGStore
     private let owner: String?
     @Published private(set) var loaded = false
+    /// 5.1: the folders could not be read: «Retry» instead of a spinner for good.
+    @Published private(set) var loadFailed = false
     @Published private(set) var folders: [TGFolder] = []
     /// Where «All chats» goes among the folders.
     @Published private(set) var allChats = 0
     @Published private(set) var tags = false
     @Published private(set) var suggested: [JSONValue] = []
     @Published private(set) var busy = false
+    /// 5.1: calls in flight. One shared flag went false when the first of two overlapping calls ended, and the
+    /// list's own echo then put the old order back under a reorder still being saved.
+    private var inFlight = 0
 
     init(store: TGStore) {
         self.store = store
@@ -74,13 +79,18 @@ final class TGFolderManager: ObservableObject {
     @discardableResult
     func run(_ work: () async throws -> JSONValue) async -> JSONValue? {
         guard current else { return nil }
-        busy = true
-        defer { busy = false }
+        inFlight += 1
+        if !busy { busy = true }
+        defer {
+            inFlight -= 1
+            if inFlight == 0 { busy = false }
+        }
         do {
             let value = try await work()
             return current ? value : nil
         } catch {
-            if current { store.toast = store.failureText(error) ?? t("Error") }
+            // 5.1: a screen closed while it loaded is no error (failureText is nil for a cancelled call).
+            if current, let message = store.failureText(error) { store.toast = message }
             return nil
         }
     }
@@ -99,7 +109,11 @@ final class TGFolderManager: ObservableObject {
     }
 
     func load() async {
-        guard let value = await run({ try await api.folderOverview(account: account) }) else { return }
+        loadFailed = false
+        guard let value = await run({ try await api.folderOverview(account: account) }) else {
+            if !Task.isCancelled, !loaded { loadFailed = true }
+            return
+        }
         adopt(value["folders"])
         allChats = Int(value["all_chats"]?.int ?? 0)
         tags = value["tags"]?.bool ?? false
@@ -113,10 +127,14 @@ final class TGFolderManager: ObservableObject {
     }
 
     func move(from source: IndexSet, to destination: Int) async {
+        let before = folders
         var order = folders
         order.move(fromOffsets: source, toOffset: destination)
         folders = order
-        adopt(await run { try await api.reorderFolders(order: .array(order.map { .number(Double($0.id)) }), account: account) })
+        let answer = await run { try await api.reorderFolders(order: .array(order.map { .number(Double($0.id)) }), account: account) }
+        // 5.1: refused (or lost), the list goes back to the order Telegram still has instead of showing one it never saved.
+        if answer?.array == nil, current, folders == order { folders = before }
+        adopt(answer)
     }
 
     func delete(_ folder: TGFolder, leave: [Int64] = []) async {
@@ -197,13 +215,23 @@ struct TGFoldersScreen: View {
             // 4.2: folders changed in another Telegram app (or by this one) show here at once.
             .onReceive(store.chats.$folders) { manager.mirror($0) }
             .tgAccountFormLook(modern: modern, theme: theme)
-            .overlay { if !manager.loaded { ProgressView() } }
+            .overlay {
+                if manager.loadFailed && !manager.loaded {
+                    TGFolderRetry(text: t("Sin conexion"), retry: t("Retry")) { Task { await manager.load() } }
+                } else if !manager.loaded {
+                    ProgressView().accessibilityLabel(t("Cargando..."))
+                }
+            }
             .navigationTitle(t("Folders"))
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: TGFolderRoute.self) { route in
                 switch route {
                 case .folder(let id):
-                    TGFolderForm(manager: manager, folder: id, modern: modern) { path.removeAll() }
+                    // 5.1: only while this folder's form is still the one on top. Saving, going back and opening
+                    // another folder before the answer came closed that other form and lost its edits.
+                    TGFolderForm(manager: manager, folder: id, modern: modern) {
+                        if path.last == route { path.removeLast() }
+                    }
                 }
             }
             .toolbar {
@@ -325,6 +353,8 @@ struct TGFolderForm: View {
     let close: () -> Void
     @Environment(\.tgTheme) private var theme
     @State private var details: JSONValue?
+    /// 5.1: the folder's details could not be read: «Retry» instead of a spinner for good.
+    @State private var failed = false
     @State private var title = ""
     @State private var emoji: [TGDraftEmoji] = []
     @State private var still = false
@@ -353,9 +383,10 @@ struct TGFolderForm: View {
     /// A shared folder (Telegram's chatlist): it has an invite link, or came from someone else's.
     private var shared: Bool { details?["shared"]?.bool ?? false || !links.isEmpty }
     private var limit: Int { Int(details?["title_limit"]?.int ?? 12) }
-    private var ink: Color { modern ? .primary : theme.text }
-    private var faint: Color { modern ? .secondary : theme.muted }
-    private var link_: Color { modern ? .accentColor : theme.strong }
+    // 5.1: Moderno follows the chosen theme too, instead of the system's colours.
+    private var ink: Color { modern ? theme.title : theme.text }
+    private var faint: Color { modern ? theme.secondary : theme.muted }
+    private var link_: Color { modern ? theme.controlStrong : theme.strong }
     private var canSave: Bool {
         !title.trimmingCharacters(in: .whitespaces).isEmpty
             && (!include.isEmpty || tgFolderIncludeRules.contains { rules[$0.key] == true })
@@ -377,8 +408,15 @@ struct TGFolderForm: View {
             }
         }
         .tgAccountFormLook(modern: modern, theme: theme)
-        .disabled(details == nil || manager.busy)
-        .overlay { if details == nil { ProgressView() } }
+        // 5.1: only Save waits for a save; the whole form dimmed and the keyboard dropped while one was on its way.
+        .disabled(details == nil)
+        .overlay {
+            if details == nil && failed {
+                TGFolderRetry(text: t("Sin conexion"), retry: t("Retry")) { Task { await load() } }
+            } else if details == nil {
+                ProgressView().accessibilityLabel(t("Cargando..."))
+            }
+        }
         .navigationTitle(folder == nil ? t("Nueva carpeta") : t("Edit folder"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -552,7 +590,7 @@ struct TGFolderForm: View {
                 if let index {
                     Circle().fill(TGFolder.tagColor(index))
                     if chosen {
-                        Circle().strokeBorder(modern ? Color(uiColor: .secondarySystemGroupedBackground) : theme.background, lineWidth: 3)
+                        Circle().strokeBorder(modern ? theme.panel : theme.background, lineWidth: 3)
                             .padding(3)
                     }
                 } else {
@@ -634,10 +672,14 @@ struct TGFolderForm: View {
 
     private func load() async {
         guard details == nil else { return }
+        failed = false
         let value = await manager.run {
             try await manager.api.folderDetails(folder: folder.map { .number(Double($0)) }, account: manager.account)
         }
-        guard let value else { return }
+        guard let value else {
+            if !Task.isCancelled { failed = true }
+            return
+        }
         details = value
         title = value["title"]?.string ?? ""
         emoji = TGDraftEmoji.placed(value["emojis"], in: title)
@@ -1005,4 +1047,22 @@ func tgIsFolderLink(_ url: URL) -> Bool {
     if url.scheme == "tg" { return url.host == "addlist" }
     guard let host = url.host?.lowercased(), ["t.me", "telegram.me", "www.t.me"].contains(host) else { return false }
     return url.path.hasPrefix("/addlist/")
+}
+
+/// 5.1: what a folder screen shows when it could not be read: why, and «Retry». Outside the disabled form, so the
+/// button still works.
+@available(iOS 17.0, *)
+private struct TGFolderRetry: View {
+    let text: String
+    let retry: String
+    let action: () -> Void
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text(text).font(theme.font(.body)).foregroundStyle(theme.secondary)
+            Button(retry, action: action).font(theme.font(.body, bold: true)).tint(theme.controlStrong).frame(minHeight: 44)
+        }
+        .padding(24)
+    }
 }

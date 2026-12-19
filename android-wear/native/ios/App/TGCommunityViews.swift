@@ -179,7 +179,7 @@ private struct TGCommunityChoices: View {
             .presentationCornerRadius(theme.modernSheetRadius)
         } else {
             TGSheet(title: title) {
-                TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.55) {
+                TGSheetScroll(maxHeight: tgWindowHeight() * 0.55) {
                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                         TGSheetItem((item.chosen ? "✓ " : "") + item.text, danger: item.danger) { community.then(item.work) }
                     }
@@ -462,6 +462,7 @@ struct TGMembersScreen: View {
                     } label: {
                         Text(store.t(label)).font(theme.ems(1, bold: selected))
                             .foregroundStyle(selected ? theme.strong : theme.muted)
+                            .tgReservingWidth(of: Text(store.t(label)).font(theme.ems(1, bold: true)))
                             .padding(.horizontal, theme.emLength(0.6))
                             .padding(.vertical, theme.emLength(0.25))
                             .overlay(theme.buttonShape.stroke(selected ? theme.text : .clear, lineWidth: 1))
@@ -508,7 +509,7 @@ struct TGMembersScreen: View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 if let items = members.items {
-                    if items.isEmpty && members.failed == nil { TGEmpty(text: store.t("Sin resultados.")).frame(minHeight: 120) }
+                    if items.isEmpty && members.failed == nil && !members.loading { TGEmpty(text: store.t("Sin resultados.")).frame(minHeight: 120) }
                     ForEach(items) { member in row(member) }
                 } else {
                     TGEmpty(text: store.t("Cargando..."), busy: true).frame(minHeight: 120)
@@ -629,6 +630,7 @@ struct TGModernMembersScreen: View {
                     } label: {
                         VStack(spacing: 5) {
                             Text(store.t(label)).font(theme.font(.subheadline, bold: on)).foregroundStyle(on ? theme.title : theme.secondary)
+                                .tgReservingWidth(of: Text(store.t(label)).font(theme.font(.subheadline, bold: true)))
                             ZStack {
                                 Capsule().fill(.clear).frame(height: 3)
                                 if on { Capsule().fill(theme.strong).frame(height: 3).matchedGeometryEffect(id: "underline", in: underline) }
@@ -668,7 +670,7 @@ struct TGModernMembersScreen: View {
             }
         }
         .padding(.horizontal, 12)
-        .frame(height: 40)
+        .frame(minHeight: 40)
         .tgModernField(theme)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -677,7 +679,7 @@ struct TGModernMembersScreen: View {
     @ViewBuilder private var list: some View {
         if let items = members.items {
             List {
-                if items.isEmpty && members.failed == nil {
+                if items.isEmpty && members.failed == nil && !members.loading {
                     Text(store.t("Sin resultados.")).foregroundStyle(theme.secondary).frame(maxWidth: .infinity)
                         .listRowBackground(Color.clear)
                 }
@@ -694,7 +696,7 @@ struct TGModernMembersScreen: View {
                     .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
                 }
-                if members.more && members.loading {
+                if members.loading && (members.more || items.isEmpty) {
                     ProgressView().tint(theme.muted).frame(maxWidth: .infinity).listRowBackground(Color.clear)
                 }
             }

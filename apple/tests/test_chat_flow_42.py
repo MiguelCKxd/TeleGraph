@@ -24,6 +24,9 @@ class ChatFlow(unittest.TestCase):
     def test_swift_rows_and_history(self):
         source = (IOS / 'TGConversation.swift').read_text()
         rich = (IOS / 'TGRichText.swift').read_text()
+        # The copied `rows` keeps its rows until either list changes: the real lists must drop them.
+        self.assertIn('var messages: [TGMessage] = [] { didSet { cachedRows = nil } }', source)
+        self.assertIn('var pending: [TGPending] = [] { didSet { cachedRows = nil } }', source)
         program = '''
 import Foundation
 ''' + section(rich, 'public struct TGTextLink:', '/// A stretch') + '''
@@ -32,12 +35,26 @@ public struct TGMessage: Hashable, Sendable {
     var text = ""
     var album: String?
     var albumItems: [TGMessage] = []
+    var senderID: Int64?
+    var date: Double?
+    var out = false
+    var service = false
 }
-public struct TGPending: Hashable, Sendable { let key: String }
+public struct TGPending: Hashable, Sendable { let key: String; var created: Double? }
 ''' + section(source, 'public enum TGChatLine', 'extension TGChat {') + '''
+// 5.1: a row's id is a TGChatRows.Key, no longer the line's «m4»/«p5» string; it must still name the same line.
+extension TGChatRows.Key {
+    var text: String {
+        switch self {
+        case .message(let id): "m\\(id)"
+        case .pending(let key): "p\\(key)"
+        }
+    }
+}
 final class Conversation {
-    var messages: [TGMessage]
-    var pending: [TGPending]
+    // 5.1: the rows are built once per change of either list, as the real conversation does.
+    var messages: [TGMessage] { didSet { cachedRows = nil } }
+    var pending: [TGPending] { didSet { cachedRows = nil } }
     // 4.3 (point 32): the message for later being edited stands for its own number.
     var editing: Int64?
     var scheduledEditing: TGMessage?
@@ -52,10 +69,10 @@ let a = [TGMessage(id: 5), TGMessage(id: 8), TGMessage(id: 5, text: "new")]
 let b = [TGMessage(id: 4), TGMessage(id: 8, text: "edited")]
 var chat = Conversation(messages: Conversation.merge(a, b), pending: [TGPending(key: "5"), TGPending(key: "6")])
 let albumChat = Conversation(messages: [TGMessage(id: 1, album: "a"), TGMessage(id: 2, album: "a")], pending: [])
-precondition(albumChat.rows.map { $0.id } == ["m1"])
+precondition(albumChat.rows.map { $0.id } == [.message(1)])
 let old = chat.rows
 precondition(old.map { old.line($0).id } == ["m4", "m5", "m8", "p5", "p6"])
-precondition(old.map { $0.id } == old.map { old.line($0).id })
+precondition(old.map { $0.id.text } == old.map { old.line($0).id })
 precondition(chat.message(4)?.id == 4 && chat.message(5)?.text == "new" && chat.message(8)?.text == "edited")
 precondition(chat.message(nil) == nil && chat.message(3) == nil && chat.message(6) == nil && chat.message(9) == nil)
 // 4.3 (point 32): only while it is the one being edited does a scheduled message answer for its number.
@@ -69,8 +86,8 @@ precondition(chat.message(SCHEDULED_ID) == nil)
 chat.pending.removeFirst()
 chat.messages = Conversation.merge(chat.messages, [TGMessage(id: 9)])
 chat.messages = Conversation.merge([TGMessage(id: 1)], chat.messages)
-precondition(chat.rows.map { $0.id } == ["m1", "m4", "m5", "m8", "m9", "p6"])
-precondition(old.last?.id == "p6" && old.count == 5 && old.first?.id == "m4")
+precondition(chat.rows.map { $0.id } == [.message(1), .message(4), .message(5), .message(8), .message(9), .pending("6")])
+precondition(old.last?.id == .pending("6") && old.count == 5 && old.first?.id == .message(4))
 precondition(Conversation.merge([], a) == Conversation.merge(a, []))
 precondition(Conversation(messages: [], pending: []).rows.isEmpty)
 let history = (1...5000).map { TGMessage(id: Int64($0)) }
@@ -83,7 +100,7 @@ longChat.edit(TGMessage(id: 5003))
 longChat.edit(TGMessage(id: 1, text: "edit"))
 precondition(longChat.messages.map { $0.id } == Array(0...Int64(5002)))
 precondition(longChat.message(1)?.text == "edit" && longChat.message(2500)?.text == "new")
-precondition(longChat.rows.last?.id == "p1")
+precondition(longChat.rows.last?.id == .pending("1"))
 precondition(!TGTextLink.mayContainLink("Hola, mañana a las 10."))
 for sample in ["https://telegram.org", "HTTP://intranet", "T.Me/chat", "WWW.telegram.org",
                "ana@example.org", "@noticias", "#Mañana"] {
@@ -170,7 +187,7 @@ fun main() {
             self.assertIn('store.conversation.edited(it.text)', android)
         ios = (IOS / 'TGChatView.swift').read_text()
         self.assertIn('.task(id: conversation.focusRevision)', ios)
-        self.assertIn('!Task.isCancelled, topInView, !going', ios)
+        self.assertIn('guard settled, topInView, !going, !probe.moving', ios)
         self.assertNotIn('Array(conversation.lines.reversed())', ios)
         android = (ANDROID / 'TGChatView.kt').read_text()
         self.assertIn('old == newest || list.isScrollInProgress', android)

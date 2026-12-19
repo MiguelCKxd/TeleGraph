@@ -18,6 +18,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -146,10 +152,15 @@ internal fun TGComposeForm(
         problem = null
         store.dismissToast()
         scope.launch {
-            val done = submit()
+            // 5.1: a form that went stays busy while it goes down (its button came back and a second tap sent it
+            // twice); an unexpected failure no longer leaves it spinning for ever.
+            val done = try { submit() } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                false
+            }
+            if (done) { leave(); return@launch }
             busy = false
-            if (done) leave()
-            else store.state.value.toast?.let { text ->
+            store.state.value.toast?.let { text ->
                 problem = text
                 store.dismissToast(text)
             }
@@ -482,7 +493,15 @@ private fun TGContactCardSheet(store: TGStore, modern: Boolean, onGone: () -> Un
     var first by remember { mutableStateOf("") }
     var last by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { if (store.contacts.state.value.items == null) store.contacts.load() }
+    // 5.1: a failed list said nothing and spun for ever; now it says why and offers «Reintentar».
+    var tries by remember { mutableIntStateOf(0) }
+    var asking by remember { mutableStateOf(store.contacts.state.value.items == null) }
+    LaunchedEffect(tries) {
+        if (store.contacts.state.value.items != null) return@LaunchedEffect
+        asking = true
+        try { store.contacts.load() } finally { asking = false }
+    }
+    val failure = contacts.failed?.takeIf { contacts.items == null && !asking }
     if (manual) {
         TGComposeForm(store, store.t("Share contact"), store.t("Enviar"), modern,
             (first + last).isNotBlank() && phone.count(Char::isDigit) >= 5,
@@ -495,9 +514,14 @@ private fun TGContactCardSheet(store: TGStore, modern: Boolean, onGone: () -> Un
     }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = !modern)
     val leave: () -> Unit = { scope.launch { sheet.hide() }.invokeOnCompletion { onGone() } }
-    val people = contacts.items.orEmpty().filter { it.phone.isNotEmpty() }
+    // 5.1: drawn lazily, by id (the whole address book was composed at once); an id appears once.
+    val people = remember(contacts.items) { contacts.items.orEmpty().filter { it.phone.isNotEmpty() }.distinctBy { it.id } }
     TGSheetSettle(sheet, contacts.items?.size)
-    val send: (TGContact) -> Unit = { person ->
+    // 5.1: one card per sheet: a second tap while it went down sent another contact.
+    var sent by remember { mutableStateOf(false) }
+    val send: (TGContact) -> Unit = send@{ person ->
+        if (sent) return@send
+        sent = true
         leave()
         // In the store's scope: this sheet's ends as it closes.
         store.launch { store.conversation.sendContact(person.first.ifEmpty { person.name }, person.last, person.phone) }
@@ -506,9 +530,14 @@ private fun TGContactCardSheet(store: TGStore, modern: Boolean, onGone: () -> Un
     if (!modern) {
         TGSheet(onGone, sheet, store.t("Share contact")) {
             TGSheetItem(manualLabel) { manual = true }
-            Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
-                if (contacts.items == null) Box(Modifier.padding(theme.emDp(0.6f))) { TGSpinner() }
-                people.forEach { person -> TGSheetItem(person.name + " · +" + person.phone) { send(person) } }
+            LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                if (failure != null) item(key = "failed") {
+                    Column(Modifier.padding(theme.emDp(0.6f)), verticalArrangement = Arrangement.spacedBy(theme.emDp(0.3f))) {
+                        Text(failure, style = theme.small(0.9f, theme.danger))
+                        TGButton(store.t("Reintentar"), { tries++ })
+                    }
+                } else if (contacts.items == null) item(key = "loading") { Box(Modifier.padding(theme.emDp(0.6f))) { TGSpinner() } }
+                items(people, key = { it.id }) { person -> TGSheetItem(person.name + " · +" + person.phone) { send(person) } }
             }
             TGSheetItem(store.t("Cancelar"), onClick = leave)
         }
@@ -521,19 +550,28 @@ private fun TGContactCardSheet(store: TGStore, modern: Boolean, onGone: () -> Un
                         modifier = Modifier.tgHeading().weight(1f))
                     TextButton(leave) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
                 }
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+                LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
+                    item(key = "manual") {
                     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(role = Role.Button) { manual = true }
                         .padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.Edit, null, tint = theme.controlStrong, modifier = Modifier.size(22.dp))
                         Spacer(Modifier.width(16.dp))
                         Text(manualLabel, style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
                     }
-                    if (contacts.items == null) {
+                    }
+                    if (failure != null) item(key = "failed") {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(failure, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.danger), modifier = Modifier.weight(1f))
+                            TextButton({ tries++ }) {
+                                Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                            }
+                        }
+                    } else if (contacts.items == null) item(key = "loading") {
                         Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = theme.secondary, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
                         }
                     }
-                    people.forEach { person ->
+                    items(people, key = { it.id }) { person ->
                         Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(role = Role.Button) { send(person) }
                             .padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             TGModernChatAvatar(store, person.chat, 40.dp)
@@ -608,8 +646,9 @@ internal fun TGSendSheets(store: TGStore, chat: TGChat, conversation: TGConversa
             } + TGChoice(store.t("Cancelar")) {})
         }
         TGSendSheet.SCHEDULE -> TGScheduleSheet(store, modern, send = { stamp ->
-            set(null)
+            // Sent from the composer's scope: the sheet's own ends as it goes down.
             scope.launch { store.conversation.submit(schedule = stamp) }
+            true
         }, onGone = { set(null) })
         TGSendSheet.AI -> TGComposeAISheet(store, chat, modern) { set(null) }
         TGSendSheet.ONLINE, null -> {}
@@ -731,7 +770,9 @@ private fun utcDay(calendar: Calendar): Long = Calendar.getInstance(TimeZone.get
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TGScheduleSheet(
-    store: TGStore, modern: Boolean, send: (String) -> Unit, onGone: () -> Unit,
+    /** 5.1: [send] answers whether the sheet is done: it then slides away before [onGone]. Before, the callers
+     *  dropped the sheet at once and it vanished in one frame instead of going down. */
+    store: TGStore, modern: Boolean, send: suspend (String) -> Boolean, onGone: () -> Unit,
     /** 4.3: editing a message for later: its title, its time (epoch seconds), the button, the words above. */
     title: String = store.t("Schedule message"), initial: Long? = null, action: String = store.t("Enviar"),
     allowed: Boolean = true, header: (@Composable ColumnScope.() -> Unit)? = null,
@@ -780,7 +821,21 @@ private fun TGScheduleSheet(
         }.time
     }
     val ready = allowed && chosen != null && chosen.time > System.currentTimeMillis() + 60_000
-    val go: () -> Unit = { if (ready) send(tgScheduleStamp(chosen!!)) }
+    var sending by remember { mutableStateOf(false) }
+    val go: () -> Unit = {
+        if (ready && !sending) {
+            val stamp = tgScheduleStamp(chosen!!)
+            sending = true
+            scope.launch {
+                try {
+                    if (send(stamp)) {
+                        sheet.hide()
+                        onGone()
+                    }
+                } finally { sending = false }
+            }
+        }
+    }
     if (!modern) {
         val dayLabel = remember(day, locale) {
             SimpleDateFormat("EEE d MMM yyyy", locale).format(Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, day) }.time)
@@ -886,14 +941,20 @@ internal fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Uni
     val whenSent: (TGMessage) -> String = { message ->
         if (message.whenOnline) store.t("Send when online") else message.scheduled?.let { format.format(Date(it * 1000)) }.orEmpty()
     }
-    val act: (TGMessage, Boolean) -> Unit = { message, now ->
+    // 5.1: the messages on their way: a second tap on «Send now» or «Delete» asked again and showed an error.
+    var acting by remember { mutableStateOf(emptySet<Long>()) }
+    val act: (TGMessage, Boolean) -> Unit = act@{ message, now ->
         chosen = null
         deleting = null
+        if (message.id in acting) return@act
+        acting = acting + message.id
         scope.launch {
-            store.conversation.scheduledAction(message.id, now)?.let { left ->
-                items = left
-                if (left.isEmpty()) leave()
-            }
+            try {
+                store.conversation.scheduledAction(message.id, now)?.let { left ->
+                    items = left
+                    if (left.isEmpty()) leave()
+                }
+            } finally { acting = acting - message.id }
         }
     }
     // A message for later is written again in the composer, as a new one (Telegram's); one without words (a
@@ -913,12 +974,11 @@ internal fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Uni
         // One that waits for the other person starts an hour from now; a time already past, a little ahead.
         val start = if (message.whenOnline) null else message.scheduled?.coerceAtLeast(System.currentTimeMillis() / 1000 + 120)
         TGScheduleSheet(store, modern, send = { stamp ->
-            scope.launch {
-                store.conversation.scheduledEdit(message.id, null, stamp)?.let { left ->
-                    items = left
-                    rescheduling = null
-                }
-            }
+            // A failed change keeps the sheet up to try again; a done one lets it slide away.
+            store.conversation.scheduledEdit(message.id, null, stamp)?.let { left ->
+                items = left
+                true
+            } ?: false
         }, onGone = { rescheduling = null }, initial = start, action = store.t("Guardar"))
     }
     // Nothing shows until the list has come (an empty one only says so).
@@ -1015,6 +1075,16 @@ internal fun TGPollBox(store: TGStore, peer: Long, message: TGMessage, poll: TGP
     var picked by remember(message.id) { mutableStateOf(emptySet<String>()) }
     var adding by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf(false) }
+    // 5.1: a vote on its way: a quick second tap voted twice (or for two answers of a one-answer poll).
+    var voting by remember(message.id) { mutableStateOf(false) }
+    val voteFor: (List<String>, () -> Unit) -> Unit = { options, after ->
+        if (!voting) {
+            voting = true
+            scope.launch {
+                try { if (store.conversation.vote(message.id, options)) after() } finally { voting = false }
+            }
+        }
+    }
     val text = ink ?: theme.text
     val muted = quiet ?: theme.muted
     val answers = remember(poll, message.id) {
@@ -1036,7 +1106,7 @@ internal fun TGPollBox(store: TGStore, peer: Long, message: TGMessage, poll: TGP
                 if (poll.multiple) {
                     picked = if (answer.option in picked) picked - answer.option else picked + answer.option
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                } else scope.launch { store.conversation.vote(message.id, listOf(answer.option)) }
+                } else voteFor(listOf(answer.option)) {}
             }
             // Once voted or closed the answers stay readable, only no longer buttons (a hold opens the message's menu).
             val press = if (poll.settled) Modifier else Modifier.clickable(role = if (poll.multiple) Role.Checkbox else Role.RadioButton, onClick = tap)
@@ -1064,7 +1134,7 @@ internal fun TGPollBox(store: TGStore, peer: Long, message: TGMessage, poll: TGP
                     }
                     if (poll.showsResults) {
                         Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(muted.copy(alpha = 0.2f))) {
-                            Box(Modifier.fillMaxWidth(share / 100f).height(4.dp).clip(CircleShape)
+                            Box(Modifier.fillMaxWidth((share / 100f).coerceIn(0f, 1f)).height(4.dp).clip(CircleShape)
                                 .background(if (answer.correct) theme.strong else text.copy(alpha = 0.75f)))
                         }
                     }
@@ -1072,7 +1142,7 @@ internal fun TGPollBox(store: TGStore, peer: Long, message: TGMessage, poll: TGP
             } else {
                 Row(Modifier.fillMaxWidth()
                     // app.css .poll .answer .fill: the share in the selection colour.
-                    .drawBehind { if (poll.showsResults) drawRect(theme.selected, size = Size(size.width * share / 100f, size.height)) }
+                    .drawBehind { if (poll.showsResults) drawRect(theme.selected, size = Size(size.width * (share / 100f).coerceIn(0f, 1f), size.height)) }
                     .border(1.dp, when {
                         answer.correct || answer.option in picked -> theme.strong
                         answer.chosen -> text
@@ -1098,11 +1168,11 @@ internal fun TGPollBox(store: TGStore, peer: Long, message: TGMessage, poll: TGP
                 verticalArrangement = Arrangement.spacedBy(if (modern) 6.dp else theme.emDp(0.2f))) {
                 if (vote) TGComposeButton(store.t("Vote"), modern, {
                     val options = poll.answers.map { it.option }.filter { it in picked }
-                    if (options.isNotEmpty()) scope.launch { if (store.conversation.vote(message.id, options)) picked = emptySet() }
-                }, primary = true, enabled = picked.isNotEmpty(), ink = ink)
+                    if (options.isNotEmpty()) voteFor(options) { picked = emptySet() }
+                }, primary = true, enabled = picked.isNotEmpty() && !voting, ink = ink)
                 if (retract) TGComposeButton(store.t("Retract vote"), modern, {
-                    scope.launch { store.conversation.vote(message.id, emptyList()) }
-                }, ink = ink)
+                    voteFor(emptyList()) {}
+                }, enabled = !voting, ink = ink)
                 if (add) TGComposeButton(store.t("Add answer"), modern, { adding = true }, ink = ink)
                 if (close) TGComposeButton(store.t("Close poll"), modern, { closing = true }, danger = true, ink = ink)
             }
@@ -1139,17 +1209,23 @@ internal fun TGPollBox(store: TGStore, peer: Long, message: TGMessage, poll: TGP
 @Composable
 private fun TGPollAttachment(store: TGStore, peer: Long, message: TGMessage, kind: String?, part: String, modern: Boolean, muted: Color) {
     val theme = LocalTGTheme.current
-    val shell by store.state.collectAsState()
     if (kind == null) return
-    if (kind == "photo" && shell.inlineMedia) {
+    // 5.1: only the setting it uses, and only when there is an attachment: every poll on screen was composed
+    // again on any change of the whole state (a toast, a setting).
+    val inlineMedia by remember(store) { store.state.map { it.inlineMedia }.distinctUntilChanged() }
+        .collectAsState(store.state.value.inlineMedia)
+    if (kind == "photo" && inlineMedia) {
         val url = store.client.resource("/media", mapOf("peer" to peer.toString(), "id" to message.id.toString(), "thumb" to "1", "poll" to part))
+        val decodeSide = tgPreviewSide(if (modern) 260.dp else theme.emDp(18f))
         val picture by produceState(mediaCache.get(url), url) {
-            if (value == null) value = fetchImage(url)?.also { mediaCache.put(url, it) }
+            if (value == null) value = fetchImage(url, decodeSide, fit = true)?.also { mediaCache.keep(url, it) }
         }
         val shape = RoundedCornerShape(if (modern) 10.dp else 0.dp)
-        Box(Modifier.widthIn(max = if (modern) 260.dp else theme.emDp(18f)).heightIn(min = 60.dp, max = if (modern) 200.dp else theme.emDp(14f))
+        // 5.1: the box takes its final size at once (it grew from 60 dp to 200 dp when the picture came, moving the
+        // chat); the picture fits inside it.
+        Box(Modifier.widthIn(max = if (modern) 260.dp else theme.emDp(18f)).fillMaxWidth().aspectRatio(4f / 3f)
             .clip(shape).background(muted.copy(alpha = 0.15f)).semantics { contentDescription = store.t("Attachment") }) {
-            picture?.let { Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth()) }
+            picture?.let { Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.matchParentSize()) }
         }
     } else {
         Text((if (kind == "video") "▶ " else "▣ ") + store.t("Attachment"),

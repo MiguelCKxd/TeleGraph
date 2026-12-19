@@ -20,6 +20,10 @@ struct TGPhotoEditor: View {
     @State private var data: Data?
     @State private var base: UIImage?
     @State private var preview: UIImage?
+    /// 5.1: `preview` already has the marks drawn into it (while cropping). The marks overlay hides until such a
+    /// preview arrives and shows again once one without them does: before, the marks vanished when Crop opened
+    /// until the render finished, and showed twice for a moment after cancelling it.
+    @State private var baked = false
     @State private var redraw: AsyncStream<Void>.Continuation?
     @State private var busy = false
     @State private var failed = false
@@ -180,7 +184,14 @@ struct TGPhotoEditor: View {
                 rendered = await TGStickerRender.shared.masked(adjusted, mask: mask)
             }
             guard !Task.isCancelled else { return }
-            if let rendered { preview = rendered } else { failed = true }
+            if let rendered {
+                preview = rendered
+                baked = transform != nil
+                // 5.1: an earlier failure no longer leaves «Error» up for the rest of the session.
+                failed = false
+            } else {
+                failed = true
+            }
             do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
         }
     }
@@ -508,13 +519,12 @@ private extension TGPhotoEditor {
         Image(uiImage: image).resizable().scaledToFit()
             .overlay {
                 GeometryReader { proxy in
+                    // Not touchable while cropping (its strokes and objects only take touches in Draw and Preview).
+                    marks(proxy.size).opacity(baked ? 0 : 1)
                     if panel == .crop {
                         TGPhotoCropOverlay(rect: $crop.rect, aspect: aspect)
-                    } else {
-                        marks(proxy.size)
-                        if panel == .adjust, adjustment == .blur, document.adjustments.focus != .off {
-                            blurGuide(proxy.size)
-                        }
+                    } else if panel == .adjust, adjustment == .blur, document.adjustments.focus != .off {
+                        blurGuide(proxy.size)
                     }
                 }
             }

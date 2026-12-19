@@ -232,9 +232,11 @@ internal fun PhotoEditor(
     var quality by remember(asset) { mutableStateOf(initialQuality) }
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
+    // 5.1: a photo that did not arrive can be asked for again instead of leaving only «Error».
+    var attempt by remember(asset) { mutableStateOf(0) }
     val theme = LocalTGTheme.current
     LaunchedEffect(shell.revision) { if (shell.revision != revision) close() }
-    LaunchedEffect(loaded ?: source) {
+    LaunchedEffect(loaded ?: source, attempt) {
         failed = false
         var file: File? = null
         try {
@@ -254,6 +256,8 @@ internal fun PhotoEditor(
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             failed = true
+        } catch (e: OutOfMemoryError) {
+            failed = true
         } finally { file?.delete() }
     }
 
@@ -269,6 +273,9 @@ internal fun PhotoEditor(
                 else session.ready = makeSticker(photo, session.cutout, studio.edits)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                failed = true
+            } catch (e: OutOfMemoryError) {
+                // 5.1: a bitmap too big for the heap says «Error» instead of closing the app.
                 failed = true
             } finally { busy = false }
         }
@@ -297,6 +304,8 @@ internal fun PhotoEditor(
                 if (success) close() else failed = true
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                failed = true
+            } catch (e: OutOfMemoryError) {
                 failed = true
             } finally {
                 file?.delete()
@@ -353,6 +362,7 @@ internal fun PhotoEditor(
                             }
                         }
                         if (base == null && !failed) CircularProgressIndicator()
+                        if (base == null && failed) TextButton({ attempt++ }) { Text(store.t("Reintentar")) }
                     }
                     BoxWithConstraints(Modifier.fillMaxWidth().background(photoPanel)) {
                         val maxPanel = maxHeight * .46f
@@ -452,11 +462,19 @@ private fun PhotoCanvas(store: TGStore, photo: Bitmap, studio: PhotoStudio, stic
     val request by rememberUpdatedState(Triple(projection, edits.tuning, edits.mask))
     LaunchedEffect(photo) {
         snapshotFlow { request }.conflate().collect { (view, tuning, mask) ->
-            if (sticker != null) subject = withContext(Dispatchers.Default) {
-                stickerSubject(photo, sticker.cutout, mask, tuning)
+            // 5.1: a render that fails (memory, a bitmap the system refuses) keeps the last preview; thrown here it
+            // ended the whole app.
+            try {
+                if (sticker != null) subject = withContext(Dispatchers.Default) {
+                    stickerSubject(photo, sticker.cutout, mask, tuning)
+                }
+                else preview = if (view.frame == PhotoFrame() && !tuning.hasColourEdits && !tuning.blurs) original
+                    else withContext(Dispatchers.Default) { view.filtered(tuning).asImageBitmap() }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+            } catch (e: OutOfMemoryError) {
+                Unit
             }
-            else preview = if (view.frame == PhotoFrame() && !tuning.hasColourEdits && !tuning.blurs) original
-                else withContext(Dispatchers.Default) { view.filtered(tuning).asImageBitmap() }
         }
     }
     val gesture = Modifier.pointerInput(projection, studio.panel, sticker?.mode) {

@@ -26,6 +26,7 @@ val TG_METHODS: List<String> = listOf(
     "approve_login",
     "archive_chat",
     "archived",
+    "archived_unread",
     "article",
     "auto_download",
     "auto_save",
@@ -174,6 +175,7 @@ val TG_METHODS: List<String> = listOf(
     "native_dialog",
     "native_dialog_cancel",
     "native_look",
+    "newer",
     "news_action",
     "news_ad_event",
     "news_hidden",
@@ -204,6 +206,7 @@ val TG_METHODS: List<String> = listOf(
     "pin_chat",
     "pin_message",
     "pinned",
+    "played",
     "poll_answer",
     "poll_close",
     "premium",
@@ -330,6 +333,7 @@ val TG_METHODS: List<String> = listOf(
     "typing",
     "unlock",
     "unlock_biometric",
+    "unread",
     "voice_cancel",
     "voice_level",
     "voice_start",
@@ -348,6 +352,7 @@ val TG_METHODS: List<String> = listOf(
 val TG_EVENT_TYPES: List<String> = listOf(
     "accounts",
     "appearance",
+    "archived_unread",
     "chat",
     "chat_export",
     "chat_patch",
@@ -459,6 +464,11 @@ class TGApi(private val client: TGClient) {
         client.call("archive_chat", params("peer" to peer, "archived" to archived))
     suspend fun archived(): Any? =
         client.call("archived", params())
+    /**
+     * 5.1: what the ``archived_unread`` event says, for a screen that opens after it.
+     */
+    suspend fun archivedUnread(): Any? =
+        client.call("archived_unread", params())
     /**
      * A whole article: its text and how many photos it has (carousel).
      */
@@ -668,10 +678,12 @@ class TGApi(private val client: TGClient) {
     /**
      * Edits a message's text; 4.0.2: ``media``, a staged file, also replaces its photo (Telegram's edit of
      * one's own photo), and without ``text`` its caption stays as it is, formatting included. The staged
-     * file goes once Telegram has it; an edit stored to send later keeps it.
+     * file goes once Telegram has it; an edit stored to send later keeps it. 5.1: ``formats``, [[start,
+     * end, style, argument]] as in ``api_send`` (``pre`` included), is the formatting of the new text;
+     * given (even empty) with ``text``, the message keeps exactly that formatting.
      */
-    suspend fun edit(peer: Any?, id: Any?, text: Any? = Unset, custom: Any? = Unset, media: Any? = Unset): Any? =
-        client.call("edit", params("peer" to peer, "id" to id, "text" to text, "custom" to custom, "media" to media))
+    suspend fun edit(peer: Any?, id: Any?, text: Any? = Unset, custom: Any? = Unset, media: Any? = Unset, formats: Any? = Unset): Any? =
+        client.call("edit", params("peer" to peer, "id" to id, "text" to text, "custom" to custom, "media" to media, "formats" to formats))
     /**
      * The emoji Telegram suggests for a profile photo, as documents /sticker can draw.
      */
@@ -915,6 +927,14 @@ class TGApi(private val client: TGClient) {
     suspend fun nativeLook(): Any? =
         client.call("native_look", params())
     /**
+     * 5.1: the messages after ``after``, oldest first (at most ``limit``, 60 by default; 100 at most), to
+     * read forward from a message reached by a jump (``context``) or from the first unread one. Answers
+     * ``{'messages': [...], 'more': bool, ...}``; ``more`` is False once the page reaches the newest
+     * message. The chat's copy grows with them when it holds ``after``, so live messages follow on.
+     */
+    suspend fun newer(peer: Any?, after: Any?, account: Any? = Unset, limit: Any? = Unset): Any? =
+        client.call("newer", params("peer" to peer, "after" to after, "account" to account, "limit" to limit))
+    /**
      * Handle a rating, channel visibility change, mark-all-read or explicit post action.
      */
     suspend fun newsAction(account: Any?, section: Any?, action: Any?, peer: Any? = Unset, id: Any? = Unset): Any? =
@@ -1021,6 +1041,13 @@ class TGApi(private val client: TGClient) {
         client.call("pin_message", params("peer" to peer, "id" to id, "unpin" to unpin))
     suspend fun pinned(peer: Any?, threadRoot: Any? = Unset): Any? =
         client.call("pinned", params("peer" to peer, "thread_root" to threadRoot))
+    /**
+     * 5.1: a voice or round message just started playing: its dot goes (an ``edit`` event with the
+     * message) and Telegram learns it was played, as its apps tell it. Only someone else's message has the
+     * dot.
+     */
+    suspend fun played(peer: Any?, id: Any?, account: Any? = Unset): Any? =
+        client.call("played", params("peer" to peer, "id" to id, "account" to account))
     suspend fun pollAnswer(peer: Any?, id: Any?, answer: Any?, account: Any? = Unset): Any? =
         client.call("poll_answer", params("peer" to peer, "id" to id, "answer" to answer, "account" to account))
     suspend fun pollClose(peer: Any?, id: Any?, account: Any? = Unset): Any? =
@@ -1203,7 +1230,7 @@ class TGApi(private val client: TGClient) {
         client.call("secret_ttl", params("peer" to peer, "seconds" to seconds))
     /**
      * spans: text formatting [[start, end, style, argument]] (bold, italic, underline, strike, spoiler,
-     * code, link, quote, collapsed_quote); emojis: custom emoji [[id, alt]].
+     * code, pre, link, quote, collapsed_quote); emojis: custom emoji [[id, alt]].
      */
     suspend fun send(peer: Any?, text: Any?, replyTo: Any? = Unset, silent: Any? = Unset, schedule: Any? = Unset, spans: Any? = Unset, emojis: Any? = Unset, custom: Any? = Unset, account: Any? = Unset, threadRoot: Any? = Unset, topicId: Any? = Unset): Any? =
         client.call("send", params("peer" to peer, "text" to text, "reply_to" to replyTo, "silent" to silent, "schedule" to schedule, "spans" to spans, "emojis" to emojis, "custom" to custom, "account" to account, "thread_root" to threadRoot, "topic_id" to topicId))
@@ -1428,6 +1455,16 @@ class TGApi(private val client: TGClient) {
      */
     suspend fun unlockBiometric(): Any? =
         client.call("unlock_biometric", params())
+    /**
+     * 5.1: the page where reading stopped, for an opening whose ``first_unread`` is null although
+     * ``unread`` > 0 (the unread messages begin before the newest page): up to 20 messages already read,
+     * then up to ``limit`` (40 by default, 100 at most) after them, oldest first. Answers ``{'messages',
+     * 'more' (newer ones follow: read on with ``newer``), 'unread', 'read_inbox_max_id',
+     * 'first_unread'}``. The chat's copy becomes this page, as with ``context``. Without a known mark the
+     * page is empty.
+     */
+    suspend fun unread(peer: Any?, account: Any? = Unset, limit: Any? = Unset): Any? =
+        client.call("unread", params("peer" to peer, "account" to account, "limit" to limit))
     suspend fun voiceCancel(keys: Any? = Unset, capture: Any? = Unset): Any? =
         client.call("voice_cancel", params("keys" to keys, "capture" to capture))
     suspend fun voiceLevel(capture: Any? = Unset): Any? =

@@ -60,7 +60,8 @@ struct TGBotKeyboard: View {
             .opacity(supported ? 1 : 0.45)
             .disabled(!supported || busy)
         } else {
-            TGButton(key.text) { press(key) }
+            // 5.1: two lines, centred, as in Moderno and Telegram (one line cut a key's words after a few letters).
+            TGButton(key.text, lines: 2) { press(key) }
                 .opacity(supported ? 1 : 0.45)
                 .disabled(!supported || busy)
         }
@@ -116,7 +117,9 @@ struct TGCommentsButton: View {
     var body: some View {
         // Not inside the comments themselves: the post's copy there leads nowhere else.
         if let count = message.comments, store.conversation.discussion == nil {
-            let label = count > 0 ? "\(count) " + store.t("Comments") : store.t("Leave a comment")
+            // 5.1: one comment in the singular («1 Comments» before).
+            let label = count > 1 ? "\(count) " + store.t("Comments")
+                : count == 1 ? "1 " + store.t("Comentario") : store.t("Leave a comment")
             Button {
                 guard store.conversation.selection == nil else { return }
                 navigate(.comments(chat, message.id))

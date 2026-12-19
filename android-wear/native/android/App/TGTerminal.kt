@@ -48,6 +48,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,13 +66,12 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -212,12 +213,10 @@ fun TGToggle(checked: Boolean, label: String, enabled: Boolean = true, onChange:
             uncheckedTrackColor = theme.secondary, uncheckedThumbColor = Color.White, uncheckedBorderColor = theme.secondary),
             modifier = Modifier.semantics { contentDescription = label })
     } else {
-        Box(Modifier.semantics {
-            role = Role.Switch
-            stateDescription = if (checked) "on" else "off"
-        }) {
-            TGButton(if (checked) "x" else " ", { onChange(!checked) }, enabled = enabled, label = label)
-        }
+        // 5.1: TalkBack says the state in the app's language («activado») on the button it focuses; before, a
+        // fixed English «on»/«off» sat on a wrapper it never read.
+        TGButton(if (checked) "x" else " ", { onChange(!checked) }, enabled = enabled, label = label,
+            modifier = Modifier.semantics { toggleableState = androidx.compose.ui.state.ToggleableState(checked) })
     }
 }
 
@@ -356,11 +355,49 @@ fun TGInput(
     visual: VisualTransformation = VisualTransformation.None,
     trailing: (@Composable () -> Unit)? = null,
 ) {
-    var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
-    if (field.text != value) field = TextFieldValue(value, TextRange(value.length))
-    TGInput(field, { field = it; if (it.text != value) onValueChange(it.text) }, modifier, placeholder, label, keyboard,
-        action, onAction, readOnly, visual, trailing)
+    val (field, change) = tgEchoField(value, onValueChange)
+    TGInput(field, change, modifier, placeholder, label, keyboard, action, onAction, readOnly, visual, trailing)
 }
+
+/**
+ * 5.1: a text field's own value, the source of truth. [value] often comes back from a store one frame late; the
+ * field was reset to that older text, losing letters typed meanwhile and the keyboard's composition. Only a value
+ * that is not an echo of what was typed (a clear, a recent search chosen) replaces the field's text.
+ */
+@Composable
+internal fun tgEchoField(value: String, onValueChange: (String) -> Unit): Pair<TextFieldValue, (TextFieldValue) -> Unit> {
+    var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    val echoes = remember { TGInputEchoes(value) }
+    if (value != echoes.seen) {
+        echoes.seen = value
+        val echo = echoes.sent.indexOf(value)
+        if (echo >= 0) repeat(echo + 1) { echoes.sent.removeAt(0) }
+        else if (value != field.text) field = TextFieldValue(value, TextRange(value.length))
+    }
+    // A caller that keeps another text (a length limit) never echoes it: after two quiet frames its text wins.
+    if (value != field.text) LaunchedEffect(value, field.text) {
+        withFrameNanos {}
+        withFrameNanos {}
+        echoes.sent.clear()
+        field = TextFieldValue(value, TextRange(value.length))
+    }
+    val latest by rememberUpdatedState(onValueChange)
+    val change: (TextFieldValue) -> Unit = remember(echoes) {
+        { next ->
+            val changed = next.text != field.text
+            field = next
+            if (changed) {
+                echoes.sent.add(next.text)
+                if (echoes.sent.size > 32) echoes.sent.removeAt(0)
+                latest(next.text)
+            }
+        }
+    }
+    return field to change
+}
+
+/** 5.1: what a [TGInput] sent that has not come back yet, and the last value it was given (not state). */
+private class TGInputEchoes(var seen: String) { val sent = ArrayList<String>() }
 
 /** A field with its label above (`.field label`) and the help below, as the web's sign-in forms. */
 @Composable

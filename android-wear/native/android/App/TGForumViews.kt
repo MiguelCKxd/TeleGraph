@@ -432,16 +432,19 @@ internal fun TGTopicPromptSheet(store: TGStore, prompt: TGTopicPrompt, modern: B
                 is TGTopicPrompt.Rename -> store.forums.manage(prompt.topic, "edit", title = name, peer = peer)
                 is TGTopicPrompt.Delete -> store.forums.manage(prompt.topic, "delete", peer = peer)
             }
-            busy = false
             if (done) {
+                // 5.1: `busy` stays on while the sheet slides away; a second tap meanwhile made a second topic.
                 // Once this sheet has gone: the new topic opens.
                 scope.launch { sheet.hide() }.invokeOnCompletion {
                     onGone()
                     made?.let(created)
                 }
-            } else store.state.value.toast?.let { text ->
-                problem = text
-                store.dismissToast(text)
+            } else {
+                busy = false
+                store.state.value.toast?.let { text ->
+                    problem = text
+                    store.dismissToast(text)
+                }
             }
         }
     }

@@ -35,6 +35,9 @@ private struct StoryList: Decodable {
 private struct StoryPreview: Decodable {
     let image: Data?
     let caption: String?
+    var picture: UIImage?
+
+    private enum CodingKeys: String, CodingKey { case image, caption }
 }
 
 private struct StoryReaction: Decodable { let reaction: String? }
@@ -115,7 +118,7 @@ struct WatchStoriesView: View {
             problem = nil
             loaded = true
         } catch {
-            problem = error.localizedDescription
+            if !PhoneError.isCancellation(error) { problem = error.localizedDescription }
         }
     }
 }
@@ -144,8 +147,12 @@ struct WatchStoryView: View {
                     .font(Theme.mono(12, bold: true)).foregroundStyle(Theme.strong).lineLimit(2)
                     .listRowBackground(Color.clear)
                 if loading {
-                    ProgressView()
-                } else if let data = preview?.image, let image = UIImage(data: data) {
+                    // 5.1: the story's own shape while it loads, so the caption and the buttons below do not jump
+                    // when the picture arrives.
+                    Color.clear.aspectRatio(9 / 16, contentMode: .fit)
+                        .overlay { ProgressView() }
+                        .listRowBackground(Color.clear)
+                } else if let image = preview?.picture {
                     Image(uiImage: image).resizable().scaledToFit()
                         .accessibilityLabel(story.kind == "video" ? L("Vídeo", "Video") : L("Foto", "Photo"))
                         .listRowBackground(Color.clear)
@@ -184,16 +191,17 @@ struct WatchStoryView: View {
                     Text(notice).font(Theme.mono(11)).foregroundStyle(Theme.muted)
                 }
                 HStack {
+                    // 5.1: backward / forward follow the reading direction (right to left in Arabic, Hebrew and Urdu).
                     Button {
                         move(-1)
                     } label: {
-                        Image(systemName: "chevron.left").accessibilityLabel(L("Anterior", "Previous"))
+                        Image(systemName: "chevron.backward").accessibilityLabel(L("Anterior", "Previous"))
                     }
-                    .disabled(storyIndex == 0)
+                    .disabled(storyIndex == 0 && groupIndex == 0)
                     Button {
                         move(1)
                     } label: {
-                        Image(systemName: "chevron.right").accessibilityLabel(L("Siguiente", "Next"))
+                        Image(systemName: "chevron.forward").accessibilityLabel(L("Siguiente", "Next"))
                     }
                 }
                 .listRowBackground(Color.clear)
@@ -212,13 +220,17 @@ struct WatchStoryView: View {
             // Past this account's last story: the next account, from its first new story.
             groupIndex += 1
             storyIndex = groups[groupIndex].firstIndex
+        } else if step < 0 && groups.indices.contains(groupIndex - 1) {
+            // 5.1: before this account's first story: the previous account's last one, as in Telegram.
+            groupIndex -= 1
+            storyIndex = max(0, groups[groupIndex].stories.count - 1)
         } else if step > 0 {
             dismiss()
         }
     }
 
     private func show() async {
-        guard let (group, story) = current else { return }
+        guard let (group, story) = current else { loading = false; return }
         preview = nil
         notice = nil
         reply = ""
@@ -226,10 +238,14 @@ struct WatchStoryView: View {
         if !group.own && story.id > group.read_max {
             groups[groupIndex].read_max = story.id
             groups[groupIndex].unread = !groups[groupIndex].fresh.isEmpty
-            _ = try? await engine.request(storyRequest("story_seen", group, story, account), as: [String: Bool].self)
+            // 5.1: marked as seen alongside, not before the picture (it used to wait for that answer first).
+            let seen = storyRequest("story_seen", group, story, account)
+            Task { _ = try? await engine.request(seen, as: [String: Bool].self) }
         }
-        let answer = try? await engine.request(storyRequest("story_preview", group, story, account), as: StoryPreview.self)
-        guard let (now, shown) = current, now.peer == group.peer, shown.id == story.id else { return }
+        var answer = try? await engine.request(storyRequest("story_preview", group, story, account), as: StoryPreview.self)
+        guard let (now, shown) = current, now.peer == group.peer, shown.id == story.id, !Task.isCancelled else { return }
+        // 5.1: decoded once here, not on every redraw of the story.
+        if let data = answer?.image { answer?.picture = UIImage(data: data) }
         preview = answer
         loading = false
     }

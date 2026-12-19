@@ -7,12 +7,14 @@
 package org.tgas.nativeui
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -198,10 +200,22 @@ sealed class TGCallSheet {
     data class Conference(val peer: Long, val message: Long, val info: TGConferenceInfo) : TGCallSheet()
 }
 
+/** One camera of a call: its latest JPEG or PNG bytes, replaced in place several times a second.
+ *  5.1: the whole call screen collected the frames and recomposed at frame rate; now only the picture that
+ *  collects [bytes] does, and [TGCallFrames] changes only when a camera appears, goes or moves. */
+class TGCallPicture(bytes: ByteArray) {
+    private val latest = MutableStateFlow(bytes)
+    val bytes: StateFlow<ByteArray> = latest.asStateFlow()
+    internal fun show(value: ByteArray) { latest.value = value }
+    /** The last frame the views decoded (a bitmap), so a picture composed again shows it at once. */
+    @Volatile var decoded: Any? = null
+}
+
 /** The pictures of the calls: the other person's (or the shown participant's), your camera's, and a group call's
- *  cameras in Telegram's order. JPEG or PNG bytes; the views decode them. Kept apart from [TGCalls.State], as they
- *  change several times a second. */
-class TGCallFrames(val remote: ByteArray? = null, val local: ByteArray? = null, val tiles: List<Pair<String, ByteArray>> = emptyList())
+ *  cameras in Telegram's order. The views decode them. Kept apart from [TGCalls.State], as they change several
+ *  times a second. */
+class TGCallFrames(val remote: TGCallPicture? = null, val local: TGCallPicture? = null,
+                   val tiles: List<Pair<String, TGCallPicture>> = emptyList())
 
 /** «m:ss» or «h:mm:ss» (app.js clockTime). */
 fun tgClockTime(seconds: Int): String {
@@ -211,14 +225,18 @@ fun tgClockTime(seconds: Int): String {
 }
 
 /** A picture the core sends as base64 (the platform's own decoder needs a newer Android than the app's). */
+private val BASE64_VALUES = IntArray(128) { -1 }.also { table ->
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".forEachIndexed { index, char -> table[char.code] = index }
+}
+
 internal fun tgBase64(text: String): ByteArray? {
-    val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    // 5.1: a table instead of a search of the alphabet per character (it ran for every frame on the main thread).
     val out = java.io.ByteArrayOutputStream(text.length * 3 / 4)
     var buffer = 0
     var bits = 0
     for (char in text) {
         if (char == '=' || char.isWhitespace()) continue
-        val value = alphabet.indexOf(char).takeIf { it >= 0 } ?: return null
+        val value = BASE64_VALUES.getOrElse(char.code) { -1 }.takeIf { it >= 0 } ?: return null
         buffer = (buffer shl 6) or value
         bits += 6
         if (bits >= 8) {
@@ -254,6 +272,8 @@ class TGCalls(private val store: TGStore) {
     private var callFrames: Job? = null
     private var groupFrames: Job? = null
     private var refresher: Job? = null
+    /** The private call whose pictures are shown. */
+    private var watched: String? = null
 
     private val account: String? get() = store.state.value.account
     private fun current(account: String?) = store.state.value.let { it.account == account && !it.locked && it.stage == TGStage.READY }
@@ -286,6 +306,7 @@ class TGCalls(private val store: TGStore) {
         refresher?.cancel()
         mutable.value = State()
         pictures.value = TGCallFrames()
+        watched = null
     }
 
     /** refreshCallState: whether calls work here, and the calls on now. */
@@ -335,15 +356,22 @@ class TGCalls(private val store: TGStore) {
         }
     }
 
+    /** 5.1: the actions still waiting for the core. A second tap on «Accept» or «Hang up» before the first was
+     *  answered was sent again and failed with an «Error» toast while the call connected or ended. */
+    private val acting = mutableSetOf<String>()
+
     /** The call's buttons (nativeCallAction): accept, end, mute, camera, screen. */
     suspend fun act(action: String, video: Boolean? = null, value: Boolean? = null) {
         val account = account
         val before = mutable.value.call ?: return
+        if (!synchronized(acting) { acting.add(action) }) return
         try {
             val result = api.callAction(action = action, token = before.token, video = video ?: Unset, value = value ?: Unset)
             if (current(account) && mutable.value.call?.token == before.token) receiveCall(result)
         } catch (error: Exception) {
             fail(error, account)
+        } finally {
+            synchronized(acting) { acting.remove(action) }
         }
     }
 
@@ -361,22 +389,46 @@ class TGCalls(private val store: TGStore) {
 
     private fun watchFrames() {
         callFrames?.cancel()
-        pictures.update { TGCallFrames(tiles = it.tiles) }
-        val now = mutable.value.call ?: return
-        if (!now.active || !(now.video || now.remoteVideo)) return
+        val now = mutable.value.call
+        // 5.1: turning either camera on or off wiped both pictures, so the other person's video went black until
+        // its next frame. Only the side that turned off goes; a new or finished call clears both.
+        val same = now != null && now.active && now.token == watched
+        watched = now?.takeIf { it.active }?.token
+        pictures.update {
+            TGCallFrames(it.remote.takeIf { _ -> same && now?.remoteVideo == true },
+                it.local.takeIf { _ -> same && now?.video == true }, it.tiles)
+        }
+        if (now == null || !now.active || !(now.video || now.remoteVideo)) return
         callFrames = store.launchJob {
             while (true) {
                 if (mutable.value.call?.token != now.token || store.state.value.locked) return@launchJob
                 val value = quietly { api.callFrames(token = now.token) as? JSONObject }
-                if (value != null && mutable.value.call?.token == now.token && !store.state.value.locked) {
-                    pictures.update { TGCallFrames(image(value.opt("remote")) ?: it.remote, image(value.opt("local")) ?: it.local, it.tiles) }
-                }
+                val remote = image(value?.opt("remote"))
+                val local = image(value?.opt("local"))
+                if (value != null && mutable.value.call?.token == now.token && !store.state.value.locked) show(remote, local, null)
                 delay(160)
             }
         }
     }
 
-    private fun image(value: Any?): ByteArray? = (value as? String)?.takeIf { it.isNotEmpty() }?.let(::tgBase64)
+    /** 5.1: the base64 of a frame was decoded on the main thread, several times a second. */
+    private suspend fun image(value: Any?): ByteArray? {
+        val text = (value as? String)?.takeIf { it.isNotEmpty() } ?: return null
+        return withContext(Dispatchers.Default) { tgBase64(text) }
+    }
+
+    /** New bytes go into the pictures already shown; [frames] changes only when a camera appears or goes. */
+    private fun show(remote: ByteArray?, local: ByteArray?, tiles: List<Pair<String, ByteArray?>>?) {
+        val old = pictures.value
+        fun slot(picture: TGCallPicture?, bytes: ByteArray?): TGCallPicture? =
+            if (bytes == null) picture else picture?.also { it.show(bytes) } ?: TGCallPicture(bytes)
+        val kept = old.tiles.toMap()
+        val cameras = tiles?.mapNotNull { (ssrc, bytes) -> slot(kept[ssrc], bytes)?.let { ssrc to it } } ?: old.tiles
+        val fresh = TGCallFrames(slot(old.remote, remote), slot(old.local, local), cameras)
+        val moved = fresh.remote !== old.remote || fresh.local !== old.local || cameras.size != old.tiles.size ||
+            cameras.indices.any { cameras[it].first != old.tiles[it].first || cameras[it].second !== old.tiles[it].second }
+        if (moved) pictures.value = fresh
+    }
 
     // ---- a group call
 
@@ -457,25 +509,35 @@ class TGCalls(private val store: TGStore) {
         groupFrames?.cancel()
         val now = mutable.value.group
         val cameras = mutable.value.details?.people?.any { it.video || it.screen } ?: false
+        // 5.1: a frame stays until the next one comes, so turning your camera off left its last picture frozen in the
+        // corner, and the cameras of people who turned theirs off stayed on screen. What is off now goes.
+        if (now != null && now.active && mutable.value.call == null) {
+            val seen = cameras || now.remoteVideo
+            pictures.update {
+                TGCallFrames(it.remote.takeIf { _ -> seen }, it.local.takeIf { _ -> now.video || now.screen },
+                    if (seen) it.tiles else emptyList())
+            }
+        }
         if (now == null || !now.active || !(now.video || now.remoteVideo || cameras)) {
-            if (mutable.value.group?.active != true) pictures.update { TGCallFrames(it.remote, it.local) }
+            // 5.1: a group call that ended kept its last pictures, shown for a moment when joining the next one.
+            if (now?.active != true) pictures.update { if (mutable.value.call == null) TGCallFrames() else TGCallFrames(it.remote, it.local) }
             return
         }
         groupFrames = store.launchJob {
             while (true) {
                 if (mutable.value.group?.token != now.token || store.state.value.locked) return@launchJob
                 val value = quietly { api.groupCallFrames(token = now.token) as? JSONObject }
-                if (value != null && mutable.value.group?.token == now.token && !store.state.value.locked) {
+                if (value != null) {
                     val order = value.optJSONArray("tiles")
                     val shots = value.optJSONObject("cameras")
-                    pictures.update { old ->
-                        val kept = old.tiles.toMap()
-                        val tiles = if (order == null) old.tiles else (0 until order.length()).mapNotNull { index ->
-                            val ssrc = order.opt(index) as? String ?: return@mapNotNull null
-                            (image(shots?.opt(ssrc)) ?: kept[ssrc])?.let { ssrc to it }
-                        }
-                        TGCallFrames(image(value.opt("remote")) ?: old.remote, image(value.opt("local")) ?: old.local, tiles)
-                    }
+                    val tiles = order?.let { (0 until it.length()).mapNotNull { index ->
+                        val ssrc = it.opt(index) as? String ?: return@mapNotNull null
+                        ssrc to image(shots?.opt(ssrc))
+                    } }
+                    val remote = image(value.opt("remote"))
+                    // 5.1: a last frame of your camera, taken just before it was turned off, does not bring it back.
+                    val local = image(value.opt("local"))?.takeIf { _ -> mutable.value.group?.let { group -> group.video || group.screen } == true }
+                    if (mutable.value.group?.token == now.token && !store.state.value.locked) show(remote, local, tiles)
                 }
                 delay(200)
             }
@@ -740,24 +802,35 @@ class TGCallHistory(private val store: TGStore) {
             next = value.opt("next")?.takeIf { it != JSONObject.NULL }
             mutable.update { it.copy(items = seen.values.toList(), more = value.optBoolean("more"), loading = false) }
         } catch (error: Exception) {
-            if (error is CancellationException) throw error
+            if (error is CancellationException) {
+                // 5.1: leaving the tab while it loaded kept «Cargando…» for good: the kept model refused every later
+                // load (and «More», and pull to refresh) as already loading.
+                if (asked == serial) mutable.update { it.copy(loading = false) }
+                throw error
+            }
             if (!current() || asked != serial) return
             val text = when (error) {
                 is TGClientError.Core -> error.message
                 is TGClientError.Reconnecting -> t("Conectando...")
                 else -> null
             } ?: t("Error")
-            mutable.update { it.copy(loading = false, items = if (page) it.items else emptyList(), status = text) }
+            // 5.1: a failed pull-to-refresh emptied the history; the calls already shown stay, with the error below.
+            mutable.update { it.copy(loading = false, status = text) }
         }
     }
 
     /** When it was, short, in the app's language (app.js toLocaleString with short date and time). */
     fun date(record: TGCallRecord): String {
         if (record.date <= 0) return ""
-        val format = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT,
-            tgLocale(store.state.value.language))
+        // 5.1: one format per language, not a new one for every row drawn.
+        val language = store.state.value.language
+        val format = dateFormat?.takeIf { it.first == language }?.second
+            ?: java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT, tgLocale(language))
+                .also { dateFormat = language to it }
         return format.format(java.util.Date((record.date * 1000).toLong()))
     }
+
+    private var dateFormat: Pair<Any?, java.text.DateFormat>? = null
 
     /** «Outgoing call · Video call · Missed · 1:23». */
     fun detail(record: TGCallRecord): String = listOf(

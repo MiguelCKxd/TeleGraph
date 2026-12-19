@@ -96,9 +96,9 @@ internal fun TGShareSheet(store: TGStore, chats: TGChatsState, request: TGShareR
 
     // The topics follow the search after a pause, so each letter does not ask Telegram.
     LaunchedEffect(sharing.query, sharing.forum?.id) {
-        if (sharing.forum == null || sharing.topics == null) return@LaunchedEffect
+        if (sharing.forum == null) return@LaunchedEffect
         delay(400)
-        model.loadTopics(reset = true)
+        model.searchTopics()
     }
 
     if (!modern) {
@@ -164,14 +164,16 @@ internal fun TGShareSheet(store: TGStore, chats: TGChatsState, request: TGShareR
                         .background(theme.background).padding(horizontal = 12.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Filled.Search, null, tint = theme.secondary, modifier = Modifier.size(20.dp))
-                        BasicTextField(sharing.query, model::search, singleLine = true, textStyle = theme.style(TGTextStyle.BODY),
+                        // 5.1: the field keeps its own text (as TGInput); the sheet's comes back a frame later and could drop letters.
+                        val (query, typed) = tgEchoField(sharing.query, model::search)
+                        BasicTextField(query, typed, singleLine = true, textStyle = theme.style(TGTextStyle.BODY),
                             cursorBrush = SolidColor(theme.strong),
                             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { submit(); defaultKeyboardAction(ImeAction.Search) }),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
                             modifier = focusSearch.weight(1f).semantics { contentDescription = prompt },
                             decorationBox = { inner ->
                                 Box {
-                                    if (sharing.query.isEmpty()) Text(prompt, style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                                    if (query.text.isEmpty()) Text(prompt, style = theme.style(TGTextStyle.BODY, color = theme.secondary))
                                     inner()
                                 }
                             })

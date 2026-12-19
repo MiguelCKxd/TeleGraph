@@ -54,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -115,7 +116,8 @@ fun TGModernLoginView(store: TGStore, state: TGState) {
     val scope = rememberCoroutineScope()
     var phone by rememberSaveable { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
+    // 5.1: not saveable: the two-step password went into the saved instance state, which the system keeps on disk.
+    var password by remember { mutableStateOf("") }
     val shake = rememberShake(state.failure, theme)
 
     BackHandler(enabled = state.stage == TGStage.QR) { scope.launch { store.cancelQR() } }
@@ -446,21 +448,10 @@ fun TGModernChooserView(store: TGStore, state: TGState) {
 @Composable
 fun TGModernAccountAvatar(store: TGStore, account: TGAccount) {
     val theme = LocalTGTheme.current
-    val photo by produceState<ImageBitmap?>(null, account.key, LocalTGResourceKey.current) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                val url = java.net.URI(store.client.resource("/account-avatar", mapOf("account" to account.key))).toURL()
-                (url.openConnection() as java.net.HttpURLConnection).run {
-                    connectTimeout = 5_000
-                    readTimeout = 15_000
-                    try {
-                        if (responseCode == 200) inputStream.use { BitmapFactory.decodeStream(it) }?.asImageBitmap() else null
-                    } finally {
-                        disconnect()
-                    }
-                }
-            }.getOrNull()
-        }
+    // 5.1: the photo was downloaded and decoded whole on every visit to the chooser, outside the shared loader (no
+    // cache, no sampling), so each row showed its initial first. Now as Clásico's: from the app's image cache.
+    val photo = key(account.key) {
+        rememberTGImage(mediaCache) { store.client.resource("/account-avatar", mapOf("account" to account.key)) }
     }
     Box(
         Modifier

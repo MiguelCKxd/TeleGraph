@@ -272,8 +272,10 @@ private let tgPresentationDefaults: [String: JSONValue] = [
     "bubble_width": .number(88), "list_title": .string(""), "primary_action": .string("menu"), "text_decoration": .bool(true),
     "message_font_size": .number(0), "header_font_size": .number(0), "name_font_size": .number(0), "preview_font_size": .number(0),
     "metadata_font_size": .number(0), "message_line_height": .number(0), "message_gap": .number(0),
-    "message_padding_x": .number(0), "message_padding_y": .number(0), "button_height": .number(44), "preview_lines": .number(1),
+    "message_padding_x": .number(0), "message_padding_y": .number(0), "button_height": .number(44), "preview_lines": .number(2),
     "bubble_alignment": .string("direction"), "list_avatars": .bool(true), "list_times": .bool(true), "list_badges": .bool(true), "compact_list": .bool(false),
+    "list_size": .number(100), "margin_bands": .string("none"),
+    "classic_chat_search": .bool(false),
 ]
 
 /// The words of a search, without case or accents (app.js searchText).
@@ -286,7 +288,8 @@ func tgSettingWords(_ text: String) -> [String] {
 private func tgDescribe(_ value: JSONValue) -> String {
     switch value {
     case .string(let text): text
-    case .number(let number): number == number.rounded() ? String(Int(number)) : String(number)
+    // 5.1: a whole number past Int's range is written as it is (Int() trapped on it).
+    case .number(let number): number == number.rounded() && abs(number) < 9e18 ? String(Int(number)) : String(number)
     case .bool(let flag): flag ? "true" : "false"
     default: ""
     }
@@ -323,6 +326,8 @@ public final class TGSettings: ObservableObject {
     /// A question before something that cannot be undone, asked once no sheet is up.
     @Published public var question: TGSettingQuestion?
     @Published public private(set) var loaded = false
+    /// 5.1: the settings could not be read: the page offers «Retry» instead of «Cargando...» for good.
+    @Published public private(set) var loadFailed = false
     /// «Comprobar notificaciones» or a history is asking the core.
     @Published public private(set) var busy = false
     /// Phase 3o: «My profile» (api_my_profile), once asked.
@@ -351,8 +356,8 @@ public final class TGSettings: ObservableObject {
 
     let account: String?
     let platform = "iOS"
-    /// What waits for the sheet to go: the next sheet, or a choice's work.
-    private var next: (() -> Void)?
+    /// What waits for the sheet to go: the next sheets, or a choice's work.
+    private var steps = TGSheetSteps()
 
     init(store: TGStore) {
         self.store = store
@@ -369,38 +374,54 @@ public final class TGSettings: ObservableObject {
 
     /// Another sheet waits for this one to go (two cannot rise at once); the same one changes in place.
     func show(_ new: TGSettingsSheet) {
-        if let shown = sheet, shown.id != new.id {
-            next = { [weak self] in self?.sheet = new }
-            sheet = nil
+        if let shown = sheet, shown.id == new.id {
+            sheet = new
+        } else if sheet != nil || steps.closing {
+            wait { [weak self] in self?.sheet = new }
         } else {
             sheet = new
         }
     }
 
     func ask(_ question: TGSettingQuestion) {
-        if sheet != nil {
-            next = { [weak self] in self?.question = question }
-            sheet = nil
+        if sheet != nil || steps.closing {
+            wait { [weak self] in self?.question = question }
         } else {
             self.question = question
         }
     }
 
-    /// The sheet went: what was waiting for it comes now.
+    /// 5.1: queued, and the sheet's way out counts as busy. A single slot lost the first of two quick choices, and
+    /// a sheet asked for while the last one was still sliding away was replaced by the older queued work.
+    private func wait(_ work: @escaping () -> Void) {
+        steps.wait(work)
+        if sheet != nil {
+            steps.closing = true
+            sheet = nil
+        }
+    }
+
+    /// The sheet went: what was waiting for it comes now (until one of them raises a sheet again).
     func sheetGone() {
-        let work = next
-        next = nil
-        work?()
+        while let work = steps.next() {
+            work()
+            if sheet != nil { break }
+        }
     }
 
     /// A choice of a sheet: it goes, then `work` starts.
     func then(_ work: @escaping @MainActor () async -> Void) {
-        if sheet == nil {
+        if sheet == nil && !steps.closing {
             Task { await work() }
             return
         }
-        next = { Task { await work() } }
-        sheet = nil
+        wait { Task { await work() } }
+    }
+
+    /// 5.1: `work` runs once the sheet that is up (or about to rise) has gone; that sheet is not closed for it.
+    func afterSheet(_ work: @escaping @MainActor () async -> Void) {
+        guard sheet != nil || steps.closing else { Task { await work() }; return }
+        steps.wait { Task { await work() } }
     }
 
     /// One call to the core, or nil once it has said what failed.
@@ -422,7 +443,11 @@ public final class TGSettings: ObservableObject {
     /// The settings, the appearance, the languages and the cache's size.
     func load(_ tab: TGSettingsTab? = nil) async {
         if let tab { self.tab = tab }
-        guard let values = await call({ try await api.settings() }), values.object != nil else { return }
+        loadFailed = false
+        guard let values = await call({ try await api.settings() }), values.object != nil else {
+            if !Task.isCancelled, !loaded { loadFailed = true }
+            return
+        }
         let look = await call { try await api.appearance(account: account.map { .string($0) }) }
         self.values = values
         self.look = look?.object != nil ? look! : .object([:])
@@ -528,7 +553,10 @@ public final class TGSettings: ObservableObject {
             .choice(key: "p:" + key, label: t(label), value: tgDescribe(shown(key)), options: values.map { TGSettingOption(value: $0.0, label: t($0.1)) })
         }
         func number(_ key: String, _ label: String, _ min: Int, _ max: Int, _ nonzeroMin: Int) -> TGSettingRow {
-            .number(key: "p:" + key, label: t(label), value: shown(key).int.map { Int($0) } ?? 0, min: min, max: max, nonzeroMin: nonzeroMin)
+            // 5.1.1: a size of the first 5.1.1 builds, stored by name, is shown as its percentage until it is moved.
+            let named = ["smallest": 70, "smaller": 85, "default": 100, "larger": 120, "largest": 140][shown(key).string ?? ""]
+            let unset = key == "list_size" ? named ?? 100 : 0
+            return .number(key: "p:" + key, label: t(label), value: shown(key).int.map { Int($0) } ?? unset, min: min, max: max, nonzeroMin: nonzeroMin)
         }
         func toggle(_ key: String, _ label: String) -> TGSettingRow { .toggle(key: "p:" + key, label: t(label), on: shown(key).bool != false) }
         func colour(_ key: String, _ label: String, _ fallback: String) -> TGSettingRow {
@@ -556,6 +584,9 @@ public final class TGSettings: ObservableObject {
                 number("button_height", "Altura mínima de botones (px)", 44, 80, 44),
                 toggle("show_online", "Mostrar estado en línea de la conexión"),
                 toggle("text_decoration", "Decoración de títulos y menús"),
+                // 5.1.1: the black bands over the top and bottom edges that 5.1 removed, now on request.
+                choose("margin_bands", "Margin bands", [("none", "No bands"), ("top", "Top"), ("bottom", "Bottom"),
+                                                        ("both", "Top and bottom")]),
             ]),
             TGSettingSection(title: t("Lista de chats"), rows: [
                 number("row_height", "Altura mínima de chats (px)", 0, 160, 0),
@@ -566,7 +597,8 @@ public final class TGSettings: ObservableObject {
                 toggle("list_avatars", "Fotos en la lista de chats"),
                 toggle("list_times", "Horas en la lista de chats"),
                 toggle("list_badges", "Contadores en la lista de chats"),
-                toggle("compact_list", "Compact chat list"),
+                // 5.1.1: «Tamaño de los chats» replaces «Lista de chats compacta»; «Normal» is Telegram's size.
+                number("list_size", "Chat size (%)", 70, 150, 70),
             ]),
             TGSettingSection(title: t("Mensajes y burbujas"), rows: [
                 choose("bubble_alignment", "Alineación de burbujas", [("direction", "Según remitente"), ("start", "Todas al inicio"),
@@ -577,6 +609,8 @@ public final class TGSettings: ObservableObject {
                 number("message_padding_y", "Relleno vertical de mensajes (px)", 0, 32, 0),
                 toggle("private_sender_names", "Nombres de remitentes en chats privados"),
                 toggle("bubble_border", "Bordes de burbujas"),
+                // 5.1.1: the search the app had until 5.1 (a sheet) instead of Telegram's, in the chat itself.
+                toggle("classic_chat_search", "Classic in-chat search"),
             ]),
             TGSettingSection(title: t("Colores de interfaz y mensajes"), rows: [
                 colour("title_color", "Color de títulos", "strong"),
@@ -717,11 +751,34 @@ public final class TGSettings: ObservableObject {
 
     // MARK: what a row does
 
+    /// 5.1: values on their way to the core, shown at once. A switch stayed as it was until the core answered and
+    /// then flipped; three quick «+» moved a size by one, each counting from the value still on screen.
+    @Published private(set) var pending: [String: JSONValue] = [:]
+
+    /// `row` as it will be once what is on its way is saved.
+    func live(_ row: TGSettingRow) -> TGSettingRow {
+        switch row {
+        case .toggle(let key, let label, _, let note):
+            if let on = pending[key]?.bool { return .toggle(key: key, label: label, on: on, note: note) }
+        case .number(let key, let label, _, let min, let max, let nonzeroMin):
+            if let value = pending[key]?.int { return .number(key: key, label: label, value: Int(value), min: min, max: max, nonzeroMin: nonzeroMin) }
+        default: break
+        }
+        return row
+    }
+
+    func live(_ section: TGSettingSection) -> TGSettingSection {
+        pending.isEmpty ? section : TGSettingSection(title: section.title, rows: section.rows.map(live))
+    }
+
     /// Saves `value` where `key` says.
     @discardableResult
     func set(_ key: String, _ value: JSONValue) async -> Bool {
         let parts = key.split(separator: ":", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return false }
+        pending[key] = value
+        // A later change of the same row keeps its own value shown; this one only clears what it put.
+        defer { if pending[key] == value { pending[key] = nil } }
         let name = parts[1]
         switch parts[0] {
         case "s": return await save(.object([name: value]))
@@ -729,6 +786,9 @@ public final class TGSettings: ObservableObject {
         case "l": return await saveLook(.object([name: value]))
         case "p":
             var merged = presentation
+            // 5.1: with the other presentation changes still on their way: each sent the whole object, and the
+            // second undid the first when both were tapped before the first answer.
+            for (other, shown) in pending where other.hasPrefix("p:") { merged[String(other.dropFirst(2))] = shown }
             merged[name] = value
             return await saveLook(.object(["presentation": .object(merged)]))
         case "m": return await saveProfile(name, value.string ?? "")
@@ -775,7 +835,7 @@ public final class TGSettings: ObservableObject {
     /// A row was tapped: its sheet, its form or its action.
     func tap(_ row: TGSettingRow) async {
         switch row {
-        case .toggle(let key, _, let on, _): await set(key, .bool(!on))
+        case .toggle(let key, _, let on, _): await set(key, .bool(!(pending[key]?.bool ?? on)))
         case .choice: show(.choose(row))
         case .number(let key, let label, let value, let min, let max, _):
             show(.prompt(TGSettingPrompt(key: key, title: label, value: String(value), placeholder: "", limit: 4, numeric: true, min: min, max: max)))
@@ -798,7 +858,7 @@ public final class TGSettings: ObservableObject {
     /// row's bounds (numericSlider and presentation.js number()).
     @discardableResult
     func number(_ row: TGSettingRow, _ typed: Int) async -> Bool {
-        guard case .number(let key, _, let value, let min, let max, let nonzeroMin) = row else { return false }
+        guard case .number(let key, _, let value, let min, let max, let nonzeroMin) = live(row) else { return false }
         var bounded = Swift.min(Swift.max(typed, min), max)
         if bounded != 0 && bounded < nonzeroMin { bounded = nonzeroMin }
         if bounded == value { return true }
@@ -807,7 +867,7 @@ public final class TGSettings: ObservableObject {
 
     /// «−» and «+» of «Clásico»: one more or one less; a size where zero is the usual one goes between zero and its least.
     func step(_ row: TGSettingRow, _ delta: Int) async {
-        guard case .number(_, _, let value, let min, _, let nonzeroMin) = row else { return }
+        guard case .number(_, _, let value, let min, _, let nonzeroMin) = live(row) else { return }
         let next: Int
         if min == 0 && delta > 0 && value == 0 { next = Swift.max(nonzeroMin, 1) }
         else if min == 0 && delta < 0 && value <= nonzeroMin { next = 0 }
@@ -1367,7 +1427,7 @@ public final class TGNotifications: ObservableObject {
     /// The account the sheet belongs to.
     private var account: String?
     private var saving = false
-    private var next: (() -> Void)?
+    private var steps = TGSheetSteps()
 
     init(store: TGStore) {
         self.store = store
@@ -1382,35 +1442,44 @@ public final class TGNotifications: ObservableObject {
     /// Another sheet waits for this one to go; the same one changes in place.
     private func show(_ new: TGNotifySheet, _ owner: String?) {
         account = owner
-        if let shown = sheet, shown.id != new.id {
-            next = { [weak self] in self?.sheet = new }
-            sheet = nil
+        if let shown = sheet, shown.id == new.id {
+            sheet = new
+        } else if sheet != nil || steps.closing {
+            wait { [weak self] in self?.sheet = new }
         } else {
             sheet = new
         }
     }
 
+    private func wait(_ work: @escaping () -> Void) {
+        steps.wait(work)
+        if sheet != nil {
+            steps.closing = true
+            sheet = nil
+        }
+    }
+
     /// The sheet went: what was waiting for it comes now.
     func sheetGone() {
-        let work = next
-        next = nil
-        work?()
+        while let work = steps.next() {
+            work()
+            if sheet != nil { break }
+        }
     }
 
     /// A choice of a sheet: it goes, then `work` starts.
     func then(_ work: @escaping @MainActor () async -> Void) {
-        if sheet == nil {
+        if sheet == nil && !steps.closing {
             Task { await work() }
             return
         }
-        next = { Task { await work() } }
-        sheet = nil
+        wait { Task { await work() } }
     }
 
     /// The account the sheet belongs to went: it goes too.
     func follow() {
         guard sheet != nil || question != nil, !current(account) else { return }
-        next = nil
+        steps.clear()
         sheet = nil
         question = nil
     }
@@ -1500,9 +1569,8 @@ public final class TGNotifications: ObservableObject {
                 TGHaptics.success()
             }
         }
-        if sheet != nil {
-            next = { [weak self] in self?.question = question }
-            sheet = nil
+        if sheet != nil || steps.closing {
+            wait { [weak self] in self?.question = question }
         } else {
             self.question = question
         }
@@ -1531,9 +1599,8 @@ public final class TGNotifications: ObservableObject {
                 TGHaptics.success()
             }
         }
-        if sheet != nil {
-            next = { [weak self] in self?.question = question }
-            sheet = nil
+        if sheet != nil || steps.closing {
+            wait { [weak self] in self?.question = question }
         } else {
             self.question = question
         }
@@ -1627,5 +1694,34 @@ public final class TGNotifications: ObservableObject {
         if contacts != form.contacts, await call(owner, { try await api.saveNotifyContacts(enabled: .bool(contacts), account: who) }) == nil { return false }
         TGHaptics.success()
         return true
+    }
+}
+
+
+/// 5.1: what waits for a sheet to finish going, in order. `closing` is true from the moment the model hides its
+/// sheet until the sheet says it went (or a second later, if the screen that showed it went away first and that
+/// never comes: then the old queue is dropped rather than run at some later, unrelated sheet).
+@MainActor struct TGSheetSteps {
+    private var queue: [() -> Void] = []
+    private var since: Date?
+
+    var closing: Bool {
+        get { since.map { Date().timeIntervalSince($0) < 1 } ?? false }
+        set { since = newValue ? Date() : nil }
+    }
+
+    mutating func wait(_ work: @escaping () -> Void) {
+        if since != nil && !closing { queue.removeAll() }
+        queue.append(work)
+    }
+
+    mutating func next() -> (() -> Void)? {
+        since = nil
+        return queue.isEmpty ? nil : queue.removeFirst()
+    }
+
+    mutating func clear() {
+        queue.removeAll()
+        since = nil
     }
 }

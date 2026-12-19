@@ -148,11 +148,12 @@ struct TGProfileStyleScreen: View {
     }
 
     private var icon: String? { field == .profile ? style.profileIcon : style.icon }
-    private var panel: Color { modern ? Color(uiColor: .secondarySystemGroupedBackground) : theme.panel }
-    private var background: Color { modern ? Color(uiColor: .systemGroupedBackground) : theme.background }
-    private var ink: Color { modern ? .primary : theme.text }
-    private var secondary: Color { modern ? .secondary : theme.secondary }
-    private var accent: Color { modern ? .blue : theme.controlStrong }
+    // 5.1: Moderno follows the chosen theme too; the system's greys and blue ignored the user's colours and dark themes.
+    private var panel: Color { theme.panel }
+    private var background: Color { theme.background }
+    private var ink: Color { modern ? theme.title : theme.text }
+    private var secondary: Color { theme.secondary }
+    private var accent: Color { theme.controlStrong }
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: modern ? 24 : theme.menuRadius, style: .continuous) }
 
     var body: some View {
@@ -207,7 +208,9 @@ struct TGProfileStyleScreen: View {
         .alert(store.t("Error"), isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
             Button(store.t("Cerrar"), role: .cancel) {}
         } message: { Text(saveError ?? "") }
-        .onChange(of: current) { _, active in if !active { sheet = nil; dismiss() } }
+        // 5.1: only its own picker goes here; the screen itself is dismissed once, by the empty body above. Two
+        // dismissals in one update could also take away whatever the presenting screen had up.
+        .onChange(of: current) { _, active in if !active { sheet = nil } }
     }
 
     private var header: some View {

@@ -7,8 +7,15 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -58,7 +65,7 @@ internal fun BoxScope.TGPlainDropdown(open: Boolean, close: () -> Unit, entries:
     val items = TGMenuEntries().apply(entries).items
     // 5.0.1: the icons and dividers callers pass (News' Refresh and Read, the endings) were dropped.
     val icons = items.any { it.icon != null }
-    val menu: @Composable () -> Unit = {
+    val list: @Composable () -> Unit = {
         DropdownMenu(open, close) {
             items.forEachIndexed { index, option ->
                 if (option.dividerBefore && index > 0) HorizontalDivider(color = theme.muted.copy(alpha = 0.25f))
@@ -70,5 +77,22 @@ internal fun BoxScope.TGPlainDropdown(open: Boolean, close: () -> Unit, entries:
             }
         }
     }
+    val menu: @Composable () -> Unit = if (theme.modern) list else ({ TGSystemMaterial(theme.dark, list) })
     if (theme.modern) TGModernMaterial(menu) else menu()
+}
+
+/** 5.1: Clásico's menus keep the system's look (Material You from Android 12) in the palette's brightness. With no
+ *  theme around them they took Material's fixed light colours, a pale menu over a dark palette with its red unreadable. */
+@Composable
+private fun TGSystemMaterial(dark: Boolean, content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val scheme = remember(dark, context) {
+        when {
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S ->
+                if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            dark -> darkColorScheme()
+            else -> lightColorScheme()
+        }
+    }
+    MaterialTheme(colorScheme = scheme, content = content)
 }

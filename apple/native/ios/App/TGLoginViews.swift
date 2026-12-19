@@ -15,7 +15,10 @@ struct TGLoginView: View {
     @State private var shakes = 0
     @State private var forward = true
     @State private var shown: TGStage = .phone
-    @FocusState private var focused: Bool
+    /// 5.1: the step whose field has the keyboard. One flag for every field was set before the steps swapped, so it
+    /// stayed on the field leaving and the keyboard went down with it and came back; now it moves to the new field
+    /// once that is on screen, and the keyboard stays up.
+    @FocusState private var focused: TGStage?
 
     private static let order: [TGStage] = [.signup, .phone, .qr, .code, .password, .error]
 
@@ -26,9 +29,9 @@ struct TGLoginView: View {
                 Group {
                     switch shown {
                     case .phone: phoneStep
-                    case .code: field(store.t("Codigo de Telegram"), text: $code, help: store.t("Te hemos enviado el codigo a Telegram o por SMS."),
+                    case .code: field(.code, store.t("Codigo de Telegram"), text: $code, help: store.t("Te hemos enviado el codigo a Telegram o por SMS."),
                                       content: .oneTimeCode, keyboard: .numberPad) { await store.submitCode(code) }
-                    case .password: field(store.t("Contraseña de verificacion en dos pasos"), text: $password, help: nil,
+                    case .password: field(.password, store.t("Contraseña de verificacion en dos pasos"), text: $password, help: nil,
                                           content: .password, keyboard: .default, secure: true) { await store.submitPassword(password) }
                     case .qr: qrStep
                     case .signup: signupStep
@@ -61,7 +64,9 @@ struct TGLoginView: View {
             // 5.0.1: the direction is drawn first, so the step leaving takes it too (going back, it slid the wrong way).
             forward = to >= from
             DispatchQueue.main.async { withAnimation(theme.spring) { shown = new } }
-            focused = [.code, .password, .phone].contains(new)
+        }
+        .onChange(of: shown) { _, new in
+            if [.code, .password, .phone].contains(new) { focused = new } else { focused = nil }
         }
         .onChange(of: store.failure) { _, failure in
             if failure != nil { withAnimation(theme.reduceMotion ? nil : .linear(duration: 0.4)) { shakes += 1 } }
@@ -71,14 +76,14 @@ struct TGLoginView: View {
     private var phoneStep: some View {
         VStack(spacing: 14) {
             TGHeading(store.t("Iniciar sesion"))
-            field(store.t("Numero de telefono"), text: $phone, help: store.t("Include + and your country calling code. Example: +1 202 555 0123"),
+            field(.phone, store.t("Numero de telefono"), text: $phone, help: store.t("Include + and your country calling code. Example: +1 202 555 0123"),
                   content: .telephoneNumber, keyboard: .phonePad) { await store.submitPhone(phone) }
             TGButton(store.t("Entrar con codigo QR")) { Task { await store.startQR() } }
             TGButton(store.t("New account")) { Task { await store.signupHelp() } }
         }
     }
 
-    private func field(_ label: String, text: Binding<String>, help: String?, content: UITextContentType, keyboard: UIKeyboardType,
+    private func field(_ step: TGStage, _ label: String, text: Binding<String>, help: String?, content: UITextContentType, keyboard: UIKeyboardType,
                        secure: Bool = false, submit: @escaping () async -> Void) -> some View {
         VStack(spacing: theme.emLength(0.8)) {
             TGLabeledField(label: label, help: help) {
@@ -87,9 +92,9 @@ struct TGLoginView: View {
                 }
                 .textContentType(content)
                 .keyboardType(keyboard)
-                .tgField(focused: focused)
+                .tgField(focused: focused == step)
                 .modifier(TGShake(shakes: CGFloat(shakes)))
-                .focused($focused)
+                .focused($focused, equals: step)
                 .submitLabel(.continue)
                 .onSubmit { Task { await submit() } }
                 .accessibilityLabel(label)
@@ -249,14 +254,19 @@ struct TGLockView: View {
                 triedDevice = true
                 try? await Task.sleep(nanoseconds: 350_000_000)
                 await store.unlockWithDevice()
+                // 5.1: Face ID refused or cancelled: the PIN field is ready to type in, as without it.
+                if store.locked { focused = true }
             } else {
                 focused = true
             }
         }
+        // 5.1: the last failure goes once the user types again, so it is not read as about the new PIN.
+        .onChange(of: pin) { _, value in if !value.isEmpty, store.failure != nil { store.failure = nil } }
     }
 
     private func unlock() {
-        guard !pin.isEmpty else { return }
+        // 5.1: Return while an attempt runs no longer sends the PIN a second time (a wrong one counted twice).
+        guard !pin.isEmpty, !store.busy else { return }
         let value = pin
         Task { await store.unlock(pin: value) }
     }
@@ -286,17 +296,25 @@ struct TGChooserView: View {
                                     }
                                 }
                                 Spacer(minLength: 0)
+                                // 5.1: the chosen account says it is opening while the core gets it ready.
+                                if store.chosen == account.key { TGSpinner(color: theme.muted).accessibilityHidden(true) }
                             }
                             .padding(theme.emLength(0.7))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(TGItemPressStyle())
+                        .accessibilityValue(store.chosen == account.key ? store.t("Conectando...") : "")
                         .tgSeparator(theme, style: index < store.accounts.count - 1 ? "dashed" : "none", color: theme.line)
                     }
                 }
                 .overlay(Rectangle().stroke(theme.line, lineWidth: 1))
                 .frame(maxWidth: theme.emLength(26))
                 .padding(.horizontal, theme.emLength(1))
+            }
+            // 5.1: a choice that failed says so here (it only buzzed).
+            if let failure = store.failure {
+                Text(failure).font(theme.ems(0.9)).foregroundStyle(theme.danger).multilineTextAlignment(.center)
+                    .padding(.horizontal, theme.emLength(1))
             }
             HStack(spacing: theme.emLength(0.4)) {
                 TGToggle(isOn: $ask, label: store.t("Choose account at startup when several are saved"))
@@ -305,7 +323,7 @@ struct TGChooserView: View {
             }
             .padding(.horizontal, 24).padding(.bottom, 12)
         }
-        .tgDisabledWhileBusy(store)
+        .tgDisabledWhileBusy(store, also: store.chosen != nil)
         .onAppear { ask = store.settings["ask_account_startup"]?.bool != false }
     }
 }
@@ -319,24 +337,23 @@ struct TGAccountAvatar: View {
 
     var body: some View {
         let size = theme.emLength(2.6)
-        AsyncImage(url: store.client.resource("/account-avatar", ["account": account.key])) { phase in
-            if let image = phase.image { image.resizable().scaledToFill().frame(width: size, height: size).clipShape(theme.buttonShape) }
-            else {
-                Group {
-                    if let initial = account.title.first(where: \.isLetter) {
-                        Text(String(initial).uppercased()).font(.system(size: size * 0.38, weight: .semibold))
-                    } else {
-                        Image(systemName: "person.fill").font(.headline)
-                    }
+        // 5.1: through the app's picture cache (AsyncImage kept nothing, so the initials showed each time first).
+        TGCachedImage(url: store.client.resource("/account-avatar", ["account": account.key]), side: size) {
+            Group {
+                if let initial = account.title.first(where: \.isLetter) {
+                    Text(String(initial).uppercased()).font(.system(size: size * 0.38, weight: .semibold))
+                } else {
+                    Image(systemName: "person.fill").font(.headline)
                 }
-                .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(LinearGradient(colors: [Color(hex: "#5caffa"), Color(hex: "#408acf")], startPoint: .top, endPoint: .bottom))
-                    .frame(width: size, height: size)
-                    .clipShape(Circle())
             }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(LinearGradient(colors: [Color(hex: "#5caffa"), Color(hex: "#408acf")], startPoint: .top, endPoint: .bottom))
+            .frame(width: size, height: size)
+            .clipShape(Circle())
         }
         .frame(width: size, height: size)
+        .clipShape(theme.buttonShape)
         .accessibilityHidden(true)
     }
 }

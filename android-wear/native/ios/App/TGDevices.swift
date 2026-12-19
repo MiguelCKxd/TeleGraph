@@ -42,6 +42,8 @@ private let tgSessionDays = [7, 30, 90, 183, 365]
 final class TGDevices: ObservableObject {
     /// nil while the core answers.
     @Published private(set) var sessions: [TGSession]?
+    /// 5.1: why the sessions could not be loaded. Before, a failure left «Cargando...» on screen for good.
+    @Published private(set) var failed: String?
     @Published private(set) var ttl = 0
     @Published var question: TGSettingQuestion?
     @Published var picking = false
@@ -73,9 +75,21 @@ final class TGDevices: ObservableObject {
     }
 
     func load() async {
-        guard let data = await call({ try await api.devices() }), let list = data["sessions"]?.array else { return }
-        sessions = list.map(TGSession.init)
-        ttl = data["ttl_days"]?.int.map { Int($0) } ?? 0
+        guard current() else { return }
+        failed = nil
+        do {
+            let data = try await api.devices()
+            guard current() else { return }
+            guard let list = data["sessions"]?.array else { throw URLError(.cannotParseResponse) }
+            sessions = list.map(TGSession.init)
+            ttl = data["ttl_days"]?.int.map { Int($0) } ?? 0
+        } catch {
+            guard !(error is CancellationError), current() else { return }
+            let message = store.failureText(error) ?? t("Error")
+            // With the sessions on screen a refresh that fails only says so; without them, the screen does.
+            if sessions == nil { failed = message } else { store.toast = message }
+            TGHaptics.error()
+        }
     }
 
     var mine: [TGSession] { sessions?.filter(\.current) ?? [] }
@@ -97,13 +111,23 @@ final class TGDevices: ObservableObject {
     var dayChoices: [Int] { tgSessionDays.contains(ttl) || ttl == 0 ? tgSessionDays : (tgSessionDays + [ttl]).sorted() }
 
     /// «Accept calls» or «Accept secret chats»: shown at once, put back if Telegram says no.
+    /// 5.1: it was only applied once the core answered, so the switch jumped back and then flipped again.
     func flag(_ session: TGSession, calls: Bool? = nil, secretChats: Bool? = nil) async {
+        guard let before = sessions?.first(where: { $0.id == session.id }) else { return }
+        setFlags(session.id, calls: calls, secretChats: secretChats)
         let ok = await call {
             try await api.deviceFlags(hash: .string(session.id), calls: calls.map { .bool($0) }, secretChats: secretChats.map { .bool($0) })
         }
-        guard ok != nil else { return }
+        guard ok == nil, let now = sessions?.first(where: { $0.id == session.id }) else { return }
+        // Put back only what this change set and nothing has changed since.
+        setFlags(session.id, calls: calls != nil && now.calls == calls ? before.calls : nil,
+                 secretChats: secretChats != nil && now.secretChats == secretChats ? before.secretChats : nil)
+    }
+
+    private func setFlags(_ id: String, calls: Bool?, secretChats: Bool?) {
+        guard calls != nil || secretChats != nil else { return }
         sessions = sessions?.map { item in
-            guard item.id == session.id else { return item }
+            guard item.id == id else { return item }
             var copy = item
             if let calls { copy.calls = calls }
             if let secretChats { copy.secretChats = secretChats }
@@ -217,7 +241,16 @@ struct TGDevicesScreen: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if devices.sessions == nil {
-                            TGEmpty(text: store.t("Cargando..."), busy: true).frame(minHeight: 120)
+                            if let failed = devices.failed {
+                                // 5.1: why it failed and «Retry», not «Cargando...» for good.
+                                VStack(spacing: theme.emLength(0.4)) {
+                                    TGEmpty(text: failed)
+                                    TGButton(store.t("Retry"), primary: true) { Task { await devices.load() } }
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 120)
+                            } else {
+                                TGEmpty(text: store.t("Cargando..."), busy: true).frame(minHeight: 120)
+                            }
                         } else {
                             classicSection(store.t("This device")) { ForEach(devices.mine) { classicCard($0) } }
                             classicSection(store.t("Other sessions")) {
@@ -315,28 +348,43 @@ struct TGDevicesScreen: View {
     // MARK: «Moderno»
 
     private var modernBody: some View {
-        Group {
+        // 5.1: the list is there while loading too, so a failure can be pulled to refresh (or retried) instead of
+        // leaving «Cargando...» for good.
+        List {
             if devices.sessions == nil {
-                HStack(spacing: 10) {
-                    ProgressView().tint(theme.secondary)
-                    Text(store.t("Cargando...")).font(theme.font(.body)).foregroundStyle(theme.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Section { modernStatus }
+                    .listRowBackground(Color.clear)
             } else {
-                List {
-                    sessionSections
-                    ttlSection
-                    scanSection
-                }
-                .listStyle(.insetGrouped)
-                .scrollContentBackground(.hidden)
-                .refreshable { await devices.load() }
+                sessionSections
+                ttlSection
+                scanSection
             }
         }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .refreshable { await devices.load() }
         .background(theme.background.ignoresSafeArea())
         .navigationTitle(store.t("Devices"))
         .navigationBarTitleDisplayMode(.inline)
         .tgBarBackground(theme)
+    }
+
+    /// While there are no sessions: loading, or why they could not be loaded and «Retry».
+    @ViewBuilder private var modernStatus: some View {
+        if let failed = devices.failed {
+            VStack(spacing: 12) {
+                Text(failed).font(theme.font(.body)).foregroundStyle(theme.secondary).multilineTextAlignment(.center)
+                Button(store.t("Retry")) { Task { await devices.load() } }
+                    .buttonStyle(.bordered).tint(theme.controlStrong).font(theme.font(.body, bold: true))
+            }
+            .frame(maxWidth: .infinity, minHeight: 120)
+        } else {
+            HStack(spacing: 10) {
+                ProgressView().tint(theme.secondary)
+                Text(store.t("Cargando...")).font(theme.font(.body)).foregroundStyle(theme.secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 120)
+        }
     }
 
     private func header(_ text: String) -> some View {

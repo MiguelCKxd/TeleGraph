@@ -77,6 +77,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -120,6 +121,46 @@ private fun tgHex(value: String): Color? = runCatching { Color(android.graphics.
 /** What a section heads while searching: its tab and its own title. */
 private fun TGSettingMatch.title(store: TGStore): String = listOf(store.t(tab.label), section.title).filter { it.isNotEmpty() }.distinct().joinToString(" · ")
 
+/** 5.1: the model of «Ajustes» as a bottom tab lives in the store (TGStore.tabModel), so going to another tab and back
+ *  neither loads it from nothing nor leaves the section chosen; a pushed «Ajustes» keeps its own. */
+@Composable
+private fun rememberSettingsModel(store: TGStore, account: String?): TGSettings {
+    val root = LocalTGTabRoot.current
+    return remember(account, root) { if (root) store.tabModel("settings") { TGSettings(store) } else TGSettings(store).apply { pushed = true } }
+}
+
+/** 5.1: the search built ~200 rows (and their words) on the main thread at every keystroke; it is made on another
+ *  thread now, the previous results staying until the new ones arrive. A section's own rows are still made here. */
+@Composable
+private fun rememberSettingSections(store: TGStore, settings: TGSettings, state: TGSettings.State, shell: TGState):
+    List<Pair<String, TGSettingSection>>? {
+    val searching = state.query.isNotBlank()
+    val section = if (searching) null else remember(state, shell.texts, shell.accounts, shell.lock) {
+        settings.sections(state.tab).map { it.title to it }
+    }
+    // 5.1: null until a search has its first results: «Sin resultados.» flashed at the first letter typed, and a new
+    // search started from the last one's results.
+    val found by produceState<List<Pair<String, TGSettingSection>>?>(null, searching, state, shell.texts, shell.accounts, shell.lock) {
+        if (searching) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            settings.matches(state.query).map { it.title(store) to it.section }
+        } else value = null
+    }
+    return section ?: found
+}
+
+/** 5.1: a first load that failed: its error and «Retry», instead of an endless «Cargando...». */
+@Composable
+private fun TGSettingsRetry(store: TGStore, settings: TGSettings, modern: Boolean) {
+    val theme = LocalTGTheme.current
+    Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(store.t("Error"), style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+        if (modern) TextButton({ store.launch { settings.load() } }) {
+            Text(store.t("Retry"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+        } else TGButton(store.t("Retry"), { store.launch { settings.load() } })
+    }
+}
+
 // ---- Clásico
 
 /** «Ajustes» in «Clásico»: «< Ajustes», the search, the tabs and the rows of the chosen one (settingsView). */
@@ -129,16 +170,14 @@ internal fun TGSettingsScreen(store: TGStore, tab: TGSettingsTab?, openChat: (TG
     val theme = LocalTGTheme.current
     val focus = LocalFocusManager.current
     val shell by store.state.collectAsState()
-    val settings = remember(shell.account) { TGSettings(store) }
+    val settings = rememberSettingsModel(store, shell.account)
     val state by settings.state.collectAsState()
-    LaunchedEffect(settings) { settings.load(tab) }
+    // 5.1: after «Usar», Settings of the new account opens on the section it was on.
+    LaunchedEffect(settings) { settings.load(tab ?: store.keptSettingsTab(shell.account, pushed = false)) }
     TGSettingsRoute(settings, state.route, openDevices)
     val searching = state.query.isNotBlank()
     // The texts change with the language (shell.texts), so the sections are made again.
-    val sections = remember(state, shell.texts, shell.accounts, shell.lock) {
-        if (searching) settings.matches().map { it.title(store) to it.section }
-        else settings.sections(state.tab).map { it.title to it }
-    }
+    val sections = rememberSettingSections(store, settings, state, shell)
     Box(Modifier.fillMaxSize()) {
         TGBackdrop(store)
         Column(Modifier.fillMaxSize()) {
@@ -158,11 +197,12 @@ internal fun TGSettingsScreen(store: TGStore, tab: TGSettingsTab?, openChat: (TG
                 })
             }
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = theme.emDp(2f))) {
-                if (!state.loaded || searching && sections.isEmpty()) item("empty") {
+                if (!state.loaded && state.failed) item("retry") { TGSettingsRetry(store, settings, modern = false) }
+                else if (!state.loaded || searching && sections.isNullOrEmpty()) item("empty") {
                     Box(Modifier.fillMaxWidth().height(120.dp)) {
-                        TGEmpty(store.t(if (!state.loaded) "Cargando..." else "Sin resultados."), busy = !state.loaded)
+                        if (!state.loaded || sections != null) TGEmpty(store.t(if (!state.loaded) "Cargando..." else "Sin resultados."), busy = !state.loaded)
                     }
-                } else itemsIndexed(sections, key = { index, _ -> "${state.tab}-$index-$searching" }) { _, (title, section) ->
+                } else itemsIndexed(sections.orEmpty(), key = { index, _ -> "${state.tab}-$index-$searching" }) { _, (title, section) ->
                     Column(Modifier.fillMaxWidth().tgSeparator(theme, "dashed", color = theme.line)
                         .padding(horizontal = theme.emDp(0.8f), vertical = theme.emDp(0.6f)),
                         verticalArrangement = Arrangement.spacedBy(theme.emDp(0.45f))) {
@@ -229,10 +269,12 @@ private fun TGClassicSettingRow(store: TGStore, settings: TGSettings, row: TGSet
     Box(Modifier.fillMaxWidth().settingAccessibility(store, settings, row, tap).then(whole)) {
         when (row) {
             is TGSettingRow.Toggle -> Column {
-                line { TGToggle(row.on, row.label) { tap() } }
+                line { TGToggle(row.on, row.label, enabled = !row.waiting) { tap() } }
                 if (row.note.isNotEmpty()) Text(row.note, style = theme.small(0.82f, theme.muted))
             }
-            is TGSettingRow.Choice -> stacked(row.shown) { TGButton(row.shown.ifEmpty { "…" }, tap, label = row.label + ": " + row.shown) }
+            is TGSettingRow.Choice -> stacked(row.shown) {
+                TGButton(row.shown.ifEmpty { "…" }, tap, enabled = !row.waiting, label = row.label + ": " + row.shown)
+            }
             is TGSettingRow.Field -> stacked(row.shown) { TGButton(row.shown, tap, label = row.label + ": " + row.shown) }
             is TGSettingRow.Number -> stacked(row.shown) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.2f))) {
@@ -310,15 +352,13 @@ internal fun TGModernSettingsScreen(store: TGStore, tab: TGSettingsTab?, openCha
     val haptic = LocalHapticFeedback.current
     val focus = LocalFocusManager.current
     val shell by store.state.collectAsState()
-    val settings = remember(shell.account) { TGSettings(store) }
+    val settings = rememberSettingsModel(store, shell.account)
     val state by settings.state.collectAsState()
-    LaunchedEffect(settings) { settings.load(tab) }
+    // 5.1: after «Usar», Settings of the new account opens on the section it was on.
+    LaunchedEffect(settings) { settings.load(tab ?: store.keptSettingsTab(shell.account, pushed = false)) }
     TGSettingsRoute(settings, state.route, openDevices)
     val searching = state.query.isNotBlank()
-    val sections = remember(state, shell.texts, shell.accounts, shell.lock) {
-        if (searching) settings.matches().map { it.title(store) to it.section }
-        else settings.sections(state.tab).map { it.title to it }
-    }
+    val sections = rememberSettingSections(store, settings, state, shell)
     val tabs = TGSettingsTab.entries
     val selected = tabs.indexOf(state.tab)
     TGModernMaterial {
@@ -354,8 +394,11 @@ internal fun TGModernSettingsScreen(store: TGStore, tab: TGSettingsTab?, openCha
                     },
                 )
                 if (state.query.isNotEmpty()) {
-                    Icon(Icons.Filled.Close, store.t("Cerrar"), tint = theme.muted, modifier = Modifier.size(20.dp)
-                        .clip(CircleShape).clickable(role = Role.Button) { settings.search("") })
+                    // 5.1: a 36 dp target around the 20 dp cross (it was the cross alone), within the field's height.
+                    Box(Modifier.size(36.dp).clip(CircleShape).clickable(role = Role.Button) { settings.search("") },
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Close, store.t("Cerrar"), tint = theme.muted, modifier = Modifier.size(20.dp))
+                    }
                 }
             }
             if (!searching) {
@@ -381,16 +424,19 @@ internal fun TGModernSettingsScreen(store: TGStore, tab: TGSettingsTab?, openCha
             }
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                if (!state.loaded || searching && sections.isEmpty()) item("empty") {
+                if (!state.loaded && state.failed) item("retry") { TGSettingsRetry(store, settings, modern = true) }
+                else if (!state.loaded || searching && sections.isNullOrEmpty()) item("empty") {
                     Row(Modifier.fillMaxWidth().height(120.dp), horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically) {
                         if (!state.loaded) {
                             CircularProgressIndicator(color = theme.secondary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(10.dp))
                         }
-                        Text(store.t(if (!state.loaded) "Cargando..." else "Sin resultados."), style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                        if (!state.loaded || sections != null) {
+                            Text(store.t(if (!state.loaded) "Cargando..." else "Sin resultados."), style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                        }
                     }
-                } else itemsIndexed(sections, key = { index, _ -> "${state.tab}-$index-$searching" }) { _, (title, section) ->
+                } else itemsIndexed(sections.orEmpty(), key = { index, _ -> "${state.tab}-$index-$searching" }) { _, (title, section) ->
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (title.isNotEmpty()) {
                             Text(title, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary), modifier = Modifier.semantics { heading() }.padding(start = 16.dp))
@@ -428,19 +474,21 @@ private fun TGModernSettingRow(store: TGStore, settings: TGSettings, row: TGSett
     }
     Box(Modifier.fillMaxWidth().settingAccessibility(store, settings, row, tap)) {
         when (row) {
-            is TGSettingRow.Toggle -> Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Switch, onClick = tap).then(padding),
+            is TGSettingRow.Toggle -> Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .clickable(enabled = !row.waiting, role = Role.Switch, onClick = tap).then(padding),
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(row.label, style = theme.style(TGTextStyle.BODY))
                     if (row.note.isNotEmpty()) Text(row.note, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
                 }
                 Spacer(Modifier.width(12.dp))
-                Switch(row.on, null, colors = SwitchDefaults.colors(checkedTrackColor = theme.controlStrong, checkedThumbColor = Color.White,
+                // 5.1: greyed in its place while its value is still on its way.
+                Switch(row.on, null, enabled = !row.waiting, colors = SwitchDefaults.colors(checkedTrackColor = theme.controlStrong, checkedThumbColor = Color.White,
                     uncheckedTrackColor = theme.secondary.copy(alpha = 0.4f), uncheckedThumbColor = Color.White,
                     uncheckedBorderColor = Color.Transparent))
             }
             is TGSettingRow.Choice, is TGSettingRow.Field -> {
-                val target = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = tap).then(padding)
+                val target = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = !row.waitingRow, role = Role.Button, onClick = tap).then(padding)
                 if (theme.scale >= 1.35f || androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f) {
                     Column(target) {
                         Text(row.label, style = theme.style(TGTextStyle.BODY))
@@ -454,32 +502,58 @@ private fun TGModernSettingRow(store: TGStore, settings: TGSettings, row: TGSett
                 }
             }
             is TGSettingRow.Number -> {
-                // The slider moves at once and saves where it stops.
+                // The slider moves at once and saves where it stops. 5.1: only while the finger is on it; then the
+                // saved value shows (a value the core refused stayed on screen as if saved).
                 var moving by remember(row) { mutableFloatStateOf(row.value.toFloat()) }
+                var sliding by remember(row) { mutableStateOf(false) }
+                val shownValue = if (sliding) moving else row.value.toFloat()
                 Column(padding) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(row.label, style = theme.style(TGTextStyle.BODY), modifier = Modifier.weight(1f))
-                        Text(moving.roundToInt().toString(), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong),
+                        Text(shownValue.roundToInt().toString(), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong),
                             modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClickLabel = row.label, onClick = tap)
                                 .padding(horizontal = 8.dp, vertical = 4.dp))
                     }
-                    Slider(moving, { moving = it }, valueRange = row.min.toFloat()..row.sliderMax.toFloat(),
-                        onValueChangeFinished = { store.launch { settings.number(row, moving.roundToInt()) } },
+                    Slider(shownValue, { sliding = true; moving = it }, valueRange = row.min.toFloat()..row.sliderMax.toFloat(),
+                        onValueChangeFinished = {
+                            val chosen = moving.roundToInt()
+                            // 5.1: the value let go stays until it is saved: the thumb jumped back to the old one
+                            // for a frame or two, then forward again.
+                            store.launch {
+                                try {
+                                    settings.number(row, chosen)
+                                } finally {
+                                    sliding = false
+                                }
+                            }
+                        },
                         colors = SliderDefaults.colors(thumbColor = theme.controlStrong, activeTrackColor = theme.controlStrong,
                             inactiveTrackColor = theme.secondary.copy(alpha = 0.3f)),
                         modifier = Modifier.semantics { contentDescription = row.label })
                 }
             }
-            is TGSettingRow.Colour -> Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = tap).then(padding),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(row.label, style = theme.style(TGTextStyle.BODY), modifier = Modifier.weight(1f))
-                Box(Modifier.size(26.dp).clip(CircleShape).background(tgHex(row.value) ?: theme.named(row.fallback))
-                    .border(1.dp, theme.line, CircleShape))
-                if (row.value.isNotEmpty()) TextButton({ store.launch { settings.colour(row, "") } },
-                    modifier = Modifier.semantics { contentDescription = store.t("Restablecer") + ": " + row.label }) {
-                    Text(store.t("Restablecer"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
-                } else Spacer(Modifier.width(6.dp))
-                chevron()
+            is TGSettingRow.Colour -> {
+                val controls: @Composable () -> Unit = {
+                    Box(Modifier.size(26.dp).clip(CircleShape).background(tgHex(row.value) ?: theme.named(row.fallback))
+                        .border(1.dp, theme.line, CircleShape))
+                    if (row.value.isNotEmpty()) TextButton({ store.launch { settings.colour(row, "") } },
+                        modifier = Modifier.semantics { contentDescription = store.t("Restablecer") + ": " + row.label }) {
+                        Text(store.t("Restablecer"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                    } else Spacer(Modifier.width(6.dp))
+                    chevron()
+                }
+                val target = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = tap).then(padding)
+                // 5.1: with large text the swatch, «Restablecer» and the chevron squeezed the label into a sliver;
+                // as the lists' choices, they go under it there.
+                if (theme.scale >= 1.35f || androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f) {
+                    Column(target) {
+                        Text(row.label, style = theme.style(TGTextStyle.BODY))
+                        Row(verticalAlignment = Alignment.CenterVertically) { controls() }
+                    }
+                } else Row(target, verticalAlignment = Alignment.CenterVertically) {
+                    Text(row.label, style = theme.style(TGTextStyle.BODY), modifier = Modifier.weight(1f))
+                    controls()
+                }
             }
             is TGSettingRow.Button -> Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = tap).then(padding),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -573,7 +647,11 @@ private fun TGSettingsSheets(store: TGStore, settings: TGSettings, modern: Boole
         }
         TGSettingsSheet.Folders -> key(sheet) { TGFoldersScreen(store, modern, gone) }
         TGSettingsSheet.News -> key(sheet) { TGNewsSettingsScreen(store, modern, gone) }
-        is TGSettingsSheet.Pick -> key(sheet) { TGSettingList(store, modern, sheet.title, sheet.items, gone, search = true) }
+        is TGSettingsSheet.Pick -> key(sheet) {
+            // 5.1: «Cancelar», a swipe down or back return to the form it came from with its changes.
+            TGSettingList(store, modern, sheet.title, sheet.items, gone, search = true,
+                onCancel = sheet.back?.let { back -> { settings.show(back) } })
+        }
         is TGSettingsSheet.Privacy -> key(sheet) { TGPrivacyForm(store, settings, sheet.rule, modern, gone) }
         is TGSettingsSheet.AutoSaveException -> key(sheet) { TGAutoSaveExceptionForm(store, settings, sheet.exception, modern, gone) }
     }
@@ -584,42 +662,62 @@ private fun TGSettingsSheets(store: TGStore, settings: TGSettings, modern: Boole
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TGSettingList(store: TGStore, modern: Boolean, title: String, items: List<TGSettingItem>, onGone: () -> Unit,
-                           note: String = "", search: Boolean = false) {
+                           note: String = "", search: Boolean = false, onCancel: (() -> Unit)? = null) {
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     // 4.3 (punto 21): a search field over the choices (a chat to add as an exception).
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val wanted = query.trim()
-    val shown = if (!search || wanted.isEmpty()) items else items.filter { it.text.contains(wanted, ignoreCase = true) }
+    // 5.1: filtered once per list or search, not on every recomposition of the sheet (thousands of chats).
+    val shown = remember(items, wanted, search) {
+        if (!search || wanted.isEmpty()) items else items.filter { it.text.contains(wanted, ignoreCase = true) }
+    }
+    // 5.1: rows keyed by what they stand for, so typing in the search moves rows instead of redrawing them all.
+    val rowKey: (Int) -> Any = { index -> shown[index].id ?: "row-$index" }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // 5.1: a second tap while the sheet went down ran the choice's work twice.
+    var chosen by remember { mutableStateOf(false) }
+    // 5.1: closing without a choice may lead somewhere else than a plain close (back to the form it came from).
+    val cancel = onCancel ?: onGone
     val then: (TGSettingItem?) -> Unit = { item ->
-        scope.launch { sheet.hide() }.invokeOnCompletion {
-            onGone()
-            if (item != null) store.launch(item.work)
+        if (!chosen) {
+            chosen = true
+            scope.launch { sheet.hide() }.invokeOnCompletion {
+                if (item != null) {
+                    onGone()
+                    store.launch(item.work)
+                } else cancel()
+            }
         }
     }
     if (!modern) {
-        TGSheet(onGone, sheet, title) {
+        TGSheet(cancel, sheet, title) {
             if (note.isNotEmpty()) {
                 Text(note, style = theme.small(0.9f, theme.muted), modifier = Modifier.padding(horizontal = theme.emDp(0.4f))
                     .padding(bottom = theme.emDp(0.4f)))
             }
             if (search) TGComposeField(store.t("Buscar"), query, { query = it }, modern = false, capitalize = false)
-            Column(Modifier.weight(1f, fill = false).tgSheetCap(0.6f).verticalScroll(rememberScrollState())) {
-                shown.forEach { item -> TGSheetItem((if (item.chosen) "✓ " else "") + item.text, item.danger) { then(item) } }
+            // 5.1: lazy: «Add exception» lists every chat, and composing them all at once froze the sheet.
+            LazyColumn(Modifier.weight(1f, fill = false).tgSheetCap(0.6f)) {
+                items(shown.size, key = rowKey) { index ->
+                    val item = shown[index]
+                    TGSheetItem((if (item.chosen) "✓ " else "") + item.text, item.danger) { then(item) }
+                }
             }
             TGSheetItem(store.t("Cancelar")) { then(null) }
         }
     } else {
-        TGToolModernSheet(sheet, title, store.t("Cancelar"), { then(null) }, onGone) {
-            Column(Modifier.weight(1f, fill = false).tgSheetCap(0.7f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp)) {
-                if (note.isNotEmpty()) {
+        TGToolModernSheet(sheet, title, store.t("Cancelar"), { then(null) }, cancel) {
+            // 5.1: lazy: «Add exception» lists every chat, and composing them all at once froze the sheet.
+            LazyColumn(Modifier.weight(1f, fill = false).tgSheetCap(0.7f),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
+                if (note.isNotEmpty()) item("note") {
                     Text(note, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary),
                         modifier = Modifier.padding(horizontal = 8.dp).padding(top = 4.dp, bottom = 8.dp))
                 }
-                if (search) TGComposeField(store.t("Buscar"), query, { query = it }, modern = true, capitalize = false)
-                shown.forEach { item ->
+                if (search) item("search") { TGComposeField(store.t("Buscar"), query, { query = it }, modern = true, capitalize = false) }
+                items(shown.size, key = rowKey) { index ->
+                    val item = shown[index]
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { then(item) }
                         .semantics { selected = item.chosen }.padding(horizontal = 8.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically) {
@@ -637,6 +735,14 @@ internal fun TGSettingList(store: TGStore, modern: Boolean, title: String, items
 @Composable
 internal fun TGSettingQuestion(store: TGStore, modern: Boolean, text: String, danger: Boolean, action: suspend () -> Unit, onGone: () -> Unit) {
     val theme = LocalTGTheme.current
+    // 5.1: two quick taps on «Confirm» (while the sheet went down) did it twice: two sign-outs, two wipes.
+    var confirmed by remember { mutableStateOf(false) }
+    val confirm: () -> Unit = {
+        if (!confirmed) {
+            confirmed = true
+            store.launch(action)
+        }
+    }
     if (!modern) {
         // The sheet's title is one line: a long question keeps its first sentence there and the rest underneath.
         val cut = Regex("(?<=[?.!])\\s+").find(text)?.range?.first
@@ -646,7 +752,7 @@ internal fun TGSettingQuestion(store: TGStore, modern: Boolean, text: String, da
             else -> store.t("Confirm") to text
         }
         TGChoices(title, onGone, listOf(
-            TGChoice(store.t("Confirm"), danger = danger) { store.launch(action) },
+            TGChoice(store.t("Confirm"), danger = danger) { confirm() },
             TGChoice(store.t("Cancelar")) {},
         ), note)
     } else {
@@ -658,7 +764,7 @@ internal fun TGSettingQuestion(store: TGStore, modern: Boolean, text: String, da
                 confirmButton = {
                     TextButton({
                         onGone()
-                        store.launch(action)
+                        confirm()
                     }) {
                         Text(store.t("Confirm"), style = theme.style(TGTextStyle.BODY, bold = true,
                             color = if (danger) theme.danger else theme.controlStrong))
@@ -688,8 +794,10 @@ private fun TGSettingPrompt(store: TGStore, settings: TGSettings, prompt: TGSett
 private fun TGSettingColour(store: TGStore, settings: TGSettings, row: TGSettingRow.Colour, modern: Boolean, onGone: () -> Unit) {
     val theme = LocalTGTheme.current
     var text by remember { mutableStateOf(row.value) }
+    // 5.1: while the field holds a colour half typed («#3a»), «Guardar» saved the last whole one without saying so.
+    var typing by remember { mutableStateOf(true) }
     val shown = tgHex(text.trim()) ?: if (text.isBlank()) theme.named(row.fallback) else null
-    val ready = text.isBlank() || Regex("#[0-9a-fA-F]{6}").matches(text.trim())
+    val ready = typing && (text.isBlank() || TG_COLOR.matches(text.trim()))
     TGComposeForm(store, row.label, store.t("Guardar"), modern, ready, { settings.colour(row, text) }, onGone) {
         Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(if (modern) 12.dp else 4.dp))
             .background(shown ?: Color.Transparent).border(1.dp, theme.line, RoundedCornerShape(if (modern) 12.dp else 4.dp)),
@@ -697,11 +805,12 @@ private fun TGSettingColour(store: TGStore, settings: TGSettings, row: TGSetting
             if (text.isBlank()) Text(store.t("Default"), style = theme.style(TGTextStyle.FOOTNOTE,
                 color = if ((shown ?: theme.background).luminance() > 0.5f) Color.Black else Color.White))
         }
-        TGColourSpectrum(text, theme.named(row.fallback), modern, row.label) { text = it }
+        TGColourSpectrum(text, theme.named(row.fallback), modern, row.label, onValid = { typing = it }) { text = it }
         if (row.value.isNotEmpty() || text.isNotBlank()) {
-            if (modern) TextButton({ text = "" }) {
+            val restore = { text = ""; typing = true }
+            if (modern) TextButton(restore) {
                 Text(store.t("Restablecer"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
-            } else TGButton(store.t("Restablecer"), { text = "" })
+            } else TGButton(store.t("Restablecer"), restore)
         }
     }
 }
@@ -713,10 +822,15 @@ private fun TGSettingReaction(store: TGStore, settings: TGSettings, sheet: TGSet
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // 5.1: one choice, even with a second tap while the sheet went down (it saved, and synced, twice).
+    var picked by remember { mutableStateOf(false) }
     val choose: (String?) -> Unit = { value ->
-        scope.launch { state.hide() }.invokeOnCompletion {
-            onGone()
-            if (value != null) store.launch { settings.react(value) }
+        if (!picked) {
+            picked = true
+            scope.launch { state.hide() }.invokeOnCompletion {
+                onGone()
+                if (value != null) store.launch { settings.react(value) }
+            }
         }
     }
     val grid: @Composable (List<String>) -> Unit = { values ->
@@ -822,8 +936,10 @@ private fun TGSettingHistory(store: TGStore, settings: TGSettings, sheet: TGSett
         } else TGButton(label, work, danger = danger, enabled = enabled)
     }
     val content: @Composable () -> Unit = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(if (modern) 10.dp else theme.emDp(0.4f))) {
-            if (sheet.rows.isNotEmpty()) {
+        // 5.1: lazy, with each entry keyed: a 90-day history composed every entry at once (the sheet froze), and
+        // after a delete the entries below kept the pictures of the ones that had been above them.
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(if (modern) 10.dp else theme.emDp(0.4f))) {
+            item("actions") { if (sheet.rows.isNotEmpty()) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     action(store.t(if (sheet.selecting) "Cancel" else "Select"), false, true) { settings.selecting(!sheet.selecting) }
                     if (sheet.selecting) action(store.t("Delete selected"), true, sheet.chosen.isNotEmpty()) {
@@ -836,8 +952,8 @@ private fun TGSettingHistory(store: TGStore, settings: TGSettings, sheet: TGSett
             } else {
                 Text(store.t(if (downloads) "No hay descargas." else "No hay notificaciones recientes."),
                     style = theme.style(TGTextStyle.BODY, color = theme.secondary))
-            }
-            sheet.rows.forEach { row ->
+            } }
+            itemsIndexed(sheet.rows, key = { index, row -> row.id?.let { "id-$it" } ?: "at-$index" }) { _, row ->
                 val id = row.id
                 val chosen = id != null && id in sheet.chosen
                 Column(Modifier.fillMaxWidth()
@@ -892,7 +1008,9 @@ private fun TGHistoryPicture(row: TGHistoryRow, modern: Boolean) {
     val theme = LocalTGTheme.current
     val shape = RoundedCornerShape(if (modern) 8.dp else 2.dp)
     val url = row.thumbnail
+    // 5.1: started again from this url's cache, not from the picture of the entry drawn here before.
     val picture by produceState(url?.let { mediaCache.get(it) }, url) {
+        value = url?.let { mediaCache.get(it) }
         if (value == null && url != null) value = fetchImage(url)?.also { mediaCache.put(url, it) }
     }
     Box(Modifier.size(44.dp).clip(shape).background(theme.text.copy(alpha = 0.08f)), contentAlignment = Alignment.Center) {
@@ -1054,7 +1172,8 @@ private fun TGPrivacyForm(store: TGStore, settings: TGSettings, start: TGPrivacy
                 val title = t(if (allow) "Always allow" else "Never allow")
                 Text(title + if (list.isEmpty() && chats == 0) "" else " · ${list.size + chats}",
                     style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.85f, theme.muted))
-                list.forEach { person ->
+                // 5.1: keyed, so removing one person does not redraw (and re-measure) everyone after it.
+                list.forEach { person -> key(person.id) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(person.name, style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(0.95f, theme.text),
                             modifier = Modifier.weight(1f))
@@ -1062,7 +1181,7 @@ private fun TGPrivacyForm(store: TGStore, settings: TGSettings, start: TGPrivacy
                             rule = if (allow) rule.copy(allow = rule.allow - person) else rule.copy(deny = rule.deny - person)
                         }, danger = modern)
                     }
-                }
+                } }
                 TGButton(t("Add exception"), { settings.pickPerson(rule, allow) })
             }
         }
@@ -1079,8 +1198,8 @@ private fun TGAutoSaveExceptionForm(store: TGStore, settings: TGSettings, start:
         TGComposeToggle(t("Photos"), exception.photos, { exception = exception.copy(photos = it) }, modern)
         TGComposeToggle(t("Videos"), exception.videos, { exception = exception.copy(videos = it) }, modern)
         if (exception.videos) {
-            TGSettingRadio(t("Maximum video size"), TG_AUTO_SAVE_SIZES.map { (value, label) -> TGSettingOption(value.toString(), label) },
-                exception.size.toString(), { value -> value.toLongOrNull()?.let { exception = exception.copy(size = it) } }, modern)
+            // 5.1: a size set elsewhere is among the choices (none was ticked).
+            TGSettingRadio(t("Maximum video size"), remember(start.size) { tgSizeOptions(start.size) }, exception.size.toString(), { value -> value.toLongOrNull()?.let { exception = exception.copy(size = it) } }, modern)
         }
         if (exception.existing) {
             TGButton(t("Remove"), { onGone(); store.launch { settings.removeAutoSaveException(exception.peer) } }, danger = true)

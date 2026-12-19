@@ -41,10 +41,12 @@ class SystemMenus(unittest.IsolatedAsyncioTestCase):
         self.assertIn('search: needsSearch', swift)
         self.assertNotIn('systemMenus', swift)
         kotlin = (ANDROID / 'TGSettingsViews.kt').read_text()
-        for modern in ('false', 'true'):
-            self.assertIn('if (search) TGComposeField(store.t("Buscar"), query, { query = it }, modern = ' + modern, kotlin)
+        # 5.1: Moderno's choices are a lazy list, the search field its first item.
+        self.assertIn('if (search) TGComposeField(store.t("Buscar"), query, { query = it }, modern = false', kotlin)
+        self.assertIn('if (search) item("search") { TGComposeField(store.t("Buscar"), query, { query = it }, modern = true', kotlin)
         self.assertIn('items.filter { it.text.contains(wanted, ignoreCase = true) }', kotlin)
-        self.assertIn('if (item != null) store.launch(item.work)', kotlin)
+        # 5.1: a choice closes the list and starts its work; closing without one may lead back to the form it came from.
+        self.assertIn('onGone()\n                    store.launch(item.work)\n                } else cancel()', kotlin)
         self.assertIn('if (item.danger) theme.danger else theme.text', kotlin)
         self.assertIn('semantics { selected = item.chosen }', kotlin)
         self.assertIn('semantics { selected = option.value == chosen }', kotlin)

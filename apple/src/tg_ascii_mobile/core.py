@@ -211,7 +211,7 @@ from .transcripts import MobileTranscripts
 from .sticker_editor import StickerEditor
 from .mini_apps import MiniApps
 from .ai_writer import AIWriter
-from . import store_restrictions
+from . import message_extras, send_rules, store_restrictions
 from .native_ui import NativeInterface, legacy_navigation, native_options, qr_matrix
 from .peer_style import PeerStyles
 
@@ -224,9 +224,12 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         self.siri_vocabulary = SiriVocabulary(self.root)
         self.system = system
         self.locale = locale
+        from tg_ascii.backend import TelegramBackend
+        # 5.1: «Forwarded from», views, signature, «via @bot» and reply quotes (message_extras.py). First, so
+        # a message the App Store restrictions below replace loses them with the rest of its content.
+        message_extras.install(TelegramBackend)
         # Only in the App Store review build: Telegram's iOS restrictions (store_restrictions.py).
         if store_restrictions.active():
-            from tg_ascii.backend import TelegramBackend
             from tg_ascii.i18n import tr
             store_restrictions.install(TelegramBackend, lambda: tr('No disponible'))
         # A plain selector loop for the worker thread. On iOS Toga installs an
@@ -378,6 +381,14 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
 
     # -- events to the UI -----------------------------------------------------
     def emit(self, kind, payload=None):
+        self.emit_event(kind, payload)
+        if kind in ('chats', 'chat', 'chat_patch') and self.stage == 'ready':
+            try:
+                self.publish_archived_unread(always=kind == 'chats')
+            except Exception:
+                pass  # a summary never stops the list
+
+    def emit_event(self, kind, payload=None):
         if kind in ('stage', 'lock'):
             news = getattr(self, '_watch_news', None)
             if news and (self.locked or self.stage != 'ready' or self.account != news.owner
@@ -870,6 +881,36 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
     def visible_chat_rows(self, archived=False):
         return [self.chat_json(chat, listed=True) for chat in self.visible_chats(archived)]
 
+    def dialog_badges(self):
+        """5.1: {peer: (unread mentions, unread reactions)} as Telegram's dialogs gave them with the last list,
+        kept per account (on its backend) and updated by what arrives and what is read here."""
+        backend = self.backend
+        return backend.__dict__.setdefault('dialog_badges', {}) if backend is not None and hasattr(backend, '__dict__') else {}
+
+    def clear_badges(self, peer):
+        """Reading a whole chat reads its mentions and reactions too."""
+        self.dialog_badges().pop(peer, None)
+
+    def archived_unread(self):
+        """5.1: the archive row's news: archived chats with something unread, whether any of them is unmuted
+        (Telegram's badge is grey when every one is muted), and ``total``, every archived chat this account's list
+        holds (the row shows while there is one)."""
+        archived = [chat for chat in self.chats if chat.archived]
+        unread = [chat for chat in archived if chat.unread or chat.unread_mark]
+        return {'chats': len(unread), 'unmuted': any(not chat.muted for chat in unread), 'total': len(archived)}
+
+    async def api_archived_unread(self):
+        """5.1: what the ``archived_unread`` event says, for a screen that opens after it."""
+        return self.archived_unread()
+
+    def publish_archived_unread(self, always=False):
+        """Sent after every ``chats`` event, and after ``chat``/``chat_patch`` when the summary changed."""
+        summary = self.archived_unread()
+        sent = self.__dict__.setdefault('_archived_unread_sent', {})
+        if always or sent.get(self.account) != summary:
+            sent[self.account] = summary
+            self.emit('archived_unread', summary)
+
     def chat_json(self, chat, *, listed=False):
         preview = self.previews.get(chat.id) or {}
         status, waiting = self.chat_status(chat, preview)
@@ -885,6 +926,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                         else self.draft_store.get(self.account, chat.id)) or {}
         photo = self.entity_photo_id(chat.entity) if listed else self.photo_id(chat.id)
         admin = getattr(chat.entity, 'admin_rights', None)
+        mentions, reactions = self.dialog_badges().get(chat.id, (0, 0))
+        # 5.1: «Ana: …» in a group's row, from its last message (never one's own, a service line or a pending one).
+        author = preview.get('author') if chat.kind == 'group' and not preview.get('out') else None
         return {'status': status,'id': chat.id, 'name': self.text(chat.name), 'unread': chat.unread, 'pinned': self.is_pinned(chat),
                 'kind': chat.kind, 'muted': chat.muted, 'archived': chat.archived,
                 'forum': bool(getattr(chat, 'forum', False) or getattr(chat.entity, 'forum', False)),
@@ -902,6 +946,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 'online': self._online_until(chat) > time.time(),
                 'unread_mark': chat.unread_mark, 'preview': self.text(preview.get('text', '')),
                 'out': preview.get('out', False), 'date': preview.get('date'),
+                'author': self.text(author) if author else None, 'mentions': mentions, 'reactions': reactions,
+                **{mark: bool(getattr(chat.entity, mark, False)) for mark in ('verified', 'scam', 'fake')},
                 'emojis': preview.get('emojis') or [],
                 'self': chat.id == getattr(getattr(self.backend, 'client', None), '_self_id', None),  # Saved Messages
                 'draft_emojis': [[str(doc), alt] for _, _, doc, alt in draft_record.get('custom', ())][:120],
@@ -935,6 +981,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         visual = message.media_kind in VISUAL_KINDS and message.media is not None
         width, height = media_dimensions(message.media) if visual else (0, 0)
         audio = audio_json(message)
+        if audio.get('voice') or audio.get('round'):
+            # 5.1: the dot of a voice or round message not played yet (api_played clears it).
+            audio['media_unread'] = bool(message_extras.of(message).get('media_unread'))
         # A voice message shows its player, not "[File] voice.ogg (size)".
         text = message.raw_text or '' if audio.get('voice') else message.text
         return {'id': message.id, 'sender': self.text(message.sender), 'text': self.text(text),
@@ -949,6 +998,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 'edited_at': _timestamp(message.edited_at), 'edited': message.edited_at is not None, 'protected': bool(message.protected or has_expiry(message)),
                 'reactions': [[str(value), count, chosen] for value, count, chosen in message.reactions],
                 'poll': poll_json(message.media), 'keyboard': keyboard_json(message.reply_markup),
+                # 5.1: a bot's reply keyboard, apart: apps before 5.1 drew every «keyboard» button under the message.
+                **reply_keyboard_json(message),
+                # 5.1: forward_from, views, post_author, via_bot and reply_quote, when Telegram sent them.
+                **{key: self.text(value) if isinstance(value, str) else value
+                   for key, value in message_extras.of(message).items()},
                 'custom_emojis': [[str(ident), alt] for ident, alt in (message.custom_emojis or ())][:200],
                 'custom_spans': message_emoji_spans(message, text, visual),
                 'sticker_id': self.sticker_id(message), **audio,
@@ -967,7 +1021,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         return {'url': str(url), 'site': clip(getattr(page, 'site_name', ''), 80),
                 'title': clip(getattr(page, 'title', ''), 200),
                 'description': clip(getattr(page, 'description', ''), 600),
-                'photo': getattr(page, 'photo', None) is not None}
+                'photo': getattr(page, 'photo', None) is not None,
+                # 5.1: the photo's size, so the card reserves its final shape before the photo arrives (0 unknown).
+                **dict(zip(('w', 'h'), webpage_photo_size(page)))}
 
     def sticker_id(self, message):
         """A sticker message's document (View pack from the message menu)."""
@@ -980,8 +1036,15 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         return str(document.id)
 
     def outbox_changed(self, account, peer):
-        self.emit('outbox', self.outbox_items(account, peer))
-        if account == self.account:  # the list's ◷ / ✓ for that chat
+        payload = self.outbox_items(account, peer)
+        self.emit('outbox', payload)
+        # 5.1: an upload's every step sends «outbox»; the list's ◷ / ✓ changes only with what is pending.
+        shape = tuple((item['key'], item['state'], item['error']) for item in payload['items'])
+        shapes = self.__dict__.setdefault('_outbox_shapes', {})
+        if account == self.account and shapes.get((account, peer)) != shape:  # the list's ◷ / ✓ for that chat
+            shapes[account, peer] = shape
+            while len(shapes) > 256:
+                shapes.pop(next(iter(shapes)))
             self.patch_chat(peer)
 
     def _sends_when_online(self, chat):
@@ -1044,8 +1107,22 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         return {'account': account, 'peer': peer,
                 'items': [{'key': item.key, 'text': self.text(item.preview(400)), 'state': item.state, 'files': bool(item.paths), 'full': item.text,
                            'error': item.error, 'reply_to': item.reply_to, 'created': item.created, 'thread_root': item.thread_root, 'topic_id': getattr(item, 'topic_id', None),
-                           'photo_quality': getattr(item, 'photo_quality', None)}
+                           'photo_quality': getattr(item, 'photo_quality', None), **self.outbox_media(item)}
                           for item in items]}
+
+    @staticmethod
+    def outbox_media(item):
+        """5.1: a pending message's files (``media``: staged key, kind, w, h, size each) and its upload
+        (``progress`` 0-100, -1 before it starts; ``sent``/``total`` bytes). Each step of the upload sends the
+        ``outbox`` event again, so the ring fills."""
+        from . import outbox_media
+        from .video_notes import VIDEO_NOTE
+        voice = bool(getattr(item, 'voice', 0))
+        round_video = getattr(item, 'photo_quality', None) == VIDEO_NOTE
+        media = [outbox_media.file_facts(path, voice, round_video) for path in item.paths]
+        progress = item.progress if item.state == 'sending' else -1
+        sent, total = outbox_media.progress_bytes(media, progress)
+        return {'media': media, 'progress': progress, 'sent': sent, 'total': total}
 
     def account_portrait(self, key):
         # The startup chooser reads only the portrait of a registered account.
@@ -1168,6 +1245,10 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if chat is not None:
             if not message.outgoing and not self.reading_message(key, peer, message):
                 chat.unread += 1
+                if message_extras.facts_of(message).get('mentioned'):
+                    badges = self.dialog_badges()
+                    mentions, reactions = badges.get(peer, (0, 0))
+                    badges[peer] = (mentions + 1, reactions)
             if not self.is_pinned(chat):
                 self.chats.remove(chat)
                 self.chats.insert(0, chat)
@@ -1365,7 +1446,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         text = ' '.join(preview_text(message).split())[:PREVIEW_LIMIT]
         self.previews[peer] = {'text': (('' if message.outgoing else '') + text), 'out': message.outgoing, 'id': message.id,
                                'emojis': [[str(ident), alt] for ident, alt in (message.custom_emojis or ())][:30],
-                               'date': _timestamp(message.date) or time.time()}
+                               'date': _timestamp(message.date) or time.time(), **preview_author(message)}
 
     def on_change(self, key, kind, payload):
         if kind == 'connection':
@@ -1553,25 +1634,35 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         before = dict(getattr(backend, '_presence', None) or {})
         captured = {}
 
+        inbox, badges = {}, {}
+
         async def tap(*args, **kwargs):
             async for dialog in original(*args, **kwargs):
+                # 5.1: where reading stopped, for the unread separator of the next opening.
+                inbox[dialog.id] = getattr(getattr(dialog, 'dialog', None), 'read_inbox_max_id', None) or 0
+                # 5.1: the «@» and reaction badges of the row.
+                counts = (getattr(getattr(dialog, 'dialog', None), 'unread_mentions_count', 0) or 0,
+                          getattr(getattr(dialog, 'dialog', None), 'unread_reactions_count', 0) or 0)
+                if any(counts):
+                    badges[dialog.id] = counts
                 message = dialog.message
                 if type(getattr(message, 'action', None)).__name__ == 'MessageActionHistoryClear':
                     # Telegram shows nothing for "history cleared".
                     captured[dialog.id] = {'text': '', 'out': False, 'date': _timestamp(getattr(message, 'date', None))}
                 elif message is not None:
-                    emojis = []
+                    emojis, author = [], {}
                     try:
                         # The desktop's own summary: captions, files, service
                         # actions, polls, articles... exactly as in a chat.
                         converted = backend.message(message)
                         text = preview_text(converted)
                         emojis = [[str(ident), alt] for ident, alt in (converted.custom_emojis or ())][:30]
+                        author = preview_author(converted)
                     except Exception:
                         text = getattr(message, 'message', '') or ''
                     captured[dialog.id] = {'text': ' '.join((text or '').split())[:PREVIEW_LIMIT],
                                            'out': bool(getattr(message, 'out', False)), 'id': getattr(message, 'id', 0), 'emojis': emojis,
-                                           'date': _timestamp(getattr(message, 'date', None))}
+                                           'date': _timestamp(getattr(message, 'date', None)), **author}
                 yield dialog
         client.iter_dialogs = tap
         try:
@@ -1597,6 +1688,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 pass
         if backend is not self.backend:
             return
+        for ident, maximum in inbox.items():
+            self.note_read_inbox(ident, maximum, backend)
+        backend.__dict__['dialog_badges'] = badges
         self.peer_styles.prepare(self)
         self.chats = chats
         self._clear_online_timers()
@@ -1724,7 +1818,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         self.histories[peer] = messages
         self.trim_histories(peer)
         self.emit('history', {'peer': peer, 'messages': self.peer_styles.rows(self, peer, messages),
-                              **self.translation_state(peer, messages)})
+                              **self.translation_state(peer, messages), **self.unread_after_open(peer, messages)})
         self.schedule_save()
 
     async def api_system_window(self, peer, account):
@@ -3113,9 +3207,14 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         self.trim_histories(peer)
         cached = self.histories.get(peer)
         chat = next((item for item in self.chats if item.id == peer), None)
+        # 5.1: where reading stopped, taken before this opening marks the chat as read.
+        unread = self.open_unread(peer, chat, cached or ())
         if read and chat is not None and (chat.unread or chat.unread_mark):
             chat.unread, chat.unread_mark = 0, False
-            self.emit('chat', self.chat_json(chat))
+            self.clear_badges(chat.id)
+            # 5.1: in place. As «chat» (news), the apps moved a chat just read to the top of their lists, and it
+            # jumped back to its real place with the next full list.
+            self.emit('chat_patch', self.chat_json(chat, listed=True))
         if self.backend is not None:
             self.peer_styles.prepare(self)
             AIWriter._prepare_chat_style(self, peer)
@@ -3124,11 +3223,119 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         elif self.stage == 'ready':
             # 5.0.1.1: opened before the account connected: read it once it is online.
             self.__dict__.setdefault('_history_waiting', set()).add(peer)
+            # 5.1: meanwhile the header shows what is known (history_when_online asks for the real one).
+            self.loop.create_task(self.refresh_header(peer))
         return {'peer': peer, 'messages': self.peer_styles.rows(self, peer, cached or []),
                 'draft': self.draft_record(peer),
                 'outbox': self.outbox_items(self.account, peer),
                 **self.translation_state(peer, cached or ()),
+                **unread, **self.open_send_rules(peer, chat),
                 'chat': self.chat_json(chat) if chat is not None else None}
+
+    def open_unread(self, peer, chat, messages):
+        """5.1: ``unread`` (Telegram's count), ``read_inbox_max_id`` (the newest incoming message read; None when
+        unknown) and ``first_unread`` (the first unread message's id when this page shows it, else None). The
+        boundary is kept until the history read for this opening arrives, whose event repeats it with the
+        newest page (unread_after_open)."""
+        count = int(getattr(chat, 'unread', 0) or 0)
+        inbox = getattr(self.backend, '__dict__', {}).get('read_inbox', {}).get(peer)
+        pending = self.__dict__.setdefault('_open_unread', {})
+        pending.pop(peer, None)
+        openings = self.__dict__.setdefault('_unread_openings', {})
+        openings.pop((self.account, peer), None)
+        if count > 0:
+            pending[peer] = (self.account, count, inbox)
+            # 5.1: kept for api_unread after this opening marks the chat as read (which moves the mark).
+            openings[self.account, peer] = (count, inbox)
+            while len(openings) > 64:
+                openings.pop(next(iter(openings)))
+        return unread_json(messages, count, inbox)
+
+    def unread_after_open(self, peer, messages):
+        """5.1: the first history event after an opening with unread messages repeats where reading stopped,
+        found in the page just read (the opening's answer may come from an older copy)."""
+        pending = self.__dict__.get('_open_unread', {})
+        entry = pending.get(peer)
+        if entry is None or entry[0] != self.account:
+            return {}
+        pending.pop(peer, None)
+        _, count, inbox = entry
+        return unread_json(messages, count, inbox)
+
+    async def learn_read_inbox(self, peer, backend):
+        """5.1: an opening with unread messages whose read mark is not known (the chat was not in the list's last
+        read) asks Telegram for it before this opening marks the chat as read, so api_unread can open there."""
+        from tg_ascii.secret_chats import is_secret_peer
+        pending = self.__dict__.get('_open_unread', {})
+        entry = pending.get(peer)
+        if entry is None or entry[0] != self.account or entry[2] is not None or is_secret_peer(peer):
+            return
+        account = self.account
+        try:
+            inbox = await asyncio.wait_for(read_inbox_of(backend, peer), 10)
+        except Exception:
+            return
+        if inbox is None or self.account != account or self.backend is not backend:
+            return
+        self.note_read_inbox(peer, inbox, backend)
+        if pending.get(peer) is entry:
+            pending[peer] = (account, entry[1], inbox)
+        openings = self.__dict__.get('_unread_openings', {})
+        if (account, peer) in openings and openings[account, peer][1] is None:
+            openings[account, peer] = (openings[account, peer][0], inbox)
+
+    async def api_unread(self, peer, account=None, limit=40):
+        """5.1: the page where reading stopped, for an opening whose ``first_unread`` is null although
+        ``unread`` > 0 (the unread messages begin before the newest page): up to 20 messages already read, then
+        up to ``limit`` (40 by default, 100 at most) after them, oldest first. Answers ``{'messages', 'more'
+        (newer ones follow: read on with ``newer``), 'unread', 'read_inbox_max_id', 'first_unread'}``. The chat's
+        copy becomes this page, as with ``context``. Without a known mark the page is empty."""
+        self.check_active_account(account)
+        peer = int(peer)
+        limit = max(1, min(int(limit), 100))
+        owner, backend = self.account, self.backend
+        if backend is None:
+            raise ValueError('The active account changed.')
+        chat = next((item for item in self.chats if item.id == peer), None)
+        count, inbox = self.__dict__.get('_unread_openings', {}).get(
+            (owner, peer), (int(getattr(chat, 'unread', 0) or 0), None))
+        if inbox is None:
+            inbox = getattr(backend, '__dict__', {}).get('read_inbox', {}).get(peer)
+        from tg_ascii.secret_chats import is_secret_peer
+        if inbox is None and not is_secret_peer(peer):
+            inbox = await asyncio.wait_for(read_inbox_of(backend, peer), 15)
+            self.check_backend_context(owner, backend)
+        if inbox is None:
+            return {'messages': [], 'more': False, 'unread': count, 'read_inbox_max_id': None,
+                    'first_unread': None, 'unread_above': False}
+
+        async def page():
+            before = await backend.older_messages(peer, inbox + 1) if inbox > 0 else []
+            after = await newer_messages(backend, peer, inbox, limit + 1)
+            return [*before[-20:], *after]
+        messages = await self.history_page(peer, asyncio.wait_for(page(), 30))
+        self.check_backend_context(owner, backend)
+        messages = sorted({message.id: message for message in messages}.values(), key=lambda message: message.id)
+        newer = [message for message in messages if message.id > inbox]
+        more = len(newer) > limit
+        if more:
+            messages = [message for message in messages if message.id <= newer[limit - 1].id]
+        self.histories[peer] = list(messages)
+        first = first_unread(messages, max(1, count), inbox)
+        if first is None and inbox == 0:  # nothing read yet: the page starts at the chat's beginning
+            first = next((message.id for message in messages if not message.outgoing), None)
+        return {'messages': self.peer_styles.rows(self, peer, messages), 'more': more,
+                'unread': count, 'read_inbox_max_id': inbox, 'first_unread': first, 'unread_above': False,
+                **self.translation_state(peer, messages)}
+
+    def note_read_inbox(self, peer, maximum, backend=None):
+        """5.1: this app read the chat up to ``maximum``: the next opening starts there."""
+        backend = backend if backend is not None else self.backend
+        if backend is None:
+            return
+        marks = backend.__dict__.setdefault('read_inbox', {})
+        if maximum > (marks.get(peer) or 0):
+            marks[peer] = maximum
 
     async def watch_reload(self, peer):
         """3.6: reload_and_read for the watch. Its answer does not wait for Telegram to mark the
@@ -3162,6 +3369,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
     async def reload_and_read(self, peer):
         """Returns the reading error, if any (see _reload_history)."""
         backend = self.backend
+        if backend is not None:
+            await self.learn_read_inbox(peer, backend)
         failure = await self.refresh_history(peer)
         if backend is None or backend is not self.backend or self.locked or self.is_forum_chat(peer):
             return failure
@@ -3170,6 +3379,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if incoming:
             try:
                 await backend.mark_read(peer, max(incoming))
+                self.note_read_inbox(peer, max(incoming), backend)
             except Exception:
                 pass
         return failure
@@ -3202,14 +3412,40 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         chat = next((item for item in self.chats if item.id == peer), None)
         if chat is not None and (chat.unread or chat.unread_mark):
             chat.unread, chat.unread_mark = 0, False
-            self.emit('chat', self.chat_json(chat))
+            self.clear_badges(chat.id)
+            self.emit('chat_patch', self.chat_json(chat, listed=True))
         history = self.histories.get(peer) or []
         incoming = [m.id for m in history if not m.outgoing]
         if incoming and self.backend is not None:
             from tg_ascii.pending_actions import Queued
-            result = await asyncio.wait_for(self.backend.mark_read(peer, max(incoming)), ACTION_TIMEOUT)
+            backend = self.backend
+            result = await asyncio.wait_for(backend.mark_read(peer, max(incoming)), ACTION_TIMEOUT)
+            self.note_read_inbox(peer, max(incoming), backend)
             return {'queued': isinstance(result, Queued)}
         return True
+
+    async def api_played(self, peer, id, account=None):
+        """5.1: a voice or round message just started playing: its dot goes (an ``edit`` event with the message)
+        and Telegram learns it was played, as its apps tell it. Only someone else's message has the dot."""
+        self.check_active_account(account)
+        peer, ident = int(peer), int(id)
+        backend = self.backend
+        found = [message for message in (self.histories.get(peer) or ()) if message.id == ident]
+        discussion = self.open_discussion
+        if discussion is not None and discussion[1] == peer and self.discussion_messages.get(ident) is not None:
+            found.append(self.discussion_messages[ident])
+        changed = [message for message in found if not message.outgoing and message_extras.mark_played(message)]
+        for message in changed[:1]:
+            self.emit('edit', {'peer': peer, 'message': self.peer_styles.rows(self, peer, [message])[0]})
+        if not changed or backend is None:
+            return {'played': bool(changed)}
+        from tg_ascii.secret_chats import is_secret_peer
+        if not is_secret_peer(peer):
+            try:
+                await mark_contents_read(backend, peer, ident)
+            except Exception:
+                pass  # the dot stays gone here; Telegram clears it with the next play elsewhere
+        return {'played': True}
 
     async def api_older(self, peer, before, account=None):
         self.check_active_account(account)
@@ -3225,6 +3461,31 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             self.record_history_change(peer, 'older', additions)
         return {'messages': self.peer_styles.rows(self, peer, messages), **self.translation_state(peer, messages)}
 
+    async def api_newer(self, peer, after, account=None, limit=60):
+        """5.1: the messages after ``after``, oldest first (at most ``limit``, 60 by default; 100 at most), to
+        read forward from a message reached by a jump (``context``) or from the first unread one. Answers
+        ``{'messages': [...], 'more': bool, ...}``; ``more`` is False once the page reaches the newest
+        message. The chat's copy grows with them when it holds ``after``, so live messages follow on."""
+        self.check_active_account(account)
+        account, backend = self.account, self.backend
+        peer, after = int(peer), int(after)
+        limit = max(1, min(int(limit), 100))
+        page = await self.history_page(peer, asyncio.wait_for(newer_messages(backend, peer, after, limit + 1), 30))
+        if self.locked or self.account != account or self.backend is not backend:
+            raise ValueError('The active account changed.')
+        page = sorted((message for message in page if message.id > after), key=lambda message: message.id)
+        more = len(page) > limit
+        messages = page[:limit]
+        history = self.histories.get(peer)
+        if history is not None and any(item.id == after for item in history):
+            known = {item.id for item in history}
+            additions = [message for message in messages if message.id not in known]
+            if additions:
+                history.extend(additions)
+                history.sort(key=lambda message: message.id)
+        return {'messages': self.peer_styles.rows(self, peer, messages), 'more': more,
+                **self.translation_state(peer, messages)}
+
     def check_active_account(self, account):
         if account is not None and account != self.account:
             raise ValueError('The active account changed.')
@@ -3239,14 +3500,20 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         return reply_to or thread_root
 
     @staticmethod
-    def outgoing_format(text, spans, custom, emojis=()):
-        from tg_ascii.message_tools import STYLES, formatted_entities
+    def outgoing_format(text, spans, custom, emojis=(), keep_pre=False):
+        """5.1: ``pre`` (a code block, its language as argument) is accepted too. It stays ``pre`` where this core
+        builds the entities itself (``keep_pre``: edits); elsewhere it goes as ``code`` while the shared core cannot
+        send code blocks."""
+        from tg_ascii.message_tools import STYLES
 
         formats = []
         for span in spans or ():
             start, end, style = int(span[0]), int(span[1]), str(span[2])
             argument = str(span[3]) if len(span) > 3 and span[3] else ''
-            if style in STYLES and 0 <= start < end <= len(text):
+            if style == 'pre' and 0 <= start < end <= len(text):
+                language = code_language(argument)
+                formats.append([start, end, 'pre', language] if keep_pre or 'pre' in STYLES else [start, end, 'code', ''])
+            elif style in STYLES and 0 <= start < end <= len(text):
                 formats.append([start, end, style, argument])
         custom = [[int(start), int(end), int(ident), str(alt)] for start, end, ident, alt in custom]
         position = 0
@@ -3256,12 +3523,12 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 custom.append([at, at + len(alt), int(ident), str(alt)])
                 position = at + len(alt)
         if formats or custom:
-            formatted_entities(text, [tuple(item) for item in formats], [tuple(item) for item in custom])  # rejects overlaps now
+            outgoing_entities(text, formats, custom)  # rejects overlaps now
         return formats, custom
 
     async def api_send(self, peer, text, reply_to=None, silent=False, schedule=None, spans=(), emojis=(), custom=(), account=None, thread_root=None, topic_id=None):
         """spans: text formatting [[start, end, style, argument]] (bold, italic, underline,
-        strike, spoiler, code, link, quote, collapsed_quote); emojis: custom emoji [[id, alt]]."""
+        strike, spoiler, code, pre, link, quote, collapsed_quote); emojis: custom emoji [[id, alt]]."""
         from tg_ascii.outbox import Pending
         reply_to = self.send_reply(peer, reply_to, thread_root, account)
         if topic_id is not None:
@@ -3279,10 +3546,44 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         return {'key': item.key}
 
     # -- conversation extras -------------------------------------------------------
+    def header_fallback(self, peer):
+        """5.1: the header Telegram's answer would have replaced: what the chat list already knows of the chat
+        (a person's last seen, «Bot», «Group», «Channel»), its «Join» bar and its last known sending rules,
+        marked ``fallback``. Sent when the header cannot be read, so the header is never left empty."""
+        from tg_ascii.i18n import tr
+        chat = next((item for item in self.chats if item.id == peer), None)
+        entity = getattr(chat, 'entity', None)
+        seconds = bool(self.prefs and self.prefs.values.get('show_seconds'))
+        status = ''
+        try:
+            from tg_ascii.telegram_actions import peer_activity
+            status = peer_activity(entity, seconds) if entity is not None else ''
+        except Exception:
+            status = ''
+        if not status and chat is not None:
+            status = {'group': tr('Group'), 'channel': tr('Channel')}.get(chat.kind, '')
+        can_join = False
+        try:
+            from tg_ascii.chat_capabilities import capabilities_for
+            can_join = bool(entity is not None and capabilities_for(entity=entity).can_join)
+        except Exception:
+            pass
+        rules = self.__dict__.get('_send_rules', {}).get((self.account, peer))
+        if rules is None:
+            try:
+                rules = send_rules.rules(entity)
+            except Exception:
+                rules = {}
+        rules = {**{'can_send': True, 'send_restriction': '', 'slow_mode': 0, 'slow_mode_until': 0}, **rules}
+        return {'peer': peer, 'status': self.text(status or ''), 'can_join': can_join, **rules, 'fallback': True}
+
     async def refresh_header(self, peer):
-        """Only the newest header query for this account and chat can publish."""
+        """Only the newest header query for this account and chat can publish. When the query fails, or there
+        is no connection to ask, the header from what is known is sent instead (header_fallback)."""
         account, backend = self.account, self.backend
         if backend is None:
+            if not self.locked and self.stage == 'ready':
+                self.emit('header', self.header_fallback(peer))
             return
         requests = self.__dict__.setdefault('_header_requests', {})
         key, token = (account, peer), object()
@@ -3301,21 +3602,65 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 pass
             # 5.0.1: a group or channel the account is not in offers «Join» in place of the composer.
             can_join = False
+            entity = header.get('activity_entity')
             try:
                 from tg_ascii.chat_capabilities import capabilities_for
-                can_join = bool(capabilities_for(entity=header.get('activity_entity')).can_join)
+                can_join = bool(capabilities_for(entity=entity).can_join)
             except Exception:
                 pass
-            self.emit('header', {'peer': peer, 'status': self.text(status or ''), 'can_join': can_join})
+            rules = await self.send_rules(peer, entity, backend)
+            if (self.account != account or self.backend is not backend or self.locked
+                    or requests.get(key) is not token):
+                return
+            self.emit('header', {'peer': peer, 'status': self.text(status or ''), 'can_join': can_join, **rules})
         except Exception:
+            if (self.account == account and self.backend is backend and not self.locked
+                    and requests.get(key) is token):
+                try:
+                    self.emit('header', self.header_fallback(peer))
+                except Exception:
+                    pass
             return
         finally:
             if requests.get(key) is token:
                 requests.pop(key, None)
 
+    async def send_rules(self, peer, entity, backend):
+        """5.1: can_send, send_restriction, slow_mode and slow_mode_until for the chat header (send_rules.py).
+        A group in slow mode reads its full record for the seconds, once per opening; without it the
+        composer stays as it is. Remembered for the next opening's answer, so the composer does not flicker."""
+        full = None
+        if entity is not None and send_rules.needs_full(entity):
+            try:
+                from telethon import functions, utils
+                request = functions.channels.GetFullChannelRequest(utils.get_input_channel(entity))
+                full = (await asyncio.wait_for(backend.client(request), 15)).full_chat
+            except Exception:
+                full = None
+        try:
+            rules = send_rules.rules(entity, full)
+        except Exception:
+            return {}
+        remembered = self.__dict__.setdefault('_send_rules', {})
+        remembered[self.account, peer] = {key: rules[key] for key in ('can_send', 'send_restriction', 'slow_mode')}
+        while len(remembered) > 256:
+            remembered.pop(next(iter(remembered)))
+        return rules
+
+    def open_send_rules(self, peer, chat):
+        """5.1: the opening's answer: what the last header said, else what the chat's entity already tells."""
+        remembered = self.__dict__.get('_send_rules', {}).get((self.account, peer))
+        if remembered is not None:
+            return dict(remembered)
+        try:
+            rules = send_rules.rules(getattr(chat, 'entity', None))
+        except Exception:
+            return {}
+        return {key: rules[key] for key in ('can_send', 'send_restriction', 'slow_mode')}
+
     async def api_draft(self, peer, account, text, formats=(), custom=(), reply=None, files=(), thread_root=None,
                         window_peer=None, photo_quality=None):
-        from tg_ascii.message_tools import formatted_entities
+        from tg_ascii.message_tools import STYLES, formatted_entities
         from tg_ascii.media_quality import validate_photo_quality
         photo_quality = validate_photo_quality(photo_quality)
         if account != self.account or self.stage != 'ready':
@@ -3331,7 +3676,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         text = str(text or '')
         if len(text) > 4096:
             raise ValueError('Draft exceeds 4096 characters.')
-        formats = [tuple(span) for span in formats]
+        # 5.1: a code block stays in the draft as inline code while the shared core cannot keep code blocks.
+        formats = [(span[0], span[1], 'code', '') if len(span) > 2 and span[2] == 'pre' and 'pre' not in STYLES
+                   else tuple(span) for span in formats]
         custom = [(start, end, int(ident), alt) for start, end, ident, alt in custom]
         formatted_entities(text, formats, custom)
         paths = [str(self.staged(key)) for key in files[:self.MAX_ATTACHMENTS]]
@@ -3412,7 +3759,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         self.emit('draft', {'account': self.account, 'peer': peer, 'record': self.draft_record(peer)})
         chat = next((item for item in self.chats if item.id == peer), None)
         if chat is not None:
-            self.emit('chat', self.chat_json(chat))
+            # 5.1: a draft changes the row, not its place (the list here does not move it either).
+            self.emit('chat_patch', self.chat_json(chat, listed=True))
 
     def set_draft(self, peer, record, thread_root=None):
         from tg_ascii.secret_chats import is_secret_peer
@@ -5437,20 +5785,25 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         message = self.message_json(result)
         return {'queued': False, 'message': message}
 
-    async def api_edit(self, peer, id, text=None, custom=(), media=None):
+    async def api_edit(self, peer, id, text=None, custom=(), media=None, formats=None):
         """Edits a message's text; 4.0.2: ``media``, a staged file, also replaces its photo (Telegram's edit of
         one's own photo), and without ``text`` its caption stays as it is, formatting included. The staged file
-        goes once Telegram has it; an edit stored to send later keeps it."""
+        goes once Telegram has it; an edit stored to send later keeps it.
+        5.1: ``formats``, [[start, end, style, argument]] as in ``api_send`` (``pre`` included), is the formatting
+        of the new text; given (even empty) with ``text``, the message keeps exactly that formatting."""
         extra = {'file': str(self.staged(media))} if media else {}
+        exact = text is not None and formats is not None
         if text is None:
             if not media:
                 raise ValueError('empty')
             original = await asyncio.wait_for(self.backend.checked_message(peer, id), ACTION_TIMEOUT)
             text = original.raw_text or ''
-        if custom:
-            from tg_ascii.message_tools import formatted_entities
-            _, spans = self.outgoing_format(text, (), custom)
-            extra['entities'] = formatted_entities(text, (), spans)
+        text = str(text)
+        if custom or exact:
+            spans, emojis = self.outgoing_format(text, formats if exact else (), custom, keep_pre=True)
+            if exact and len(spans) != len(formats):
+                raise ValueError('Invalid text formatting.')
+            extra['entities'] = outgoing_entities(text, spans, emojis)
         account = self.account
         # 4.3: the open chat shows one's own edit at once. Telegram does not always send this session the update
         # of an edit it made itself, and Android then kept the old text until the chat was opened again.
@@ -5552,6 +5905,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         marked = bool(getattr(chat, 'unread_mark', False))
         if chat is not None:
             chat.unread, chat.unread_mark = 0, False
+            self.clear_badges(chat.id)
             self.emit('chats', self.visible_chat_rows())
             self.schedule_save()
         if latest:
@@ -5661,9 +6015,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if text is not None:
             text = str(text)
             if spans or emojis or custom:
-                from tg_ascii.message_tools import formatted_entities
-                formats, custom_spans = self.outgoing_format(text, spans, custom, emojis)
-                entities = formatted_entities(text, [tuple(item) for item in formats], [tuple(item) for item in custom_spans])
+                formats, custom_spans = self.outgoing_format(text, spans, custom, emojis, keep_pre=True)
+                entities = outgoing_entities(text, formats, custom_spans)
         # A staged photo, video or file takes the place of the message's own (Telegram allows it while it waits).
         file = str(self.staged(media)) if media else None
         await asyncio.wait_for(self.backend.edit_scheduled(int(peer), int(id), schedule_moment(moment), text, entities,
@@ -6822,6 +7175,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         for peer in peers:
             if self._history_still_shown(peer):
                 self.loop.create_task(self._read_history_again(peer))
+                if peer == self.open_peer:
+                    self.loop.create_task(self.refresh_header(peer))  # 5.1: in place of header_fallback's
 
     async def refresh_history(self, peer):
         """Keep more loaded: a chat reloaded a few minutes ago, with the
@@ -6867,7 +7222,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         previous.sort(key=lambda message: message.id)
         del previous[:-400]
         self.emit('history', {'peer': peer, 'messages': self.peer_styles.rows(self, peer, previous),
-                              **self.translation_state(peer, previous)})
+                              **self.translation_state(peer, previous), **self.unread_after_open(peer, previous)})
         self.schedule_save()
 
     async def preload(self):
@@ -7753,6 +8108,55 @@ def translated_content(value):
             'formats': text_format_ranges(text, entities)}
 
 
+def code_language(value):
+    """5.1: a code block's language as Telegram takes it (``python``, ``c++``): one short word, or ''."""
+    value = str(value or '').strip()
+    return value[:32] if value and not any(character.isspace() for character in value) else ''
+
+
+def outgoing_entities(text, formats, custom=()):
+    """Telegram entities for [[start, end, style, argument]] (Python indexes) and custom emoji, as the shared core
+    builds them, plus 5.1's ``pre``: a code block (MessageEntityPre) with its language. A code block cannot overlap
+    anything, as inline code cannot: it is checked as ``code`` and then replaced."""
+    from telethon import types
+    from tg_ascii.message_tools import formatted_entities
+
+    blocks, spans = {}, []
+    for start, end, style, *rest in formats or ():
+        argument = rest[0] if rest else ''
+        if style == 'pre':
+            offset = len(text[:start].encode('utf-16-le')) // 2
+            blocks[offset, len(text[start:end].encode('utf-16-le')) // 2] = code_language(argument)
+            spans.append((start, end, 'code', ''))
+        else:
+            spans.append((start, end, style, argument))
+    entities = formatted_entities(text, spans, [tuple(item) for item in custom or ()])
+    if not blocks:
+        return entities
+    return [types.MessageEntityPre(entity.offset, entity.length, blocks[entity.offset, entity.length])
+            if type(entity) is types.MessageEntityCode and (entity.offset, entity.length) in blocks else entity
+            for entity in entities]
+
+
+def code_blocks(raw, entities):
+    """5.1: Telegram code blocks (MessageEntityPre) as (start, end, 'pre', language) in Python indexes."""
+    from telethon import types
+
+    blocks = [entity for entity in entities or () if isinstance(entity, types.MessageEntityPre)]
+    if not blocks:
+        return []
+    positions, offset = {0: 0}, 0
+    for index, character in enumerate(raw):
+        offset += 2 if ord(character) > 0xffff else 1
+        positions[offset] = index + 1
+    result = []
+    for entity in blocks:
+        start, end = positions.get(entity.offset), positions.get(entity.offset + entity.length)
+        if start is not None and end is not None and start < end:
+            result.append((start, end, 'pre', code_language(getattr(entity, 'language', ''))))
+    return result
+
+
 def text_format_ranges(raw, entities):
     from tg_ascii.links import browser_url, message_links
     from tg_ascii.message_tools import entity_spans
@@ -7761,7 +8165,11 @@ def text_format_ranges(raw, entities):
         spans, _emojis = entity_spans(raw, entities)
     except (AttributeError, TypeError, ValueError):
         spans = []
-    spans = [span for span in spans if span[2] != 'link']
+    spans = [span for span in spans if span[2] not in ('link', 'pre')]
+    try:
+        spans += code_blocks(raw, entities)
+    except (AttributeError, TypeError, ValueError):
+        pass
     for start, end, target in message_links(raw, entities):
         try:
             url = browser_url(target)
@@ -7853,9 +8261,35 @@ def audio_json(message):
     document = getattr(message.media, 'document', None)
     for attribute in getattr(document, 'attributes', None) or ():
         if type(attribute).__name__ == 'DocumentAttributeAudio':
-            return {'voice': bool(getattr(attribute, 'voice', False)), 'duration': int(getattr(attribute, 'duration', 0) or 0),
-                    'performer': getattr(attribute, 'performer', None), 'title': getattr(attribute, 'title', None)}
+            voice = bool(getattr(attribute, 'voice', False))
+            result = {'voice': voice, 'duration': int(getattr(attribute, 'duration', 0) or 0),
+                      'performer': getattr(attribute, 'performer', None), 'title': getattr(attribute, 'title', None)}
+            if voice:
+                result['waveform'] = waveform_json(getattr(attribute, 'waveform', None))
+            return result
     return {}
+
+
+def webpage_photo_size(page):
+    """A link preview's photo: its largest size's width and height; (0, 0) without a photo or sizes."""
+    photo = getattr(page, 'photo', None)
+    if photo is None:
+        return 0, 0
+    return media_dimensions(types.SimpleNamespace(photo=photo, document=None))
+
+
+WAVEFORM_BARS = 100  # what Telegram's apps record (5-bit levels, 0-31)
+
+
+def waveform_json(data):
+    """5.1: a voice message's waveform as Telegram sent it, decoded to its levels (0-31). Empty when it sent
+    none (an app draws a flat line)."""
+    if not isinstance(data, (bytes, bytearray)) or not data:
+        return []
+    # Telegram packs 5 bits a level, least significant bit first (Telethon's decoder drops the last level).
+    bits = int.from_bytes(bytes(data[:WAVEFORM_BARS * 2 * 5 // 8 + 1]), 'little')
+    count = min(len(data) * 8 // 5, WAVEFORM_BARS * 2)
+    return [(bits >> (5 * index)) & 31 for index in range(count)]
 
 
 def poll_attachment_kind(media):
@@ -7911,6 +8345,119 @@ def keyboard_json(markup):
         if line:
             result.append(line)
     return result or None
+
+
+def preview_author(message):
+    """5.1: {'author': short name} for the list's «Ana: …» of an incoming message, else {}; chat_json shows it only
+    in groups."""
+    if message.outgoing or message.service:
+        return {}
+    name = message_extras.facts_of(message).get('author') or message.sender
+    return {'author': str(name)[:64]} if name else {}
+
+
+async def newer_messages(backend, peer, after, limit):
+    """5.1: up to ``limit`` messages newer than ``after``, oldest first, converted as the history is."""
+    from telethon import types as tl
+    from tg_ascii.secret_chats import is_secret_peer
+    if is_secret_peer(peer):
+        chats = backend.secret_chats
+        session = chats.session_for_peer(peer)
+        return [chats._record_to_message(session, record) for record in session.messages
+                if record['id'] > after][:limit]
+    from tg_ascii.flood_control import read_with_flood_wait
+    raw = await read_with_flood_wait(backend, 'history', lambda: backend.client.get_messages(
+        peer, limit=limit, min_id=after, reverse=True))
+    await backend.resolve_missing_senders(raw)
+    messages = sorted((backend.message(item) for item in raw if isinstance(item, tl.Message)),
+                      key=lambda message: message.id)
+    maximum = getattr(backend, 'read_max', {}).get(peer, 0)
+    for message in messages:
+        message.read = message.outgoing and message.id <= maximum
+    return messages
+
+
+def unread_json(messages, unread, read_inbox):
+    """5.1: the opening's reading position. ``unread_above`` is true when there are unread messages but this
+    page does not reach the first one: ``unread`` (api_unread) opens there."""
+    first = first_unread(messages, unread, read_inbox)
+    return {'unread': unread, 'read_inbox_max_id': read_inbox, 'first_unread': first,
+            'unread_above': bool(unread and unread > 0 and first is None)}
+
+
+async def mark_contents_read(backend, peer, ident):
+    """Tells Telegram that one voice or round message was played (its dot goes away everywhere).
+
+    The desktop's helper lives in a Tk module that the phone builds leave out, so the phones keep their own."""
+    from telethon import functions, types as tl, utils
+
+    async def send():
+        if utils.resolve_id(peer)[1] is tl.PeerChannel:
+            entity = await backend.client.get_input_entity(peer)
+            await backend.client(functions.channels.ReadMessageContentsRequest(entity, [ident]))
+        else:
+            await backend.client(functions.messages.ReadMessageContentsRequest([ident]))
+    await asyncio.wait_for(send(), 30)
+
+
+async def read_inbox_of(backend, peer):
+    """Telegram's read mark for one chat (the newest incoming message read), from its dialog."""
+    from telethon import functions, types as tl
+    entity = await backend.client.get_input_entity(peer)
+    result = await backend.client(functions.messages.GetPeerDialogsRequest([tl.InputDialogPeer(entity)]))
+    for dialog in getattr(result, 'dialogs', None) or ():
+        value = getattr(dialog, 'read_inbox_max_id', None)
+        if type(value) is int:
+            return value
+    return None
+
+
+def first_unread(messages, unread, read_inbox=None):
+    """5.1: the id of the first unread incoming message in ``messages`` (oldest first), or None when the page
+    does not show it: Telegram counts as unread the incoming messages newer than ``read_inbox`` (the newest one
+    read). Without that id, the last ``unread`` incoming messages of the page are the unread ones."""
+    if not unread or unread <= 0 or not messages:
+        return None
+    incoming = sorted(message.id for message in messages if not message.outgoing)
+    if read_inbox is None:
+        return incoming[-unread] if len(incoming) >= unread else None
+    after = [ident for ident in incoming if ident > read_inbox]
+    if after and (min(message.id for message in messages) <= read_inbox or len(after) >= unread):
+        return min(after)
+    return None
+
+
+def reply_keyboard_json(message):
+    """5.1: a bot's reply keyboard (it takes the system keyboard's place), as ``{'reply_keyboard': {...}}``:
+    ``rows`` of buttons shaped as in ``keyboard`` (a tap is ``api_bot_button``; a ``text`` one sends its words
+    as a reply), with ``resize``, ``single_use``, ``persistent`` and ``placeholder``; or ``{'hide': True}`` when
+    the bot removes it and ``{'force_reply': True, 'placeholder': ...}`` when it asks for an answer. The newest
+    message carrying it decides. Empty when the message has none or it is meant for someone else."""
+    from tg_ascii.bot_buttons import button_action, button_supported
+    markup = getattr(message, 'reply_markup', None)
+    kind = type(markup).__name__
+    if (kind not in ('ReplyKeyboardMarkup', 'ReplyKeyboardHide', 'ReplyKeyboardForceReply')
+            or not getattr(message, 'keyboard_applicable', True)):
+        return {}
+    if kind == 'ReplyKeyboardHide':
+        return {'reply_keyboard': {'hide': True}}
+    placeholder = str(getattr(markup, 'placeholder', None) or '')
+    if kind == 'ReplyKeyboardForceReply':
+        return {'reply_keyboard': {'force_reply': True, 'placeholder': placeholder}}
+    rows = []
+    for r, row in enumerate(getattr(markup, 'rows', None) or ()):
+        line = []
+        for c, button in enumerate(getattr(row, 'buttons', None) or ()):
+            action, _ = button_action(button)
+            line.append({'text': str(getattr(button, 'text', '')), 'kind': action or '', 'row': r, 'column': c,
+                         'signature': bytes(button).hex(), 'supported': bool(button_supported(button))})
+        if line:
+            rows.append(line)
+    if not rows:
+        return {}
+    return {'reply_keyboard': {'rows': rows, 'resize': bool(getattr(markup, 'resize', False)),
+                               'single_use': bool(getattr(markup, 'single_use', False)),
+                               'persistent': bool(getattr(markup, 'persistent', False)), 'placeholder': placeholder}}
 
 
 # Telethon's Message properties of what carries no words, so a message for later of these keeps none.

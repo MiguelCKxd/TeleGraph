@@ -5,34 +5,55 @@ import SwiftUI
 
 @main
 struct TGASCIIWatchApp: App {
+    var body: some Scene {
+        WindowGroup { WatchRoot() }
+    }
+}
+
+/// The navigation, with the phone app's look and language and the watch's text size.
+struct WatchRoot: View {
     @State private var path: [ChatItem] = []
     @AppStorage("watchAccent") private var accent = ""
     @StateObject private var phone = Phone.shared
     @StateObject private var engine = Engine.shared
     @StateObject private var appearance = Appearance.shared
+    @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.locale) private var deviceLocale
 
-    var body: some Scene {
-        WindowGroup {
-            NavigationStack(path: $path) {
-                ChatListView(openChat: { path.append($0) })
-            }
-            .onChange(of: engine.own) { _, _ in path.removeAll() }
-            .onChange(of: engine.linked) { _, _ in path.removeAll() }
-            .environmentObject(phone)
-            .environmentObject(engine)
-            .environmentObject(appearance)
-            .tint(accent.isEmpty ? Theme.strong : Color(hex: accent))
-            .id(appearance.style)  // redraw when the phone's theme changes
-            // The phone's «Disable all animations»: screens change without motion.
-            .transaction { transaction in
-                if appearance.look.reduce_animations == true {
-                    transaction.animation = nil
-                    transaction.disablesAnimations = true
-                }
-            }
-            .task { await appearance.refresh() }
+    var body: some View {
+        // 5.1: the watch's larger text sizes (Settings > Display > Text Size and the accessibility sizes)
+        // enlarge the app's text too; it never shrinks below the phone app's own size.
+        Theme.textScale = Theme.scale(for: textSize)
+        let language = WatchLanguage.current
+        return NavigationStack(path: $path) {
+            ChatListView(openChat: { path.append($0) })
         }
+        .onChange(of: engine.own) { _, _ in path.removeAll() }
+        .onChange(of: engine.linked) { _, _ in path.removeAll() }
+        // 5.1: a chat of an account that is no longer the active one closes instead of failing on every refresh.
+        .onChange(of: engine.accountChanges) { _, _ in path.removeAll() }
+        .environmentObject(phone)
+        .environmentObject(engine)
+        .environmentObject(appearance)
+        .tint(accent.isEmpty ? Theme.strong : Color(hex: accent))
+        .id(WatchLayout(style: appearance.style, textSize: textSize))  // redraw when the phone's theme or the text size changes
+        // 5.1: dates in the phone app's language; the watch's own locale stays when it already speaks it. The
+        // direction stays the watch's: the system bar (clock, back button) follows the watch's language.
+        .environment(\.locale, language == WatchLanguage.device ? deviceLocale : Locale(identifier: language))
+        // The phone's «Disable all animations»: screens change without motion.
+        .transaction { transaction in
+            if appearance.look.reduce_animations == true {
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
+        }
+        .task { await appearance.refresh() }
     }
+}
+
+private struct WatchLayout: Hashable {
+    let style: Look
+    let textSize: DynamicTypeSize
 }
 
 /// The phone app's look (theme colours, text size, bold / italic, typeface),
@@ -90,7 +111,24 @@ enum Theme {
     @MainActor static var muted: Color { Color(hex: look.muted) }
     @MainActor static var strong: Color { Color(hex: UserDefaults.standard.string(forKey: "watchAccent").flatMap { $0.isEmpty ? nil : $0 } ?? look.strong) }
     @MainActor static func mono(_ size: CGFloat, bold: Bool = false) -> Font {
-        typeface(look.font, size: size * CGFloat(look.scale), bold: bold || look.bold, italic: look.italic)
+        typeface(look.font, size: size * CGFloat(look.scale) * textScale, bold: bold || look.bold, italic: look.italic)
+    }
+
+    /// The watch's text size on top of the phone app's (set by WatchRoot, which redraws every screen when it changes).
+    @MainActor static var textScale: CGFloat = 1
+
+    /// Up to the largest standard size the app keeps its design; beyond it the text grows step by step.
+    static func scale(for size: DynamicTypeSize) -> CGFloat {
+        switch size {
+        case .xxLarge: return 1.1
+        case .xxxLarge: return 1.2
+        case .accessibility1: return 1.35
+        case .accessibility2: return 1.5
+        case .accessibility3: return 1.65
+        case .accessibility4: return 1.8
+        case .accessibility5: return 2
+        default: return 1
+        }
     }
 
     /// 3.2: every phone typeface on watchOS, with Apple's own faces. The

@@ -128,14 +128,16 @@ import kotlinx.coroutines.launch
 /** «Noticias»: [openPost] goes to a channel at one of its messages, [close] back to the list of chats. */
 @Composable
 internal fun TGNewsScreen(store: TGStore, modern: Boolean, openPost: (TGChat, Long) -> Unit, close: () -> Unit) {
-    val shell by store.state.collectAsState()
+    // 5.1: only the account and the revision (the whole shell recomposed the feed on every toast or busy change).
+    val account by store.rememberShell { it.account }
+    val revision by store.rememberShell { it.revision }
     // Another account has other news: the model starts again.
-    val news = remember(shell.account) { TGNews.feed(store) }
+    val news = remember(account) { TGNews.feed(store) }
     val state by news.state.collectAsState()
     val links = rememberLinkOpener()
     var preview by remember(news) { mutableStateOf<TGNewsPost?>(null) }
     // The store keeps the page request alive even if the user switches tabs.
-    LaunchedEffect(news, shell.revision) { store.launch { news.appear() } }
+    LaunchedEffect(news, revision) { store.launch { news.appear() } }
     LaunchedEffect(news) {
         tgNewsCommands.collect { command ->
             store.launch { if (command == "refresh") news.refresh() else news.choose(command) }
@@ -187,6 +189,9 @@ private fun TGNewsAdWatch(list: LazyListState, news: TGNews, page: TGNewsPage) {
     }
 }
 
+/** 5.1: the posts' decoded previews, by post and preview. */
+private val tgNewsPreviews = android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(128)
+
 /** The feed measures its one thumbnail at both ends of the transition. */
 private data class TGNewsThumbnail(val heightPerWidth: Float?)
 
@@ -211,13 +216,18 @@ private fun TGNewsMedia(store: TGStore, news: TGNews, post: TGNewsPost, modern: 
     var viewer by remember { mutableStateOf<TGViewerRequest?>(null) }
     viewer?.let { request -> TGViewer(store, request, modern) { viewer = null } }
     // Keep the decoded image (and its blurred preview) mounted while the frame grows and moves.
-    val preview = remember(post.preview) {
-        post.preview?.let { text ->
+    // 5.1: the small preview was decoded (Base64 and BitmapFactory) on the main thread by every row as it came
+    // into view; it is decoded apart once and kept by the post.
+    val previewKey = post.preview?.let { post.key + ":" + it.hashCode() }
+    val preview by produceState(previewKey?.let { tgNewsPreviews.get(it) }, previewKey) {
+        val text = post.preview
+        if (previewKey == null || text == null) { value = null; return@produceState }
+        value = tgNewsPreviews.get(previewKey) ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             runCatching {
                 val bytes = android.util.Base64.decode(text, android.util.Base64.DEFAULT)
                 android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
             }.getOrNull()
-        }
+        }?.also { tgNewsPreviews.put(previewKey, it) }
     }
     val image = picture ?: preview
     val size = if (progress != null) Modifier.layoutId(TGNewsThumbnail(image?.let { it.height.toFloat() / it.width }))
@@ -406,8 +416,11 @@ private fun TGNewsFeed(store: TGStore, news: TGNews, state: TGNews.State, action
         if (!modern) TGBackdrop(store)
         Column(Modifier.fillMaxSize().then(if (modern) Modifier.background(theme.background) else Modifier)) {
             TGNewsBar(store, news, state, modern, close)
+            // 5.1: each section keeps its place; the list state lived inside key(section), so going back to a
+            // section returned to its top.
+            val lists = remember(news) { HashMap<Any?, androidx.compose.foundation.lazy.LazyListState>() }
             key(state.section) {
-                val list = rememberLazyListState()
+                val list = lists.getOrPut(state.section) { androidx.compose.foundation.lazy.LazyListState() }
                 val format = rememberNewsFormat(list, state.settings.expanded)
                 TGNewsAdWatch(list, news, page)
                 val entries: @Composable () -> Unit = {
@@ -555,12 +568,15 @@ private fun TGNewsSearch(store: TGStore, value: String, modern: Boolean, change:
         .background(theme.panel).heightIn(min = 44.dp).padding(start = 16.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Filled.Search, null, Modifier.size(20.dp), tint = theme.secondary)
-        BasicTextField(value, change, Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 10.dp)
+        // 5.1: the field keeps its own text (tgEchoField): the feed's query comes back a frame late through the model's
+        // state, and fast typing lost letters and the keyboard's composition, as Clásico's TGInput no longer does.
+        val (field, edit) = tgEchoField(value, change)
+        BasicTextField(field, edit, Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 10.dp)
             .semantics { contentDescription = hint }, singleLine = true,
             textStyle = theme.style(TGTextStyle.BODY), cursorBrush = SolidColor(theme.controlStrong),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }), decorationBox = { inner ->
-                Box { if (value.isEmpty()) Text(hint, style = theme.style(TGTextStyle.BODY, color = theme.secondary)); inner() }
+                Box { if (field.text.isEmpty()) Text(hint, style = theme.style(TGTextStyle.BODY, color = theme.secondary)); inner() }
             })
         if (value.isNotEmpty()) IconButton({ change("") }) {
             Icon(Icons.Filled.Close, store.t("Cancelar"), tint = theme.controlStrong)
@@ -598,6 +614,7 @@ private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, progress: 
     val more = store.t("More like this")
     val less = store.t("Less like this")
     var shift by remember { mutableFloatStateOf(0f) }
+    val settle = rememberCoroutineScope()
     val hold = { actions.preview(post) }
     val chat = news.chat(post)
     val color = if (modern) theme.controlStrong else theme.strong
@@ -623,6 +640,7 @@ private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, progress: 
                         if (!dragging && delta.getDistance() > viewConfiguration.touchSlop) {
                             if (abs(delta.y) >= abs(delta.x)) break
                             dragging = true
+                            settle.coroutineContext[kotlinx.coroutines.Job]?.children?.forEach { it.cancel() }
                         }
                         if (dragging) {
                             point.consume()
@@ -634,12 +652,20 @@ private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, progress: 
                             break
                         }
                     }
-                } finally { shift = 0f }
+                } finally {
+                    // 5.1: back from where the finger left it, with the theme's spring (it jumped back at once).
+                    val from = shift
+                    if (from != 0f) settle.launch {
+                        androidx.compose.animation.core.animate(from, 0f, animationSpec = theme.spring()) { value, _ -> shift = value }
+                    }
+                }
             }
         }) {
             if (shift != 0f) {
                 val right = shift > 0
-                Column(Modifier.align(if (right) Alignment.CenterStart else Alignment.CenterEnd)
+                // 5.1: the finger's shift is on screen, not in the layout's direction: in right-to-left layouts the
+                // hint showed on the side the post covered.
+                Column(Modifier.align(if (right) androidx.compose.ui.AbsoluteAlignment.CenterLeft else androidx.compose.ui.AbsoluteAlignment.CenterRight)
                     .padding(6.dp).width(100.dp).clip(RoundedCornerShape(15.dp))
                     .background(color.copy(alpha = 0.13f)).padding(8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
@@ -746,7 +772,7 @@ private fun TGNewsPostLayout(progress: State<Float>, modifier: Modifier, avatar:
         val short = children[2].measure(Constraints(maxWidth = compactWidth))
         val long = children[3].measure(Constraints(maxWidth = expandedWidth))
         val photoHeight = if (media == null) 0 else {
-            val ratio = (media.layoutId as TGNewsThumbnail).heightPerWidth
+            val ratio = (media.layoutId as? TGNewsThumbnail)?.heightPerWidth
             ratio?.let { (expandedWidth * it).roundToInt().coerceAtMost(320.dp.roundToPx()) } ?: 180.dp.roundToPx()
         }
         val photo = media?.measure(Constraints.fixed(lerp(square, expandedWidth, t), lerp(square, photoHeight, t)))
@@ -845,13 +871,23 @@ private fun TGNewsPreview(store: TGStore, news: TGNews, post: TGNewsPost, action
     val theme = LocalTGTheme.current
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var posts by remember(post.key) { mutableStateOf(news.fallbackPreview(post)) }
+    // 5.1: one action per peek. A quick second tap ran it twice before the sheet went: «Less like this» twice hid the
+    // post for good, without the chance to undo it.
+    var acted by remember(post.key) { mutableStateOf(false) }
+    val act: (() -> Unit) -> Unit = { work ->
+        if (!acted) {
+            acted = true
+            gone()
+            work()
+        }
+    }
     LaunchedEffect(post.key) {
         val recent = news.preview(post)
         if (recent.isNotEmpty()) posts = (recent + post).distinctBy { it.id }.sortedBy { it.id }
     }
     val content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
         val chat = news.chat(post)
-        Row(Modifier.fillMaxWidth().clickable { gone(); actions.channel(post) }.padding(horizontal = 16.dp, vertical = 6.dp),
+        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { act { actions.channel(post) } }.padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             val shown = if (chat.photo == null) chat.copy(photo = "") else chat
             if (modern) TGModernChatAvatar(store, shown, 36.dp) else TGChatAvatar(store, shown, 36.dp)
@@ -878,12 +914,12 @@ private fun TGNewsPreview(store: TGStore, news: TGNews, post: TGNewsPost, action
             }
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp)) {
-            TGNewsButton("👍 " + store.t("More like this"), modern) { gone(); news.more(post) }
+            TGNewsButton("👍 " + store.t("More like this"), modern) { act { news.more(post) } }
             TGEditDivider(modern)
-            TGNewsButton("👎 " + store.t("Less like this"), modern) { gone(); news.less(post) }
+            TGNewsButton("👎 " + store.t("Less like this"), modern) { act { news.less(post) } }
             if (!post.protected) {
                 TGEditDivider(modern)
-                TGNewsButton(store.t("Compartir"), modern) { gone(); news.share(post) }
+                TGNewsButton(store.t("Compartir"), modern) { act { news.share(post) } }
             }
         }
     }
@@ -915,8 +951,8 @@ private fun TGNewsSettingLink(label: String, value: String, modern: Boolean, cli
 /** Shared by Settings and the News tab, both pointing at the active account's feed model. */
 @Composable
 internal fun TGNewsSettingsScreen(store: TGStore, modern: Boolean, onGone: () -> Unit) {
-    val shell by store.state.collectAsState()
-    val news = remember(shell.account) { TGNews.feed(store) }
+    val account by store.rememberShell { it.account }
+    val news = remember(account) { TGNews.feed(store) }
     val state by news.state.collectAsState()
     val settings = state.settings
     val theme = LocalTGTheme.current

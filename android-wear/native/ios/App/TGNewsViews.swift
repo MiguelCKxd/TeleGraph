@@ -30,7 +30,11 @@ private struct TGNewsFeed: View {
     init(store: TGStore, modern: Bool) {
         self.store = store
         self.modern = modern
-        _news = StateObject(wrappedValue: TGNews.feed(store))
+        let feed = TGNews.feed(store)
+        _news = StateObject(wrappedValue: feed)
+        // 5.1: it started empty, so a screen made again (a tab switch) ran a search for "" before the real query was
+        // put back, dropping the results of the search on screen. It starts from the feed's own query now.
+        _search = State(initialValue: feed.query)
     }
 
     @State private var search = ""
@@ -715,6 +719,9 @@ private struct TGNewsPostRow: View {
 }
 
 /// Measure the full text only for long posts so a short post never offers an empty expansion.
+/// 5.1: whether the text is cut was measured after the row was drawn, so «Show more» came a layout pass late and
+/// rows grew after appearing (when scrolling back too). The measurement is now part of the row's own layout
+/// (TGNewsExcerptLayout): the row has its final height in the first pass.
 @available(iOS 17.0, *)
 private struct TGNewsExcerpt: View {
     let text: String
@@ -723,24 +730,65 @@ private struct TGNewsExcerpt: View {
     let compact: Bool
     let expand: () -> Void
     @Environment(\.tgTheme) private var theme
-    @State private var shown: CGFloat = 0
-    @State private var full: CGFloat = 0
+    /// The button has room (the text is cut): only then can it be tapped or read out.
+    @State private var cut = false
     var body: some View {
-        Text(text).font(font).foregroundStyle(theme.text)
-            .lineLimit(compact ? 3 : 10)
-            .fixedSize(horizontal: false, vertical: true)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shown = $0 }
-            .background {
-                if !compact {
-                    // 5.0.1: one line more than shown is enough to know whether it is cut; the whole post
-                    // (up to 4096 characters) was laid out a second time for every expanded row.
-                    Text(text).font(font).lineLimit(11).fixedSize(horizontal: false, vertical: true)
-                        .hidden().accessibilityHidden(true)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { full = $0 }
-                }
-            }
-        if !compact, shown > 0, full > shown + 1 {
+        TGNewsExcerptLayout(compact: compact, spacing: 7) {
+            Text(text).font(font).foregroundStyle(theme.text)
+                .lineLimit(compact ? 3 : 10)
+                .fixedSize(horizontal: false, vertical: true)
             Button(label, action: expand).font(font).foregroundStyle(theme.controlStrong)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .clipped()
+                .onGeometryChange(for: Bool.self) { $0.size.height > 1 } action: { cut = $0 }
+                .allowsHitTesting(cut)
+                .accessibilityHidden(!cut)
+            if !compact {
+                // 5.0.1: one line more than shown is enough to know whether it is cut; the whole post
+                // (up to 4096 characters) was laid out a second time for every expanded row.
+                Text(text).font(font).lineLimit(11).fixedSize(horizontal: false, vertical: true)
+                    .hidden().accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+/// The text, «Show more» under it only when the text is cut (its probe, one line longer, is taller), and the
+/// hidden probe: decided while laying out, so the row never changes height after it shows.
+@available(iOS 17.0, *)
+private struct TGNewsExcerptLayout: Layout {
+    let compact: Bool
+    let spacing: CGFloat
+
+    /// The text's size and, when it is cut, the button's height.
+    private func measure(_ width: CGFloat?, _ subviews: Subviews) -> (text: CGSize, button: CGFloat?) {
+        let proposal = ProposedViewSize(width: width, height: nil)
+        let text = subviews[0].sizeThatFits(proposal)
+        guard !compact, subviews.count > 2, subviews[2].sizeThatFits(proposal).height > text.height + 1 else {
+            return (text, nil)
+        }
+        return (text, subviews[1].sizeThatFits(proposal).height)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count >= 2 else { return .zero }
+        let size = measure(proposal.width, subviews)
+        return CGSize(width: proposal.width ?? size.text.width, height: size.text.height + (size.button.map { spacing + $0 } ?? 0))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count >= 2 else { return }
+        let size = measure(bounds.width, subviews)
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: size.text.height))
+        if let button = size.button {
+            subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY + size.text.height + spacing),
+                              proposal: ProposedViewSize(width: bounds.width, height: button))
+        } else {
+            // No room: its frame is empty and clipped, so nothing of it shows.
+            subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.maxY), proposal: ProposedViewSize(width: bounds.width, height: 0))
+        }
+        if subviews.count > 2 {
+            subviews[2].place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
         }
     }
 }
@@ -798,9 +846,12 @@ private struct TGNewsImage: View {
                 placeholder(preview)
             }
         }
-        // Use the preview's ratio from the first frame, or the image's own if unavailable.
-        // Scaling to fill in both formats keeps the same image alive while its box grows.
-        .aspectRatio(compact ? 1 : preview.map { $0.size.width / max($0.size.height, 1) }, contentMode: .fit)
+        // Use the preview's ratio from the first frame. Scaling to fill in both formats keeps the same image alive
+        // while its box grows.
+        // 5.1: without a preview the box took the placeholder's 320×180 and then the picture's own ratio when it
+        // came, so the row jumped. The core sends no size for the post's media, so a stable 16:9 box is kept (the
+        // picture fills it) and the row has its final height from the first pass.
+        .aspectRatio(compact ? 1 : preview.map { $0.size.width / max($0.size.height, 1) } ?? 16 / 9, contentMode: .fit)
         .frame(maxWidth: compact ? 80 : .infinity, maxHeight: compact ? 80 : 340)
         .frame(width: compact ? 80 : nil, height: compact ? 80 : nil)
         .background(theme.panel)
@@ -1051,9 +1102,13 @@ struct TGNewsSettingsScreen: View {
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.immediately)
         .background(theme.background.ignoresSafeArea())
-        .disabled(news.saving || initial)
+        // 5.1: the whole list was disabled while saving: everything dimmed on each change and the search field lost
+        // the keyboard. Only the controls that change something wait now (`busy`).
         .tint(theme.controlStrong)
     }
+
+    /// A change is being saved, or the settings have not come yet.
+    private var busy: Bool { news.saving || initial }
 
     @ViewBuilder private var main: some View {
         Section(store.t("Para ti")) {
@@ -1062,6 +1117,7 @@ struct TGNewsSettingsScreen: View {
                 get: { !preferences.language.isEmpty },
                 set: { update("translate_to", .string($0 ? store.conversation.interfaceLanguage : "")) }
             ), modern: modern)
+            .disabled(busy)
             if !preferences.language.isEmpty {
                 route(.language, value: languages.first { $0.code == preferences.language }?.name ?? preferences.language)
                 route(.skip, value: languages.filter { preferences.skipped.contains($0.code) }
@@ -1075,6 +1131,7 @@ struct TGNewsSettingsScreen: View {
                 get: { preferences.includeArchived },
                 set: { update("include_archived", .bool($0)) }
             ), modern: modern)
+            .disabled(busy)
             route(.folders, value: preferences.folderIDs.isEmpty ? store.t("All folders") :
                     summary(preferences.folders, ids: preferences.folderIDs))
         }
@@ -1104,6 +1161,7 @@ struct TGNewsSettingsScreen: View {
             .frame(minHeight: 34)
             .contentShape(Rectangle())
         }
+        .disabled(initial)
     }
 
     private func update(_ key: String, _ value: JSONValue) {
@@ -1124,14 +1182,19 @@ struct TGNewsSettingsScreen: View {
             .contentShape(Rectangle())
         }
         .accessibilityAddTraits(on ? .isSelected : [])
+        .disabled(busy)
         .listRowBackground(theme.panel)
     }
 
     private var searchBox: some View {
-        TextField(store.t("Buscar"), text: $search)
-            .textInputAutocapitalization(.never).autocorrectionDisabled()
-            .font(labelFont).foregroundStyle(theme.text)
-            .listRowBackground(theme.panel)
+        HStack(spacing: 8) {
+            TextField(store.t("Buscar"), text: $search)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .font(labelFont).foregroundStyle(theme.text)
+            // 5.1: a search of the hidden channels shows its progress here, over the rows it will replace.
+            if page == .hidden, news.loadingHidden, !news.pagingHidden { ProgressView() }
+        }
+        .listRowBackground(theme.panel)
     }
 
     @ViewBuilder private var languageChoices: some View {
@@ -1169,11 +1232,13 @@ struct TGNewsSettingsScreen: View {
                 Spacer()
                 Button(store.t("Show channel")) { Task { await news.unhide(item) } }
                     .buttonStyle(.borderless).font(detailFont)
+                    .disabled(busy)
             }
             .listRowBackground(theme.panel)
         }
-        if news.loadingHidden { ProgressView() }
-        else if !news.nextHidden.isEmpty {
+        if news.loadingHidden {
+            if news.pagingHidden { ProgressView() }
+        } else if !news.nextHidden.isEmpty {
             Button(store.t("Cargar más")) { Task { await news.loadHidden(query: search, more: true) } }
         } else if news.hidden.isEmpty && news.problem == nil {
             Text(store.t(search.isEmpty ? "No hidden channels" : "Sin resultados.")).foregroundStyle(theme.secondary)

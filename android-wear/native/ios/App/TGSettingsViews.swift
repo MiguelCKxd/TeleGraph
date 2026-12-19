@@ -44,6 +44,9 @@ final class TGColourPicker: NSObject, UIColorPickerViewControllerDelegate, UIAda
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
         guard var top = (windows.first(where: \.isKeyWindow) ?? windows.first)?.rootViewController else { return }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+        // 5.1: a double tap does not stack a second picker, and a screen still sliding in or out is not asked to
+        // present (UIKit drops that silently and the helper stayed in memory with its closures).
+        guard !(top is UIColorPickerViewController), !top.isBeingPresented, !top.isBeingDismissed else { return }
         let helper = TGColourPicker(chosen: chosen)
         let picker = UIColorPickerViewController()
         picker.title = title
@@ -51,7 +54,9 @@ final class TGColourPicker: NSObject, UIColorPickerViewControllerDelegate, UIAda
         picker.selectedColor = UIColor(colour)
         picker.delegate = helper
         shown = helper
-        top.present(picker, animated: true)
+        top.present(picker, animated: true) {
+            if picker.presentingViewController == nil, shown === helper { shown = nil }
+        }
         picker.presentationController?.delegate = helper
     }
 
@@ -85,9 +90,9 @@ private func tgMatchTitle(_ match: TGSettingMatch, _ store: TGStore) -> String {
 @MainActor
 private func tgShown(_ settings: TGSettings, _ store: TGStore) -> [(String, TGSettingSection)] {
     if !settings.query.trimmingCharacters(in: .whitespaces).isEmpty {
-        return settings.matches().map { (tgMatchTitle($0, store), $0.section) }
+        return settings.matches().map { (tgMatchTitle($0, store), settings.live($0.section)) }
     }
-    return settings.sections(settings.tab).map { ($0.title, $0) }
+    return settings.sections(settings.tab).map { ($0.title, settings.live($0)) }
 }
 
 // MARK: «Clásico»
@@ -108,7 +113,8 @@ struct TGSettingsScreen: View {
     init(store: TGStore, tab: String?) {
         self.store = store
         self.tab = tab
-        _settings = StateObject(wrappedValue: TGSettings(store: store))
+        _settings = StateObject(wrappedValue: tab == nil ? TGTabModels.shared(store) { TGSettings(store: store) }
+                                                         : TGSettings(store: store))
     }
 
     var body: some View {
@@ -126,11 +132,17 @@ struct TGSettingsScreen: View {
                 if !searching { tabs }
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        if !settings.loaded || searching && sections.isEmpty {
+                        if !settings.loaded && settings.loadFailed {
+                            VStack(spacing: theme.emLength(0.6)) {
+                                TGEmpty(text: store.t("Sin conexion"))
+                                TGButton(store.t("Retry"), primary: true) { Task { await settings.load() } }
+                            }
+                            .frame(minHeight: 120)
+                        } else if !settings.loaded || searching && sections.isEmpty {
                             TGEmpty(text: store.t(settings.loaded ? "Sin resultados." : "Cargando..."), busy: !settings.loaded)
                                 .frame(minHeight: 120)
                         } else {
-                            ForEach(Array(sections.enumerated()), id: \.offset) { _, item in
+                            ForEach(sections, id: \.1.id) { item in
                                 section(item.0, item.1)
                             }
                         }
@@ -191,6 +203,7 @@ struct TGSettingsScreen: View {
                         } label: {
                             Text(store.t(item.label)).font(theme.ems(1, bold: selected))
                                 .foregroundStyle(selected ? theme.strong : theme.muted)
+                                .tgReservingWidth(of: Text(store.t(item.label)).font(theme.ems(1, bold: true)))
                                 .padding(.horizontal, theme.emLength(0.6))
                                 .padding(.vertical, theme.emLength(0.25))
                                 .overlay(theme.buttonShape.stroke(selected ? theme.text : .clear, lineWidth: 1))
@@ -398,7 +411,8 @@ struct TGModernSettingsScreen: View {
     init(store: TGStore, tab: String?) {
         self.store = store
         self.tab = tab
-        _settings = StateObject(wrappedValue: TGSettings(store: store))
+        _settings = StateObject(wrappedValue: tab == nil ? TGTabModels.shared(store) { TGSettings(store: store) }
+                                                         : TGSettings(store: store))
     }
 
     var body: some View {
@@ -407,7 +421,15 @@ struct TGModernSettingsScreen: View {
         VStack(spacing: 0) {
             searchBox
             if !searching { tabs }
-            if !settings.loaded || searching && sections.isEmpty {
+            if !settings.loaded && settings.loadFailed {
+                VStack(spacing: 12) {
+                    Text(store.t("Sin conexion")).font(theme.font(.body)).foregroundStyle(theme.secondary)
+                    Button(store.t("Retry")) { Task { await settings.load() } }
+                        .font(theme.font(.body, bold: true)).tint(theme.controlStrong).frame(minHeight: 44)
+                }
+                .frame(maxWidth: .infinity, minHeight: 120)
+                Spacer(minLength: 0)
+            } else if !settings.loaded || searching && sections.isEmpty {
                 HStack(spacing: 10) {
                     if !settings.loaded { ProgressView().tint(theme.secondary) }
                     Text(store.t(settings.loaded ? "Sin resultados." : "Cargando...")).font(theme.font(.body)).foregroundStyle(theme.secondary)
@@ -416,7 +438,7 @@ struct TGModernSettingsScreen: View {
                 Spacer(minLength: 0)
             } else {
                 List {
-                    ForEach(Array(sections.enumerated()), id: \.offset) { _, item in
+                    ForEach(sections, id: \.1.id) { item in
                         Section {
                             ForEach(item.1.rows) { row in
                                 TGModernSettingRow(store: store, settings: settings, row: row) {
@@ -438,7 +460,8 @@ struct TGModernSettingsScreen: View {
                 .id(settings.tab.rawValue + (searching ? "?" : ""))
             }
         }
-        .background(theme.background.ignoresSafeArea())
+        // 5.1: the chosen background picture shows behind Moderno's settings as behind its other screens.
+        .background { ZStack { theme.background; TGBackdrop(store: store) }.ignoresSafeArea() }
         .navigationTitle(store.t("Ajustes"))
         .navigationBarTitleDisplayMode(.inline)
         .tgBarBackground(theme)
@@ -491,6 +514,7 @@ struct TGModernSettingsScreen: View {
                         } label: {
                             VStack(spacing: 5) {
                                 Text(store.t(item.label)).font(theme.font(.subheadline, bold: on)).foregroundStyle(on ? theme.title : theme.secondary)
+                                    .tgReservingWidth(of: Text(store.t(item.label)).font(theme.font(.subheadline, bold: true)))
                                 ZStack {
                                     Capsule().fill(.clear).frame(height: 3)
                                     if on { Capsule().fill(theme.strong).frame(height: 3).matchedGeometryEffect(id: "underline", in: underline) }
@@ -936,7 +960,7 @@ struct TGSettingChoices: View {
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .padding(.horizontal, theme.emLength(0.6))
                 }
-                TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.55) {
+                TGSheetScroll(maxHeight: tgWindowHeight() * 0.55) {
                     ForEach(Array(shown.enumerated()), id: \.offset) { _, item in
                         TGSheetItem((item.chosen ? "✓ " : "") + item.text, danger: item.danger) { then(item.work) }
                             .accessibilityAddTraits(item.chosen ? .isSelected : [])
@@ -1133,7 +1157,7 @@ private struct TGSettingReactionSheet: View {
             TGModernToolSheet(store: store, title: store.t("Default reaction"), close: store.t("Cancelar"), onClose: settings.dismiss) { content }
         } else {
             TGSheet(title: store.t("Default reaction")) {
-                TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.55) {
+                TGSheetScroll(maxHeight: tgWindowHeight() * 0.55) {
                     VStack(alignment: .leading, spacing: 10) { content }.padding(.horizontal, theme.emLength(0.6))
                 }
                 TGSheetItem(store.t("Cancelar"), action: settings.dismiss)
@@ -1178,7 +1202,7 @@ private struct TGSettingStatusSheet: View {
                               action: store.t("Actualizar"), actionEnabled: lines != nil, onAction: refresh) { content }
         } else {
             TGSheet(title: store.t("Comprobar notificaciones")) {
-                TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.55) {
+                TGSheetScroll(maxHeight: tgWindowHeight() * 0.55) {
                     VStack(alignment: .leading, spacing: 8) { content }.padding(.horizontal, theme.emLength(0.6))
                 }
                 HStack(spacing: theme.emLength(0.4)) {
@@ -1247,14 +1271,9 @@ private struct TGSettingHistorySheet: View {
         let symbol = Image(systemName: row.symbol ?? "doc").font(.system(size: 18)).foregroundStyle(theme.controlStrong)
             .frame(width: 44, height: 44).background(theme.text.opacity(0.08), in: shape)
         if let url = row.thumbnail {
-            AsyncImage(url: url) { phase in
-                if case .success(let image) = phase {
-                    image.resizable().scaledToFill().frame(width: 44, height: 44).clipShape(shape)
-                } else {
-                    symbol
-                }
-            }
-            .frame(width: 44, height: 44)
+            // 5.1: from the shared picture cache; `AsyncImage` blinked to the symbol each time the row came back.
+            TGCachedImage(url: url, side: 44) { symbol }
+                .frame(width: 44, height: 44).clipShape(shape)
             .accessibilityHidden(true)
         } else {
             symbol.accessibilityHidden(true)
@@ -1304,7 +1323,7 @@ private struct TGSettingHistorySheet: View {
             TGModernToolSheet(store: store, title: title, close: store.t("Close"), onClose: settings.dismiss) { content }
         } else {
             TGSheet(title: title) {
-                TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.6) {
+                TGSheetScroll(maxHeight: tgWindowHeight() * 0.6) {
                     VStack(alignment: .leading, spacing: theme.emLength(0.4)) { content }.padding(.horizontal, theme.emLength(0.6))
                 }
                 HStack(spacing: theme.emLength(0.4)) {

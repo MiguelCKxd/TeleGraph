@@ -1763,7 +1763,10 @@ suspend fun stories(store: TGStore, report: JSONObject) {
     check(!model.reply("   ") && model.reply("  Qué vistas  "))
     check(!model.canCopyLink(group))
     model.share()
-    check(!state().viewing && store.sharing.state.value.request == TGShareRequest.Story(ana, 12))
+    // 5.1: the viewer fades out before it goes (it calls dismissed()).
+    check(state().closing && store.sharing.state.value.request == TGShareRequest.Story(ana, 12))
+    model.dismissed()
+    check(!state().viewing)
     store.sharing.cancel()
 
     model.open(ana)
@@ -1785,6 +1788,8 @@ suspend fun stories(store: TGStore, report: JSONObject) {
     model.share()
     check(at(202L, 21) && store.sharing.state.value.request == null)
     model.move(1)
+    check(state().viewing && state().closing)
+    model.dismissed()
     check(!state().viewing && state().leaving == null)
 
     model.open(ana)
@@ -1837,7 +1842,9 @@ suspend fun stories(store: TGStore, report: JSONObject) {
     check(at(own, 31) && delete.danger && delete.text == store.t("Delete this story for everyone?"))
     model.answered()
     delete.action()
-    check(!state().viewing && state().group(own) == null)
+    check(state().closing && state().group(own) == null)
+    model.dismissed()
+    check(!state().viewing)
 
     model.pick()
     val discarded = state().sheet as TGStorySheet.Publish
@@ -2356,7 +2363,8 @@ fun main(args: Array<String>) = runBlocking {
             store.folderLink.value = "test"
 
             // Even a reply already in flight must not be adopted after the port changes.
-            val late = async { signal("hold") }
+            // 5.1: a reply from the previous server ends as ServerChanged, an ordinary failure, not a cancellation.
+            val late = async { runCatching { signal("hold") }.exceptionOrNull() }
             val window = launch { store.windows.open(store.chats.state.value.chat(203)!!) }
             signal("started")
             val pending = store.windows.state.value.items.single()
@@ -2379,7 +2387,7 @@ fun main(args: Array<String>) = runBlocking {
             window.join()
             val recovered = store.windows.state.first { it.items.singleOrNull()?.opened == true }.items.single()
             check(!recovered.busy && recovered.token == pending.token && recovered.peer == 203L)
-            check(late.isCancelled && !store.state.value.locked)
+            check(late.await() is TGClientError.ServerChanged && !store.state.value.locked)
             store.state.first { it.connection == "new-events" }
 
             // Only an unfinished open may be repeated, with its preview flag and input intact.
@@ -2423,10 +2431,11 @@ fun main(args: Array<String>) = runBlocking {
             signal("stall")
             store.reconnect(replacement, "checking")
             signal("checking_started")
-            withTimeout(3_000) { store.state.first { !it.started } }
+            // 5.1: the screens stay composed under the opaque cover (`verifying`) instead of being thrown away.
+            withTimeout(3_000) { store.state.first { !it.started || it.verifying } }
             signal("checked")
             silent.join()
-            store.state.first { it.started && it.version == "checking" }
+            store.state.first { it.started && !it.verifying && it.version == "checking" }
             val restored = store.conversation.state.first { state -> state.messages.count { it.text == "sin eco" } == 1 }
             check(restored.peer == 202L && restored.pending.isEmpty() && restored.composerText.isEmpty())
 
@@ -2446,8 +2455,8 @@ fun main(args: Array<String>) = runBlocking {
 
             // A stalled event subscription and failed first snapshots cannot expose the old owner.
             store.reconnect(args[0].toInt(), "last")
-            store.state.first { !it.started }
-            val locked = store.state.first { it.started && it.version == "last" }
+            store.state.first { !it.started || it.verifying }
+            val locked = store.state.first { it.started && !it.verifying && it.version == "last" }
             check(locked.locked && locked.account == null && store.chats.state.value.chats.isEmpty())
         }
     } finally {
@@ -3081,8 +3090,16 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
             'a:telegram_notifications', 'l:keep_connected']
         accounts = [f'an:{key}|{name}' for key in ('account', 'work') for name in switches]
         self.assertEqual(settings['notifications'], general + accounts)
-        data = ['a:cache', 'a:clear_cache', 'a:download_history', 'a:reconnect', 'a:restart', 'a:quit', 'a:reset:all',
-                'a:delete_all', 'a:version', 'a:privacy']
+        # 5.1: before «Datos» has asked for them, its automatic saving and download rows are already in their place
+        # (greyed), so the tab does not grow and jump when they arrive.
+        waiting = [f'as:{kind}|{field}' for kind in ('users', 'chats', 'broadcasts') for field in ('photos', 'videos')]
+        waiting += ['a:auto_save_add', 'ad:enabled', 'a:auto_download_reset']
+        for media in ('photos', 'videos', 'files'):
+            waiting += [f'ad:{media}|{peer}' for peer in ('contacts', 'private', 'groups', 'channels')]
+            if media != 'photos':
+                waiting.append(f'ad:{media}|max_size')
+        data = waiting + ['a:cache', 'a:clear_cache', 'a:download_history', 'a:reconnect', 'a:restart', 'a:quit', 'a:reset:all',
+                          'a:delete_all', 'a:version', 'a:privacy']
         self.assertEqual(settings['data'], data)
         self.assertEqual(settings['ios_data'], [key for key in data if key != 'a:quit'])
         self.assertTrue(settings['version'])

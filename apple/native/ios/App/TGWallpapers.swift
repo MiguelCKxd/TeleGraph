@@ -747,11 +747,21 @@ public final class TGWallpapers: ObservableObject {
     /// The account's appearance (the `state` snapshot and the `appearance` event): what each chat shows.
     func update(_ appearance: JSONValue?) {
         let updated = TGWallpaperLook(appearance)
-        if lookOwner != store.account || updated.choices != look.choices || updated.follow != look.follow || updated.legacy != look.legacy {
+        if lookOwner != store.account {
             lookOwner = store.account
             asked = [:]
             refreshRevision += 1
             if !remote.isEmpty { remote = [:] }
+        } else if updated.choices != look.choices || updated.follow != look.follow || updated.legacy != look.legacy {
+            // 5.1: Telegram is asked again for every chat, but only the chats whose own choice changed forget its last
+            // answer. Forgetting them all (a reconnect sends the look again) showed each chat's own background until
+            // Telegram answered, then Telegram's again.
+            asked = [:]
+            refreshRevision += 1
+            for key in Set(look.choices.keys).union(updated.choices.keys).union(look.legacy.keys).union(updated.legacy.keys)
+            where look.choices[key] != updated.choices[key] || look.legacy[key] != updated.legacy[key] {
+                remote.removeValue(forKey: key)
+            }
         }
         if updated.themes != look.themes {
             // A service message may have also changed a followed Telegram wallpaper.
@@ -791,7 +801,9 @@ public final class TGWallpapers: ObservableObject {
         let key = String(peer)
         let local = look.choices[key], legacy = look.legacy[key]
         var chosen = local
-        if follows(key), store.connection == "online", let found = remote[key] { chosen = found }
+        // 5.1: Telegram's last answer stands while the connection comes back (it is a file the core already has):
+        // asking for «online» here switched the background away and back on every reconnect and return to the app.
+        if follows(key), let found = remote[key] { chosen = found }
         if local == nil, let legacy { return legacy == "interface" ? .interface : .picture(legacy) }
         if chosen?.usesInterface == true { return .interface }
         if let chosen, let file = chosen.file { return .wallpaper(file: file, motion: chosen.motion) }

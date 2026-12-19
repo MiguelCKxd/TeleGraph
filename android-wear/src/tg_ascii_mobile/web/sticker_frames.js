@@ -24,7 +24,7 @@
     if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 10) return '';
     // 5.0.1: 24 frames a second (it was 18, capped at 24/36 frames: a 3 s sticker played at 12 a second and an
     // emoji at 8, and both looked slow and jerky). Big stickers stop at 60 frames to bound their memory.
-    const count = Math.max(2, Math.min(size === 192 ? 60 : 72, Math.ceil(seconds * 24)));
+    const count = Math.max(2, Math.min(size >= 192 ? 60 : 72, Math.ceil(seconds * 24)));
     const canvas = document.createElement('canvas');
     canvas.width = size * 6;
     canvas.height = size * Math.ceil(count / 6);
@@ -102,7 +102,8 @@
     const timer = setTimeout(() => controller.abort(), 15000);
     try {
       const address = new URL(url);
-      if (address.origin !== location.origin || address.pathname !== '/sticker' || ![64, 128, 192].includes(size)) return '';
+      // 5.1: 256 for a sticker in a chat (150 points), which 192 left blurry; still at most 60 frames.
+      if (address.origin !== location.origin || address.pathname !== '/sticker' || ![64, 128, 192, 256].includes(size)) return '';
       address.searchParams.set('anim', '1');
       const response = await fetch(address, {signal, credentials: 'omit', redirect: 'error'});
       if (response.status === 204) return 'still';

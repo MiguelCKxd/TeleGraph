@@ -1,7 +1,26 @@
 package org.tgas.nativeui
 
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.graphics.drawable.Icon
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaMetadata
 import android.media.MediaPlayer
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -55,9 +74,12 @@ import androidx.lifecycle.findViewTreeLifecycleOwner
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** A conversation owns one player. Scrolling its rows does not discard it. */
+/** A conversation owns one player. Scrolling its rows does not discard it.
+ *  5.1: it asks for the sound (audio focus: others pause for a voice message and go on after it, and a call or another
+ *  player pauses it), pauses when headphones are unplugged, keeps playing with the screen off, and is on the lock
+ *  screen and under the headphones' buttons through a media session and its notification, as Telegram. */
 @Stable
-internal class TGChatAudio {
+internal class TGChatAudio(private val context: Context? = null, private val words: (String) -> String = { it }) : TGAudioControls {
     data class Track(val peer: Long, val message: Long)
 
     var track by mutableStateOf<Track?>(null)
@@ -74,19 +96,150 @@ internal class TGChatAudio {
         private set
     private var player: MediaPlayer? = null
     private var ready = false
+    private var message: TGMessage? = null
+    /** Paused by the system (a call, another player for a moment): it goes on when the sound comes back. */
+    private var lent = false
+    private val audioManager get() = context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var focus: Any? = null
+    private var noisy: BroadcastReceiver? = null
+    private var session: MediaSession? = null
+
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        Handler(Looper.getMainLooper()).post {
+            when (change) {
+                AudioManager.AUDIOFOCUS_LOSS -> if (playing) { pauseNow(); release(focusToo = true) }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
+                    if (playing) { pauseNow(); lent = true }
+                AudioManager.AUDIOFOCUS_GAIN -> if (lent) { lent = false; if (!playing) resume() }
+            }
+        }
+    }
+
+    /** Others stop for it: for a moment for a voice message (they go on after it), for good for a song. */
+    private fun takeFocus(): Boolean {
+        val manager = audioManager ?: return true
+        val voice = message?.voice == true || message?.round == true
+        if (Build.VERSION.SDK_INT < 26) {
+            @Suppress("DEPRECATION")
+            return manager.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC,
+                if (voice) AudioManager.AUDIOFOCUS_GAIN_TRANSIENT else AudioManager.AUDIOFOCUS_GAIN) != AudioManager.AUDIOFOCUS_REQUEST_FAILED
+        }
+        val request = (focus as? AudioFocusRequest) ?: AudioFocusRequest.Builder(if (voice) AudioManager.AUDIOFOCUS_GAIN_TRANSIENT else AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(attributes(voice))
+            .setOnAudioFocusChangeListener(focusListener)
+            .setWillPauseWhenDucked(voice)
+            .build().also { focus = it }
+        return manager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_FAILED
+    }
+
+    private fun release(focusToo: Boolean) {
+        if (!focusToo) return
+        if (Build.VERSION.SDK_INT >= 26) (focus as? AudioFocusRequest)?.let { audioManager?.abandonAudioFocusRequest(it) }
+        else @Suppress("DEPRECATION") audioManager?.abandonAudioFocus(focusListener)
+        focus = null
+    }
+
+    private fun attributes(voice: Boolean) = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(if (voice) AudioAttributes.CONTENT_TYPE_SPEECH else AudioAttributes.CONTENT_TYPE_MUSIC).build()
+
+    /** Headphones unplugged or a Bluetooth headset gone: it stops instead of going on out loud. */
+    private fun listenNoisy(on: Boolean) {
+        val context = context ?: return
+        if (on && noisy == null) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(c: Context?, intent: Intent?) { if (playing) { pauseNow(); release(focusToo = true) } }
+            }
+            ContextCompat.registerReceiver(context.applicationContext, receiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED)
+            noisy = receiver
+        } else if (!on) {
+            noisy?.let { runCatching { context.applicationContext.unregisterReceiver(it) } }
+            noisy = null
+        }
+    }
+
+    private fun pauseNow() {
+        playing = false
+        waiting = false
+        player?.let { current -> if (ready) updatePlayer(current) { pause() } }
+        publish()
+    }
+
+    private fun resume() {
+        val current = player ?: return
+        if (!takeFocus()) return
+        playing = true
+        waiting = !ready
+        if (ready) updatePlayer(current) {
+            if (duration > 0 && elapsed >= duration) seekTo(0)
+            start()
+        }
+        publish()
+    }
+
+    /** What the lock screen, the notification shade and the headphones' buttons show and control. */
+    private fun publish() {
+        val context = context ?: return
+        val message = message
+        if (track == null || message == null || failed) { closeSession(); return }
+        val media = session ?: MediaSession(context.applicationContext, "TeleGraph voice").also { created ->
+            created.setCallback(object : MediaSession.Callback() {
+                override fun onPlay() = play()
+                override fun onPause() = pause()
+                override fun onStop() { stop() }
+                override fun onSeekTo(pos: Long) { seek(pos / 1000f); publish() }
+            })
+            session = created
+        }
+        val title = when {
+            message.voice -> words("Voice message")
+            message.round -> words("Video message")
+            else -> message.title?.takeIf { it.isNotBlank() } ?: message.filename ?: words("Audio")
+        }
+        val artist = message.performer?.takeIf { it.isNotBlank() } ?: message.sender
+        media.setMetadata(MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+            .putLong(MediaMetadata.METADATA_KEY_DURATION, (duration * 1000).toLong())
+            .build())
+        media.setPlaybackState(PlaybackState.Builder()
+            .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
+                PlaybackState.ACTION_SEEK_TO or PlaybackState.ACTION_STOP)
+            .setState(if (waiting) PlaybackState.STATE_BUFFERING else if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
+                (elapsed * 1000).toLong(), if (playing) 1f else 0f)
+            .build())
+        media.isActive = true
+        TGAudioNotice.show(context, media, title, artist, playing, !playing && duration > 0 && elapsed >= duration, this, words)
+    }
+
+    private fun closeSession() {
+        context?.let { TGAudioNotice.hide(it, this) }
+        session?.let { it.isActive = false; it.release() }
+        session = null
+    }
+
+    /** 5.1: whether it goes on while the app is not shown (TGAudioService): a voice message or a song that plays. */
+    fun keepsPlaying(): Boolean = playing && track != null && message?.round != true
+
+    /** The notification's and the headphones' ▶. */
+    override fun play() { if (!playing && track != null) resume() }
+
+    /** The notification's and the headphones' ⏸: the music that stopped for it goes on. */
+    override fun pause() { if (playing) { pauseNow(); release(focusToo = true) } }
 
     fun toggle(track: Track, url: String, message: TGMessage) {
         if (this.track != track || failed) {
             stop()
             this.track = track
+            this.message = message
+            if (!takeFocus()) { this.track = null; this.message = null; return }
+            listenNoisy(true)
             playing = true
             waiting = true
             duration = (message.duration ?: 0).toFloat()
             val fresh = MediaPlayer().also { player = it }
             try {
-                fresh.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(if (message.voice) AudioAttributes.CONTENT_TYPE_SPEECH else AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build())
+                fresh.setAudioAttributes(attributes(message.voice || message.round))
                 fresh.setDataSource(url)
                 fresh.setOnPreparedListener {
                     if (player !== it) return@setOnPreparedListener
@@ -94,12 +247,15 @@ internal class TGChatAudio {
                     duration = (it.duration / 1000f).coerceAtLeast(0f)
                     waiting = false
                     if (playing) updatePlayer(it) { start() }
+                    publish()
                 }
                 fresh.setOnCompletionListener {
                     if (player === it) {
                         elapsed = duration
                         playing = false
                         waiting = false
+                        release(focusToo = true)
+                        publish()
                     }
                 }
                 fresh.setOnInfoListener { source, info, _ ->
@@ -119,18 +275,12 @@ internal class TGChatAudio {
             } catch (_: Exception) {
                 fail()
             }
+            publish()
             return
         }
-        playing = !playing
-        waiting = playing && !ready
-        val current = player ?: return
-        if (!ready) return
-        updatePlayer(current) {
-            if (playing) {
-                if (duration > 0 && elapsed >= duration) seekTo(0)
-                start()
-            } else pause()
-        }
+        lent = false
+        // Paused by the user: the music that stopped for it goes on.
+        if (playing) { pauseNow(); release(focusToo = true) } else resume()
     }
 
     private inline fun updatePlayer(current: MediaPlayer, action: MediaPlayer.() -> Unit) {
@@ -148,6 +298,7 @@ internal class TGChatAudio {
             seekTo((seconds * 1000).toInt())
             elapsed = seconds
         }
+        publish()
     }
 
     suspend fun observe() {
@@ -167,20 +318,66 @@ internal class TGChatAudio {
         playing = false
         waiting = false
         ready = false
+        lent = false
+        listenNoisy(false)
+        release(focusToo = true)
     }
 
     private fun fail() {
         release()
         failed = true
+        closeSession()
     }
 
-    fun stop() {
+    override fun stop() {
         release()
         track = null
+        message = null
         failed = false
         elapsed = 0f
         duration = 0f
+        closeSession()
     }
+}
+
+/** 5.1: the notification of the voice message or song playing, bound to its media session, with play/pause; it is
+ *  the foreground notification of TGAudioService while it plays. */
+internal object TGAudioNotice {
+    fun show(context: Context, session: MediaSession, title: String, artist: String, playing: Boolean, over: Boolean,
+             player: TGAudioControls, words: (String) -> String) {
+        TGAudioService.channel(context, words("Audio"))
+        val icon = context.resources.getIdentifier("ic_telegraph_notification", "drawable", context.packageName)
+            .takeIf { it != 0 } ?: android.R.drawable.ic_media_play
+        val open = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
+            PendingIntent.getActivity(context, TGAudioService.NOTICE, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        }
+        // Its own button: before Android 13 the system draws only the notification's actions, not the session's.
+        val toggle = Notification.Action.Builder(
+            Icon.createWithResource(context, if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play),
+            words(if (playing) "Pausar" else "Play"), TGAudioService.action(context, play = !playing)).build()
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, TGAudioService.CHANNEL)
+            else @Suppress("DEPRECATION") Notification.Builder(context)
+        val notification = builder
+            .setSmallIcon(icon)
+            .setContentTitle(title)
+            .setContentText(artist)
+            .setContentIntent(open)
+            .setDeleteIntent(TGAudioService.dismissed(context))
+            .setOngoing(playing)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .addAction(toggle)
+            .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(0))
+            .build()
+        if (playing) TGAudioService.playing(context, notification, player) else TGAudioService.paused(context, notification, player, over)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED) return
+        runCatching { manager.notify(TGAudioService.NOTICE, notification) }
+    }
+
+    fun hide(context: Context, player: TGAudioControls) = TGAudioService.ended(context, player)
 }
 
 internal val LocalTGChatAudio = staticCompositionLocalOf<TGChatAudio> { error("No chat audio scope") }
@@ -190,9 +387,12 @@ internal fun TGChatAudioProvider(store: TGStore, content: @Composable () -> Unit
     val shell by store.state.collectAsState()
     val active = LocalTGChatActive.current
     val owner = LocalView.current.findViewTreeLifecycleOwner()
-    val audio = remember(store, shell.revision) { TGChatAudio() }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val audio = remember(store, shell.revision) { TGChatAudio(context.applicationContext, store::t) }
     DisposableEffect(audio, owner) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) audio.stop() }
+        // 5.1: a voice message or a song that plays goes on when the screen goes off or the app is left
+        // (TGAudioService); a round video, or one paused, still stops.
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP && !audio.keepsPlaying()) audio.stop() }
         owner?.lifecycle?.addObserver(observer)
         onDispose {
             owner?.lifecycle?.removeObserver(observer)
@@ -280,7 +480,10 @@ internal fun TGTranscribeButton(store: TGStore, message: TGMessage, ink: Color, 
 internal fun TGTranscript(store: TGStore, message: TGMessage, ink: Color) {
     val theme = LocalTGTheme.current
     val text = message.transcript.orEmpty()
-    if (text.isEmpty()) {
+    // 5.1: an answer with no words (a silent message) spun for ever; it now says there is nothing.
+    if (text.isEmpty() && message.transcript != null && !message.transcriptPending) {
+        Text(store.t("Sin resultados."), style = theme.small(0.9f, ink.copy(alpha = 0.7f)), modifier = Modifier.padding(top = 2.dp))
+    } else if (text.isEmpty()) {
         val loading = store.t("Cargando...")
         CircularProgressIndicator(Modifier.padding(top = 4.dp).size(16.dp).semantics { contentDescription = loading },
             strokeWidth = 2.dp, color = ink)

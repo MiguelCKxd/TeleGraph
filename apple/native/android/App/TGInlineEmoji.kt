@@ -103,20 +103,24 @@ internal fun tgComposerArt(store: TGStore, state: TGConversationState, field: Te
 internal fun TGInlineLabel(
     store: TGStore?, text: String, emoji: List<TGDraftEmoji> = emptyList(), status: TGEmojiStatus? = null,
     style: TextStyle, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE,
-    overflow: TextOverflow = TextOverflow.Clip, account: String? = null,
-) = TGInlineLabel(store, AnnotatedString(text), emoji, status, style, modifier, maxLines, overflow, account)
+    overflow: TextOverflow = TextOverflow.Clip, account: String? = null, minLines: Int = 1,
+) = TGInlineLabel(store, AnnotatedString(text), emoji, status, style, modifier, maxLines, overflow, account, minLines)
 
 @Composable
 internal fun TGInlineLabel(
     store: TGStore?, text: AnnotatedString, emoji: List<TGDraftEmoji> = emptyList(), status: TGEmojiStatus? = null,
     style: TextStyle, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip, account: String? = null,
+    /** 5.1.1: the lines a chat list row reserves, so every row of a list is equally tall. */
+    minLines: Int = 1,
 ) {
+    val least = minLines.coerceIn(1, maxLines)
     if (store == null || (emoji.isEmpty() && status == null) || store.state.value.asciiText) {
-        Text(text, style = style, modifier = modifier, maxLines = maxLines, overflow = overflow)
+        Text(text, style = style, modifier = modifier, maxLines = maxLines, minLines = least, overflow = overflow)
         return
     }
-    val client = account?.let { store.client.forAccount(it) } ?: store.client
+    // 5.1: once per account: forAccount builds a new client, and this label is drawn in every row.
+    val client = remember(store.client, account) { account?.let { store.client.forAccount(it) } ?: store.client }
     val badge by produceState(status?.active(), status) {
         value = status?.active()
         status?.until?.let { until ->
@@ -145,5 +149,5 @@ internal fun TGInlineLabel(
         append(text.subSequence(start, text.length))
         badge?.let { append(" "); glyph(it.id, "★") }
     }
-    Text(words, style = style, inlineContent = content, modifier = modifier, maxLines = maxLines, overflow = overflow)
+    Text(words, style = style, inlineContent = content, modifier = modifier, maxLines = maxLines, minLines = least, overflow = overflow)
 }

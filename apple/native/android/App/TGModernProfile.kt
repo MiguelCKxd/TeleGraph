@@ -63,6 +63,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -109,7 +110,9 @@ internal fun TGModernProfileScreen(store: TGStore, chats: TGChatsState, seed: TG
     val tools = remember(model) { TGProfileTools(model) }
     var selected by remember(model) { mutableStateOf("info") }
     // Phase 3m: the group's or channel's «Ajustes»; the profile again after each change.
-    val community = remember(seed.id) { TGCommunity(store, seed.id) { model.load() } }
+    // 5.1: the callback kept the first model; after a lock and unlock (a new model) it reloaded the old one.
+    val latestModel by rememberUpdatedState(model)
+    val community = remember(seed.id) { TGCommunity(store, seed.id) { latestModel.load() } }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
@@ -145,7 +148,8 @@ internal fun TGModernProfileScreen(store: TGStore, chats: TGChatsState, seed: TG
                 Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = ink ?: theme.controlStrong) }
                 }
-                PullToRefreshBox(refreshing, { scope.launch { refreshing = true; model.load(); refreshing = false } }, Modifier.fillMaxSize()) {
+                // 5.1: a failed or cancelled refresh left the pull spinner turning for good; it always stops now.
+                PullToRefreshBox(refreshing, { scope.launch { refreshing = true; try { model.load() } finally { refreshing = false } } }, Modifier.fillMaxSize()) {
                     LazyColumn(Modifier.align(Alignment.TopCenter).widthIn(max = width).fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         item("head") { TGCardHead(store, chat, profile, name, true, tools, copy, band) }
@@ -375,7 +379,11 @@ private fun TGModernCommonSheet(store: TGStore, chats: TGChatsState, list: List<
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val finish: (() -> Unit) -> Unit = { then ->
+    // 5.1: a second tap while the sheet slid away opened the chat twice.
+    var chosen by remember { mutableStateOf(false) }
+    val finish: (() -> Unit) -> Unit = finish@{ then ->
+        if (chosen) return@finish
+        chosen = true
         scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); then() }
     }
     @Composable fun groups() {
@@ -416,7 +424,11 @@ private fun TGModernMuteSheet(store: TGStore, chat: TGChat, name: String, onDism
         "For 7 days" to 7 * 86400L, "Forever" to null)
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val finish: (suspend () -> Unit) -> Unit = { work ->
+    // 5.1: a second tap while the sheet slid away muted twice (and the second duration won).
+    var chosen by remember { mutableStateOf(false) }
+    val finish: (suspend () -> Unit) -> Unit = finish@{ work ->
+        if (chosen) return@finish
+        chosen = true
         scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss() }
         scope.launch { work() }
     }
@@ -494,6 +506,9 @@ internal fun TGModernSharedScreen(store: TGStore, chat: TGChat, kind: String, cl
                 val items = model.items
                 when {
                     items == null -> CircularProgressIndicator(color = theme.muted, modifier = Modifier.align(Alignment.Center).size(36.dp))
+                    items.isEmpty() && model.failed -> TextButton({ scope.launch { model.select(model.kind) } }, Modifier.align(Alignment.Center)) {
+                        Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong))
+                    }
                     items.isEmpty() -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Icon(sharedIcon(model.kind), null, tint = theme.secondary, modifier = Modifier.size(48.dp))

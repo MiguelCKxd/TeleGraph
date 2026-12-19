@@ -14,7 +14,8 @@ import SwiftUI
 /// redrew every visible message on each change of the chat (a key typed, a tick, a page).
 @available(iOS 17.0, *)
 struct TGMessageBody: View {
-    @ObservedObject var store: TGStore
+    /// 5.1: not observed (TGRowLook).
+    let store: TGStore
     let conversation: TGConversation
     let message: TGMessage
     /// `conversation.translation(message)` and whether «Mostrar original» is on for it.
@@ -26,7 +27,11 @@ struct TGMessageBody: View {
     let quiet: Color
     let modern: Bool
     let quoteStyle: TGPeerStyle
+    var look = TGRowLook()
     @Environment(\.tgTheme) private var theme
+    /// 5.1: the room for the time at the end of the last line, as the formatted text keeps it (TGRichTextView): plain
+    /// words left none, and the time was drawn over the end of the message.
+    @Environment(\.tgTrailingRoom) private var room
 
     var body: some View {
         if let translation {
@@ -42,7 +47,12 @@ struct TGMessageBody: View {
             }
         } else if (store.asciiText || (message.formats.isEmpty && message.emoji.isEmpty)),
                   !store.textLinks || !TGTextLink.mayContainLink(message.body) {
-            Text(message.body).font(font).foregroundStyle(ink).tgMessageText(theme)
+            if let room {
+                (Text(message.body) + room.text).font(font).foregroundStyle(ink).tgMessageText(theme)
+                    .accessibilityLabel(message.body)
+            } else {
+                Text(message.body).font(font).foregroundStyle(ink).tgMessageText(theme)
+            }
         } else {
             TGRichTextView(store: store, conversation: conversation, text: message.body, formats: message.formats, font: font, ink: ink,
                            linkColor: linkColor, emoji: message.emoji, quoteStyle: quoteStyle)
@@ -66,6 +76,17 @@ private enum TGWallpaperCache {
         cache.countLimit = 8
         return cache
     }()
+    /// 5.1: patterns already drawn, by address and size in pixels (the chat's and the editor's).
+    static let drawn: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 4
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+
+    static func drawnKey(_ url: URL, _ size: CGSize, _ scale: CGFloat) -> NSString {
+        "\(url.absoluteString)|\(Int((size.width * scale).rounded()))x\(Int((size.height * scale).rounded()))" as NSString
+    }
 }
 
 private final class TGPatternBox {
@@ -112,34 +133,78 @@ struct TGWallpaperPicture: View {
     let vector: Bool
     let motion: Bool
     @Environment(\.tgTheme) private var theme
+    @Environment(\.displayScale) private var scale
     @State private var picture: UIImage?
     @State private var pattern: TGPattern?
-    @StateObject private var tilt = TGTilt()
+    /// The pattern drawn once at the size it is shown (5.1: the canvas drew every path again on each frame of a
+    /// rotation, a divider's drag or a window's resize, and on every move of the tilt).
+    @State private var drawn: UIImage?
+    @State private var drawnKey: NSString?
+    /// 5.1: kept, not observed: only the tilt's own layer follows the sensor, not the whole picture 30 times a second.
+    @State private var tilt = TGTilt()
     @Environment(\.scenePhase) private var phase
+
+    private var moving: Bool { motion && !theme.reduceMotion }
 
     var body: some View {
         GeometryReader { box in
-            let moving = motion && !theme.reduceMotion
-            Group {
-                if vector {
-                    if let pattern { TGPatternCanvas(pattern: pattern) }
-                } else if let picture {
-                    Image(uiImage: picture).resizable().scaledToFill()
-                        .frame(width: box.size.width, height: box.size.height)
-                }
+            let size = box.size
+            TGTiltLayer(tilt: tilt, size: size, moving: moving) {
+                content(size)
             }
-            .frame(width: box.size.width, height: box.size.height)
-            .scaleEffect(moving ? 1.15 : 1)
-            .offset(x: moving ? tilt.x * box.size.width * 0.07 : 0, y: moving ? tilt.y * box.size.height * 0.07 : 0)
+            .frame(width: size.width, height: size.height)
             .clipped()
+            .task(id: vector ? "\(TGWallpaperCache.drawnKey(url, size, scale))|\(pattern != nil)" : "") { await draw(size) }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .onChange(of: motion && !theme.reduceMotion && phase == .active, initial: true) { _, active in
-            if active { tilt.start() } else { tilt.stop() }
+        .onChange(of: moving, initial: true) { _, on in if on { tilt.start() } else { tilt.stop() } }
+        // 5.1: only the background stops the sensor. Pulling down Control Center or the notifications (inactive) set
+        // the picture back to the middle at once, and it jumped back when they went.
+        .onChange(of: phase) { _, now in
+            if now == .background { tilt.pause() } else if moving { tilt.start() }
         }
         .onDisappear { tilt.stop() }
         .task(id: url) { await load() }
+    }
+
+    /// 5.1: what is already in the cache shows in the first frame (read in the task, the screen's own colour showed
+    /// for a frame on every chat opened, then the background).
+    @ViewBuilder
+    private func content(_ size: CGSize) -> some View {
+        if vector {
+            let key = TGWallpaperCache.drawnKey(url, size, scale)
+            if let image = TGWallpaperCache.drawn.object(forKey: key) ?? (drawnKey?.hasPrefix(url.absoluteString + "|") == true ? drawn : nil) {
+                // While a new size is drawn, the last drawing stretched over it (as the web's SVG slice).
+                Image(uiImage: image).resizable().scaledToFill().frame(width: size.width, height: size.height)
+            } else if let pattern = pattern ?? TGWallpaperCache.patterns.object(forKey: url as NSURL)?.pattern {
+                TGPatternCanvas(pattern: pattern)
+            }
+        } else if let image = TGWallpaperCache.pictures.object(forKey: url as NSURL) ?? picture {
+            Image(uiImage: image).resizable().scaledToFill()
+                .frame(width: size.width, height: size.height)
+        }
+    }
+
+    /// Draws the pattern at `size` off the main thread, a moment after the size stops changing.
+    private func draw(_ size: CGSize) async {
+        guard vector, size.width >= 1, size.height >= 1 else { return }
+        let key = TGWallpaperCache.drawnKey(url, size, scale)
+        if let known = TGWallpaperCache.drawn.object(forKey: key) {
+            drawn = known
+            drawnKey = key
+            return
+        }
+        // During a resize or a divider's drag the size changes every frame: only the last one is drawn.
+        if drawn != nil { try? await Task.sleep(for: .milliseconds(150)) }
+        guard !Task.isCancelled, let pattern else { return }
+        let scale = scale
+        let image = await Task.detached(priority: .userInitiated) { pattern.image(size: size, scale: scale) }.value
+        guard let image, !Task.isCancelled else { return }
+        let bytes = image.cgImage.map { $0.height * $0.bytesPerRow } ?? 0
+        TGWallpaperCache.drawn.setObject(image, forKey: key, cost: bytes)
+        drawn = image
+        drawnKey = key
     }
 
     /// The file, from the cache or the core; the last one stays until the new one is ready.
@@ -172,39 +237,89 @@ struct TGWallpaperPicture: View {
     }
 }
 
+/// The background moved by the tilt: the only view that follows the sensor.
+@available(iOS 17.0, *)
+private struct TGTiltLayer<Content: View>: View {
+    @ObservedObject var tilt: TGTilt
+    let size: CGSize
+    let moving: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .frame(width: size.width, height: size.height)
+            .scaleEffect(moving ? 1.15 : 1)
+            .offset(x: moving ? tilt.x * size.width * 0.07 : 0, y: moving ? tilt.y * size.height * 0.07 : 0)
+    }
+}
+
+/// 5.1: one sensor for the whole app, as Apple advises (each chat made its own `CMMotionManager`): it runs while
+/// some background follows the tilt.
+@MainActor
+private final class TGMotionSource {
+    static let shared = TGMotionSource()
+    private let manager = CMMotionManager()
+    private var listeners: [ObjectIdentifier: (CMAcceleration) -> Void] = [:]
+
+    func add(_ owner: AnyObject, _ listener: @escaping (CMAcceleration) -> Void) {
+        listeners[ObjectIdentifier(owner)] = listener
+        guard manager.isDeviceMotionAvailable, !manager.isDeviceMotionActive else { return }
+        manager.deviceMotionUpdateInterval = 1.0 / 30
+        manager.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
+            guard let gravity = data?.gravity else { return }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                for listener in self.listeners.values { listener(gravity) }
+            }
+        }
+    }
+
+    func remove(_ owner: AnyObject) {
+        guard listeners.removeValue(forKey: ObjectIdentifier(owner)) != nil, listeners.isEmpty else { return }
+        manager.stopDeviceMotionUpdates()
+    }
+}
+
 /// How far the phone leans from where it was when the chat opened, -1 to 1 on each side.
 @MainActor
 final class TGTilt: ObservableObject {
     @Published private var offset = CGPoint.zero
     var x: CGFloat { offset.x }
     var y: CGFloat { offset.y }
-    private var sensor: CMMotionManager?
+    private var running = false
     private var origin: (CGFloat, CGFloat)?
 
+    /// Follows the sensor; after a pause it goes on from where it was, easing towards the phone's new lean.
     func start() {
-        let motion = sensor ?? CMMotionManager()
-        guard motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }
-        sensor = motion
-        origin = nil
-        motion.deviceMotionUpdateInterval = 1.0 / 30
-        motion.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
-            guard let self, self.sensor?.isDeviceMotionActive == true, let gravity = data?.gravity else { return }
-            let now = (CGFloat(gravity.x), CGFloat(gravity.y))
-            let base = self.origin ?? now
-            if self.origin == nil { self.origin = now }
-            // Slowly, as the web follows the pointer.
-            let dx = (min(1, max(-1, -(now.0 - base.0) * 2.5)) - self.x) * 0.15
-            let dy = (min(1, max(-1, (now.1 - base.1) * 2.5)) - self.y) * 0.15
-            if abs(dx) > 0.003 || abs(dy) > 0.003 {
-                self.offset = CGPoint(x: self.x + dx, y: self.y + dy)
-            }
-        }
+        guard !running else { return }
+        running = true
+        TGMotionSource.shared.add(self) { [weak self] gravity in self?.follow(gravity) }
     }
 
+    /// The app went to the background: the sensor stops, the picture stays where it was.
+    func pause() {
+        guard running else { return }
+        running = false
+        TGMotionSource.shared.remove(self)
+    }
+
+    /// The chat closed, or motion was turned off: back to the middle.
     func stop() {
-        sensor?.stopDeviceMotionUpdates()
-        sensor = nil
+        pause()
+        origin = nil
         if offset != .zero { offset = .zero }
+    }
+
+    private func follow(_ gravity: CMAcceleration) {
+        let now = (CGFloat(gravity.x), CGFloat(gravity.y))
+        let base = origin ?? now
+        if origin == nil { origin = now }
+        // Slowly, as the web follows the pointer.
+        let dx = (min(1, max(-1, -(now.0 - base.0) * 2.5)) - x) * 0.15
+        let dy = (min(1, max(-1, (now.1 - base.1) * 2.5)) - y) * 0.15
+        if abs(dx) > 0.003 || abs(dy) > 0.003 {
+            offset = CGPoint(x: x + dx, y: y + dy)
+        }
     }
 }
 
@@ -253,6 +368,75 @@ struct TGPatternCanvas: View {
                 }
             }
         }
+    }
+}
+
+extension TGPattern {
+    /// 5.1: the pattern drawn once into a picture of `size` points, exactly as TGPatternCanvas draws it (the colours'
+    /// gradient over the box, the paths over it at the pattern's intensity, covering the place). Safe off the main
+    /// thread: only Core Graphics and the pattern's own immutable paths.
+    nonisolated func image(size: CGSize, scale: CGFloat) -> UIImage? {
+        let width = Int((size.width * scale).rounded()), height = Int((size.height * scale).rounded())
+        guard width > 0, height > 0, width * height <= 40_000_000, let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        // Points, from the top left, as SwiftUI draws.
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: scale, y: -scale)
+        let box = viewBox
+        let fit = max(size.width / box.width, size.height / box.height)
+        context.translateBy(x: (size.width - box.width * fit) / 2, y: (size.height - box.height * fit) / 2)
+        context.scaleBy(x: fit, y: fit)
+        context.translateBy(x: -box.minX, y: -box.minY)
+
+        context.saveGState()
+        context.concatenate(CGAffineTransform(a: box.width, b: 0, c: 0, d: box.height, tx: box.minX, ty: box.minY))
+        let turn = CGAffineTransform(translationX: -0.5, y: -0.5)
+            .concatenating(CGAffineTransform(rotationAngle: rotation * .pi / 180))
+            .concatenating(CGAffineTransform(translationX: 0.5, y: 0.5))
+        let tones = colors.map { value in
+            CGColor(srgbRed: CGFloat((value >> 16) & 0xff) / 255, green: CGFloat((value >> 8) & 0xff) / 255,
+                    blue: CGFloat(value & 0xff) / 255, alpha: 1)
+        }
+        let stops = tones.count == 1 ? [tones[0], tones[0]] : tones
+        let places = stops.indices.map { CGFloat($0) / CGFloat(max(1, stops.count - 1)) }
+        context.clip(to: CGRect(x: 0, y: 0, width: 1, height: 1))
+        if let gradient = CGGradient(colorsSpace: space, colors: stops as CFArray, locations: places) {
+            context.drawLinearGradient(gradient, start: CGPoint.zero.applying(turn), end: CGPoint(x: 0, y: 1).applying(turn),
+                                       options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        }
+        context.restoreGState()
+
+        // The whole drawing at the pattern's intensity (where paths cross it is not darker).
+        let ink = white ? CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1) : CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+        context.setAlpha(opacity)
+        context.beginTransparencyLayer(auxiliaryInfo: nil)
+        context.setFillColor(ink)
+        context.setStrokeColor(ink)
+        for shape in shapes {
+            if shape.fill {
+                var transform = shape.transform
+                if let path = shape.path.copy(using: &transform) {
+                    context.addPath(path)
+                    context.fillPath(using: shape.evenOdd ? .evenOdd : .winding)
+                }
+            }
+            if shape.stroke {
+                // The width is the path's own: it grows with its transform.
+                context.saveGState()
+                context.concatenate(shape.transform)
+                context.addPath(shape.path)
+                context.setLineWidth(shape.strokeWidth)
+                context.setLineCap(shape.cap)
+                context.setLineJoin(shape.join)
+                context.setMiterLimit(shape.miter)
+                context.strokePath()
+                context.restoreGState()
+            }
+        }
+        context.endTransparencyLayer()
+        return context.makeImage().map { UIImage(cgImage: $0, scale: scale, orientation: .up) }
     }
 }
 
@@ -353,8 +537,6 @@ private struct TGWallpaperSheets: ViewModifier {
     @State private var lastPicking: TGChat?
 }
 
-/// A list of choices in a sheet; a choice closes it, then starts its work.
-@available(iOS 17.0, *)
 /// 4.1: «Fondos de Telegram» as Telegram shows them: a grid of small pictures, the light ones and the dark ones.
 @available(iOS 17.0, *)
 private struct TGWallpaperGallery: View {
@@ -364,7 +546,10 @@ private struct TGWallpaperGallery: View {
     let records: [TGGalleryWallpaper]
     let modern: Bool
     @Environment(\.tgTheme) private var theme
-    @State private var dark = false
+    /// 5.1: nil until chosen: it opens on the theme's own (the light ones showed first in a dark theme, then a
+    /// tap later the grid changed under the finger).
+    @State private var chosenDark: Bool?
+    private var dark: Bool { chosenDark ?? (theme.dark && hasDark) }
 
     private var shown: [TGGalleryWallpaper] { records.filter { $0.dark == dark } }
     private var hasDark: Bool { records.contains(where: \.dark) }
@@ -372,7 +557,7 @@ private struct TGWallpaperGallery: View {
     private var grid: some View {
         ScrollView {
             if hasDark {
-                Picker("", selection: $dark) {
+                Picker("", selection: Binding(get: { dark }, set: { chosenDark = $0 })) {
                     Text(store.t("Light")).tag(false)
                     Text(store.t("Dark")).tag(true)
                 }
@@ -413,7 +598,7 @@ private struct TGWallpaperGallery: View {
             .presentationCornerRadius(theme.modernSheetRadius)
         } else {
             TGSheet(title: store.t("Telegram backgrounds")) {
-                grid.frame(maxHeight: UIScreen.main.bounds.height * 0.62)
+                grid.frame(maxHeight: tgWindowHeight() * 0.62)
                 TGSheetItem(store.t("Cancelar")) { wallpapers.sheet = nil }
             }
         }
@@ -427,7 +612,12 @@ struct TGGalleryTile: View {
     let record: TGGalleryWallpaper
     let modern: Bool
     @Environment(\.tgTheme) private var theme
+    @Environment(\.displayScale) private var scale
     @State private var picture: UIImage?
+    /// 5.1: where each background's picture is, once the core has said: a tile scrolled back into view asked the core
+    /// again, downloaded the picture again and decoded it at full size on the main thread (the grid stuttered).
+    @MainActor private static var places: [String: URL] = [:]
+    private static let side: CGFloat = 180
 
     private var fill: some View {
         let colors = record.colors.map { Color(hex: $0) }
@@ -445,8 +635,8 @@ struct TGGalleryTile: View {
         Color.clear
             .aspectRatio(9.0 / 16.0, contentMode: .fit)
             .overlay {
-                if let picture {
-                    Image(uiImage: picture).resizable().scaledToFill()
+                if let shown = picture ?? Self.places[record.id].flatMap({ TGPictureCache.cached($0, side: Self.side) }) {
+                    Image(uiImage: shown).resizable().scaledToFill()
                 } else {
                     fill
                 }
@@ -455,13 +645,23 @@ struct TGGalleryTile: View {
             .overlay(shape.stroke(theme.text.opacity(0.12), lineWidth: 1))
             .contentShape(shape)
             .task(id: record.id) {
-                guard picture == nil, let url = await wallpapers.preview(record),
-                      let (data, _) = try? await URLSession.shared.data(from: url) else { return }
-                picture = UIImage(data: data)
+                guard picture == nil else { return }
+                let url: URL
+                if let known = Self.places[record.id] {
+                    url = known
+                } else {
+                    guard let found = await wallpapers.preview(record) else { return }
+                    Self.places[record.id] = found
+                    url = found
+                }
+                if let image = await TGPictureCache.load(url, side: Self.side, scale: scale), !Task.isCancelled {
+                    picture = image
+                }
             }
     }
 }
 
+/// A list of choices in a sheet; a choice closes it, then starts its work.
 @available(iOS 17.0, *)
 private struct TGWallpaperChoices: View {
     @ObservedObject var store: TGStore
@@ -496,7 +696,7 @@ private struct TGWallpaperChoices: View {
             .presentationCornerRadius(theme.modernSheetRadius)
         } else {
             TGSheet(title: title) {
-                TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.55) {
+                TGSheetScroll(maxHeight: tgWindowHeight() * 0.55) {
                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                         TGSheetItem(item.text) { wallpapers.then(item.work) }
                     }
@@ -631,7 +831,7 @@ private struct TGWallpaperEditorSheet: View {
 
     private func classicBody(_ editor: TGWallpaperEditor) -> some View {
         TGSheet(title: store.t("Preview and edit")) {
-            TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.7) {
+            TGSheetScroll(maxHeight: tgWindowHeight() * 0.7) {
                 VStack(alignment: .leading, spacing: theme.emLength(0.6)) {
                     preview(editor)
                     if editor.editableColors {

@@ -5,6 +5,13 @@
 // volume, inviting and a conference) rise over any screen. The model is TGCalls.swift; as native/android/App/TGCallsViews.kt.
 import SwiftUI
 
+/// 5.1: the height of the window the app is in. Sheets and panels took a share of the whole screen's, which is
+/// wrong in an iPad's Split View, Slide Over or Stage Manager window (they grew past the window).
+@MainActor func tgWindowHeight() -> CGFloat {
+    let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+    return (windows.first(where: \.isKeyWindow) ?? windows.first)?.bounds.height ?? UIScreen.main.bounds.height
+}
+
 // MARK: - the call layer
 
 /// The call on now (or a group's), over the screens; nothing when there is none.
@@ -25,12 +32,15 @@ struct TGCallLayer: View {
         ZStack {
             if let call = calls.call {
                 TGPrivateCallView(store: store, calls: calls, call: call, modern: modern)
+                    // 5.1: VoiceOver stays inside the call (it wandered through the chats hidden behind it).
+                    .accessibilityAddTraits(.isModal)
                     .transition(.opacity.combined(with: .scale(scale: 0.97)))
             } else if let group = calls.group {
                 if calls.minimised {
                     TGCallBubble(store: store, calls: calls, group: group, modern: modern)
                 } else {
                     TGGroupCallView(store: store, calls: calls, group: group, modern: modern)
+                        .accessibilityAddTraits(.isModal)
                         .transition(.opacity.combined(with: .scale(scale: 0.97)))
                 }
             }
@@ -38,7 +48,17 @@ struct TGCallLayer: View {
         .animation(theme.spring, value: calls.call?.token)
         .animation(theme.spring, value: calls.group?.token)
         .animation(theme.spring, value: calls.minimised)
+        // 5.1: a call coming up over the app takes the keyboard down (it stayed over the call's buttons and kept typing
+        // into the hidden composer), and VoiceOver is told the screen changed.
+        .onChange(of: shown) { _, now in
+            guard now != nil else { return }
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            AccessibilityNotification.ScreenChanged(nil).post()
+        }
     }
+
+    /// The call filling the screen now, if any.
+    private var shown: String? { calls.call?.token ?? (calls.minimised ? nil : calls.group?.token) }
 }
 
 /// The call's pictures: the other person's (or the participant shown) filling it, your camera small in a corner.
@@ -268,7 +288,7 @@ private struct TGGroupCallView: View {
                 if group.active {
                     TGCallPictures(remote: calls.remote, local: calls.local, modern: false)
                     tiles
-                    TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.3) {
+                    TGSheetScroll(maxHeight: tgWindowHeight() * 0.3) {
                         ForEach(details?.people ?? []) { person in classicPerson(person) }
                     }
                 }
@@ -490,15 +510,32 @@ private struct TGCallBubble: View {
                 .accessibilityLabel(name)
                 .accessibilityHint(store.t("Group call"))
                 .position(x: x + side / 2 + dragged.width, y: space.size.height * 0.62 + offset.height + dragged.height)
-                .gesture(DragGesture()
-                    .onChanged { dragged = $0.translation }
+                // 5.1: measured in the window's space (not one the bubble's own movement shifts), following the finger
+                // 1:1 with no animation, and thrown to a side by the swipe's speed (where it would come to rest), then
+                // settled by a spring that starts at the finger's speed, as the system's Picture in Picture.
+                .gesture(DragGesture(coordinateSpace: .global)
+                    .onChanged { value in
+                        var still = Transaction()
+                        still.disablesAnimations = true
+                        withTransaction(still) { dragged = value.translation }
+                    }
                     .onEnded { value in
-                        let end = x + side / 2 + value.translation.width
-                        withAnimation(theme.spring) {
-                            right = end > space.size.width / 2
-                            let top = -space.size.height * 0.62 + 80
-                            let bottom = space.size.height * 0.38 - 80
-                            offset.height = min(bottom, max(top, offset.height + value.translation.height))
+                        let now = x + side / 2 + value.translation.width
+                        let end = x + side / 2 + value.predictedEndTranslation.width
+                        let toRight = end > space.size.width / 2
+                        let target = toRight ? space.size.width - side / 2 - 12 : side / 2 + 12
+                        let top = -space.size.height * 0.62 + 80
+                        let bottom = space.size.height * 0.38 - 80
+                        // Vertically it carries on a little in the swipe's direction, kept inside the safe band.
+                        let glide = (value.predictedEndTranslation.height - value.translation.height) * 0.35
+                        let height = min(bottom, max(top, offset.height + value.translation.height + glide))
+                        let distance = target - now
+                        let speed = abs(distance) > 1 ? value.velocity.width / distance : 0
+                        let settle: Animation? = theme.reduceMotion ? nil
+                            : .interpolatingSpring(mass: 1, stiffness: 190, damping: 27.6, initialVelocity: min(30, max(-30, speed)))
+                        withAnimation(settle) {
+                            right = toRight
+                            offset.height = height
                             dragged = .zero
                         }
                     })
@@ -618,7 +655,8 @@ private struct TGCallVolumeSheet: View {
                     ToolbarItem(placement: .confirmationAction) { Button(store.t("Save")) { save() }.fontWeight(.semibold) }
                 }
             }
-            .presentationDetents([.height(240)])
+            // 5.1: a fixed 240 points cut the slider and the buttons off at large text sizes.
+            .presentationDetents([.medium, .large])
         } else {
             TGSheet(title: name) {
                 Text(store.t("Volume (%)") + ": \(Int(value))").font(theme.ems(1)).foregroundStyle(theme.text)
@@ -671,7 +709,7 @@ private struct TGCallInviteSheet: View {
             TGSheet(title: store.t("Add members")) {
                 TextField(store.t("Search contacts"), text: $query).focused($focused).tgField(focused: focused)
                     .padding(.horizontal, theme.emLength(0.4)).padding(.bottom, theme.emLength(0.4))
-                TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.45) {
+                TGSheetScroll(maxHeight: tgWindowHeight() * 0.45) {
                     ForEach(shown) { person in
                         TGSheetItem(person.name) { calls.then { await calls.invite(person) } }
                     }
@@ -698,7 +736,9 @@ struct TGCallsScreen: View {
 @available(iOS 17.0, *)
 private struct TGCallHistoryView: View {
     @ObservedObject var store: TGStore
-    @ObservedObject var calls: TGCalls
+    /// 5.1: observed before, so a call's pictures (published several times a second) re-rendered the whole history;
+    /// it is only read when a row is opened.
+    let calls: TGCalls
     let modern: Bool
     @StateObject private var history: TGCallHistory
     @Environment(\.tgTheme) private var theme
@@ -711,7 +751,7 @@ private struct TGCallHistoryView: View {
         self.store = store
         calls = store.calls
         self.modern = modern
-        _history = StateObject(wrappedValue: TGCallHistory(store: store))
+        _history = StateObject(wrappedValue: TGTabModels.shared(store) { TGCallHistory(store: store) })
     }
 
     var body: some View {

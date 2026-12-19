@@ -107,7 +107,10 @@ fun main() {
         for forbidden in ('addJavascriptInterface', 'client.base', 'client.resource', 'X-TG-Token', 'request.grant'):
             self.assertNotIn(forbidden, web)
         self.assertLess(web.index('addWebMessageListener'), web.index('addDocumentStartJavaScript'))
-        self.assertLess(web.index('addDocumentStartJavaScript'), web.index('web.loadUrl(url)'))
+        self.assertLess(web.index('addDocumentStartJavaScript'), web.index('internal fun TGMiniBrowser('))
+        # 5.1: the bridge goes in (through listen) before the page loads, and again after a redirect at launch.
+        self.assertLess(web.index('    listen(web)\n'), web.index('web.loadUrl(url)'))
+        self.assertIn('request.isRedirect && page.firstLoad', web)
 
     def test_external_filters_and_reserved_telegram_routes(self):
         source = (ROOT / 'tools/patch_ids.py').read_text('utf-8')
@@ -166,7 +169,9 @@ fun main() {
             self.assertIn(item, owner)
         refresh = owner.split('suspend fun prolong(', 1)[1].split('fun send(', 1)[0]
         self.assertEqual(refresh.count('if (!active(item) || item.sending) return'), 2)
-        self.assertIn('if (response == null) fail()', refresh)
+        # 5.1: a lost answer does not end the app; only the server saying it is over does.
+        self.assertIn('if (response != null && !response.optBoolean("active")) close()', refresh)
+        self.assertNotIn('fail()', refresh)
         page = (APP / 'TGMiniAppPage.kt').read_text('utf-8')
         for event in ('web_app_ready', 'theme_changed', 'viewport_changed', 'web_app_expand', 'web_app_close',
                       'web_app_setup_main_button', 'web_app_setup_back_button', 'back_button_pressed',

@@ -49,7 +49,11 @@ public enum JSONValue: Codable, Hashable, Sendable {
     public var string: String? { if case .string(let value) = self { return value }; return nil }
     public var bool: Bool? { if case .bool(let value) = self { return value }; return nil }
     public var double: Double? { if case .number(let value) = self { return value }; return nil }
-    public var int: Int64? { double.map { Int64($0) } }
+    /// 5.1: a whole number outside Int64 (or NaN/infinity) is no number here instead of a crash.
+    public var int: Int64? {
+        guard let value = double, value.isFinite, value > -9.2e18, value < 9.2e18 else { return nil }
+        return Int64(value)
+    }
     public var array: [JSONValue]? { if case .array(let value) = self { return value }; return nil }
     public var object: [String: JSONValue]? { if case .object(let value) = self { return value }; return nil }
     public var isNull: Bool { self == .null }

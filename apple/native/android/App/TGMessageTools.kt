@@ -83,9 +83,10 @@ internal fun TGPackSheetHost(store: TGStore, id: String, modern: Boolean, onGone
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = !modern)
     val then: (() -> Unit) -> Unit = { after ->
-        scope.launch { sheet.hide() }.invokeOnCompletion {
+        scope.launch { sheet.hide() }.invokeOnCompletion { cause ->
             onGone()
-            after()
+            // 5.1: a sheet that left the screen half way (its scope cancelled) does not start its choice.
+            if (cause == null) after()
         }
     }
     TGPackSheet(store, sheet, modern, TGMessageTool.Pack(id, custom = true), then, { work -> scope.launch { work() } }, onGone)
@@ -97,12 +98,14 @@ internal fun TGPackSheetHost(store: TGStore, id: String, modern: Boolean, onGone
 private fun TGMessageToolSheet(store: TGStore, tool: TGMessageTool, modern: Boolean, run: (suspend () -> Unit) -> Unit) {
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = !modern)
-    val gone: () -> Unit = { store.conversation.showTool(null) }
-    /** Closes the sheet, then runs [after] (which may raise another). */
+    // 5.1: only this sheet's own tool is taken down. invokeOnCompletion also runs when the scope is cancelled
+    // because another tool replaced this one, and cleared that new tool before it was seen.
+    val gone: () -> Unit = { if (store.conversation.state.value.tool == tool) store.conversation.showTool(null) }
+    /** Closes the sheet, then runs [after] (which may raise another), unless the sheet was cancelled first. */
     val then: (() -> Unit) -> Unit = { after ->
-        scope.launch { sheet.hide() }.invokeOnCompletion {
+        scope.launch { sheet.hide() }.invokeOnCompletion { cause ->
             gone()
-            after()
+            if (cause == null) after()
         }
     }
     /** A choice: closes the sheet, then starts [work]. */

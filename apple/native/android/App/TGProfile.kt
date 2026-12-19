@@ -51,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +71,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -247,6 +250,9 @@ class TGProfileModel(internal val store: TGStore, val peer: Long) {
         private set
     var failed by mutableStateOf<String?>(null)
         private set
+    /** 5.1: the pages of the profile's tabs (gifts, posts, similar channels, music), by kind. They lived in the
+     *  list's row and were lost, and asked for again, each time the row scrolled out of view. */
+    internal val tabPages = HashMap<String, TGProfileTabPage>()
 
     internal fun current() = account != null && client.windowAccount == account && store.state.value.revision == shellRevision && store.state.value.account == account && !store.state.value.locked
 
@@ -342,6 +348,9 @@ class TGSharedModel(private val store: TGStore, val peer: Long, kind: String) {
         private set
     var loading by mutableStateOf(false)
         private set
+    /** 5.1: the first page could not come; the screen offers «Reintentar» instead of «Sin resultados.». */
+    var failed by mutableStateOf(false)
+        private set
     private var generation = 0
 
     val visual: Boolean get() = kind in setOf("photos", "photos_only", "videos")
@@ -355,9 +364,11 @@ class TGSharedModel(private val store: TGStore, val peer: Long, kind: String) {
         items = null
         done = false
         loading = false
+        failed = false
         val mine = ++generation
         val found = page(null)
         if (mine != generation) return
+        failed = found == null
         items = found.orEmpty()
         done = (found?.size ?: 0) < 50
     }
@@ -368,9 +379,14 @@ class TGSharedModel(private val store: TGStore, val peer: Long, kind: String) {
         if (loading || done) return
         loading = true
         val mine = generation
-        val found = page(before)
+        // 5.1: a page whose request was called off (the viewer or the screen that asked went away) left
+        // `loading` on, and the list's spinner turned for ever with no way to ask again.
+        val found = try {
+            page(before)
+        } finally {
+            if (mine == generation) loading = false
+        }
         if (mine != generation) return
-        loading = false
         if (found == null) return
         val older = found.filter { it.id < before }
         items = items.orEmpty() + older
@@ -397,12 +413,14 @@ class TGSharedModel(private val store: TGStore, val peer: Long, kind: String) {
     }
 }
 
+private val SHARED_SPACES = Regex("\\s+")
+
 /** What a shared file, song or link says on its row: its name, or its text on one line. */
 internal val TGMessage.sharedTitle: String
     get() {
         if (voice && duration != null) return "%d:%02d".format(duration / 60, duration % 60)
         if (kind == "audio" && title != null) return performer?.let { "$it — $title" } ?: title
-        val line = (filename ?: caption?.takeIf { it.isNotEmpty() } ?: text).split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+        val line = (filename ?: caption?.takeIf { it.isNotEmpty() } ?: text).split(SHARED_SPACES).filter { it.isNotEmpty() }.joinToString(" ")
         return line.ifEmpty { kind.orEmpty() }
     }
 
@@ -447,7 +465,9 @@ internal fun profileBand(profile: TGProfile?, chat: TGChat, palette: TGPeerPalet
 internal fun TGSharedCell(store: TGStore, peer: Long, message: TGMessage, modern: Boolean, modifier: Modifier = Modifier) {
     val theme = LocalTGTheme.current
     val video = message.kind == "video" || message.kind == "round"
-    val inline = store.state.collectAsState().value.inlineMedia
+    // 5.1: each cell collected the whole shell state and was composed again at any change of it.
+    val inline by remember(store) { store.state.map { it.inlineMedia }.distinctUntilChanged() }
+        .collectAsState(store.state.value.inlineMedia)
     val label = store.t(if (video) "Vídeo" else "Foto")
     val url = store.client.resource("/media", mapOf("peer" to peer.toString(), "id" to message.id.toString(), "thumb" to "1"))
     val picture by produceState(mediaCache.get(url), url) {
@@ -491,7 +511,9 @@ internal fun TGProfileScreen(store: TGStore, chats: TGChatsState, seed: TGChat, 
     val tools = remember(model) { TGProfileTools(model) }
     var selected by remember(model) { mutableStateOf("info") }
     // Phase 3m: the group's or channel's «Ajustes»; the profile again after each change.
-    val community = remember(seed.id) { TGCommunity(store, seed.id) { model.load() } }
+    // 5.1: the community outlives the model (a lock and unlock makes a new one): its callback reloads the current one.
+    val currentModel by rememberUpdatedState(model)
+    val community = remember(seed.id) { TGCommunity(store, seed.id) { currentModel.load() } }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     var muting by remember { mutableStateOf(false) }
@@ -613,7 +635,11 @@ internal fun TGProfileScreen(store: TGStore, chats: TGChatsState, seed: TGChat, 
     }
     question?.let { asked ->
         val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val finish: (Boolean) -> Unit = { confirmed ->
+        // 5.1: a second tap while the sheet slid away left or blocked twice.
+        var answered by remember(asked) { mutableStateOf(false) }
+        val finish: (Boolean) -> Unit = finish@{ confirmed ->
+            if (answered) return@finish
+            answered = true
             scope.launch { sheet.hide() }.invokeOnCompletion { question = null }
             if (confirmed) scope.launch {
                 when (asked) {
@@ -725,6 +751,8 @@ internal fun TGSharedScreen(store: TGStore, chat: TGChat, kind: String, close: (
             val items = model.items
             when {
                 items == null -> TGEmpty(store.t("Cargando..."), busy = true)
+                items.isEmpty() && model.failed ->
+                    TGButton(store.t("Reintentar"), { scope.launch { model.select(model.kind) } }, Modifier.align(Alignment.Center))
                 items.isEmpty() -> TGEmpty(store.t("Sin resultados."))
                 model.grid -> LazyVerticalGrid(GridCells.Adaptive(theme.emDp(6.5f)), Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp),

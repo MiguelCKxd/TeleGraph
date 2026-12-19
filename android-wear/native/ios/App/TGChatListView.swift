@@ -30,13 +30,37 @@ enum TGRoute: Hashable {
     case news
     /// «Calls», the history of calls (phase 3s).
     case calls
+
+    /// 5.1: a route is the screen it names, not the snapshot it was opened with. Compared over the whole chat
+    /// (unread count, preview, online…), tapping the chat already open after any change rebuilt it (flash, lost
+    /// scroll, reload) and a quick double tap could push a profile or a topic twice.
+    private var key: String {
+        switch self {
+        case .chat(let chat): "chat|\(chat.id)"
+        case .archive: "archive"
+        case .profile(let chat): "profile|\(chat.id)"
+        case .contacts: "contacts"
+        case .topic(let chat, let topic): "topic|\(chat.id)|\(topic.id)"
+        case .comments(let chat, let post): "comments|\(chat.id)|\(post)"
+        case .settings(let tab): "settings|\(tab ?? "")"
+        case .devices: "devices"
+        case .stories: "stories"
+        case .news: "news"
+        case .calls: "calls"
+        }
+    }
+
+    static func == (a: TGRoute, b: TGRoute) -> Bool { a.key == b.key }
+    func hash(into hasher: inout Hasher) { hasher.combine(key) }
 }
 
 /// A chat, or the list of its topics when it is a group with topics (forums.js openForumList).
 @available(iOS 17.0, *)
 struct TGChatRoute: View {
     @ObservedObject var store: TGStore
-    @ObservedObject var chats: TGChatList
+    /// 5.1: read, not watched. Watching the whole list redrew the open chat on every event of any other chat,
+    /// undoing what TGChatWatch saves inside the chat screen.
+    let chats: TGChatList
     let seed: TGChat
     let modern: Bool
     @ObservedObject private var forums: TGForums
@@ -77,17 +101,27 @@ struct TGMenuRequest: Identifiable {
 /// The web's ticks (TICKS in app.js).
 private let tgTicks = ["pending": "◷", "failed": "⚠", "sent": "✓", "read": "✓✓"]
 
-/// The labels of the swipe actions, as Personalization names them (mobile_controls.js swipeOptions).
-private let tgSwipeLabels = ["menu": "Menú del chat", "read": "Marcar como leído o no leído",
-                             "archive": "Archivar o desarchivar", "mute": "Silenciar", "pin": "Fijar o desfijar",
-                             "folders": "Add to folder", "profile": "Profile"]
+/// 5.1: a swipe action says what it will do to this chat («Fijar» or «Desfijar»), as Moderno's do; the long names of
+/// Personalization («Fijar o desfijar») belong to its settings.
+func tgSwipeLabel(_ action: String, _ chat: TGChat) -> String {
+    switch action {
+    case "read": chat.hasUnread ? "Marcar como leido" : "Marcar como no leido"
+    case "archive": chat.archived ? "Desarchivar" : "Archivar"
+    case "mute": chat.muted ? "Activar sonido" : "Silenciar"
+    case "pin": chat.pinned ? "Desfijar" : "Fijar"
+    case "folders": "Add to folder"
+    case "profile": "Profile"
+    default: "Menú del chat"
+    }
+}
 
 /// The signed-in app: the list under a navigation stack, the floating button over it; on an iPad or a
 /// wide window, the conversation beside the list (phase 4a, TGWide.swift).
 @available(iOS 17.0, *)
 struct TGHomeView: View {
     @ObservedObject var store: TGStore
-    @ObservedObject var chats: TGChatList
+    let chats: TGChatList
+    @ObservedObject private var signals: TGHomeSignals
     // 5.0: observed only by the small layers that show them (`TGHomeDownloads`, `TGHomeForms`): a download's
     // progress or a form opening no longer redraws the whole home.
     let downloads: TGDownloads
@@ -103,17 +137,19 @@ struct TGHomeView: View {
     init(store: TGStore) {
         self.store = store
         chats = store.chats
+        signals = store.chats.signals
         downloads = store.downloads
         contacts = store.contacts
         sharing = store.sharing
     }
 
     /// «Botón flotante» (Personalization) decides whether it is there at all.
-    private var floating: Bool { theme.floatingButton && router.atList && chats.query.isEmpty && !searchFocused && chats.selection.isEmpty }
+    private var floating: Bool { wanted && router.atList }
+    private var wanted: Bool { theme.floatingButton && signals.quiet && !searchFocused }
 
     var body: some View {
-        TGHomeStacks(store: store, router: router, modern: false, tabs: TGTab.shown(store, theme), unread: chats.unreadChats,
-                     barHidden: searchFocused || !chats.selection.isEmpty) {
+        TGHomeStacks(store: store, router: router, modern: false, tabs: TGTab.shown(store, theme), unread: signals.unread,
+                     barHidden: searchFocused || signals.selecting, compose: { composing = true }) {
             TGChatListView(store: store, chats: chats, archive: false, path: router.listPath, searchFocused: $searchFocused,
                            compose: { composing = true })
         } destination: { route in
@@ -134,12 +170,20 @@ struct TGHomeView: View {
             }
         } floating: {
             // Phase 3t: under the floating windows (as on Android), so it never covers a window's composer.
-            if floating {
-                TGFloatingButton(label: store.t("Nuevo chat")) { composing = true }
-                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+            // 5.1: the spring belongs to the button alone; set on the whole home, it also animated whatever changed
+            // with it (the list as a search began, the push into a chat), which then lagged and wobbled.
+            ZStack {
+                if floating {
+                    TGFloatingButton(label: store.t("Nuevo chat")) { composing = true }
+                        .transition(.scale(scale: 0.6).combined(with: .opacity))
+                }
             }
+            // 5.1: opening a chat (or coming back) only fades it, quickly: with the spring it shrank for half a
+            // second over the chat sliding in, since the button sits above the stack and does not move with the list.
+            .animation(theme.reduceMotion ? nil : theme.spring, value: wanted)
+            .animation(theme.reduceMotion ? nil : router.atList ? .easeOut(duration: 0.2).delay(0.15) : .easeOut(duration: 0.14),
+                       value: router.atList)
         }
-        .animation(theme.spring, value: floating)
         .modifier(TGWindowWorkspace(store: store) { chat in router.open(chat) })
         // 4.2: the QR code screen; a person «Scan QR code» finds opens their card.
         .modifier(TGQRPresenter(store: store, modern: false) { chat in router.go(.profile(chat)) })
@@ -154,14 +198,13 @@ struct TGHomeView: View {
         // Phase 3p: «Diseños» of Settings leads back to Settings in the new design.
         .onAppear { if let route = store.reopened(store.theme.design) { router.show(route) } }
         .modifier(TGHomeDownloads(store: store, downloads: downloads, modern: false))
-        .sheet(item: $chats.actionSheet) { request in
-            TGChatActionSheet(store: store, chats: chats, request: request, modern: false)
-        }
+        .modifier(TGHomeListLayer(store: store, chats: chats, modern: false, removed: router.closeBeside) { router.reset() })
         .sheet(isPresented: $composing, onDismiss: {
             if let chat = found { router.open(chat) }
             found = nil
         }) {
             TGNewChatSheet(store: store, chats: chats) { chat in
+                guard composing else { return }   // 5.1: a late answer, after the sheet went (see Moderno's).
                 found = chat
                 composing = false
             }
@@ -176,7 +219,6 @@ struct TGHomeView: View {
         // Phase 3s: the call on now over every screen, and the calls' sheets.
         .overlay { TGCallLayer(store: store, modern: false) }
         .tgCallSheets(store, modern: false) { chat in router.go(.profile(chat)) }
-        .onChange(of: chats.account) { router.reset() }
     }
 }
 
@@ -256,14 +298,34 @@ struct TGChatListView: View {
     @State private var editing: EditMode = .inactive
     @State private var menu: TGMenuRequest?
     @State private var listMenu = false
-    @State private var pressed: Int64?
+    @State private var afterMenu: TGAfterMenu?
     @State private var pendingAction: TGChatActionRequest?
     @State private var archiveQuery = ""
     @State private var searchRevision: Int?
     @StateObject private var history = TGChatHistory()
+    /// 5.1: the chat opened from this list, lit until the list shows again and then faded, as iOS lists do.
+    @State private var opened: Int64?
+    /// 5.1: the list menu has been told to go and has not finished going.
+    @State private var menuClosing = false
+    /// 5.1: the times change at midnight (or with the clock or the time zone) without waiting for news.
+    @State private var clockTick = 0
+    @Environment(\.tgSearchRequest) private var searchRequest
+    @Environment(\.tgScrollTopRequest) private var scrollTopRequest
+    /// 5.1: the list's top is in sight, and the list itself (for `TGChatList.orderHeld`).
+    @State private var topShown = true
+    @State private var listShown = false
+    /// 5.1: «Edit folders» from a long press on a folder tab, as in Telegram; `foldersHeld` keeps that press from also
+    /// choosing the folder when the finger lifts.
+    @State private var editingFolders = false
+    @State private var foldersHeld = false
     private var scope: String { archive ? "archived" : "chats" }
     private var showingHistory: Bool { focused && query.isEmpty }
     private var query: String { archive ? archiveQuery : chats.query }
+    /// 5.1: the archive with news, as a row over «Todos los chats» (as in Telegram), while nothing is searched or chosen.
+    private var showsArchiveRow: Bool {
+        !archive && chats.folder == nil && chats.archiveSummary.shown && chats.selection.isEmpty
+            && query.trimmingCharacters(in: .whitespaces).isEmpty
+    }
     private func search(_ text: String) {
         if archive { archiveQuery = text } else { chats.search(text) }
     }
@@ -286,44 +348,158 @@ struct TGChatListView: View {
             theme.background.ignoresSafeArea()
             TGBackdrop(store: store)
             VStack(spacing: 0) {
-                bar
+                // 5.1: what slides in or out (the selection bar, the folders) passes under the bars above it.
+                bar.zIndex(3)
                 if !chats.selection.isEmpty {
                     TGChatSelectionBar(store: store, chats: chats, visible: rows, modern: false)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .zIndex(2)
                 }
-                searchBox
-                if !archive && !chats.folders.isEmpty && !searching { folderTabs }
+                searchBox.zIndex(2)
+                // 5.1: the folders go as soon as a search starts and come back when it ends; gone at the first letter
+                // (and back when the field emptied), they made the list jump while typing.
+                if !archive && !chats.folders.isEmpty && !searchActive {
+                    folderTabs.transition(.move(edge: .top).combined(with: .opacity)).zIndex(1)
+                }
                 list
             }
+            .animation(theme.spring, value: searchActive)
+            .animation(theme.spring, value: chats.selection.isEmpty)
         }
         .toolbar(.hidden, for: .navigationBar)
+        .onAppear {
+            // A field focused when the list went (a tab, a turn of the iPad) is focused no longer.
+            if searchFocused != focused { searchFocused = focused }
+            // 5.1: ⌘F that opened the tab built this list: the request came before it could watch for it.
+            if !archive, searchRequest.fresh { focused = true }
+            listShown = true
+            syncHold()
+        }
+        // 5.1: back from the chat: its row fades out once the list is really back (a back swipe given up halfway
+        // returns to the chat with the row still lit).
+        // 5.1: ⌥↑/⌥↓ change the chat on top: that one is lit on the way back, not the first one opened.
+        .onChange(of: path) { if case .chat(let chat) = path.last, opened != nil, opened != chat.id { opened = chat.id } }
+        .background(TGAppearWatch {
+            if opened != nil { withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.3).delay(0.15)) { opened = nil } }
+        }.frame(width: 0, height: 0).accessibilityHidden(true))
+        .onChange(of: openChat) { if opened != nil { opened = nil } }
+        .onChange(of: searchRequest) { if !archive { focused = true } }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            TGChatTime.reset()
+            clockTick &+= 1
+        }
+        .onChange(of: listMenu) { _, shown in if !shown { menuClosing = true } }
         .task(id: showingHistory ? store.revision : nil) { await history.load(store, scope: scope, active: showingHistory) }
         .task { if archive { await chats.loadArchived() } }
-        .onDisappear { chats.selection.removeAll(); if archive { chats.closeArchive() } }
+        // 5.1: the archive is only forgotten when it leaves the path. Opening one of its chats covers it, and
+        // emptying it then made the way back show «Cargando…» and lose the scroll position.
+        .onDisappear {
+            chats.selection.removeAll()
+            listShown = false
+            syncHold()
+            // 5.1: a list taken away while its search was focused (an iPad turning narrow) never said it lost the
+            // focus, and the tab bar and the new-chat button stayed hidden.
+            if searchFocused { searchFocused = false }
+            if archive, !path.contains(where: { if case .archive = $0 { true } else { false } }) {
+                chats.closeArchive()
+            }
+        }
         .onChange(of: focused) { _, value in
             searchFocused = value
             if value { searchRevision = store.revision } else { remember(); searchRevision = nil }
         }
-        .sheet(item: $menu, onDismiss: go) { request in
-            TGChatMenu(store: store, chats: chats, request: request, searching: searching,
-                       select: { chats.toggleSelection($0) }, action: { pendingAction = $0 }) { route in pending = route }
+        // On an iPad the menu is a popover on its row (see `row`); here, the iPhone's sheet.
+        .sheet(item: Binding(get: { popovers ? nil : menu }, set: { menu = $0 }), onDismiss: go) { request in
+            chatMenu(request)
         }
         .sheet(isPresented: $listMenu, onDismiss: go) {
             TGSheet(title: theme.presentation.listTitle.isEmpty ? theme.name : theme.presentation.listTitle) {
                 TGListMenu(store: store, chats: chats, canEdit: rows.contains(where: \.pinned) && !searching,
-                           edit: { withAnimation(theme.spring) { editing = .active } }, compose: compose) { route in pending = route }
+                           edit: { withAnimation(theme.spring) { editing = .active } }, compose: compose,
+                           savedMessages: openSavedMessages,
+                           afterClosing: { afterMenu = TGAfterMenu(run: $0) }) { route in pending = route }
             }
         }
     }
 
+    /// 5.1: «Saved Messages» from the list's menu: the menu goes at once and the chat opens when the core answers,
+    /// only while the list is still what is shown and for the same account. It waited for the answer with no sign of
+    /// it, and an answer that came after the menu was closed by hand opened the chat at the next, unrelated sheet.
+    private func openSavedMessages() {
+        let account = store.account, revision = store.revision
+        Task {
+            guard let me = await chats.savedMessages(), store.account == account, store.revision == revision else { return }
+            if listMenu || menuClosing { pending = .chat(me) }
+            else if path.isEmpty { path.append(.chat(me)) }
+        }
+    }
+
+    /// 5.1: the main list holds its order while its top is out of sight (see `TGChatList.orderHeld`).
+    private func syncHold() {
+        guard !archive else { return }
+        let held = listShown && !topShown
+        if chats.orderHeld != held { chats.orderHeld = held }
+    }
+
+    /// 5.1: a chat opened from the list. Only from the list itself: a second tap while the first chat slides in pushed
+    /// another one over it (and back led to the first).
+    private func push(_ route: TGRoute) {
+        guard path.isEmpty || archive && path.count == 1 else { return }
+        path.append(route)
+    }
+
+    /// 5.1: a message Telegram found: its chat opens at that message.
+    private func open(_ item: TGFoundMessage, as chat: TGChat) {
+        guard path.isEmpty || archive && path.count == 1 else { return }
+        remember()
+        if item.message != 0 {
+            let conversation = store.conversation
+            Task { await conversation.jumpWhenOpen(item.peer, item.message) }
+        }
+        path.append(.chat(chat))
+    }
+
+    /// 5.1: on an iPad the chat's menu points at its row, as a popover, instead of a large sheet in the middle of the
+    /// screen far from the narrow list. In a compact window (Slide Over, a narrow split) it becomes the sheet again.
+    private var popovers: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+    private func chatMenu(_ request: TGMenuRequest) -> some View {
+        TGChatMenu(store: store, chats: chats, request: request, searching: searching,
+                   select: { chats.toggleSelection($0) }, action: { pendingAction = $0 }) { route in pending = route }
+    }
+
+    /// The menu of this row alone, for its popover.
+    private func popoverMenu(for chat: TGChat) -> Binding<TGMenuRequest?> {
+        Binding(get: { popovers && menu?.chat.id == chat.id ? menu : nil },
+                set: { value in if value != nil || menu?.chat.id == chat.id { menu = value } })
+    }
+
     private func go() {
+        menuClosing = false
+        if let afterMenu { self.afterMenu = nil; afterMenu.run() }
         if let pendingAction { chats.present(pendingAction); self.pendingAction = nil }
         if let route = pending { path.append(route) }
         pending = nil
     }
 
     private var loading: Bool {
-        archive ? chats.archived == nil : !chats.loaded && store.connection != "offline"
+        archive ? chats.archived == nil && !chats.archiveFailed : !chats.loaded && store.connection != "offline"
     }
+
+    /// 5.1: a search under way: the field focused or something typed in it.
+    private var searchActive: Bool { focused || searching }
+
+    /// 5.1: what an empty list says: what is happening (loading, offline, a failed archive) or why it is empty.
+    private var emptyText: String {
+        if loading { return store.t("Cargando...") }
+        if archive && chats.archiveFailed { return store.t(store.connection == "offline" ? "Sin conexion" : "Error") }
+        if searching { return store.t("Sin resultados.") }
+        if !archive && !chats.loaded && store.connection == "offline" { return store.t("Sin conexion") }
+        return store.t("No hay chats.")
+    }
+
+    /// Telegram is asked as well: it says what it found (or that it found nothing) below.
+    private var asksTelegram: Bool { !archive && chats.query.trimmingCharacters(in: .whitespaces).count >= 2 }
 
     // MARK: bar and search
 
@@ -334,6 +510,9 @@ struct TGChatListView: View {
             if !archive { TGConnectionStatus(store: store) { Task { await chats.reconnect() } } }
             if editing.isEditing {
                 TGButton(store.t("Listo"), primary: true) { withAnimation(theme.spring) { editing = .inactive } }
+            } else if !chats.selection.isEmpty {
+                // 5.1: a way out of the selection other than unticking every chat.
+                TGButton(store.t("Listo"), primary: true) { withAnimation(theme.spring) { chats.selection.removeAll() } }
             } else if !archive {
                 if theme.presentation.primaryAction == "compose" {
                     TGSymbolButton("✎", label: store.t("Nuevo chat"), action: compose)
@@ -347,6 +526,24 @@ struct TGChatListView: View {
 
     /// The search field under the bar (`.search`), always there as on the web.
     private var searchBox: some View {
+        HStack(spacing: theme.emLength(0.5)) {
+            field
+            // 5.1: as the system's search: a way to leave it that also puts the keyboard away.
+            if focused || searching {
+                TGButton(store.t("Cancelar")) {
+                    search("")
+                    focused = false
+                }
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .padding(.horizontal, theme.emLength(0.6))
+        .padding(.vertical, theme.emLength(0.5))
+        .background(theme.bar)
+        .tgSeparator(theme, style: "solid", color: theme.line)
+    }
+
+    private var field: some View {
         HStack(spacing: 0) {
             TextField("", text: Binding(get: { query }, set: search),
                       prompt: TGPrompt(store.t("Buscar"), theme))
@@ -354,18 +551,18 @@ struct TGChatListView: View {
                 .submitLabel(.search)
                 .onSubmit { remember() }
             if !query.isEmpty {
+                // 5.1: the × keeps its size, but the finger gets a full 44-point square.
                 Button { search("") } label: {
-                    Text("×").font(theme.ems(1.2)).foregroundStyle(theme.muted).frame(minWidth: 28, minHeight: 28)
+                    Text("×").font(theme.ems(1.2)).foregroundStyle(theme.muted)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .padding(.vertical, -10)
+                .padding(.trailing, -8)
                 .accessibilityLabel(store.t("Cerrar"))
             }
         }
         .tgField(focused: focused)
-        .padding(.horizontal, theme.emLength(0.6))
-        .padding(.vertical, theme.emLength(0.5))
-        .background(theme.bar)
-        .tgSeparator(theme, style: "solid", color: theme.line)
     }
 
     /// The folders (`.tabs`): the chosen one is framed in the text colour, and the frame slides to the
@@ -386,12 +583,14 @@ struct TGChatListView: View {
         }
         .background(theme.bar)
         .tgSeparator(theme, style: "solid", color: theme.line)
+        .sheet(isPresented: $editingFolders, onDismiss: { foldersHeld = false }) { TGFoldersScreen(store: store, modern: false) }
     }
 
     private func tab(_ id: Int64?, _ title: String) -> some View {
         let on = chats.folder == id
         let folder = chats.folders.first { $0.id == id }
         return Button {
+            if foldersHeld { foldersHeld = false; return }
             TGHaptics.tap()
             withAnimation(theme.spring) { chats.folder = id }
         } label: {
@@ -400,7 +599,9 @@ struct TGChatListView: View {
                     .font(theme.ems(1, bold: on))
                     .foregroundStyle(on ? theme.strong : theme.muted)
                     .lineLimit(1)
-                if let folder { TGFolderCount(unread: folder.unreadChats(in: chats.chats), modern: false) }
+                    .tgReservingWidth(of: TGInlineLabel(store: store, text: title, emoji: folder?.emoji ?? [])
+                        .font(theme.ems(1, bold: true)).lineLimit(1))
+                if let folder { TGFolderCount(unread: chats.unread(in: folder), modern: false) }
             }
                 .padding(.horizontal, theme.emLength(0.6))
                 .frame(minHeight: max(theme.presentation.buttonHeight, theme.emLength(2.25)))
@@ -410,6 +611,12 @@ struct TGChatListView: View {
                 .contentShape(theme.buttonShape)
         }
         .buttonStyle(.plain)
+        .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in
+            foldersHeld = true
+            TGHaptics.tap()
+            editingFolders = true
+        })
+        .accessibilityAction(named: store.t("Edit folders")) { editingFolders = true }
         .id(id ?? -1)
         .accessibilityAddTraits(on ? [.isSelected, .isButton] : .isButton)
     }
@@ -423,39 +630,73 @@ struct TGChatListView: View {
     }
 
     private var list: some View {
-        List {
-            if showingHistory {
-                TGChatSearchHistory(store: store, history: history, scope: scope, choose: { value in
-                    search(value); remember(value)
-                }, open: { path.append(.chat($0)) })
-            }
-            if rows.isEmpty {
-                TGEmpty(text: store.t(loading ? "Cargando..." : "No hay chats."), busy: loading)
+        ScrollViewReader { reader in
+            List {
+                // 5.1: the top of the list, where a new folder starts.
+                Color.clear.frame(height: 0).plainRow(theme).id(TGListTop.id).accessibilityHidden(true)
+                    .onAppear { topShown = true; syncHold() }
+                    .onDisappear { topShown = false; syncHold() }
+                if showingHistory {
+                    TGChatSearchHistory(store: store, history: history, scope: scope, choose: { value in
+                        search(value); remember(value)
+                    }, open: { push(.chat($0)) }, design: .classic)
+                }
+                // 5.1: one empty message: while Telegram is asked, its own section says what it found.
+                if rows.isEmpty && loading && !searching && !showingHistory {
+                    // 5.1: rows shaped like chats from the first frame, not an empty screen.
+                    TGChatListSkeleton(label: emptyText, modern: false).plainRow(theme)
+                } else if rows.isEmpty && !(searching && asksTelegram) && !(showingHistory && !history.isEmpty) {
+                    VStack(spacing: 0) {
+                        TGEmpty(text: emptyText, busy: loading)
+                        if archive && chats.archiveFailed {
+                            TGButton(store.t("Reintentar")) { Task { await chats.loadArchived() } }
+                        }
+                    }
                     .frame(minHeight: 120)
                     .plainRow(theme)
+                }
+                if showsArchiveRow {
+                    Button { push(.archive) } label: { TGArchiveRow(store: store, summary: chats.archiveSummary, modern: false).environment(\.tgTheme, theme.listRowTheme) }
+                        .buttonStyle(TGItemPressStyle())
+                        .plainRow(theme)
+                }
+                ForEach(rows) { chat in row(chat) }
+                    .onMove(perform: mover)
+                if !archive && query.trimmingCharacters(in: .whitespaces).isEmpty {
+                    TGFolderUnjoined(store: store, chats: chats, model: unjoined, modern: false) { path.append(.chat($0.chat)) }
+                }
+                if asksTelegram { globalResults }
+                // The floating button never hides the last row.
+                Color.clear.frame(height: 80).plainRow(theme)
             }
-            ForEach(rows) { chat in row(chat) }
-                .onMove(perform: mover)
-            if !archive && query.trimmingCharacters(in: .whitespaces).isEmpty {
-                TGFolderUnjoined(store: store, chats: chats, model: unjoined, modern: false) { path.append(.chat($0.chat)) }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.immediately)
+            .environment(\.editMode, $editing)
+            .environment(\.defaultMinListRowHeight, 1)
+            // A new folder replaces the rows at once: animating them made both folders' rows slide over each other.
+            // Only the folder frame slides; a chat moving within the same folder still animates.
+            .transaction(value: chats.folder) { $0.animation = nil }
+            // The first rows (launch, another account, the lock opening) appear in place instead of springing in.
+            .transaction(value: rows.isEmpty) { $0.animation = nil }
+            .animation(theme.spring, value: chats.orderRevision)
+            // 5.1: the archive refreshes the archive (it refreshed the main list under it).
+            .refreshable { if archive { await chats.loadArchived() } else { await chats.refresh() } }
+            .task(id: archive ? nil : chats.folder) { if !archive { await unjoined.load(store, chats: chats) } }
+            // 5.1: another folder starts at its top, not at the place the last one was scrolled to.
+            .onChange(of: chats.folder) { TGListTop.scroll(reader) }
+            // 5.1: «Chats» touched again: back to the top.
+            .onChange(of: scrollTopRequest) {
+                withAnimation(theme.reduceMotion ? nil : theme.spring) { reader.scrollTo(TGListTop.id, anchor: .top) }
             }
-            if !archive && chats.query.trimmingCharacters(in: .whitespaces).count >= 2 { globalResults }
-            // The floating button never hides the last row.
-            Color.clear.frame(height: 80).plainRow(theme)
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .scrollDismissesKeyboard(.immediately)
-        .environment(\.editMode, $editing)
-        .environment(\.defaultMinListRowHeight, 1)
-        // A new folder replaces the rows at once: animating them made both folders' rows slide over each other.
-        // Only the folder frame slides; a chat moving within the same folder still animates.
-        .transaction(value: chats.folder) { $0.animation = nil }
-        // The first rows (launch, another account, the lock opening) appear in place instead of springing in.
-        .transaction(value: rows.isEmpty) { $0.animation = nil }
-        .animation(theme.spring, value: rows.map(\.id))
-        .refreshable { await chats.refresh() }
-        .task(id: archive ? nil : chats.folder) { if !archive { await unjoined.load(store, chats: chats) } }
+    }
+
+    @Environment(\.tgOpenChat) private var openChat
+
+    /// 5.1: lit: chosen, open beside the list, just opened, or with its menu open.
+    private func lit(_ chat: TGChat) -> Bool {
+        chats.selection.contains(chat.id) || openChat == chat.id || opened == chat.id || menu?.chat.id == chat.id
     }
 
     private func row(_ chat: TGChat) -> some View {
@@ -463,33 +704,42 @@ struct TGChatListView: View {
         let rtl = direction == .rightToLeft
         let leading = rtl ? theme.swipeLeft : theme.swipeRight
         let trailing = rtl ? theme.swipeRight : theme.swipeLeft
-        return TGChatRow(store: store, looks: store.rowLooks, chat: chat, typing: chats.isTyping(chat.id), doing: chats.activity(chat.id, store.t),
-                         tags: theme.folderTags ? chats.tags(chat.id) : [])
+        return TGChatRow(store: store, looks: store.rowLooks &+ clockTick, chat: chat, typing: chats.isTyping(chat.id),
+                         doing: chats.activity(chat.id, store.t), tags: theme.folderTags ? chats.tags(chat.id) : [],
+                         ring: lit(chat) ? theme.selected : nil)
+            // 5.1.1: the text fits the size and the lines chosen.
+            .environment(\.tgTheme, theme.listRowTheme)
             .padding(.leading, chats.selection.isEmpty ? 0 : theme.emLength(2.4))
             .overlay(alignment: .leading) {
                 if !chats.selection.isEmpty {
-                    Text(chats.selection.contains(chat.id) ? "[x]" : "[ ]")
+                    Text(chats.selection.contains(chat.id) ? "[x]" : "[ ]").font(theme.ems(1))
                         .foregroundStyle(theme.strong).padding(.leading, 6).accessibilityHidden(true)
+                        .transition(.opacity)
                 }
             }
-            .background((pressed == chat.id || chats.selection.contains(chat.id)) ? theme.selected : .clear)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if !chats.selection.isEmpty { chats.toggleSelection(chat.id) }
-                else if !editing.isEditing { remember(); path.append(.chat(chat)) }
-            }
+            .modifier(TGRowPress(selected: lit(chat), color: theme.selected,
+                                 editing: editing.isEditing,
+                                 tap: {
+                                     if !chats.selection.isEmpty { chats.toggleSelection(chat.id) }
+                                     else if !editing.isEditing, path.isEmpty || archive && path.count == 1 {
+                                         remember(); opened = chat.id; path.append(.chat(chat))
+                                     }
+                                 }, hold: {
+                                     guard !editing.isEditing else { return }
+                                     TGHaptics.tap()
+                                     menu = TGMenuRequest(chat: chat)
+                                 }))
             .accessibilityAddTraits(chats.selection.contains(chat.id) ? .isSelected : [])
-            .onLongPressGesture(minimumDuration: 0.45) {
-                guard !editing.isEditing else { return }
-                TGHaptics.tap()
-                menu = TGMenuRequest(chat: chat)
-            } onPressingChanged: { pressing in
-                pressed = pressing && !editing.isEditing ? chat.id : nil
-            }
             .tgSecondaryClick {
                 guard !editing.isEditing else { return }
                 menu = TGMenuRequest(chat: chat)
             }
+            // 5.1: a right click with a mouse or trackpad on an iPad opens the same menu (on a Mac the line above does).
+            .modifier(TGPointerSecondaryClick {
+                guard !editing.isEditing else { return }
+                menu = TGMenuRequest(chat: chat)
+            })
+            .hoverEffect(.highlight)
             .plainRow(theme)
             .moveDisabled(!chat.pinned || searching)
             .swipeActions(edge: .leading, allowsFullSwipe: true) { swipe(leading, chat) }
@@ -515,6 +765,14 @@ struct TGChatListView: View {
                 }
             }
             .accessibilityAction(named: store.t("Menú del chat")) { menu = TGMenuRequest(chat: chat) }
+            .popover(item: popoverMenu(for: chat), arrowEdge: .trailing) { request in
+                chatMenu(request)
+                    .frame(width: 340)
+                    .frame(minHeight: 280, idealHeight: 480)
+                    .presentationCompactAdaptation(.sheet)
+                    // What the menu chose (a chat, a sheet) once it has gone, as the sheet's onDismiss does.
+                    .onDisappear(perform: go)
+            }
     }
 
     /// One of the two swipe actions of Personalization («Al deslizar un chat hacia la derecha /
@@ -522,7 +780,7 @@ struct TGChatListView: View {
     @ViewBuilder
     private func swipe(_ action: String, _ chat: TGChat) -> some View {
         if action != "none" && !editing.isEditing {
-            Button { perform(action, chat) } label: { Text(store.t(tgSwipeLabels[action] ?? "Menú del chat")) }
+            Button { perform(action, chat) } label: { Text(store.t(tgSwipeLabel(action, chat))) }
                 .tint(theme.selected)
         }
     }
@@ -556,20 +814,33 @@ struct TGChatListView: View {
     private var globalResults: some View {
         TGSectionTitle(store.t("Search in Telegram")).plainRow(theme)
         if let found = chats.global {
-            if found.chats.isEmpty && found.messages.isEmpty {
+            // 5.1: chats already listed above are not listed again; the rows they open are the list's own.
+            let others = chats.globalChats(found, shown: rows)
+            if found.failed {
+                TGEmpty(text: store.t(store.connection == "offline" ? "Sin conexion" : "Search failed.")).plainRow(theme)
+            } else if others.isEmpty && found.messages.isEmpty {
                 TGEmpty(text: store.t("Sin resultados.")).plainRow(theme)
             }
-            ForEach(found.chats) { chat in
-                Button { remember(); path.append(.chat(chat)) } label: { TGChatRow(store: store, looks: store.rowLooks, chat: chat, typing: false, compact: true) }
+            Group {
+                ForEach(others) { chat in
+                    Button { remember(); push(.chat(chat)) } label: {
+                        TGChatRow(store: store, looks: store.rowLooks &+ clockTick, chat: chat, typing: false, compact: true)
+                    }
                     .buttonStyle(TGItemPressStyle())
                     .plainRow(theme)
-            }
-            ForEach(found.messages) { item in
-                let chat = TGChat(found: item)
-                Button { remember(); path.append(.chat(chat)) } label: { TGChatRow(store: store, looks: store.rowLooks, chat: chat, typing: false) }
+                }
+                ForEach(found.messages) { item in
+                    let chat = chats.row(for: item)
+                    Button { open(item, as: chat) } label: {
+                        TGChatRow(store: store, looks: store.rowLooks &+ clockTick, chat: chat, typing: false)
+                    }
                     .buttonStyle(TGItemPressStyle())
                     .plainRow(theme)
+                }
             }
+            // 5.1: the answer for the last words stays, dimmed, until the new one comes.
+            .opacity(chats.searching ? 0.45 : 1)
+            .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.2), value: chats.searching)
         } else {
             TGEmpty(text: "", busy: true).plainRow(theme)
         }
@@ -595,6 +866,10 @@ struct TGListMenu: View {
     let canEdit: Bool
     let edit: () -> Void
     let compose: () -> Void
+    /// 5.1: «Saved Messages»: the list opens it once the core answers (the sheet goes at once).
+    var savedMessages: () -> Void = {}
+    /// 5.1: what to do once this sheet has gone (another sheet, a form), run by the list as the sheet finishes closing.
+    var afterClosing: (@escaping @MainActor () -> Void) -> Void = { $0() }
     let open: (TGRoute) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.tgTheme) private var theme
@@ -637,16 +912,11 @@ struct TGListMenu: View {
         TGSheetItem(store.t("Descargas")) {
             dismiss()
             // Once this sheet has gone: two sheets cannot rise at once.
-            Task {
-                try? await Task.sleep(nanoseconds: 450_000_000)
-                store.downloads.show()
-            }
+            afterClosing { store.downloads.show() }
         }
         TGSheetItem(store.t("Saved Messages")) {
-            Task {
-                if let me = await chats.savedMessages() { open(.chat(me)) }
-                dismiss()
-            }
+            dismiss()
+            savedMessages()
         }
         if canEdit { TGSheetItem(store.t("Editar")) { dismiss(); edit() } }
         TGSheetItem(store.t("Reconnect")) { dismiss(); Task { await chats.reconnect() } }
@@ -655,13 +925,9 @@ struct TGListMenu: View {
         TGSheetItem(store.t("Cancelar")) { dismiss() }
     }
 
-    /// Once this sheet has gone: two sheets cannot rise at once.
-    private func later(_ action: @escaping @MainActor () -> Void) {
-        Task {
-            try? await Task.sleep(nanoseconds: 450_000_000)
-            action()
-        }
-    }
+    /// Once this sheet has gone: two sheets cannot rise at once. 5.1: as soon as it has, instead of a guessed
+    /// 450 ms (a beat too long on a fast phone, and too short with Reduce Motion off on a slow one).
+    private func later(_ action: @escaping @MainActor () -> Void) { afterClosing(action) }
 }
 
 /// One chat (`.row`): photo, name, typing or online, ticks and time over the last message (or the
@@ -679,23 +945,39 @@ struct TGChatRow: View {
     /// 4.0.1: «Etiquetas de carpetas»: the folders the chat is in.
     var tags: [TGFolder] = []
     var compact = false
+    /// 5.1: the colour under the row when it is lit (the online dot's ring matches it).
+    var ring: Color? = nil
     @Environment(\.tgTheme) private var theme
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    /// 5.1: lengths of the row stop growing past the largest standard text size: with the accessibility sizes the
+    /// photo reached some 140 points and left the name a third of the row (the text itself keeps growing).
+    private func length(_ ems: CGFloat, cap: CGFloat) -> CGFloat { min(theme.emLength(ems), cap) }
+
     var body: some View {
         let look = theme.presentation
-        HStack(alignment: .center, spacing: theme.emLength(0.6)) {
+        HStack(alignment: .center, spacing: length(0.6, cap: 12)) {
             if look.listAvatars {
-                // 5.0.1.1: «Lista de chats compacta»: smaller photo and padding, one line of preview, no tags.
-                TGChatAvatar(store: store, chat: chat, size: look.avatarSize > 0 ? look.avatarSize : theme.emLength(look.compactList ? 1.9 : 2.6),
-                             online: theme.listActivity && chat.online)
+                // 5.1.1: «Tamaño de los chats»: the photo, the padding and the preview lines follow the size.
+                TGChatAvatar(store: store, chat: chat, size: theme.listAvatar(modern: false),
+                             online: theme.listActivity && chat.online, ring: ring)
             }
             VStack(alignment: .leading, spacing: theme.emLength(0.15)) {
-                HStack(spacing: 0) {
+                // 5.1: the name and the time on one baseline, whatever their sizes.
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    // 5.1: a secret chat is told from the normal one with the same person, as in Telegram.
+                    if chat.kind == "secret" {
+                        Image(systemName: "lock.fill").font(theme.ems(0.75)).foregroundStyle(theme.strong)
+                            .padding(.trailing, theme.emLength(0.3))
+                            .accessibilityLabel(store.t("Secret chat"))
+                    }
                     TGInlineLabel(store: store, text: chat.isSelf ? store.t("Saved Messages") : chat.name, emoji: chat.nameEmoji, status: chat.emojiStatus)
                         .font(theme.ems(1, px: look.nameFontSize, weight: look.titleWeight))
-                        .foregroundStyle(chat.isSelf ? theme.title : store.peerPalette.apply(chat.peerStyle).nameColor(dark: theme.dark) ?? theme.title).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .foregroundStyle(chat.isSelf ? theme.title : chat.kind == "secret" ? theme.strong
+                                         : store.peerPalette.apply(chat.peerStyle).nameColor(dark: theme.dark) ?? theme.title)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    TGNameMarks(store: store, chat: chat, modern: false)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if !typeSize.isAccessibilitySize { metadata(spaced: true) }
                 }
@@ -708,7 +990,9 @@ struct TGChatRow: View {
                     HStack(alignment: .center, spacing: 0) {
                         preview
                             .font(theme.ems(1, px: look.previewFontSize))
-                            .lineLimit(typeSize.isAccessibilitySize ? nil : look.compactList ? 1 : look.previewLines)
+                            // 5.1: every row keeps room for its preview lines, so one short message does not make a
+                            // shorter row and the names below stop lining up.
+                            .modifier(TGPreviewLines(lines: typeSize.isAccessibilitySize ? nil : look.listPreviewLines))
                             .frame(maxWidth: .infinity, alignment: .leading)
                         let flags = (chat.pinned ? "*" : "") + (chat.muted ? "~" : "")
                         if !flags.isEmpty {
@@ -718,23 +1002,40 @@ struct TGChatRow: View {
                                 // row's actions already say it («Desfijar», «Activar sonido»).
                                 .accessibilityHidden(true)
                         }
+                        // 5.1: unread reactions and @-mentions before the counter, as in Telegram.
+                        if look.listBadges, chat.reactions > 0 {
+                            Text("♥").font(theme.ems(0.85, bold: true)).foregroundStyle(theme.background)
+                                .padding(.horizontal, theme.emLength(0.4))
+                                .background(theme.danger)
+                                .padding(.leading, theme.emLength(0.5))
+                                .accessibilityLabel(store.t("Unread reactions"))
+                        }
+                        if look.listBadges, chat.mentions > 0 {
+                            Text("@").font(theme.ems(0.85, bold: true)).foregroundStyle(theme.background)
+                                .padding(.horizontal, theme.emLength(0.4))
+                                .background(theme.badge)
+                                .padding(.leading, theme.emLength(0.5))
+                                .accessibilityLabel(store.t("Unread mentions"))
+                        }
                         if look.listBadges, let count {
                             Text(count).font(theme.ems(0.85, bold: true)).foregroundStyle(theme.background)
                                 .padding(.horizontal, theme.emLength(0.4))
                                 .background(chat.muted ? theme.muted : theme.badge)
                                 .padding(.leading, theme.emLength(0.5))
                                 .contentTransition(.numericText())
-                                .animation(theme.spring, value: count)
+                                .accessibilityLabel(tgUnreadLabel(chat, store.t))
                         }
                     }
-                    if !tags.isEmpty, !look.compactList { TGFolderTags(tags: tags, modern: false) }
+                    // 5.1: the counter and the preview change together (only the counter moved, the text jumped).
+                    .animation(theme.spring, value: count)
+                    if !tags.isEmpty { TGFolderTags(tags: tags, modern: false) }
                 }
             }
         }
-        .padding(.horizontal, theme.emLength(0.7))
-        .padding(.vertical, theme.emLength(look.compactList ? 0.35 : 0.7))
+        .padding(.horizontal, length(0.7, cap: 16))
+        .padding(.vertical, theme.listPadding(modern: false))
         .frame(minHeight: look.rowHeight, alignment: .center)
-        .tgSeparator(theme, inset: look.separatorInset)
+        .tgSeparator(theme, inset: look.separatorInset, hairline: true)
         .contentShape(Rectangle())
     }
 
@@ -743,7 +1044,7 @@ struct TGChatRow: View {
         if let activity {
             Text(activity).font(theme.ems(0.85)).foregroundStyle(theme.strong)
                 .padding(.leading, spaced ? theme.emLength(0.5) : 0)
-                .accessibilityLabel(store.t(typing ? "Typing…" : "Online"))
+                .accessibilityLabel(store.t("Online"))
         }
         if let tick = tgTicks[chat.status] {
             Text(tick).font(theme.ems(0.8))
@@ -761,16 +1062,16 @@ struct TGChatRow: View {
         }
     }
 
-    /// After the name: «···» while someone acts without a known action, and «●» online when the list has no photos
-    /// to put the dot on (4.0.1: the action itself goes in place of the last message).
+    /// After the name: «●» online when the list has no photos to put the dot on (4.0.1: what someone is doing goes in
+    /// place of the last message).
     private var activity: String? {
         guard theme.listActivity else { return nil }
-        if typing && doing == nil { return "···" }
         return chat.online && !theme.presentation.listAvatars ? "●" : nil
     }
 
+    /// 5.1: capped as Moderno's.
     private var count: String? {
-        if chat.unread > 0 { return String(chat.unread) }
+        if chat.unread > 0 { return chat.unread > 999 ? "999+" : String(chat.unread) }
         return chat.unreadMark ? "•" : nil
     }
 
@@ -780,7 +1081,135 @@ struct TGChatRow: View {
             TGInlineLabel(store: store, text: chat.draft, emoji: chat.draftEmoji, prefix: Text(store.t("Draft") + ": ")).foregroundStyle(theme.danger)
         } else {
             TGInlineLabel(store: store, text: chat.preview, emoji: chat.previewEmoji,
-                          prefix: Text(chat.out && !chat.preview.isEmpty ? store.t("Tu") + ": " : "")).foregroundStyle(theme.secondary)
+                          prefix: chat.out && !chat.preview.isEmpty ? Text(store.t("Tu") + ": ")
+                              : chat.previewAuthor.map { Text($0 + ": ").foregroundStyle(theme.text) } ?? Text(""))
+                .foregroundStyle(theme.secondary)
+        }
+    }
+}
+
+/// 5.1: the archive's row at the top of the list: its box, «Archivados» and how many archived chats have news (grey
+/// when they are all muted).
+@available(iOS 17.0, *)
+struct TGArchiveRow: View {
+    let store: TGStore
+    let summary: TGArchiveSummary
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        // Clásico's rows draw their own line; Moderno's list draws it, from the text on.
+        if modern { content } else { content.tgSeparator(theme, inset: theme.presentation.separatorInset, hairline: true) }
+    }
+
+    private var content: some View {
+        let look = theme.presentation
+        // The same photo size, paddings and height as a chat's row in each design, so nothing jumps under it.
+        let side = theme.listAvatar(modern: modern)
+        return HStack(spacing: modern ? 12 : min(theme.emLength(0.6), 12)) {
+            if look.listAvatars {
+                Image(systemName: "archivebox.fill")
+                    .font(.system(size: side * 0.4, weight: .semibold))
+                    .foregroundStyle(theme.background)
+                    .frame(width: side, height: side)
+                    .background(theme.muted, in: Circle())
+                    .accessibilityHidden(true)
+            }
+            Text(store.t("Archivados"))
+                .font(modern ? theme.font(.body, bold: true) : theme.ems(1, bold: true))
+                .foregroundStyle(theme.title)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if summary.chats > 0 {
+                Text(summary.chats > 999 ? "999+" : String(summary.chats))
+                    .font(modern ? theme.font(.caption, bold: true) : theme.ems(0.85, bold: true))
+                    .foregroundStyle(theme.background)
+                    .padding(.horizontal, modern ? 7 : theme.emLength(0.4))
+                    .frame(minWidth: modern ? 22 : nil, minHeight: modern ? 22 : nil)
+                    .background {
+                        let fill = summary.unmuted ? (modern ? theme.modernBadge : theme.badge) : theme.muted
+                        if modern { Capsule().fill(fill) } else { Rectangle().fill(fill) }
+                    }
+                    .contentTransition(.numericText())
+                    .accessibilityLabel(summary.chats == 1 ? store.t("1 chat")
+                                        : store.t("%d chats").replacingOccurrences(of: "%d", with: String(summary.chats)))
+            }
+        }
+        .padding(.horizontal, modern ? 0 : min(theme.emLength(0.7), 16))
+        .padding(.vertical, theme.listPadding(modern: modern) + (modern ? 2 : 0))
+        .frame(minHeight: look.rowHeight)
+        .contentShape(Rectangle())
+        .animation(theme.spring, value: summary)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+@available(iOS 17.0, *)
+extension TGTheme {
+    /// 5.1: Telegram's green for secret chats, made readable on this theme: darkened over a light background and
+    /// lightened over a dark one until it reaches 4.5:1, so it holds in every palette.
+    var secretGreen: Color { TGReadable.color(red: 0.20, green: 0.66, blue: 0.33, on: background) }
+}
+
+/// 5.1: a colour nudged toward black or white until it reads on a background (WCAG contrast 4.5:1).
+@available(iOS 17.0, *)
+enum TGReadable {
+    private static func luminance(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> CGFloat {
+        func linear(_ c: CGFloat) -> CGFloat { c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
+
+    static func color(red: CGFloat, green: CGFloat, blue: CGFloat, on background: Color) -> Color {
+        var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 0
+        UIColor(background).getRed(&br, green: &bg, blue: &bb, alpha: &ba)
+        let back = luminance(br, bg, bb)
+        let target: CGFloat = back > 0.5 ? 0 : 1
+        var (r, g, b) = (red, green, blue)
+        for step in 1...10 {
+            let front = luminance(r, g, b)
+            if (max(front, back) + 0.05) / (min(front, back) + 0.05) >= 4.5 { break }
+            let t = CGFloat(step) / 10
+            (r, g, b) = (red + (target - red) * t, green + (target - green) * t, blue + (target - blue) * t)
+        }
+        return Color(red: r, green: g, blue: b)
+    }
+}
+
+/// 5.1: what VoiceOver says for a row's counter: «3 unread messages», not a bare «3».
+func tgUnreadLabel(_ chat: TGChat, _ t: (String) -> String) -> String {
+    chat.unread > 1 ? t("%d unread messages").replacingOccurrences(of: "%d", with: String(chat.unread)) : t("1 unread message")
+}
+
+/// 5.1: Telegram's marks after a name: the verified seal, and SCAM or FAKE in red.
+@available(iOS 17.0, *)
+struct TGNameMarks: View {
+    let store: TGStore
+    let chat: TGChat
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        // Clásico's name row has no spacing of its own (Moderno's has 4): each mark brings its gap.
+        if chat.verified {
+            Image(systemName: "checkmark.seal.fill")
+                .font(modern ? .caption : theme.ems(0.8))
+                .foregroundStyle(modern ? theme.modernBadge : theme.strong)
+                .padding(.leading, modern ? 0 : theme.emLength(0.3))
+                .accessibilityLabel(store.t("Verified"))
+        }
+        if chat.scam || chat.fake {
+            let word = store.t(chat.scam ? "Scam" : "Fake")
+            Text(word.uppercased())
+                .font(modern ? .caption2.weight(.semibold) : theme.ems(0.65, bold: true))
+                .foregroundStyle(theme.danger)
+                .padding(.horizontal, 3)
+                .overlay {
+                    if modern { RoundedRectangle(cornerRadius: 4).stroke(theme.danger, lineWidth: 1) }
+                    else { Rectangle().stroke(theme.danger, lineWidth: 1) }
+                }
+                .padding(.leading, modern ? 0 : theme.emLength(0.3))
+                .fixedSize()
+                .accessibilityLabel(word)
         }
     }
 }
@@ -795,6 +1224,8 @@ struct TGChatAvatar: View {
     var size: CGFloat = 44
     /// 4.0.1: the online dot on the photo, as Telegram's list.
     var online = false
+    /// 5.1: what is under the row (lit rows), for the dot's ring.
+    var ring: Color? = nil
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
@@ -817,7 +1248,7 @@ struct TGChatAvatar: View {
         .accessibilityHidden(true)
         .overlay(alignment: .bottomTrailing) {
             if online && !chat.isSelf {
-                TGOnlineDot(size: size, ring: theme.background)
+                TGOnlineDot(size: size, ring: ring ?? theme.background)
                     .accessibilityLabel(store.t("Online"))
             }
         }
@@ -849,6 +1280,7 @@ struct TGChatAvatar: View {
     }
 
     static func cached(_ url: URL, side: CGFloat) -> UIImage? { pictures.object(forKey: key(url, side: side)) }
+    static func cached(_ key: NSString) -> UIImage? { pictures.object(forKey: key) }
 
     /// The picture, from memory or loaded once however many rows ask for it at the same time; nil when it fails.
     static func load(_ url: URL, side: CGFloat, scale: CGFloat) async -> UIImage? {
@@ -886,23 +1318,50 @@ struct TGCachedImage<Placeholder: View>: View {
     /// 5.0: a picture that was not in memory fades in (one that was shows at once).
     var fade: Animation?
     @ViewBuilder let placeholder: () -> Placeholder
-    @State private var loaded: UIImage?
+    /// A picture that had to be loaded (its arrival redraws the row, to fade it in).
+    @State private var loaded: TGHeldPicture?
+    /// 5.1: the picture shown, held without redrawing anything: a picture only in the shared cache went back to the
+    /// initials for good once the cache let it go (a memory warning, the background, hundreds of photos).
+    @State private var held = TGPictureHolder()
     @Environment(\.displayScale) private var scale
+    @Environment(\.tgTheme) private var theme
 
     var body: some View {
+        // 5.1: the address is read once per redraw (it was parsed twice), and a picture already in memory is drawn
+        // from there without writing it into the state as well (one more redraw of every row scrolling in).
+        let key = TGPictureCache.key(url, side: side)
+        let image = loaded?.image(for: key) ?? held.picture?.image(for: key) ?? TGPictureCache.cached(key)
         Group {
-            if let image = loaded ?? TGPictureCache.cached(url, side: side) {
+            if let image {
                 if fit { Image(uiImage: image).resizable().scaledToFit() } else { Image(uiImage: image).resizable().scaledToFill() }
             } else {
                 placeholder()
             }
         }
-        .task(id: TGPictureCache.key(url, side: side)) {
-            if TGPictureCache.cached(url, side: side) != nil { loaded = TGPictureCache.cached(url, side: side); return }
-            let image = await TGPictureCache.load(url, side: side, scale: scale)
-            withAnimation(fade) { loaded = image }
+        .task(id: key) {
+            if let cached = TGPictureCache.cached(key) {
+                held.picture = TGHeldPicture(key: key, image: cached)
+                return
+            }
+            guard let image = await TGPictureCache.load(url, side: side, scale: scale), !Task.isCancelled else { return }
+            held.picture = TGHeldPicture(key: key, image: image)
+            // A picture that was not in memory fades in briefly over the initials (at once with Reduce Motion).
+            withAnimation(theme.reduceMotion ? nil : fade ?? .easeOut(duration: 0.18)) { loaded = TGHeldPicture(key: key, image: image) }
         }
     }
+}
+
+/// A picture and the address it is for (a row reused for another chat never shows the last one's photo).
+struct TGHeldPicture {
+    let key: NSString
+    let image: UIImage
+
+    func image(for key: NSString) -> UIImage? { self.key == key ? image : nil }
+}
+
+/// Holds a row's picture outside SwiftUI's state changes.
+final class TGPictureHolder {
+    var picture: TGHeldPicture?
 }
 
 /// 4.0.1: «en línea» on a chat's photo: a green dot ringed with the list's background, as Telegram draws it.
@@ -911,7 +1370,7 @@ struct TGOnlineDot: View {
     let ring: Color
 
     var body: some View {
-        let side = max(13, size * 0.32)
+        let side = max(8, size * 0.3)
         Circle().fill(Color(red: 0.2, green: 0.78, blue: 0.35))
             .frame(width: side, height: side)
             .overlay(Circle().strokeBorder(ring, lineWidth: max(2, side * 0.14)))
@@ -952,12 +1411,13 @@ struct TGFolderCount: View {
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
-        if unread > 0 {
+        let unread = self.unread > 99 ? "99+" : String(self.unread)
+        if self.unread > 0 {
             if modern {
-                Text(verbatim: String(unread)).font(theme.font(.caption, bold: true)).foregroundStyle(theme.background)
+                Text(verbatim: unread).font(theme.font(.caption, bold: true)).foregroundStyle(theme.background)
                     .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18).background(theme.modernBadge, in: Capsule())
             } else {
-                Text(verbatim: String(unread)).font(theme.ems(0.75, bold: true)).foregroundStyle(theme.background)
+                Text(verbatim: unread).font(theme.ems(0.75, bold: true)).foregroundStyle(theme.background)
                     .padding(.horizontal, 4).background(theme.strong)
             }
         }
@@ -1023,7 +1483,8 @@ struct TGChatMenu: View {
     @State private var ending: TGEnding?
 
     var body: some View {
-        let chat = request.chat
+        // 5.1: the chat as it is now (read, pinned or muted meanwhile), not as it was when the menu opened.
+        let chat = chats.chat(request.chat.id) ?? request.chat
         TGScrollableChatMenu(title: ending.map { store.question($0) } ?? chat.name) {
             if let ending {
                 VStack(spacing: 0) {
@@ -1092,8 +1553,14 @@ struct TGChatMenu: View {
                     }
                     TGSheetItem(store.t(chat.archived ? "Desarchivar" : "Archivar")) { finish { await chats.archive(chat, !chat.archived) } }
                     if chat.pinned && !searching {
-                        TGSheetItem(store.t("Move pin up")) { finish { await chats.movePin(chat, by: -1) } }
-                        TGSheetItem(store.t("Move pin down")) { finish { await chats.movePin(chat, by: 1) } }
+                        // 5.1: only the moves it can make (the first pinned chat has no «up»).
+                        let pinned = chats.rows(archive: chat.archived).prefix { $0.pinned }
+                        if pinned.first?.id != chat.id {
+                            TGSheetItem(store.t("Move pin up")) { finish { await chats.movePin(chat, by: -1) } }
+                        }
+                        if pinned.last?.id != chat.id {
+                            TGSheetItem(store.t("Move pin down")) { finish { await chats.movePin(chat, by: 1) } }
+                        }
                     }
                     // Phase 3k (app.js chatTools): a secret chat with this person, its key, or exporting it.
                     ForEach(store.chatTools(chat) { started in navigate(.chat(started)) }) { tool in
@@ -1147,10 +1614,12 @@ struct TGNewChatSheet: View {
             }
             .padding(.horizontal, theme.emLength(0.4))
         }
+        // 5.1: the keyboard rises with the sheet; a second try after the sheet's animation covers the few cases in
+        // which the first one does not take (it used to wait those 450 ms every time).
+        .onAppear { focused = true }
         .task {
-            // After the sheet has risen: focusing during its animation may leave the keyboard down.
             try? await Task.sleep(nanoseconds: 450_000_000)
-            focused = true
+            if !focused { focused = true }
         }
     }
 
@@ -1177,6 +1646,10 @@ struct TGFloatingButton: View {
     @AppStorage("tg.native.floating-corner") private var corner = 3
     @GestureState private var drag: CGSize = .zero
     @State private var lifted = false
+    /// 5.1: the finger is on it: it gives a little, as a button does.
+    @GestureState private var touching = false
+    /// The top corners sit below the list's bar, search field and folders (three lines of the theme's text).
+    private var headerClearance: CGFloat { theme.emLength(9) + 24 }
 
     private let size: CGFloat = 56, margin: CGFloat = 18
 
@@ -1194,7 +1667,7 @@ struct TGFloatingButton: View {
             .background(theme.panel, in: theme.buttonShape)
             .overlay(theme.buttonShape.stroke(theme.text, lineWidth: 1))
             .shadow(color: .black.opacity(lifted ? 0.4 : 0.25), radius: lifted ? 16 : 8, y: lifted ? 8 : 4)
-            .scaleEffect(lifted ? 1.12 : 1)
+            .scaleEffect(lifted ? 1.12 : touching ? 0.92 : 1)
             .position(x: point.x + drag.width, y: point.y + drag.height)
             .onTapGesture { TGHaptics.tap(); action() }
             .gesture(
@@ -1209,7 +1682,9 @@ struct TGFloatingButton: View {
                         TGHaptics.tap()
                     }
             )
+            .simultaneousGesture(DragGesture(minimumDistance: 0).updating($touching) { _, state, _ in state = true })
             .animation(theme.spring, value: lifted)
+            .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.12), value: touching)
             .accessibilityElement()
             .accessibilityLabel(label)
             .accessibilityAddTraits(.isButton)
@@ -1227,7 +1702,7 @@ struct TGFloatingButton: View {
 
     private func place(_ corner: Int, in area: CGSize) -> CGPoint {
         let x = corner % 2 == 0 ? margin + size / 2 : area.width - margin - size / 2
-        let y = corner < 2 ? theme.emLength(9) + 24 + size / 2 : area.height - margin - size / 2
+        let y = corner < 2 ? headerClearance + size / 2 : area.height - margin - size / 2
         return CGPoint(x: x, y: y)
     }
 
@@ -1245,29 +1720,49 @@ extension TGChat {
 }
 
 /// The list's times: the hour today, the weekday this week, the date before (app.js's shortTime).
+/// 5.1: all three in the app's language, the hour as the device shows it (12 or 24 hours).
 enum TGChatTime {
-    nonisolated(unsafe) static var locale = Locale.current
+    nonisolated(unsafe) static var locale = Locale.current { didSet { formatters = nil } }
+
+    private struct Formatters {
+        let clock: DateFormatter, weekday: DateFormatter, date: DateFormatter
+    }
+
+    /// 5.0: one formatter for every row (making one per row on every redraw of the list cost more than the row).
+    nonisolated(unsafe) private static var formatters: Formatters?
+
+    /// The clock, the time zone or the 12/24-hour choice changed (midnight passing too): made again on next use.
+    static func reset() { formatters = nil }
+
+    private static var current: Formatters {
+        if let formatters { return formatters }
+        let twelve = (DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: .current) ?? "").contains("a")
+        func make(_ template: String) -> DateFormatter {
+            let formatter = DateFormatter()
+            formatter.locale = locale
+            formatter.timeZone = .current
+            formatter.setLocalizedDateFormatFromTemplate(template)
+            return formatter
+        }
+        let made = Formatters(clock: make(twelve ? "hmm" : "HHmm"), weekday: make("EEE"), date: make("ddMMyy"))
+        formatters = made
+        return made
+    }
 
     static func short(_ seconds: Double?) -> String {
         guard let seconds, seconds > 0 else { return "" }
         let date = Date(timeIntervalSince1970: seconds)
-        if Calendar.current.isDateInToday(date) { return clock(seconds) }
-        if Date().timeIntervalSince(date) < 7 * 86400 { return date.formatted(.dateTime.weekday(.abbreviated).locale(locale)) }
-        return date.formatted(.dateTime.day(.twoDigits).month(.twoDigits).year(.twoDigits))
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return clock(seconds) }
+        // 5.1: counted in days of the calendar: a message of almost a week ago showed today's weekday.
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: Date())).day ?? 7
+        if (1...6).contains(days) { return current.weekday.string(from: date) }
+        return current.date.string(from: date)
     }
-
-    /// 5.0: one formatter for every row (making one per row on every redraw of the list cost more than the row).
-    /// It follows the device's time zone, as a formatter made each time did.
-    nonisolated(unsafe) private static let hours: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
-        return formatter
-    }()
 
     static func clock(_ seconds: Double?) -> String {
         guard let seconds, seconds > 0 else { return "" }
-        hours.timeZone = .current
-        return hours.string(from: Date(timeIntervalSince1970: seconds))
+        return current.clock.string(from: Date(timeIntervalSince1970: seconds))
     }
 }
 
@@ -1290,8 +1785,10 @@ struct TGChatSelectionBar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(store.t("Selected") + " · \(chats.selection.count)")
+            Text(store.t("Selected") + " · " + count)
                 .font(theme.font(.subheadline, bold: true))
+                .contentTransition(.numericText())
+                .animation(theme.spring, value: chats.selection.count)
             ViewThatFits(in: .horizontal) {
                 HStack { commands }
                 VStack(alignment: .leading) { commands }
@@ -1300,6 +1797,12 @@ struct TGChatSelectionBar: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
         .background(theme.bar)
+    }
+
+    /// 5.1: «1 chat», «3 chats», in the app's language.
+    private var count: String {
+        let count = chats.selection.count
+        return count == 1 ? store.t("1 chat") : store.t("%d chats").replacingOccurrences(of: "%d", with: String(count))
     }
 
     @ViewBuilder private var commands: some View {
@@ -1412,12 +1915,19 @@ struct TGChatActionSheet: View {
         else { TGSheetItem(title, danger: danger, action: action) }
     }
 
+    /// 5.1: the folders the list already knows show at once; Telegram's copy replaces them when it comes (a spinner
+    /// showed every time until then).
     private func loadFolders() async {
         loadingFailed = false
         problem = nil
-        folders = await chats.loadMembership(request)
-        loadingFailed = folders == nil
-        if loadingFailed { problem = store.toast }
+        if folders == nil, !chats.folders.isEmpty { folders = chats.folders }
+        let known = folders != nil
+        if let fresh = await chats.loadMembership(request, quiet: known) {
+            if fresh != folders { folders = fresh }
+        } else if !known {
+            loadingFailed = true
+            problem = store.toast
+        }
     }
 
     private func batch(_ action: String, _ value: Bool) {
@@ -1450,21 +1960,33 @@ final class TGChatHistory: ObservableObject {
     @Published private(set) var queries = [String]()
     @Published private(set) var frequent = [TGChat]()
     private var version = 0
+    /// The revision the lists above belong to.
+    private var filled: Int?
 
+    var isEmpty: Bool { queries.isEmpty && frequent.isEmpty }
+
+    /// 5.1: what was shown stays until the new answer is here (it was emptied first, and the section blinked each
+    /// time the field was focused); only another account or a lock empties it at once.
     func load(_ store: TGStore, scope: String, active: Bool) async {
         version += 1
         let request = version, revision = store.revision
-        queries = []
-        frequent = []
-        self.revision = active ? revision : nil
+        if filled != revision {
+            if !queries.isEmpty { queries = [] }
+            if !frequent.isEmpty { frequent = [] }
+        }
+        let shown = active ? revision : nil
+        if self.revision != shown { self.revision = shown }
         guard active, !store.locked, let account = store.account else { return }
         let recent = try? await store.client.recentSearches(account: .string(account), scope: .string(scope))
-        guard !Task.isCancelled, store.revision == revision else { return }
-        if request == version { queries = recent?.array?.compactMap(\.string) ?? [] }
+        guard !Task.isCancelled, store.revision == revision, request == version else { return }
+        filled = revision
+        let words = recent?.array?.compactMap(\.string) ?? []
+        if words != queries { queries = words }
         if scope == "chats" {
             let peers = try? await store.client.frequentPeers(account: .string(account))
-            guard !Task.isCancelled, store.revision == revision else { return }
-            frequent = TGChat.list(peers)
+            guard !Task.isCancelled, store.revision == revision, request == version else { return }
+            let list = TGChat.list(peers)
+            if list != frequent { frequent = list }
         }
     }
 
@@ -1484,6 +2006,13 @@ final class TGChatHistory: ObservableObject {
     }
 }
 
+/// 5.1: how the recent searches are drawn: as the list they sit in (Clásico's plain rows and fonts, Moderno's rows
+/// on its colour), or as the system's rows (the forward sheet).
+enum TGHistoryDesign {
+    case system, classic
+    case modern(Color)
+}
+
 @available(iOS 17.0, *)
 struct TGChatSearchHistory: View {
     @ObservedObject var store: TGStore
@@ -1491,19 +2020,89 @@ struct TGChatSearchHistory: View {
     let scope: String
     let choose: (String) -> Void
     var open: ((TGChat) -> Void)? = nil
+    var design: TGHistoryDesign = .system
+    @Environment(\.tgTheme) private var theme
 
     var body: some View {
         if history.revision == store.revision, !history.queries.isEmpty {
-            Section(store.t("Búsquedas recientes")) {
-                ForEach(history.queries, id: \.self) { query in Button(query) { choose(query) } }
-                Button(store.t("Borrar búsquedas recientes")) { history.clear(store, scope: scope) }
+            switch design {
+            case .system:
+                Section(store.t("Búsquedas recientes")) {
+                    ForEach(history.queries, id: \.self) { query in Button(query) { choose(query) } }
+                    Button(store.t("Borrar búsquedas recientes")) { history.clear(store, scope: scope) }
+                }
+            case .classic:
+                TGSectionTitle(store.t("Búsquedas recientes")).plainRow(theme)
+                ForEach(history.queries, id: \.self) { query in
+                    classicItem(query, color: theme.text) { choose(query) }
+                }
+                classicItem(store.t("Borrar búsquedas recientes"), color: theme.muted) { history.clear(store, scope: scope) }
+            case .modern(let fill):
+                Section {
+                    ForEach(history.queries, id: \.self) { query in
+                        modernItem(query, color: theme.text, fill: fill) { choose(query) }
+                    }
+                    modernItem(store.t("Borrar búsquedas recientes"), color: theme.strong, fill: fill) {
+                        history.clear(store, scope: scope)
+                    }
+                } header: {
+                    Text(store.t("Búsquedas recientes")).font(theme.font(.footnote, bold: true)).foregroundStyle(theme.muted)
+                }
             }
         }
         if history.revision == store.revision, let open, !history.frequent.isEmpty {
-            Section(store.t("Chats frecuentes")) {
-                ForEach(history.frequent) { peer in Button(peer.name) { open(store.chats.chat(peer.id) ?? peer) } }
+            switch design {
+            case .system:
+                Section(store.t("Chats frecuentes")) {
+                    ForEach(history.frequent) { peer in Button(peer.name) { open(store.chats.chat(peer.id) ?? peer) } }
+                }
+            case .classic:
+                TGSectionTitle(store.t("Chats frecuentes")).plainRow(theme)
+                ForEach(history.frequent) { peer in
+                    let chat = store.chats.chat(peer.id) ?? peer
+                    Button { open(chat) } label: {
+                        TGChatRow(store: store, looks: store.rowLooks, chat: chat, typing: false, compact: true)
+                    }
+                    .buttonStyle(TGItemPressStyle())
+                    .plainRow(theme)
+                }
+            case .modern(let fill):
+                Section {
+                    ForEach(history.frequent) { peer in
+                        let chat = store.chats.chat(peer.id) ?? peer
+                        Button { open(chat) } label: {
+                            TGModernChatRow(store: store, looks: store.rowLooks, chat: chat, typing: false, compact: true)
+                        }
+                        .buttonStyle(TGModernRowButtonStyle())
+                        .listRowBackground(fill)
+                    }
+                } header: {
+                    Text(store.t("Chats frecuentes")).font(theme.font(.footnote, bold: true)).foregroundStyle(theme.muted)
+                }
             }
         }
+    }
+
+    private func classicItem(_ text: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(text).font(theme.ems(1)).foregroundStyle(color).lineLimit(1)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.horizontal, theme.emLength(0.7))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(TGItemPressStyle())
+        .plainRow(theme)
+    }
+
+    private func modernItem(_ text: String, color: Color, fill: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(text).font(theme.font(.body)).foregroundStyle(color).lineLimit(1)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(fill)
+        .listRowSeparatorTint(theme.separator)
     }
 }
 
@@ -1533,5 +2132,220 @@ struct TGScrollableChatMenu<Content: View>: View {
         .presentationContentInteraction(.scrolls)
         .presentationBackground(theme.fill(theme.panel))
         .presentationCornerRadius(theme.menuRadius)
+    }
+}
+
+/// 5.1: the highlight of a row under the finger belongs to that row. Kept for the whole list, every touch (the
+/// start of every scroll included) redrew the list and all its rows twice.
+@available(iOS 17.0, *)
+private struct TGRowPress: ViewModifier {
+    let selected: Bool
+    let color: Color
+    let editing: Bool
+    let tap: () -> Void
+    let hold: () -> Void
+    @State private var pressed = false
+    @State private var waiting: Task<Void, Never>?
+
+    func body(content: Content) -> some View {
+        content
+            .background(pressed || selected ? color : .clear)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: tap)
+            .onLongPressGesture(minimumDuration: 0.45, perform: hold) { pressing in
+                // 5.1: lit after a moment, as UIKit's cells: lit at the first touch, every row a scroll started on
+                // flashed under the finger.
+                waiting?.cancel()
+                waiting = nil
+                if pressing && !editing {
+                    waiting = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(90))
+                        if !Task.isCancelled, !pressed { pressed = true }
+                    }
+                } else if pressed {
+                    pressed = false
+                }
+            }
+            .onDisappear {
+                waiting?.cancel()
+                waiting = nil
+                if pressed { pressed = false }
+            }
+    }
+}
+
+/// 5.1: the top of a list, where another folder starts.
+@available(iOS 17.0, *)
+enum TGListTop {
+    static let id = "tg-list-top"
+
+    @MainActor static func scroll(_ reader: ScrollViewProxy) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { reader.scrollTo(id, anchor: .top) }
+    }
+}
+
+/// 5.1: the preview keeps room for all its lines (`lines` nil: as many as it needs, for the largest text sizes).
+@available(iOS 17.0, *)
+struct TGPreviewLines: ViewModifier {
+    let lines: Int?
+
+    func body(content: Content) -> some View {
+        if let lines { content.lineLimit(lines, reservesSpace: true) } else { content.lineLimit(nil) }
+    }
+}
+
+/// 5.1: a right click with a mouse or a trackpad on an iPad (a Mac has its own path, `tgSecondaryClick`). Only that
+/// click reaches the view under the row: fingers and the primary button pass through to the row as before.
+@available(iOS 17.0, *)
+struct TGPointerSecondaryClick: ViewModifier {
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        if TGSecondaryClicks.enabled {
+            content
+        } else {
+            content.background(TGSecondaryClickView(action: action))
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGSecondaryClickView: UIViewRepresentable {
+    let action: () -> Void
+
+    func makeUIView(context: Context) -> Target {
+        let view = Target()
+        view.backgroundColor = .clear
+        let click = UITapGestureRecognizer(target: view, action: #selector(Target.clicked))
+        click.buttonMaskRequired = .secondary
+        click.cancelsTouchesInView = false
+        view.addGestureRecognizer(click)
+        view.action = action
+        return view
+    }
+
+    func updateUIView(_ view: Target, context: Context) { view.action = action }
+
+    final class Target: UIView {
+        var action: (() -> Void)?
+
+        @objc func clicked() { action?() }
+
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            guard let event, event.buttonMask.contains(.secondary) else { return nil }
+            return super.hitTest(point, with: event)
+        }
+    }
+}
+
+/// 5.1: runs `appeared` when the screen it is in has finished appearing (a back swipe given up does not count).
+@available(iOS 17.0, *)
+struct TGAppearWatch: UIViewControllerRepresentable {
+    let appeared: () -> Void
+
+    final class Watch: UIViewController {
+        var appeared: () -> Void = {}
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            appeared()
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Watch {
+        let watch = Watch()
+        watch.view.isUserInteractionEnabled = false
+        watch.appeared = appeared
+        return watch
+    }
+
+    func updateUIViewController(_ watch: Watch, context: Context) { watch.appeared = appeared }
+}
+
+/// 5.1: an action waiting for a sheet to finish closing.
+struct TGAfterMenu {
+    let run: @MainActor () -> Void
+}
+
+/// 5.1: what the home shows from the whole list (a chat's action sheet, a reset when the account changes), in a
+/// layer of its own: it alone redraws when the list changes.
+@available(iOS 17.0, *)
+struct TGHomeListLayer: ViewModifier {
+    @ObservedObject var store: TGStore
+    @ObservedObject var chats: TGChatList
+    let modern: Bool
+    /// 5.1: a chat deleted or left here: the screens showing it beside the list close.
+    var removed: (Int64) -> Void = { _ in }
+    let reset: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $chats.actionSheet) { request in
+                TGChatActionSheet(store: store, chats: chats, request: request, modern: modern)
+            }
+            .onChange(of: chats.account) { reset() }
+            .onChange(of: chats.removed) { if let gone = chats.removed { removed(gone.peer) } }
+    }
+}
+
+/// 5.1: the list while its first rows are on their way (after choosing an account, at launch, when the lock opens):
+/// grey rows shaped like chats from the first frame, instead of an almost empty screen with «Cargando...» in small
+/// grey letters. They breathe slowly, and stand still with Reduce Motion. VoiceOver reads «Cargando...».
+@available(iOS 17.0, *)
+struct TGChatListSkeleton: View {
+    let label: String
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+    @State private var dim = false
+
+    /// The widths of the name and preview bars, so the rows do not all look the same.
+    private static let widths: [(CGFloat, CGFloat)] = [(0.42, 0.78), (0.30, 0.62), (0.52, 0.70), (0.36, 0.84),
+                                                        (0.46, 0.58), (0.28, 0.74), (0.40, 0.66), (0.34, 0.80)]
+
+    private func length(_ ems: CGFloat, cap: CGFloat) -> CGFloat { min(theme.emLength(ems), cap) }
+
+    private var avatar: CGFloat {
+        theme.listAvatar(modern: modern)
+    }
+
+    private var bar: CGFloat { modern ? 11 : min(theme.emLength(0.7), 14) }
+
+    var body: some View {
+        let look = theme.presentation
+        let fill = theme.muted.opacity(theme.dark ? 0.22 : 0.16)
+        VStack(spacing: 0) {
+            ForEach(Self.widths.indices, id: \.self) { index in
+                let width = Self.widths[index]
+                HStack(spacing: modern ? 12 : length(0.6, cap: 12)) {
+                    if look.listAvatars {
+                        Circle().fill(fill).frame(width: avatar, height: avatar)
+                    }
+                    GeometryReader { space in
+                        VStack(alignment: .leading, spacing: bar * 0.8) {
+                            Capsule().fill(fill).frame(width: space.size.width * width.0, height: bar)
+                            if look.listPreviewLines > 1 {
+                                Capsule().fill(fill).frame(width: space.size.width * width.1, height: bar)
+                            }
+                        }
+                        .frame(maxHeight: .infinity, alignment: .center)
+                    }
+                    .frame(height: look.listPreviewLines > 1 ? bar * 2.8 : bar)
+                }
+                .padding(.horizontal, modern ? 14 : length(0.7, cap: 16))
+                .padding(.vertical, theme.listPadding(modern: modern) + (modern ? 4 : 0))
+                .frame(minHeight: look.rowHeight, alignment: .center)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .top)
+        .opacity(dim ? 0.55 : 1)
+        .onAppear {
+            guard !theme.reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { dim = true }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(.updatesFrequently)
     }
 }

@@ -37,6 +37,9 @@ struct TGNoteTrimDrag {
 final class TGNoteSession {
     enum Phase { case idle, preparing, capturing, finishing, reviewing, sending }
     enum Finish { case pause, send, flip }
+    /// How far a held recording is slid toward the start to cancel it, or up to lock it (video and voice alike).
+    static let cancelDistance: CGFloat = 82
+    static let lockDistance: CGFloat = 64
     private(set) var phase: Phase = .idle
     var locked = false
     var front = true
@@ -167,13 +170,14 @@ final class TGNoteSession {
         camera?.stop()
     }
 
-    func drag(_ translation: CGSize) {
+    /// 5.1: `rtl`: the start of the line is on the right, so cancelling is a slide to the right.
+    func drag(_ translation: CGSize, rtl: Bool = false) {
         guard active && !locked else { return }
-        left = max(0, -translation.width); up = max(0, -translation.height)
-        if left > 82 && left > up {
+        left = max(0, rtl ? translation.width : -translation.width); up = max(0, -translation.height)
+        if left > Self.cancelDistance && left > up {
             TGHaptics.tap()
             cancel()
-        } else if up > 64 {
+        } else if up > Self.lockDistance {
             locked = true
             left = 0; up = 0
             TGHaptics.tap()
@@ -299,6 +303,8 @@ final class TGNoteSession {
                 return
             }
             let number: (Int64) -> JSONValue = { .number(Double($0)) }
+            // 5.1: the chat goes down to one's own video message, as for any send.
+            store.conversation.noteSent()
             _ = try await store.client.sendVideoNote(peer: number(peer), key: .string(key), duration: .number(end - start),
                     replyTo: reply.map(number), threadRoot: thread.map(number), account: .string(owner), topicId: topic.map(number))
             guard current(store, path) else { return }
@@ -309,6 +315,7 @@ final class TGNoteSession {
             // A transport failure can mean the queue accepted the item. discard_files protects queued files.
             if let staged { _ = try? await store.client.discardFiles(keys: [.string(staged)]) }
             guard current(store, path) else { return }
+            store.conversation.justSent = false
             problem = store.failureText(error) ?? store.t("Error")
             if preview == nil { await review(store, path: path) }
             else { phase = .reviewing }
@@ -345,28 +352,72 @@ struct TGNoteControl: View {
     let voice: () -> Void
     @Environment(\.tgTheme) private var theme
     @Environment(TGNoteSession.self) private var recording
+    /// 5.1: the composer's held voice recording (TGKeyboardDismiss provides it); without it a hold opens the sheet.
+    @Environment(TGVoiceHold.self) private var voiceHold: TGVoiceHold?
+    @Environment(TGChatAudio.self) private var audio: TGChatAudio?
+    @Environment(\.layoutDirection) private var direction
     @AppStorage("chat_video_note") private var video = false
     @State private var held = false
     private var camera: Bool { video && !secret }
+    private var rtl: Bool { direction == .rightToLeft }
+    private var speaking: Bool { voiceHold?.active == true }
+    private var locked: Bool { voiceHold?.locked == true }
 
     private func switchMode() {
+        if let voiceHold, voiceHold.active {
+            if voiceHold.locked { voiceHold.send() }
+            return
+        }
         if secret { voice(); return }
         video.toggle()
         TGHaptics.tap()
     }
 
+    private func press() {
+        if let voiceHold, voiceHold.active {
+            // A locked recording's button sends, however long it is pressed.
+            if voiceHold.locked { voiceHold.send() }
+            return
+        }
+        held = true
+        if camera {
+            recording.begin(store, lock: false)
+        } else if let voiceHold {
+            audio?.stop()
+            voiceHold.begin(store)
+        } else {
+            voice()
+        }
+    }
+
     var body: some View {
+        let level = speaking ? CGFloat(voiceHold?.recorder?.level ?? 0) : 0
         Group {
             if modern {
-                Image(systemName: camera ? "video.fill" : "mic.fill")
-                    .font(.system(size: 18, weight: .semibold)).foregroundStyle(theme.background)
-                    .frame(width: 44, height: 44).background(theme.strong, in: Circle())
+                Image(systemName: locked ? "arrow.up" : camera ? "video.fill" : "mic.fill")
+                    .font(.system(size: 18, weight: .semibold)).foregroundStyle(speaking && !locked ? .white : theme.background)
+                    .frame(width: 44, height: 44)
+                    .background(speaking && !locked ? theme.danger : theme.strong, in: Circle())
             } else {
-                Text(camera ? "📹" : "🎙").font(theme.ems(1.15))
-                    .frame(minWidth: 44, minHeight: 44)
+                Group {
+                    if locked { Text(">").font(theme.ems(1.15, bold: true)).foregroundStyle(theme.strong) }
+                    else { Text(camera ? "📹" : "🎙").font(theme.ems(1.15)) }
+                }
+                .frame(minWidth: 44, minHeight: 44)
+                .background { if speaking && !locked { Circle().fill(theme.danger.opacity(0.25)) } }
             }
         }
+        // 5.1: while recording the button grows and a halo follows the voice, as Telegram's.
+        .background {
+            if speaking && !locked {
+                Circle().fill(theme.danger.opacity(0.18)).scaleEffect(1.2 + level * 0.6)
+                    .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.25), value: level)
+            }
+        }
+        .scaleEffect(speaking && !locked ? 1.15 : 1)
+        .animation(theme.reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.8), value: speaking && !locked)
         .contentShape(Rectangle())
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { voiceHold?.button = $0 }
         // 5.0: a UIKit press, not a SwiftUI drag: the camera's overlay appears over this button while the finger is
         // still down, and SwiftUI cancelled its gesture then (the note stopped before a second). A UIKit recogniser
         // keeps the touch it began with whatever is drawn over it; only the system (a call, an alert) cancels it.
@@ -374,21 +425,24 @@ struct TGNoteControl: View {
             TGHoldRecognizer(delay: 0.24) { phase, translation in
                 switch phase {
                 case .tap: switchMode()
-                case .began:
-                    held = true
-                    if camera { recording.begin(store, lock: false) } else { voice() }
-                case .moved: if held && camera { recording.drag(translation) }
+                case .began: press()
+                case .moved:
+                    guard held else { break }
+                    if camera { recording.drag(translation, rtl: rtl) } else { voiceHold?.drag(translation, rtl: rtl) }
                 case .ended:
-                    if held && camera { recording.released() }
+                    if held { if camera { recording.released() } else { voiceHold?.released() } }
                     held = false
                 case .cancelled:
-                    if held && camera && !recording.locked { recording.cancel() }
+                    if held {
+                        if camera { if !recording.locked { recording.cancel() } }
+                        else if let voiceHold, !voiceHold.locked { voiceHold.cancel() }
+                    }
                     held = false
                 }
             }
         }
         .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(store.t(camera ? "Video message" : "Voice message"))
+        .accessibilityLabel(store.t(locked ? "Enviar" : camera ? "Video message" : "Voice message"))
         .accessibilityHint(store.t("Hold to record"))
         .accessibilityAction { switchMode() }
         .accessibilityAction(named: store.t("Voice message")) { voice() }
@@ -448,8 +502,54 @@ private struct TGHoldRecognizer: UIViewRepresentable {
 @available(iOS 17.0, *)
 private struct TGNoteFinder: UIViewRepresentable {
     private let view: Finder
+    /// 5.1: the preview turns with the lens and the screen (RotationCoordinator), as the recording does: on an iPad
+    /// in landscape it showed the picture on its side.
     final class Finder: UIView {
         override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+        private var rotation: AVCaptureDevice.RotationCoordinator?
+        private var watch: NSKeyValueObservation?
+        private var started: NSObjectProtocol?
+
+        var preview: AVCaptureVideoPreviewLayer? { layer as? AVCaptureVideoPreviewLayer }
+
+        func follow(_ session: AVCaptureSession) {
+            // The lens is chosen when recording starts (and again when it is flipped).
+            started = NotificationCenter.default.addObserver(forName: AVCaptureSession.didStartRunningNotification,
+                                                             object: session, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.align() }
+            }
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            align()
+        }
+
+        func align() {
+            guard let preview, let session = preview.session else { return }
+            let lens = session.inputs.compactMap { ($0 as? AVCaptureDeviceInput)?.device }.first { $0.hasMediaType(.video) }
+            guard let lens else { return }
+            if rotation?.device !== lens {
+                let coordinator = AVCaptureDevice.RotationCoordinator(device: lens, previewLayer: preview)
+                rotation = coordinator
+                watch = coordinator.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.new]) { [weak self] _, _ in
+                    DispatchQueue.main.async { self?.apply() }
+                }
+            }
+            apply()
+        }
+
+        private func apply() {
+            guard let rotation, let connection = preview?.connection else { return }
+            let angle = rotation.videoRotationAngleForHorizonLevelPreview
+            if connection.isVideoRotationAngleSupported(angle), connection.videoRotationAngle != angle {
+                connection.videoRotationAngle = angle
+            }
+        }
+
+        deinit {
+            if let started { NotificationCenter.default.removeObserver(started) }
+        }
     }
     init(session: AVCaptureSession) {
         view = Finder()
@@ -457,6 +557,7 @@ private struct TGNoteFinder: UIViewRepresentable {
             layer.session = session
             layer.videoGravity = .resizeAspectFill
         }
+        view.follow(session)
     }
     func makeUIView(context: Context) -> Finder { view }
     func updateUIView(_ uiView: Finder, context: Context) {}
@@ -498,8 +599,11 @@ struct TGNoteOverlay: View {
                             .background(.black.opacity(0.6), in: Circle()).padding(.bottom, 16)
                     }
                 }
-            } else if note.phase == .capturing, let finder = note.finder {
+            } else if let finder = note.finder {
+                // 5.1: the finder was shown only while capturing, so between clips (a camera flip, continuing after a
+                // pause) the circle went black with a spinner; it stays, with the spinner over it until capture resumes.
                 finder.clipShape(Circle())
+                if note.phase != .capturing && note.phase != .reviewing { ProgressView().tint(.white) }
             } else if note.phase != .reviewing { ProgressView().tint(.white) }
             TimelineView(.animation(minimumInterval: 1.0 / 30, paused: note.phase != .capturing && !note.playing)) { tick in
                 let paused = !note.playing && note.preview != nil ? note.seekPosition : nil
@@ -521,7 +625,9 @@ struct TGNoteOverlay: View {
             let units = Int(max(0, time) * 100)
             HStack(spacing: 5) {
                 if note.phase == .capturing { Circle().fill(.red).frame(width: 10, height: 10) }
-                Text(String(format: "%d:%02d,%02d", units / 6000, units / 100 % 60, units % 100))
+                // 5.1: the hundredths after the reader's own decimal separator (it was always a comma).
+                Text(String(format: "%d:%02d", units / 6000, units / 100 % 60) + (Locale.current.decimalSeparator ?? ".")
+                     + String(format: "%02d", units % 100))
                     .monospacedDigit().font(.subheadline.bold()).lineLimit(1)
             }
         }.fixedSize()
@@ -636,8 +742,15 @@ struct TGNoteOverlay: View {
                     if note.locked {
                         Button(store.t("Cancelar")) { note.cancel() }.foregroundStyle(.red)
                     } else {
-                        Text("‹ " + store.t("Cancelar")).offset(x: -min(note.left, 45)).opacity(1 - note.left / 100)
-                            .accessibilityLabel(store.t("Slide to cancel"))
+                        // 5.1: the arrow points to the start of the line and the text follows the finger there, in
+                        // right-to-left languages too (it always pointed and moved to the left).
+                        HStack(spacing: 3) {
+                            Image(systemName: "chevron.backward").font(.caption.bold())
+                            Text(store.t("Cancelar"))
+                        }
+                        .padding(.trailing, min(note.left, 45)).opacity(1 - note.left / 100)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(store.t("Slide to cancel"))
                     }
                 }.lineLimit(1).minimumScaleFactor(0.6).padding(.horizontal, 9)
                     .frame(maxWidth: .infinity, minHeight: 46).background(.black.opacity(screenLight ? 0.62 : 0.32), in: Capsule())
@@ -666,5 +779,162 @@ struct TGNoteOverlay: View {
         .background(screenLight ? Color.white.opacity(0.92) : Color.black.opacity(0.42))
         .background(.ultraThinMaterial).contentShape(Rectangle())
         .accessibilityAction(.escape) { if note.phase != .sending { note.cancel() } }
+    }
+}
+
+/// 5.1: a voice message recorded while the microphone is held, as in Telegram: slide toward the start of the line to
+/// cancel, up to lock (then «Cancelar» and the send button), let go to send. Holding the button opened a sheet
+/// before. The core records it, as in the sheet (TGVoiceRecorder); the sheet stays for VoiceOver and secret chats.
+@available(iOS 17.0, *)
+@MainActor @Observable
+final class TGVoiceHold {
+    private(set) var recorder: TGVoiceRecorder?
+    private(set) var locked = false
+    /// How far the finger has gone toward cancelling and toward the lock.
+    private(set) var left: CGFloat = 0
+    private(set) var up: CGFloat = 0
+    /// The microphone button in the window: the strip covers the composer's row up to it.
+    var button: CGRect = .zero
+    private var store: TGStore?
+    private var started: Date?
+
+    var active: Bool { recorder != nil }
+
+    func begin(_ store: TGStore) {
+        guard recorder == nil, !store.locked else { return }
+        let chat = store.conversation
+        guard let peer = chat.peer, let account = store.account, account == chat.account else { return }
+        let recorder = TGVoiceRecorder(store: store, peer: peer, account: account, replyTo: chat.replyTo, topic: chat.topic?.id)
+        self.store = store
+        self.recorder = recorder
+        locked = false
+        left = 0; up = 0
+        started = Date()
+        TGHaptics.tap()
+        Task {
+            await recorder.start()
+            // The microphone could not open (no permission, the core busy): said once, and nothing stays.
+            guard self.recorder === recorder, recorder.phase == .preparing, let problem = recorder.problem else { return }
+            store.toast = problem
+            cancel()
+        }
+    }
+
+    func drag(_ translation: CGSize, rtl: Bool) {
+        guard active, !locked else { return }
+        left = max(0, rtl ? translation.width : -translation.width)
+        up = max(0, -translation.height)
+        if left > TGNoteSession.cancelDistance && left > up {
+            TGHaptics.tap()
+            cancel()
+        } else if up > TGNoteSession.lockDistance {
+            locked = true
+            left = 0; up = 0
+            TGHaptics.tap()
+        }
+    }
+
+    /// The finger lifted: sent, unless it was locked, or too short to be a message.
+    func released() {
+        guard let recorder, !locked else { return }
+        guard recorder.phase == .recording, let started, Date().timeIntervalSince(started) > 0.8 else {
+            if let store { store.toast = store.t("Hold to record") }
+            cancel()
+            return
+        }
+        left = 0; up = 0
+        finish(recorder) { await recorder.stop(send: true) }
+    }
+
+    /// The send button of a locked recording.
+    func send() {
+        guard let recorder, recorder.phase == .recording || recorder.phase == .recorded else { return }
+        let recording = recorder.phase == .recording
+        finish(recorder) { recording ? await recorder.stop(send: true) : await recorder.send() }
+    }
+
+    private func finish(_ recorder: TGVoiceRecorder, sending: @escaping () async -> Bool) {
+        Task {
+            if await sending() {
+                if self.recorder === recorder { close() }
+            } else if self.recorder === recorder {
+                // Not sent: kept, with why, «Cancelar» and the send button to try again.
+                locked = true
+            }
+        }
+    }
+
+    func cancel() {
+        recorder?.cancel()
+        close()
+    }
+
+    private func close() {
+        recorder = nil
+        locked = false
+        left = 0; up = 0
+        started = nil
+    }
+}
+
+/// 5.1: the recording of a held microphone over the composer's row: the red dot and the time, then «Slide to cancel»
+/// moving with the finger, or «Cancelar» once locked; the lock waits above the button.
+@available(iOS 17.0, *)
+struct TGVoiceHoldStrip: View {
+    let store: TGStore
+    let hold: TGVoiceHold
+    @ObservedObject var recorder: TGVoiceRecorder
+    let modern: Bool
+    let rtl: Bool
+    @Environment(\.tgTheme) private var theme
+    @State private var blink = false
+
+    private var busy: Bool { recorder.phase == .saving || recorder.phase == .sending }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Circle().fill(theme.danger).frame(width: 9, height: 9)
+                .opacity(recorder.phase == .recording && blink ? 0.25 : 1)
+                .onAppear {
+                    guard !theme.reduceMotion else { return }
+                    withAnimation(.easeInOut(duration: 0.6).repeatForever(autoreverses: true)) { blink = true }
+                }
+            Text(recorder.clock).monospacedDigit()
+                .foregroundStyle(theme.text)
+            Spacer(minLength: 4)
+            if busy {
+                ProgressView()
+            } else if let problem = recorder.problem {
+                Text(problem).foregroundStyle(theme.danger).lineLimit(1).minimumScaleFactor(0.7)
+            }
+            if hold.locked {
+                Button(store.t("Cancelar")) { hold.cancel() }
+                    .buttonStyle(.plain).foregroundStyle(theme.danger).disabled(busy)
+                    .frame(minHeight: 44)
+            } else if !busy && recorder.problem == nil {
+                HStack(spacing: 3) {
+                    Image(systemName: "chevron.backward").font(.caption.bold())
+                    Text(store.t("Slide to cancel")).lineLimit(1).minimumScaleFactor(0.7)
+                }
+                .foregroundStyle(modern ? theme.secondary : theme.muted)
+                .opacity(1 - min(0.8, hold.left / 100))
+                // Follows the finger toward the start of the line (padding is mirrored with the language).
+                .padding(.trailing, min(hold.left, 60))
+            }
+        }
+        .font(modern ? theme.font(.body) : theme.ems(0.95))
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            if modern {
+                RoundedRectangle(cornerRadius: 22, style: .continuous).fill(theme.fill(theme.panel))
+            } else {
+                theme.buttonShape.fill(theme.fill(theme.panel))
+                theme.buttonShape.stroke(theme.line, lineWidth: 1)
+            }
+        }
+        .environment(\.layoutDirection, rtl ? .rightToLeft : .leftToRight)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(store.t("Recording…"))
     }
 }

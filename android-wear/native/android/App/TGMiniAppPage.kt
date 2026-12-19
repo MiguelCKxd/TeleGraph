@@ -11,9 +11,19 @@ import org.json.JSONObject
 
 /** All callbacks belong to one WebView and one server-side session. */
 internal class TGMiniPage(
-    val apps: TGMiniApps, val session: String, val url: String, val origin: String, val bridge: String,
+    val apps: TGMiniApps, val session: String, val url: String, origin: String, bridge: String,
     result: JSONObject, private var theme: TGTheme,
 ) {
+    /** 5.1: where the app really is. A bot address that redirects at launch (to `www.`, to its own domain) lands
+     *  on another origin, and the bridge, the listener and the page events must follow it there. */
+    var origin = origin
+        private set
+    var bridge = bridge
+        private set
+    /** Until the first page finishes, a redirect is where the app lands, not a link to leave by. */
+    var firstLoad = true
+        private set
+    var script: androidx.webkit.ScriptHandler? = null
     val title = result.optString("title").ifBlank { result.optString("bot") }
     val simple = result.optBoolean("simple")
     var sending by mutableStateOf(false)
@@ -109,7 +119,23 @@ internal class TGMiniPage(
     private fun safeArea(event: String) =
         emit(event, JSONObject().put("top", 0).put("bottom", 0).put("left", 0).put("right", 0))
 
+    /** Follow a redirect of the first load: same session and page, new origin. */
+    fun land(destination: String) {
+        if (destination == origin) return
+        // The core writes the origin as a JSON string (json.dumps leaves «/» as it is).
+        bridge = bridge.replace("\"" + origin + "\"", "\"" + destination + "\"")
+        origin = destination
+    }
+
+    fun reload() {
+        val web = view ?: return
+        if (!apps.active(this)) return
+        loading = true
+        web.reload()
+    }
+
     fun ready() {
+        firstLoad = false
         loading = false
         sendTheme()
         viewport()

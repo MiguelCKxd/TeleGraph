@@ -29,7 +29,8 @@ struct TGMessageAction {
         let secret = chat.kind == "secret"
         // 4.3: an album's text is one of its messages'; deleting or forwarding it takes the whole album.
         let shown = message.albumCarrier, album = ids.count > 1
-        if !message.service {
+        // 5.1: only where a reply can be written (it was offered in channels one only reads and before joining).
+        if !message.service && conversation.canReply {
             add("Responder", "arrowshape.turn.up.left") { conversation.reply(message.id) }
             // Pressed on one picture of an album: answer that picture alone, as Telegram.
             if album, let picture = TGAlbumTile.pressed, ids.contains(picture) {
@@ -93,11 +94,17 @@ struct TGMessageAction {
                 add("Reactions", "face.smiling") { Task { await conversation.showReactions(message.albumReactor) } }
             }
         }
+        // 5.1: each asks before it happens, as deleting chosen messages does (it deleted at once, even for everyone).
+        // The menu itself stays as it was (the same entries as Android's).
         if chat.deletesForMe {
-            add("Eliminar", "trash", destructive: true) { Task { await conversation.delete(ids, everyone: false) } }
+            add("Eliminar", "trash", destructive: true) {
+                conversation.deleteAsk = TGDeleteAsk(ids: ids, forMe: true, forEveryone: false)
+            }
         }
         if chat.deletesForEveryone(message) {
-            add("Eliminar para todos", "trash.fill", destructive: true) { Task { await conversation.delete(ids, everyone: true) } }
+            add("Eliminar para todos", "trash.fill", destructive: true) {
+                conversation.deleteAsk = TGDeleteAsk(ids: ids, forMe: false, forEveryone: true)
+            }
         }
         if !message.service {
             let photo = TGAlbumTile.pressed.flatMap { ids.contains($0) ? $0 : nil } ?? message.id
@@ -107,6 +114,70 @@ struct TGMessageAction {
             }
         }
         return items
+    }
+}
+
+/// 5.1: a message's «Eliminar», asked before it happens: the ways Telegram allows for it.
+struct TGDeleteAsk: Identifiable, Equatable {
+    let id = UUID()
+    let ids: [Int64]
+    let forMe: Bool
+    let forEveryone: Bool
+}
+
+/// 5.1: the question for a message's «Eliminar» or «Eliminar para todos»: the way chosen, to confirm, and
+/// «Cancelar», in Clásico's sheet or Moderno's dialog.
+@available(iOS 17.0, *)
+struct TGDeleteQuestion: ViewModifier {
+    @ObservedObject var store: TGStore
+    @ObservedObject var conversation: TGConversation
+    let modern: Bool
+    /// 5.1 (C3-27): in a private chat, the other person, named under «for everyone».
+    var peerName: String?
+
+    /// 5.1 (C3-27): the question says which way and how many («Eliminar» alone named neither).
+    private func title(_ ask: TGDeleteAsk) -> String {
+        let way = ask.forEveryone && !ask.forMe ? store.t("Delete this message for everyone?")
+            : ask.forMe && !ask.forEveryone ? store.t("Delete this message for you?") : store.t("Eliminar")
+        return ask.ids.count > 1 ? way + " (\(ask.ids.count))" : way
+    }
+
+    private func detail(_ ask: TGDeleteAsk) -> String? {
+        guard ask.forEveryone, let peerName, !peerName.isEmpty else { return nil }
+        return store.t("Also for {name}").replacingOccurrences(of: "{name}", with: peerName)
+    }
+
+    private var asked: Binding<Bool> {
+        Binding(get: { conversation.deleteAsk != nil }, set: { if !$0 { conversation.deleteAsk = nil } })
+    }
+
+    private func delete(_ ask: TGDeleteAsk, everyone: Bool) {
+        conversation.deleteAsk = nil
+        Task { await conversation.delete(ask.ids, everyone: everyone) }
+    }
+
+    func body(content: Content) -> some View {
+        if modern {
+            content.confirmationDialog(conversation.deleteAsk.map(title) ?? store.t("Eliminar"), isPresented: asked,
+                                       titleVisibility: .visible, presenting: conversation.deleteAsk) { ask in
+                if ask.forMe { Button(store.t("Delete for me"), role: .destructive) { delete(ask, everyone: false) } }
+                if ask.forEveryone { Button(store.t("Delete for everyone"), role: .destructive) { delete(ask, everyone: true) } }
+                Button(store.t("Cancelar"), role: .cancel) { conversation.deleteAsk = nil }
+            } message: { ask in
+                if let detail = detail(ask) { Text(detail) }
+            }
+        } else {
+            content.sheet(item: Binding(get: { conversation.deleteAsk }, set: { conversation.deleteAsk = $0 })) { ask in
+                TGSheet(title: title(ask)) {
+                    if let detail = detail(ask) {
+                        Text(detail).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if ask.forMe { TGSheetItem(store.t("Delete for me"), danger: true) { delete(ask, everyone: false) } }
+                    if ask.forEveryone { TGSheetItem(store.t("Delete for everyone"), danger: true) { delete(ask, everyone: true) } }
+                    TGSheetItem(store.t("Cancelar")) { conversation.deleteAsk = nil }
+                }
+            }
+        }
     }
 }
 
@@ -177,11 +248,17 @@ struct TGMenuGeometry {
 }
 
 @available(iOS 17.0, *)
-@MainActor struct TGMenuLink {
+@MainActor struct TGMenuLink: Equatable {
     let host: TGMessageMenuHost
     let id: Int64
     let modern: Bool
     let content: @MainActor () -> TGMenuContent
+
+    /// 5.1: the same message in the same menu is the same link. With a closure inside, every redraw of the chat
+    /// was a new link: no row could skip its redraw and the hold source was reset mid-gesture.
+    nonisolated static func == (a: TGMenuLink, b: TGMenuLink) -> Bool {
+        a.id == b.id && a.modern == b.modern && a.host === b.host
+    }
 }
 
 @available(iOS 17.0, *)
@@ -629,6 +706,8 @@ private final class TGMenuWindow: UIWindow {
     var displayed = false
     var watch: [NSObjectProtocol] = []
     var changes: AnyCancellable?
+    /// 5.1: the list under the message, whose pan ends a press that turned into a scroll before the menu came.
+    weak var scroll: UIScrollView?
     var pending: (@MainActor () -> Void)?
     var controllers: [UIViewController] = []
 
@@ -676,8 +755,14 @@ extension TGMessageMenuHost {
         defer { TGAlbumTile.pressed = nil }
         guard let menu = lift(anchor) else { return nil }
         native = menu
-        // 5.0.1: a press let go before the menu appears gets no willEndFor: the lifted copy stayed over a list
-        // that still scrolled, with the real message hidden, until the next press. Clear it if no menu came.
+        // 5.1: a press that turns into a scroll gets neither willDisplayMenuFor nor willEndFor. The copy is only
+        // shown once the menu comes (willDisplayMenuFor), and the list's own pan clears what was prepared the
+        // moment it begins, so nothing stays frozen over a moving list.
+        if let scroll = anchor.scroll {
+            menu.scroll = scroll
+            scroll.panGestureRecognizer.addTarget(self, action: #selector(listPanned(_:)))
+        }
+        // 5.0.1: a press let go before the menu appears gets no willEndFor either. Clear it if no menu came.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self, weak menu] in
             guard let self, let menu, self.native === menu, !menu.displayed else { return }
             self.closeNative(menu)
@@ -703,7 +788,10 @@ extension TGMessageMenuHost {
         guard let menu = native else { return }
         menu.displayed = true
         let effect = UIBlurEffect(style: menu.content.store.theme.dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
+        // 5.1: the copy appears exactly over the message and the message hides in the same turn, only now that the
+        // menu is really coming (a press that became a scroll never gets here).
         menu.window.isHidden = false
+        menu.lifted.wrappedValue = true
         if let animator, !still {
             animator.addAnimations { menu.animate(true); menu.blur.effect = effect }
         } else {
@@ -748,9 +836,16 @@ extension TGMessageMenuHost {
         interaction.dismissMenu()
     }
 
+    /// 5.1: the list began to scroll under a press whose menu has not come: the press is over.
+    @objc fileprivate func listPanned(_ pan: UIPanGestureRecognizer) {
+        guard pan.state == .began, let menu = native, !menu.displayed else { return }
+        closeNative(menu)
+    }
+
     fileprivate func closeNative(_ menu: TGNativeMenu? = nil) {
         guard let menu = menu ?? native, native === menu else { return }
         native = nil
+        menu.scroll?.panGestureRecognizer.removeTarget(self, action: #selector(listPanned(_:)))
         menu.reads?.cancel()
         menu.watch.forEach(NotificationCenter.default.removeObserver)
         menu.changes = nil
@@ -889,8 +984,8 @@ extension TGMessageMenuHost {
             bar.alpha = expanded ? 1 : 0
         }
         UIView.performWithoutAnimation { animate(false) }
-        // The copy sits exactly over the message from the start of the press, so the message never blinks out.
-        overlay.isHidden = false
+        // 5.1: the copy waits, hidden, exactly over the message; willDisplayMenuFor shows it and hides the message in
+        // the same turn, so the message never blinks out and a press that becomes a scroll leaves nothing behind.
         let menu = TGNativeMenu(window: overlay, target: target, content: content, valid: valid,
                                 lifted: source.$lifted, animate: animate)
         menu.controllers = controllers
@@ -913,7 +1008,6 @@ extension TGMessageMenuHost {
                 if destination.minY < safe.maxY && destination.intersects(safe) { self.dismiss() }
             }
         })
-        source.lifted = true
         return menu
     }
 }

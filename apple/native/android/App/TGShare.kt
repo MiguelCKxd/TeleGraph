@@ -7,6 +7,7 @@ package org.tgas.nativeui
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
@@ -169,7 +170,9 @@ class TGSharing(private val store: TGStore) {
         mutable.update { it.copy(busy = true) }
         try {
             val result = api.forumTopics(peer = forum.id, query = topicQuery, cursor = cursor ?: JSONObject.NULL, account = account) as? JSONObject
-            if (!current(request) || mutable.value.forum != forum) return
+            if (!current(request)) return
+            // 5.1: «Volver» while the topics came left the sheet busy for good: no chat could be chosen any more.
+            if (mutable.value.forum != forum) return mutable.update { it.copy(busy = false) }
             val page = TGForumTopic.list(result?.optJSONArray("topics")).filter { it.canSend }
             cursor = result?.opt("next_cursor")?.takeIf { it != JSONObject.NULL }
             mutable.update { now ->
@@ -179,8 +182,19 @@ class TGSharing(private val store: TGStore) {
             }
         } catch (error: Exception) {
             if (error is kotlinx.coroutines.CancellationException) throw error
-            if (current(request)) mutable.update { it.copy(busy = false, problem = message(error), topics = it.topics ?: emptyList()) }
+            if (current(request)) mutable.update {
+                if (it.forum != forum) it.copy(busy = false)
+                else it.copy(busy = false, problem = message(error), topics = it.topics ?: emptyList())
+            }
         }
+    }
+
+    /** 5.1: the topics for what the search says, once the page on its way has arrived (a search typed meanwhile
+     *  was dropped, and the list kept answering the old one). */
+    suspend fun searchTopics() {
+        val now = mutable.first { !it.busy || it.forum == null }
+        if (now.forum == null || (now.topics != null && now.query.trim() == topicQuery)) return
+        loadTopics(reset = true)
     }
 
     private suspend fun send(request: TGShareRequest, target: Long, topic: Long?): Boolean {

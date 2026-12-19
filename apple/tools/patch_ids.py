@@ -553,6 +553,9 @@ if platform == 'android':
         sys.path.insert(0, str(Path(__file__).resolve().parent / 'android'))
         from play_config import keep_alive_service, keep_alive_source
         text = keep_alive_service(text, STORE == 'play')
+        # 5.1: voice messages and songs go on after leaving the app, only while they play.
+        from audio_service import audio_service
+        text = audio_service(text)
         java = build / 'android' / 'gradle' / 'app' / 'src' / 'main' / 'java' / 'org' / 'tgas' / 'keepalive'
         java.mkdir(parents=True, exist_ok=True)
         source = (Path(__file__).with_name('android') / 'KeepAliveService.java').read_text(encoding='utf-8')

@@ -353,7 +353,14 @@ class NativeLargeText(TestCase):
         source = self.source('ios', 'TGChatView.swift')
         self.assertIn('private struct TGScrollBoundary: ViewModifier {\n'
                       '    func body(content: Content) -> some View { AnyView(content) }', source)
-        self.assertIn('.defaultScrollAnchor(.bottom)\n            .modifier(TGScrollBoundary())', source)
+        # 5.1: the anchor is its own modifier (iOS 18 holds the bottom for a reader there or at the top, and the
+        # top message in place for one reading history).
+        # 5.1: and on iOS 17 an anchor of its own (the bottom while there or gliding, else the top message).
+        self.assertIn('.modifier(TGBottomAnchor(follow: sizeAnchor, legacy: legacyAnchor))', source)
+        self.assertIn('content.defaultScrollAnchor(legacy)', source)
+        self.assertLess(source.index('.modifier(TGBottomAnchor(follow: sizeAnchor, legacy: legacyAnchor))'),
+                        source.index('.modifier(TGScrollBoundary())'))
+        self.assertIn('.defaultScrollAnchor(follow, for: .sizeChanges)', source)
         self.assertEqual(source.count('TGScrollBoundary()'), 1)
 
     def test_drags_on_a_message_still_scroll_and_go_back(self):
@@ -364,9 +371,12 @@ class NativeLargeText(TestCase):
         self.assertIn('return abs(speed.x) > abs(speed.y) * 1.2 && speed.x * direction > 0', source)
         self.assertIn('.gesture(TGReplyPan(enabled: enabled, direction: direction, changed: follow, ended: finish))', source)
         self.assertEqual(source.count('.simultaneousGesture(DragGesture('), 1)
-        for name in ('TGChatView.swift', 'TGModernChatView.swift'):
-            self.assertIn('.tgSwipeToReply(!message.service, rtl: store.rtl) { conversation.reply(message.id) }',
-                          self.source('ios', name), name)
+        # 5.1: off while choosing messages (the row keeps its structure; flags turn its gestures off), and where
+        # nothing can be written.
+        self.assertIn('let replies = !message.service && !selecting && conversation.canReply', source)
+        self.assertIn('.tgSwipeToReply(replies, rtl: store.rtl) { conversation.reply(message.id) }', source)
+        self.assertIn('.tgSwipeToReply(!message.service && !selecting && conversation.canReply, rtl: store.rtl) { conversation.reply(message.id) }',
+                      self.source('ios', 'TGModernChatView.swift'))
 
     def test_classic_goes_back_with_a_swipe_from_anywhere(self):
         # From iOS 26 the system's swipe from anywhere goes back, but not with its bar hidden, as in Clásico: a delegate
@@ -385,10 +395,14 @@ class NativeLargeText(TestCase):
         # VoiceOver read a hidden spoiler shade by shade and the Classic ticks as marks.
         rich = self.source('ios', 'TGRichText.swift')
         self.assertIn('if !revealed, block.runs.contains(where: \\.spoiler) {', rich)
-        self.assertIn('.accessibilityAction(named: store.t("Spoiler")) { withAnimation(theme.spring) { revealed = true } }', rich)
+        self.assertIn('.accessibilityAction(named: store.t("Spoiler")) { reveal(theme.spring) }', rich)
         self.assertIn('run.spoiler ? "[\\(store.t("Spoiler"))]"', rich)
         chat = self.source('ios', 'TGChatView.swift')
-        self.assertIn('.accessibilityLabel(said.joined(separator: " "))\n                    .accessibilityHidden(said.isEmpty)', chat)
+        # 5.1: the ticks sit apart from the time, in a slot of their own, and stay unsaid.
+        # 5.1: said as words («5 views, edited, 10:42»), not as the marks drawn («👁 5»).
+        self.assertIn('Text(said.joined(separator: " ")).accessibilityLabel(spoken.joined(separator: ", "))', chat)
+        self.assertIn('TGClassicTicks(mark: message.read ? "✓✓" : "✓").accessibilityHidden(true)', chat)
+        self.assertIn('.accessibilityHidden(said.isEmpty)', chat)
         # The chat lists: «Pendiente de envío» and «No enviado» instead of marks, the rest unsaid (it said «Fijar»
         # and «Silenciar» for a pinned and a muted chat), and the connection without its dot.
         classic = self.source('ios', 'TGChatListView.swift')

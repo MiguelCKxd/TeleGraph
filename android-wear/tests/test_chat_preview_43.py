@@ -61,11 +61,11 @@ class ChatPreview(unittest.TestCase):
 
     def test_modern_swipe_menu_is_the_long_press_menu(self):
         modern = read(IOS / 'TGModern.swift')
-        self.assertIn('menuFor = (chat.id, UUID())', modern)
-        self.assertIn('Menu { menu(chat, nested: true) } label:', modern)
+        self.assertIn('menuFor = (chat.id, UUID(), false)', modern)
+        self.assertIn('if menuFor.mute { muteDurations(chat) } else { menu(chat, nested: true) }', modern)
         self.assertIn('control.performPrimaryAction()', modern)
         # Systems without performPrimaryAction keep the old dialog.
-        self.assertIn('TGMenuOpener(token: menuFor.token) { peeking = chat }', modern)
+        self.assertIn('TGMenuOpener(token: menuFor.token) { if menuFor.mute { muting = chat } else { peeking = chat } }', modern)
 
 
 if __name__ == '__main__':

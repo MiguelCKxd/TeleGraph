@@ -550,12 +550,16 @@ private fun StyleGifts(editor: StyleEditor, modern: Boolean, browse: () -> Unit)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun StylePicker(store: TGStore, modern: Boolean, title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun StylePicker(store: TGStore, modern: Boolean, title: String, close: () -> Unit,
+                        content: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    if (modern) TGToolModernSheet(sheet, title, store.t("Cerrar"), close, close, content = content)
+    val scope = rememberCoroutineScope()
+    // 5.1: a choice or «Cerrar» took the sheet away in one frame; it slides down first, then goes.
+    val dismiss: () -> Unit = { scope.launch { sheet.hide() }.invokeOnCompletion { close() } }
+    if (modern) TGToolModernSheet(sheet, title, store.t("Cerrar"), dismiss, close) { content(dismiss) }
     else TGSheet(close, sheet, title) {
-        content()
-        TGSheetItem(store.t("Cerrar"), onClick = close)
+        content(dismiss)
+        TGSheetItem(store.t("Cerrar"), onClick = dismiss)
     }
 }
 
@@ -563,12 +567,12 @@ private fun StylePicker(store: TGStore, modern: Boolean, title: String, close: (
 private fun StyleGiftSheet(editor: StyleEditor, modern: Boolean, close: () -> Unit) {
     val theme = LocalTGTheme.current
     val tab = editor.tab
-    StylePicker(editor.store, modern, editor.store.t("My gifts"), close) {
+    StylePicker(editor.store, modern, editor.store.t("My gifts"), close) { dismiss ->
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).tgSheetCap(0.66f).selectableGroup()) {
             items(editor.gifts.orEmpty(), key = { it.id }) { gift ->
                 val active = gift.id == tab.draft.gift
                 Row(Modifier.fillMaxWidth().background(if (active) theme.selected else Color.Transparent)
-                    .selectable(active, role = Role.RadioButton) { tab.chooseGift(gift); close() }
+                    .selectable(active, role = Role.RadioButton) { tab.chooseGift(gift); dismiss() }
                     .heightIn(min = 54.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     StyleGiftPicture(editor, gift, false)
@@ -588,8 +592,8 @@ private fun StyleIconSheet(editor: StyleEditor, modern: Boolean, title: String, 
     val store = editor.store
     val icons = editor.icons
     LaunchedEffect(editor) { if (editor.icons == null) editor.loadIcons() }
-    StylePicker(store, modern, title, close) {
-        if (tab.draft.icon != null) TextButton({ tab.chooseIcon(null); close() }, Modifier.fillMaxWidth()) {
+    StylePicker(store, modern, title, close) { dismiss ->
+        if (tab.draft.icon != null) TextButton({ tab.chooseIcon(null); dismiss() }, Modifier.fillMaxWidth()) {
             Text(store.t("Remove icon"), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.controlStrong))
         }
         if (icons.isNullOrEmpty()) {
@@ -602,7 +606,7 @@ private fun StyleIconSheet(editor: StyleEditor, modern: Boolean, title: String, 
                 val id = item.docId!!
                 val active = tab.draft.icon == id
                 Box(Modifier.height(54.dp).clip(CircleShape).background(if (active) theme.selected else Color.Transparent)
-                    .selectable(active, role = Role.RadioButton) { tab.chooseIcon(id); close() }
+                    .selectable(active, role = Role.RadioButton) { tab.chooseIcon(id); dismiss() }
                     .semantics { contentDescription = item.emoji.ifEmpty { id } }, contentAlignment = Alignment.Center) {
                     TGStickerImage(store, id, item.emoji, 36.dp, client = editor.client)
                 }

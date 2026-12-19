@@ -9,7 +9,7 @@ Sign-in: any phone; code 12345 (another code fails); password «secret»; PIN 12
 Typing ``lock`` / ``unlock`` / ``choose`` / ``phone`` / ``ready`` on stdin jumps to that state;
 ``message`` brings a new message to the fourth chat, ``typing`` shows Ana typing; every chat opens
 with a made-up conversation (Ana's is long, to load earlier pages) where sending, replying, editing,
-deleting and reacting work, and the other side «reads» what is sent; ``look`` switches
+deleting and reacting work, and the other side «reads» what is sent; ``toast`` shows a short notice; ``look`` switches
 to a personalised look (with «Burbujas») and ``look0`` back to the default one; ``classic`` and ``modern`` change the
 design (the app's «Diseños» does the same through ``design``; «Web» only logs, as there is no
 page here). Contacts (phase 3b): adding, editing and deleting work; ``@noticiastec`` resolves to a
@@ -4596,6 +4596,8 @@ class PreviewCore:
             self.emit('chat', copy.deepcopy(chat))
             self.chats.remove(chat)
             self.chats.insert(len([item for item in self.chats if item['pinned']]), chat)
+        elif word == 'toast':  # 5.1: a short notice, to see it over a sheet or the viewer
+            self.emit('toast', {'text': 'Aviso de prueba'})
         elif word in ('classic', 'modern'):
             self.design = word
             self.emit('appearance', self.appearance_record())

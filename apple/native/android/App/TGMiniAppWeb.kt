@@ -41,17 +41,31 @@ internal fun tgMiniWebSupported(): Boolean = runCatching {
 
 private class TGMiniNavigation(private val page: TGMiniPage) : WebViewClient() {
     var gone = false
+    /** 5.1: this load failed (Chromium's error page is showing): its «finished» is not the app being ready. */
+    private var failedLoad = false
+    /** 5.1: a failed load is tried once more before «Mini app unavailable.»; a network switch or a moment
+     *  without connection used to need closing the app and opening it again. Reset once a page loads. */
+    private var retried = false
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val raw = request.url.toString()
         val destination = TGMiniAppPolicy.origin(raw) ?: return true
         if (!request.isForMainFrame || destination == page.origin) return false
+        // 5.1: a redirect while the app first loads is where it lands. Before, it was blocked: blank page.
+        if (request.isRedirect && page.firstLoad && view === page.view && page.apps.active(page)) {
+            page.land(destination)
+            page.listen(view)
+            return false
+        }
         if (request.hasGesture()) page.offerLink(raw, gesture = true)
         return true
     }
 
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
         // Also runs on subresources, before any connection to the HTTP server on loopback.
+        // 5.1: blob: and data: never reach the network (workers, media and images the page made itself); they
+        // were answered 403 and some apps stayed blank.
+        if (!request.isForMainFrame && request.url.scheme?.lowercase().let { it == "blob" || it == "data" }) return null
         val destination = TGMiniAppPolicy.origin(request.url.toString())
         if (destination != null && (!request.isForMainFrame || destination == page.origin)) return null
         return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
@@ -62,15 +76,29 @@ private class TGMiniNavigation(private val page: TGMiniPage) : WebViewClient() {
         if (TGMiniAppPolicy.origin(url) != page.origin) {
             view.stopLoading()
             page.apps.fail()
-        } else page.resetControls()
+        } else {
+            failedLoad = false
+            page.resetControls()
+        }
     }
 
     override fun onPageFinished(view: WebView, url: String) {
-        if (view === page.view && page.apps.active(page) && TGMiniAppPolicy.origin(url) == page.origin) page.ready()
+        if (failedLoad) return
+        if (view === page.view && page.apps.active(page) && TGMiniAppPolicy.origin(url) == page.origin) {
+            retried = false
+            page.ready()
+        }
     }
 
     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-        if (request.isForMainFrame && view === page.view && page.apps.active(page)) page.apps.fail()
+        if (!request.isForMainFrame || view !== page.view || !page.apps.active(page)) return
+        failedLoad = true
+        if (retried) { page.apps.fail(); return }
+        retried = true
+        page.loading = true
+        view.postDelayed({
+            if (!gone && view === page.view && page.apps.active(page)) view.reload()
+        }, 900L)
     }
 
     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -110,6 +138,18 @@ private fun TGMiniPage.configure(web: WebView, navigation: TGMiniNavigation) {
     }
     // Never hand downloads (possibly including credentials) to another app.
     web.setDownloadListener { _, _, _, _, _ -> }
+    listen(web)
+    web.addOnLayoutChangeListener { _, _, top, right, bottom, _, oldTop, oldRight, oldBottom ->
+        if (bottom - top != oldBottom - oldTop || right != oldRight) viewport()
+    }
+    // Only the HTTPS URL returned by Telegram. Never pass the local core's URL, token or headers.
+    web.loadUrl(url)
+}
+
+/** The bridge and its listener, for the origin the app is on now (again after a redirect at launch). */
+internal fun TGMiniPage.listen(web: WebView) {
+    runCatching { WebViewCompat.removeWebMessageListener(web, "TeleGraph") }
+    script?.remove()
     val origins = setOf(origin)
     WebViewCompat.addWebMessageListener(web, "TeleGraph", origins) { sender, message, sourceOrigin, main, _ ->
         if (main && sender === view && TGMiniAppPolicy.origin(sourceOrigin.toString()) == origin &&
@@ -117,12 +157,7 @@ private fun TGMiniPage.configure(web: WebView, navigation: TGMiniNavigation) {
             message.data?.let(TGMiniEvent::read)?.let(::receive)
         }
     }
-    WebViewCompat.addDocumentStartJavaScript(web, bridge, origins)
-    web.addOnLayoutChangeListener { _, _, top, right, bottom, _, oldTop, oldRight, oldBottom ->
-        if (bottom - top != oldBottom - oldTop || right != oldRight) viewport()
-    }
-    // Only the HTTPS URL returned by Telegram. Never pass the local core's URL, token or headers.
-    web.loadUrl(url)
+    script = WebViewCompat.addDocumentStartJavaScript(web, bridge, origins)
 }
 
 @Composable

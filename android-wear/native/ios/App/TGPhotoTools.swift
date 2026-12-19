@@ -358,6 +358,9 @@ struct TGPhotoTextSheet: View {
     @State private var picking = false
     @State private var choice: TGComposerChoice?
     @State private var caret: Int?
+    /// 5.1: the sample's artwork, drawn again only when what it shows changes. It was a 96-point render made on
+    /// every redraw of the sheet, so typing lagged.
+    @State private var artwork: UIImage?
     private var ink: Binding<Color> {
         Binding(get: { Color(uiColor: caption.color) }, set: { caption.color = UIColor($0) })
     }
@@ -368,13 +371,31 @@ struct TGPhotoTextSheet: View {
             if let photo {
                 Image(uiImage: photo).resizable().scaledToFit().opacity(0.5)
             }
-            if !caption.string.isEmpty {
-                Image(uiImage: caption.image()).resizable().scaledToFit()
+            if !caption.string.isEmpty, let artwork {
+                Image(uiImage: artwork).resizable().scaledToFit()
                     .frame(maxHeight: 96).padding(.horizontal, 12)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .accessibilityHidden(true)
+        .task(id: artworkKey) {
+            guard !caption.string.isEmpty else { artwork = nil; return }
+            // The first one at once; then a short pause gathers fast typing into one drawing.
+            if artwork != nil {
+                do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+            }
+            artwork = caption.image()
+        }
+    }
+
+    /// Everything the sample's drawing depends on.
+    private var artworkKey: String {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        caption.color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        let emoji = caption.emoji.map { "\($0.id)@\($0.at)" }.joined(separator: ",")
+        let pictures = caption.pictures.keys.sorted().joined(separator: ",")
+        return [caption.string, "\(red),\(green),\(blue),\(alpha)", String(caption.font), String(caption.style),
+                String(caption.alignment), emoji, pictures].joined(separator: "\u{1}")
     }
 
     var body: some View {

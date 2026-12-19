@@ -43,10 +43,15 @@ class HistoryEdge(unittest.TestCase):
         self.assertIn('} else if !conversation.detached {', chat)
 
     def test_android_lists_show_loading_and_beginning(self):
-        self.assertIn('internal fun TGHistoryEdge(text: String, busy: Boolean)', read(ANDROID / 'TGChatView.kt'))
+        chat = read(ANDROID / 'TGChatView.kt')
+        self.assertIn('internal fun TGHistoryEdge(text: String, busy: Boolean, retry: (() -> Unit)? = null)', chat)
+        # 5.1: the row spins only while the page is on its way; a failed page offers «Retry» instead of spinning for ever.
+        self.assertIn('TGHistoryEdge(store.t("Loading earlier messages…"), busy = true)', chat)
+        self.assertIn('TGHistoryEdge(store.t("Retry"), busy = false) { store.launch { store.conversation.older() } }', chat)
+        self.assertIn('olderFailed = it.olderFailed + 1', read(ANDROID / 'TGConversation.kt'))
         for name in ('TGChatView.kt', 'TGModernChatView.kt'):
             text = read(ANDROID / name)
-            self.assertIn('TGHistoryEdge(store.t("Loading earlier messages…"), busy = true)', text, name)
+            self.assertIn('TGOlderEdge(store, conversation)', text, name)
             self.assertIn('if (conversation.messages.isNotEmpty() && !conversation.reachedStart) item(key = "older")', text, name)
             self.assertIn('TGHistoryEdge(store.t("Beginning of the conversation"), busy = false)', text, name)
 

@@ -52,7 +52,7 @@ class ExpandedPresentationTests(IsolatedAsyncioTestCase):
                             'incoming_text_color': 'url(private)', 'outgoing_metadata_color': '#fff',
                             'bubble_alignment': 'absolute'})
         self.assertEqual(result['button_height'], 44)
-        self.assertEqual(result['preview_lines'], 1)
+        self.assertEqual(result['preview_lines'], 2)  # 5.1.1: Telegram's two lines
         self.assertTrue(result['list_avatars'])
         self.assertEqual(result['incoming_text_color'], '')
         self.assertEqual(result['outgoing_metadata_color'], '')

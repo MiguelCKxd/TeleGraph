@@ -140,7 +140,8 @@ internal fun decodePhoto(file: File, limit: Int): Bitmap {
             if (scale < 1) decoder.setTargetSize(max(1, (info.size.width * scale).roundToInt()), max(1, (info.size.height * scale).roundToInt()))
         }
     }
-    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    // 5.1: inSampleSize starts at 0, so the loop divided by zero and no photo opened in the editor before Android 9.
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true; inSampleSize = 1 }
     BitmapFactory.decodeFile(file.path, options)
     options.inJustDecodeBounds = false
     while (max(options.outWidth, options.outHeight) / options.inSampleSize > limit) options.inSampleSize *= 2
@@ -153,7 +154,11 @@ internal fun decodePhoto(file: File, limit: Int): Bitmap {
         7, 8 -> matrix.setRotate(-90f)
     }
     if (orientation in listOf(2, 4, 5, 7)) matrix.postScale(-1f, 1f)
-    return Bitmap.createBitmap(original, 0, 0, original.width, original.height, matrix, true)
+    if (matrix.isIdentity) return original
+    // 5.1: the unrotated copy is not kept alongside the turned one.
+    return Bitmap.createBitmap(original, 0, 0, original.width, original.height, matrix, true).also {
+        if (it !== original) original.recycle()
+    }
 }
 
 /** The preview, export, overlay positioning and hit testing all share the same projection.

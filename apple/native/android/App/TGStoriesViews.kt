@@ -133,11 +133,16 @@ import kotlin.math.min
 /** «Historias»: [openChat] goes to someone's chat, [close] back to the list of chats. */
 @Composable
 internal fun TGStoriesScreen(store: TGStore, modern: Boolean, openChat: (TGChat) -> Unit, close: () -> Unit) {
-    val shell by store.state.collectAsState()
-    val stories = remember(shell.account) { TGStories(store) }
+    // 5.1: only the account and the lock; the whole shell composed this screen again on every toast or busy change.
+    val account by store.rememberShell { it.account }
+    val locked by store.rememberShell { it.locked }
+    // 5.1: as a bottom tab its model lives in the store (TGStore.tabModel): going to another tab and back no longer
+    // loads the stories from nothing.
+    val root = LocalTGTabRoot.current
+    val stories = remember(account, root) { if (root) store.tabModel("stories") { TGStories(store) } else TGStories(store) }
     val state by stories.state.collectAsState()
     LaunchedEffect(stories) { stories.refresh() }
-    LaunchedEffect(shell.locked) { if (shell.locked) stories.close() }
+    LaunchedEffect(locked) { if (locked) stories.close() }
     if (modern) TGModernStories(store, stories, state, openChat, close) else TGClassicStories(store, stories, state, close)
     if (state.viewing) {
         TGStoryViewer(store, stories, state, modern) { chat ->
@@ -291,7 +296,8 @@ private fun TGModernStories(store: TGStore, stories: TGStories, state: TGStories
                     Spacer(Modifier.size(10.dp))
                     Text(store.t("Cargando..."), style = theme.style(TGTextStyle.BODY, color = theme.secondary))
                 }
-                else -> PullToRefreshBox(refreshing, { scope.launch { refreshing = true; stories.refresh(); refreshing = false } }, Modifier.fillMaxSize()) {
+                // 5.1: a failed or cancelled refresh left the pull spinner turning for good; it always stops now.
+                else -> PullToRefreshBox(refreshing, { scope.launch { refreshing = true; try { stories.refresh() } finally { refreshing = false } } }, Modifier.fillMaxSize()) {
                     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp),
                         verticalArrangement = Arrangement.spacedBy(18.dp)) {
                         if (groups.isEmpty()) item("empty") {
@@ -450,7 +456,11 @@ private fun TGStoryChoices(store: TGStore, modern: Boolean, title: String, items
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val then: (TGStoryItem?) -> Unit = { item ->
+    // 5.1: one choice per sheet; a second tap while it went down ran it again (two reports, two questions).
+    var chosen by remember { mutableStateOf(false) }
+    val then: (TGStoryItem?) -> Unit = then@{ item ->
+        if (chosen) return@then
+        chosen = true
         scope.launch { sheet.hide() }.invokeOnCompletion {
             onGone()
             item?.action?.invoke()
@@ -588,7 +598,6 @@ private class TGStoryFace(val group: TGStoryGroup, val story: Int, val active: B
 @Composable
 private fun TGStoryViewer(store: TGStore, stories: TGStories, state: TGStories.State, modern: Boolean, openChat: (TGChat) -> Unit) {
     val theme = LocalTGTheme.current
-    val shell by store.state.collectAsState()
     val scope = rememberCoroutineScope()
     val shown = remember { Animatable(0f) }
     var leaving by remember { mutableStateOf(false) }
@@ -597,10 +606,13 @@ private fun TGStoryViewer(store: TGStore, stories: TGStories, state: TGStories.S
             leaving = true
             scope.launch {
                 if (!theme.reduceMotion) shown.animateTo(0f, tween(180))
-                stories.close()
+                stories.dismissed()
             }
         }
     }
+    // 5.1: past the last story, «Share» and «Hide stories» closed the viewer in one frame; the model now asks
+    // for it and the viewer fades out as with «×».
+    LaunchedEffect(state.closing) { if (state.closing) leave() }
     LaunchedEffect(Unit) { if (theme.reduceMotion) shown.snapTo(1f) else shown.animateTo(1f, tween(200)) }
     Dialog(onDismissRequest = leave,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false)) {
@@ -615,29 +627,61 @@ private fun TGStoryViewer(store: TGStore, stories: TGStories, state: TGStories.S
                 }
             }
         }
-        TGStoryViewerContent(store, stories, state, modern, shell.toast, shown.value, leave, openChat)
+        TGStoryViewerContent(store, stories, state, modern, { shown.value }, leave, openChat)
+    }
+}
+
+/** 5.1: the app's short messages under the header. The viewer collected the whole shell for this one field, and
+ *  every change of it composed the pages again. */
+@Composable
+private fun TGStoryToast(store: TGStore, modern: Boolean) {
+    val toast by produceState(store.state.value.toast) { store.state.collect { if (value != it.toast) value = it.toast } }
+    toast?.let {
+        Box(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 80.dp, start = 24.dp, end = 24.dp), contentAlignment = Alignment.TopCenter) {
+            TGDarkPill(it, modern)
+        }
     }
 }
 
 @Composable
-private fun TGStoryViewerContent(store: TGStore, stories: TGStories, state: TGStories.State, modern: Boolean, toast: String?, shown: Float,
+private fun TGStoryViewerContent(store: TGStore, stories: TGStories, state: TGStories.State, modern: Boolean, shown: () -> Float,
                                  leave: () -> Unit, openChat: (TGChat) -> Unit) {
     val theme = LocalTGTheme.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Rtl
     var paused by remember { mutableStateOf(false) }
     var holding by remember { mutableStateOf(false) }
     var typing by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    // 5.1: the drags are read only while drawing, so following the finger does not compose the pages again.
     var drag by remember { mutableFloatStateOf(0f) }
+    /** The side swipe, in the reading direction: below zero towards the next person. */
+    var swipe by remember { mutableFloatStateOf(0f) }
+    var swiping by remember { mutableStateOf(false) }
     val turn = remember { Animatable(0f) }
+    /** The turn [turn] belongs to: a new one starts from its own beginning, never from the last one's end. */
+    var turning by remember { androidx.compose.runtime.mutableIntStateOf(-1) }
+    /** The speed a swipe let go at, carried into the turn it starts (cube widths per second). */
+    var fling by remember { mutableFloatStateOf(0f) }
+    val appearing by remember { androidx.compose.runtime.derivedStateOf { shown() < 1f } }
     val group = state.currentGroup
     val story = state.currentStory
     val key = if (group != null && story != null) "${group.peer}/${story.id}" else ""
     var progress by remember(key) { mutableFloatStateOf(0f) }
     var ready by remember(key) { mutableStateOf(false) }
-    val stopped = paused || holding || typing || menu || state.sheet != null || state.question != null || shown < 1f
+    val stopped = paused || holding || typing || menu || swiping || state.sheet != null || state.question != null || appearing
+    val currentLeave by rememberUpdatedState(leave)
+    val focus = LocalFocusManager.current
+    // 5.1: another person: the reply being written goes with the page it was on. The field could leave while focused
+    // and [typing] stayed on, so the clock never ran again and taps did nothing.
+    LaunchedEffect(group?.peer) {
+        if (typing) {
+            typing = false
+            focus.clearFocus()
+        }
+    }
     val leaveTo: (TGChat) -> Unit = { chat ->
         leave()
         scope.launch {
@@ -658,42 +702,78 @@ private fun TGStoryViewerContent(store: TGStore, stories: TGStories, state: TGSt
             }
         }
     }
-    // The cube turns from the person left to the one showing (at once with reduced motion).
+    // The cube turns from the person left to the one showing (at once with reduced motion). A swipe that let go
+    // goes on from where the finger left it, at its speed.
     LaunchedEffect(state.leaving?.serial) {
         val serial = state.leaving?.serial ?: return@LaunchedEffect
         if (!theme.reduceMotion) {
-            turn.snapTo(0f)
-            turn.animateTo(1f, tween(400, easing = FastOutSlowInEasing))
+            if (turning != serial) {
+                turn.snapTo(0f)
+                turning = serial
+            }
+            val velocity = fling
+            fling = 0f
+            turn.animateTo(1f, if (velocity != 0f || turn.value > 0f) theme.spring() else tween(400, easing = FastOutSlowInEasing),
+                initialVelocity = velocity)
         }
         stories.turned(serial)
     }
 
+    val groups = state.groups.orEmpty()
+    /** While a swipe is on: +1 the next person comes round, -1 the previous one. */
+    val toward by remember { androidx.compose.runtime.derivedStateOf { if (swipe < 0f) 1 else if (swipe > 0f) -1 else 0 } }
     val faces = buildList {
-        val groups = state.groups.orEmpty()
         state.leaving?.let { leaving ->
             val left = groups.firstOrNull { it.peer == leaving.peer }
             if (left != null && left.peer != group?.peer && leaving.story in left.stories.indices) add(TGStoryFace(left, leaving.story, false))
         }
         if (group != null) add(TGStoryFace(group, state.position.story, true))
+        if (state.leaving == null && toward != 0) {
+            groups.getOrNull(state.position.group + toward)?.takeIf { it.stories.isNotEmpty() && it.peer != group?.peer }?.let {
+                add(TGStoryFace(it, if (toward > 0) it.start else 0, false))
+            }
+        }
     }
-    fun cubeTurn(face: TGStoryFace): Float {
-        val leaving = state.leaving ?: return 0f
+    /** Where a face is on the cube, in the reading direction: 0 in front, 1 the next side, -1 the previous one. */
+    fun cubeTurn(face: TGStoryFace, width: Float): Float {
+        val leaving = state.leaving
+        if (leaving == null) {
+            val moved = if (width > 0f) swipe / width else 0f
+            return if (face.active) moved else moved + toward
+        }
         val side = if (leaving.forward) 1f else -1f
-        return if (face.active) side * (1f - turn.value) else -side * turn.value
+        val done = if (theme.reduceMotion) 1f else if (leaving.serial == turning) turn.value else 0f
+        return if (face.active) side * (1f - done) else -side * done
     }
-    val pull = min(1f, drag.coerceAtLeast(0f) / with(density) { 400.dp.toPx() })
+    val travel = with(density) { 400.dp.toPx() }
 
     Box(Modifier.fillMaxSize().graphicsLayer {
-        alpha = shown
+        val pull = min(1f, drag.coerceAtLeast(0f) / travel)
+        alpha = shown()
         translationY = drag.coerceAtLeast(0f)
         scaleX = 1f - pull * 0.15f
         scaleY = 1f - pull * 0.15f
     }) {
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 1f - pull * 0.8f)))
+        Box(Modifier.fillMaxSize().drawBehind {
+            drawRect(Color.Black, alpha = 1f - min(1f, drag.coerceAtLeast(0f) / travel) * 0.8f)
+        })
+        val touch = Modifier.storyTouch(stories, rtl, theme, { holding = it }, { holding }, { typing },
+            TGStoryDrags(
+                vertical = { drag }, setVertical = { drag = it },
+                side = { swipe }, setSide = { swipe = it }, setSwiping = { swiping = it },
+                canGoBack = { stories.state.value.position.group > 0 },
+                turnFrom = { fraction, speed ->
+                    // Called with the swipe let go: the turn starts where the finger left the cube.
+                    turn.snapTo(fraction)
+                    fling = speed
+                },
+                turned = { serial -> turning = serial },
+            ), { currentLeave() }, { focus.clearFocus() }, scope)
         faces.forEach { face ->
             key(face.group.peer) {
                 Box(Modifier.fillMaxSize().graphicsLayer {
-                    val t = cubeTurn(face)
+                    // 5.1: mirrored in a right-to-left language, as the progress bars are.
+                    val t = cubeTurn(face, size.width) * if (rtl) -1f else 1f
                     cameraDistance = 16f * density.density
                     transformOrigin = TransformOrigin(if (t < 0) 1f else 0f, 0.5f)
                     rotationY = t * 90f
@@ -703,8 +783,7 @@ private fun TGStoryViewerContent(store: TGStore, stories: TGStories, state: TGSt
                         typing = typing, onTyping = { typing = it }, paused = paused, onPause = { paused = !paused },
                         onMenu = { if (modern) menu = true else stories.show(TGStorySheet.StoryMenu) }, leave = leave,
                         ready = { if (face.active) ready = true }, onProgress = { if (face.active) progress = it },
-                        touch = Modifier.storyTouch(stories, { holding = it }, { holding }, { typing },
-                            { value -> drag = value }, { drag }, leave, scope))
+                        touch = touch)
                     if (face.active && modern) {
                         Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 40.dp, end = 52.dp)) {
                             TGActionDropdown(menu, { menu = false }, containerColor = theme.fill(theme.panel), shape = RoundedCornerShape(12.dp)) {
@@ -724,28 +803,48 @@ private fun TGStoryViewerContent(store: TGStore, stories: TGStories, state: TGSt
             }
         }
         // The app's short messages stay under the viewer: they show here, under the header.
-        toast?.let {
-            Box(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 80.dp, start = 24.dp, end = 24.dp), contentAlignment = Alignment.TopCenter) {
-                TGDarkPill(it, modern)
-            }
-        }
+        TGStoryToast(store, modern)
     }
 }
 
-/** A tap on the left third goes back, anywhere else forward; holding pauses; a swipe to the side changes person
- *  and one down closes. */
-private fun Modifier.storyTouch(stories: TGStories, hold: (Boolean) -> Unit, holding: () -> Boolean, typing: () -> Boolean,
-                                setDrag: (Float) -> Unit, drag: () -> Float, leave: () -> Unit,
-                                scope: kotlinx.coroutines.CoroutineScope): Modifier = pointerInput(stories) {
+/** The viewer's two drags: down to close, and to the side to turn the cube to another person. */
+private class TGStoryDrags(
+    val vertical: () -> Float, val setVertical: (Float) -> Unit,
+    val side: () -> Float, val setSide: (Float) -> Unit, val setSwiping: (Boolean) -> Unit,
+    val canGoBack: () -> Boolean,
+    val turnFrom: suspend (Float, Float) -> Unit, val turned: (Int) -> Unit,
+)
+
+/** A tap on the back third goes back, anywhere else forward; holding pauses; a swipe to the side changes person
+ *  and one down closes.
+ *  5.1: both drags follow the finger 1:1 and, let go, settle with a spring started from the finger's speed; the
+ *  side swipe turns the cube with the finger and decides by speed as well as distance. Moving the finger cancels
+ *  the hold (it used to hide the bars and pause a slow swipe). Thirds and swipes follow a right-to-left language. */
+private fun Modifier.storyTouch(stories: TGStories, rtl: Boolean, theme: TGTheme, hold: (Boolean) -> Unit, holding: () -> Boolean,
+                                typing: () -> Boolean, drags: TGStoryDrags, leave: () -> Unit, blur: () -> Unit,
+                                scope: kotlinx.coroutines.CoroutineScope): Modifier = pointerInput(stories, rtl, theme.reduceMotion) {
     val close = 120.dp.toPx()
-    val side = 60.dp.toPx()
-    val still = 12.dp.toPx()
+    val throwSpeed = 900.dp.toPx()
+    val slop = viewConfiguration.touchSlop
+    val reading = if (rtl) -1f else 1f
     // 5.0.1: a new touch stops the previous drag's return, which otherwise fought the finger.
     var settling: kotlinx.coroutines.Job? = null
+    var sideSettling: kotlinx.coroutines.Job? = null
+    fun settleSide(velocity: Float) {
+        sideSettling = scope.launch {
+            animate(drags.side(), 0f, velocity, theme.spring()) { value, _ -> drags.setSide(value) }
+            drags.setSwiping(false)
+        }
+    }
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         settling?.cancel()
+        sideSettling?.cancel()
+        val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+        tracker.addPosition(down.uptimeMillis, down.position)
         var total = Offset.Zero
+        /** 0 not yet moved past the slop, 1 to the side, 2 down, 3 neither (a side swipe while the cube turns). */
+        var axis = 0
         val timer = scope.launch {
             delay(250)
             hold(true)
@@ -754,18 +853,81 @@ private fun Modifier.storyTouch(stories: TGStories, hold: (Boolean) -> Unit, hol
             val event = awaitPointerEvent()
             val change = event.changes.firstOrNull { it.id == down.id } ?: break
             if (!change.pressed) break
-            total += change.positionChange()
-            if (total.y > 0 && abs(total.y) > abs(total.x)) setDrag(total.y)
+            val delta = change.positionChange()
+            total += delta
+            tracker.addPosition(change.uptimeMillis, change.position)
+            if (axis == 0 && total.getDistance() > slop) {
+                timer.cancel()
+                axis = when {
+                    abs(total.x) <= abs(total.y) -> 2
+                    stories.state.value.leaving != null -> 3
+                    else -> 1
+                }
+                if (axis == 1) drags.setSwiping(true)
+            }
+            when (axis) {
+                1 -> {
+                    change.consume()
+                    val width = size.width.toFloat()
+                    val next = drags.side() + delta.x * reading
+                    // No one before the first person: the cube resists.
+                    val free = next < 0f || drags.canGoBack()
+                    drags.setSide((if (free) next else drags.side() + delta.x * reading * 0.3f).coerceIn(-width, width))
+                }
+                2 -> {
+                    change.consume()
+                    drags.setVertical((drags.vertical() + delta.y).coerceAtLeast(0f))
+                }
+            }
         }
         timer.cancel()
         val held = holding()
         hold(false)
-        if (total.y > close && total.y > abs(total.x)) return@awaitEachGesture leave()
-        settling = scope.launch { animate(drag(), 0f, animationSpec = tween(200)) { value, _ -> setDrag(value) } }
-        when {
-            abs(total.x) > side && abs(total.x) > abs(total.y) -> stories.moveGroup(if (total.x < 0) 1 else -1)
-            held || abs(total.x) > still || abs(total.y) > still || typing() -> {}
-            else -> stories.move(if (down.position.x < size.width / 3f) -1 else 1)
+        val velocity = tracker.calculateVelocity()
+        when (axis) {
+            2 -> {
+                val pulled = drags.vertical()
+                if (pulled > 0f && (pulled > close && velocity.y >= 0f || velocity.y > throwSpeed)) {
+                    leave()
+                    // It keeps going down at the finger's speed while it fades.
+                    settling = scope.launch {
+                        animate(pulled, pulled + size.height * 0.4f, velocity.y.coerceAtLeast(0f),
+                            if (theme.reduceMotion) tween(0) else androidx.compose.animation.core.spring(
+                                stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow)) { value, _ -> drags.setVertical(value) }
+                    }
+                } else settling = scope.launch { animate(pulled, 0f, velocity.y, theme.spring()) { value, _ -> drags.setVertical(value) } }
+            }
+            1 -> {
+                val width = size.width.toFloat().coerceAtLeast(1f)
+                val moved = drags.side() / width
+                val speed = velocity.x * reading / width
+                val step = when {
+                    moved < 0f && (moved + speed * 0.2f < -0.5f || speed * width < -throwSpeed) -> 1
+                    moved > 0f && drags.canGoBack() && (moved + speed * 0.2f > 0.5f || speed * width > throwSpeed) -> -1
+                    else -> 0
+                }
+                if (step == 0) settleSide(velocity.x * reading)
+                else scope.launch {
+                    val before = stories.state.value.leaving?.serial
+                    drags.turnFrom(abs(moved), (-speed * step).coerceAtLeast(0f))
+                    stories.moveGroup(step)
+                    val now = stories.state.value.leaving
+                    if (now != null && now.serial != before) drags.turned(now.serial)
+                    // Past the last person the viewer fades out where the finger left it.
+                    if (!stories.state.value.closing) drags.setSide(0f)
+                    drags.setSwiping(false)
+                }
+            }
+            else -> {
+                if (drags.side() != 0f) settleSide(0f)
+                // 5.1: a tap while writing a reply puts the keyboard away (and the story goes on), as in Telegram; it did
+                // nothing, and with the keyboard closed by «back» the field kept the focus and the story stood still.
+                if (axis == 0 && !held && typing()) blur()
+                else if (axis == 0 && !held) {
+                    val back = if (rtl) down.position.x > size.width * 2f / 3f else down.position.x < size.width / 3f
+                    stories.move(if (back) -1 else 1)
+                }
+            }
         }
     }
 }
@@ -790,10 +952,13 @@ private fun TGStoryPage(store: TGStore, stories: TGStories, face: TGStoryFace, m
         if (story != null) {
             // 5.0.1: the next photo of this person is fetched while this one shows.
             val next = group.stories.getOrNull(face.story + 1)
+            // 5.1: on the store's scope, so turning to that story does not cancel the download it is about to wait
+            // for, and with the address its showing will use (TGStories.url), so the two share one download.
             if (face.active && next != null && !next.video) LaunchedEffect(group.peer, next.id) {
                 delay(300)
-                TGStoryPictures.load(TGStoryPictures.key(stories, group.peer, next.id),
-                    stories.url(group, next, java.util.UUID.randomUUID().toString()))
+                val memory = TGStoryPictures.key(stories, group.peer, next.id)
+                val url = stories.url(group, next, java.util.UUID.randomUUID().toString())
+                store.launch { TGStoryPictures.load(memory, url) }
             }
             key(story.id) {
                 TGStoryMedia(store, stories, group, story, stopped, modern,
@@ -929,13 +1094,31 @@ private fun TGStoryReply(store: TGStore, stories: TGStories, story: Long, modern
     val theme = LocalTGTheme.current
     val focus = LocalFocusManager.current
     var reply by remember(story) { mutableStateOf("") }
-    val send: () -> Unit = {
+    // 5.1: one reply at a time: a second tap on «Send» before the answer sent it twice.
+    var sending by remember { mutableStateOf(false) }
+    val send: () -> Unit = send@{
         val text = reply
+        if (sending || text.isBlank()) return@send
+        sending = true
         store.launch {
-            if (stories.reply(text)) {
-                reply = ""
-                focus.clearFocus()
+            try {
+                if (stories.reply(text)) {
+                    reply = ""
+                    focus.clearFocus()
+                }
+            } finally {
+                sending = false
             }
+        }
+    }
+    // 5.1: the keyboard closed with «back» leaves the field focused; the story stood still until it was tapped.
+    val keyboard = tgKeyboardUp()
+    var keyboardSeen by remember { mutableStateOf(false) }
+    LaunchedEffect(keyboard, typing) {
+        if (keyboard && typing) keyboardSeen = true
+        else if (!keyboard && keyboardSeen) {
+            keyboardSeen = false
+            if (typing) focus.clearFocus()
         }
     }
     val shape = if (modern) CircleShape else RectangleShape
@@ -1039,15 +1222,22 @@ private class TGStoryVideo(context: Context, private val uri: Uri, private var p
         get() {
             val current = player ?: return null
             if (!prepared) return null
-            val duration = current.duration
-            return if (duration > 0) (current.currentPosition.toFloat() / duration).coerceIn(0f, 1f) else null
+            // 5.1: a player that failed meanwhile throws instead of answering.
+            return runCatching {
+                val duration = current.duration
+                if (duration > 0) (current.currentPosition.toFloat() / duration).coerceIn(0f, 1f) else null
+            }.getOrNull()
         }
 
     fun play(on: Boolean) {
         playing = on
         val current = player ?: return
         if (!prepared) return
-        if (on && !current.isPlaying) current.start() else if (!on && current.isPlaying) current.pause()
+        // 5.1: isPlaying, start and pause throw on a player in its error state (the error is shown apart).
+        try {
+            if (on && !current.isPlaying) current.start() else if (!on && current.isPlaying) current.pause()
+        } catch (_: IllegalStateException) {
+        }
     }
 
     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {

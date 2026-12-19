@@ -11,15 +11,20 @@ DEFAULTS = {
     'message_font_size': 0, 'header_font_size': 0, 'name_font_size': 0,
     'preview_font_size': 0, 'metadata_font_size': 0, 'message_line_height': 0,
     'message_gap': 0, 'message_padding_x': 0, 'message_padding_y': 0, 'button_height': 44,
-    'preview_lines': 1, 'bubble_alignment': 'direction',
+    'preview_lines': 2, 'bubble_alignment': 'direction',
     'list_avatars': True, 'list_times': True, 'list_badges': True, 'compact_list': False,
+    # 5.1.1: «Tamaño de los chats» (default: Telegram's own size) and the optional margin bands.
+    'list_size': 100, 'margin_bands': 'none',
+    # 5.1.1: the in-chat search the app had until 5.1 (a sheet) instead of Telegram's, in the chat itself.
+    'classic_chat_search': False,
     'incoming_text_color': '', 'outgoing_text_color': '',
     'incoming_metadata_color': '', 'outgoing_metadata_color': '',
 }
 CHOICES = {'controls': ('brackets', 'plain', 'icons'), 'navigation': ('menu', 'tabs'),
            'header_alignment': ('left', 'center'), 'separators': ('dashed', 'solid', 'none'),
            'primary_action': ('menu', 'compose'),
-           'bubble_alignment': ('direction', 'start', 'end', 'center')}
+           'bubble_alignment': ('direction', 'start', 'end', 'center'),
+           'margin_bands': ('none', 'top', 'bottom', 'both')}
 RANGES = {'separator_inset': (0, 160), 'row_height': (0, 160), 'avatar_size': (0, 96),
           'title_weight': (400, 800), 'bubble_width': (50, 100),
           'message_gap': (0, 48), 'message_padding_x': (0, 40), 'message_padding_y': (0, 32),
@@ -28,6 +33,23 @@ RANGES = {'separator_inset': (0, 160), 'row_height': (0, 160), 'avatar_size': (0
 OPTIONAL_RANGES = {'message_font_size': (8, 72), 'header_font_size': (8, 72),
                    'name_font_size': (8, 64), 'preview_font_size': (8, 48),
                    'metadata_font_size': (8, 40), 'message_line_height': (100, 240)}
+
+
+# 5.1.1: «Tamaño de los chats» is a percentage of Telegram's own row (100); the five sizes of the first 5.1.1 builds
+# and 5.0.1.1's «Lista de chats compacta» become their percentage.
+LIST_SIZE_RANGE = (70, 150)
+LIST_SIZE_NAMES = {'smallest': 70, 'smaller': 85, 'default': 100, 'larger': 120, 'largest': 140}
+
+
+def list_size(source):
+    """The chat list's size as a percentage within LIST_SIZE_RANGE; 100 when it is missing or unreadable."""
+    value = source.get('list_size')
+    if isinstance(value, str):
+        return LIST_SIZE_NAMES.get(value, 100)
+    if type(value) in (int, float) and value == value:
+        low, high = LIST_SIZE_RANGE
+        return int(min(max(round(value), low), high))
+    return 85 if source.get('compact_list') is True else 100
 
 
 def validated(value):
@@ -53,4 +75,12 @@ def validated(value):
             color = source.get(key)
             if isinstance(color, str) and re.fullmatch(r'#[0-9a-fA-F]{6}', color):
                 result[key] = color.lower()
+    # 5.1.1: «Lista de chats compacta» became «Tamaño de los chats»: a compact list kept from 5.0.1.1 is the
+    # smaller size, and the old switch stays off so the size alone decides.
+    result['list_size'] = list_size(source)
+    # 5.1.1: two preview lines, as in Telegram. Settings from before 5.1.1 (no «Tamaño de los chats» yet) kept the
+    # old single line only because it was the default, unless the compact list asked for it.
+    if 'list_size' not in source and result['preview_lines'] == 1 and source.get('compact_list') is not True:
+        result['preview_lines'] = 2
+    result['compact_list'] = False
     return result

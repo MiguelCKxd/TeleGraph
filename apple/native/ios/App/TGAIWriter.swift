@@ -558,7 +558,14 @@ private struct TGAIWriter: View {
     @State private var expanded = false
     @State private var sending = false
     @State private var detent = PresentationDetent.fraction(0.7)
+    /// 5.1: «Reintentar» after a problem set `loading`, which folded the whole editor into a spinner (and the
+    /// choices made were hidden meanwhile). A retry reads again in place, its progress beside the message.
+    @State private var retrying = false
     @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// 5.1: a chat setting is being saved or the result sent: only the controls that would change them wait (the
+    /// whole sheet was disabled before: it dimmed, the keyboard went down and «Cancelar» could not close it).
+    private var busy: Bool { saving != nil || sending }
 
     private enum Sheet: String, Identifiable {
         case library, create, languages
@@ -632,7 +639,7 @@ private struct TGAIWriter: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(store.t("Writing tones"), systemImage: "ellipsis") { sheet = .library }
-                        .disabled(loading)
+                        .disabled(loading || busy)
                         .accessibilityIdentifier("writer.tones")
                 }
             }
@@ -642,8 +649,7 @@ private struct TGAIWriter: View {
         .onChange(of: needsRoom, initial: true) { _, more in
             if more, detent == .fraction(0.7) { detent = .fraction(0.85) }
         }
-        .disabled(saving != nil || sending)
-        .interactiveDismissDisabled(saving != nil || sending)
+        .interactiveDismissDisabled(busy)
         .onChange(of: current, initial: true) { _, valid in if !valid { finish() } }
         .sheet(item: $sheet) { page in
             switch page {
@@ -661,6 +667,11 @@ private struct TGAIWriter: View {
             }
         }
         .task(id: loading) { if loading { await load() } }
+        .task(id: retrying) {
+            guard retrying else { return }
+            await load()
+            retrying = false
+        }
         .task(id: saving) { if let saving { await save(saving) } }
         .task(id: request) { if let request { await generate(request) } }
     }
@@ -672,7 +683,7 @@ private struct TGAIWriter: View {
             }
         }
         .pickerStyle(.segmented)
-        .disabled(loading)
+        .disabled(loading || busy)
         .accessibilityIdentifier("writer.tabs")
     }
 
@@ -699,6 +710,7 @@ private struct TGAIWriter: View {
                 }
             }
             .scrollIndicators(.hidden)
+            .disabled(busy)
             .onChange(of: selection.style?.id, initial: true) { _, id in
                 if let id { proxy.scrollTo(id) }
             }
@@ -754,6 +766,7 @@ private struct TGAIWriter: View {
             .accessibilityValue(selection.translationTone?.title ?? store.t("Neutral"))
             .accessibilityIdentifier("writer.translateStyle")
         }
+        .disabled(busy)
     }
 
     private func languageTitle(_ code: String) -> String {
@@ -775,6 +788,7 @@ private struct TGAIWriter: View {
                 .font(.subheadline)
         }
         .toggleStyle(.button).buttonStyle(.borderless)
+        .disabled(busy)
         .accessibilityIdentifier("writer.emojify")
     }
 
@@ -857,7 +871,7 @@ private struct TGAIWriter: View {
                 }
             }
             .toggleStyle(.switch).tint(.green)
-            .disabled(saved == nil || (saved?.enabled != true && selection.preference == nil))
+            .disabled(busy || saved == nil || (saved?.enabled != true && selection.preference == nil))
             .accessibilityIdentifier("writer.always")
             if let saveProblem { retry(saveProblem) }
         } footer: {
@@ -881,7 +895,11 @@ private struct TGAIWriter: View {
     private func retry(_ message: String) -> some View {
         HStack {
             Text(message).font(theme.font(.footnote)).foregroundStyle(theme.danger)
-            Button(store.t("Reintentar")) { loading = true }.buttonStyle(.borderless)
+            if retrying {
+                ProgressView()
+            } else {
+                Button(store.t("Reintentar")) { retrying = true }.buttonStyle(.borderless)
+            }
         }
     }
 
@@ -931,6 +949,7 @@ private struct TGAIWriter: View {
             }
         }
         .controlSize(.large)
+        .disabled(busy)
     }
 
     private func binding<Value: Equatable>(_ path: WritableKeyPath<TGAIWriterSelection, Value>) -> Binding<Value> {
@@ -1170,10 +1189,13 @@ private struct TGAIToneBrowser: View {
                 Text(problem).foregroundStyle(theme.danger)
                 if titleMax <= 0 { Button(store.t("Reintentar")) { request = .load } }
             }
-            if request != nil { ProgressView(store.t("Cargando...")) }
-            if titleMax > 0, request == nil {
-                tools
-                Button(store.t("No tone")) { choose(nil) }
+            // 5.1: any save, removal or deletion hid the whole list behind this spinner, and it came back scrolled
+            // to the top. Only the first load (or its retry) shows it; a change keeps the list, dimmed, with its
+            // progress over it.
+            if request == .load { ProgressView(store.t("Cargando...")) }
+            if titleMax > 0, request != .load {
+                tools.disabled(request != nil)
+                Button(store.t("No tone")) { choose(nil) }.disabled(request != nil)
                 ForEach(tones) { tone in
                     HStack {
                         Button { choose(tone) } label: {
@@ -1193,9 +1215,11 @@ private struct TGAIToneBrowser: View {
                             .accessibilityLabel(store.t("More options") + " · " + tone.title)
                         }
                     }
+                    .disabled(request != nil)
                 }
             }
         }
+        .overlay { if request != nil, request != .load { ProgressView() } }
         .interactiveDismissDisabled(mutating)
         .task(id: request) { if let request { await run(request) } }
         .sheet(item: $example) { tone in

@@ -240,7 +240,9 @@ internal fun TGChatBackdropView(store: TGStore, peer: Long) {
     }) {
         TGChatBackdrop.Interface -> TGBackdrop(store)
         is TGChatBackdrop.Picture -> TGBackdrop(store, backdrop.name)
-        is TGChatBackdrop.Wallpaper -> key(shell.account, peer, backdrop.file) {
+        // 5.1: keyed by the file too, a new background threw away the state that keeps the old picture until the
+        // new one is ready, so the chat flashed to a flat colour on a theme switch or «Apply».
+        is TGChatBackdrop.Wallpaper -> key(shell.account, peer) {
             TGWallpaperPicture(store.wallpaperUrl(backdrop.file), backdrop.vector, backdrop.motion,
                 Modifier.fillMaxSize().tgPalette(backdrop.colors, theme.background))
         }
@@ -496,14 +498,23 @@ internal fun TGWallpaperHost(store: TGStore, modern: Boolean) {
     }
     wallpapers.restoring?.let { chat ->
         key("restore", chat.id) {
-            val sync = store.wallpapers.state.value.look.choices[chat.id.toString()]?.sync.orEmpty()
+            // 5.1: «Todos los chats» keeps its background under "all", not under its id 0: «Also in Telegram»
+            // restored it only on this device.
+            val sync = store.wallpapers.state.value.look.choices[chat.target]?.sync.orEmpty()
             TGWallpaperChoices(store, modern, store.t("Restore default"), listOf(
                 store.t("Only on this device") to suspend { store.wallpapers.apply(chat, "reset", "") },
                 store.t("Also in Telegram") to suspend { store.wallpapers.apply(chat, "reset", sync) },
             )) { store.wallpapers.dismissRestore() }
         }
     }
-    wallpapers.editor?.let { editor -> key("editor", editor.chat.id, editor.source, editor.key, editor.record?.id) { TGWallpaperEditorSheet(store, editor, modern) } }
+    // 5.1: «Apply» emptied the editor before its sheet slid down, so the sheet vanished in one frame. The last one is
+    // kept on screen while it hides.
+    var hiding by remember { mutableStateOf<TGWallpaperEditor?>(null) }
+    (wallpapers.editor ?: hiding)?.let { editor ->
+        key("editor", editor.chat.id, editor.source, editor.key, editor.record?.id) {
+            TGWallpaperEditorSheet(store, editor, modern) { hiding = it }
+        }
+    }
 }
 
 /** 4.1: «Fondos de Telegram» as Telegram shows them: a grid of small pictures, the light ones and the dark ones. */
@@ -515,7 +526,7 @@ private fun TGWallpaperGallery(store: TGStore, modern: Boolean, records: List<TG
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var dark by remember { mutableStateOf(false) }
-    val shown = records.filter { it.dark == dark }
+    val shown = remember(records, dark) { records.filter { it.dark == dark } }
     val close: () -> Unit = { scope.launch { sheet.hide() }.invokeOnCompletion { onGone() } }
     val choose: (TGGalleryWallpaper) -> Unit = { record -> scope.launch { sheet.hide() }.invokeOnCompletion { pick(record) } }
     val title = store.t("Telegram backgrounds")
@@ -551,7 +562,8 @@ private fun TGWallpaperGallery(store: TGStore, modern: Boolean, records: List<TG
 internal fun TGGalleryTile(store: TGStore, record: TGGalleryWallpaper, modern: Boolean, choose: () -> Unit) {
     val theme = LocalTGTheme.current
     val shape = RoundedCornerShape(if (modern) 10.dp else 2.dp)
-    val picture by produceState<ImageBitmap?>(null, record.id) {
+    val picture by produceState(store.wallpapers.drawnPreview(record)?.let { mediaCache.get(store.wallpaperUrl(it, preview = true)) }, record.id) {
+        if (value != null) return@produceState
         val file = store.wallpapers.preview(record) ?: return@produceState
         val url = store.wallpaperUrl(file, preview = true)
         value = mediaCache.get(url) ?: fetchImage(url)?.also { mediaCache.put(url, it) }
@@ -576,10 +588,15 @@ private fun TGWallpaperChoices(store: TGStore, modern: Boolean, title: String, i
                                onGone: () -> Unit) {
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = !modern)
+    // 5.1: one choice, even with a second tap while the sheet went down (the picker or a restore ran twice).
+    var chosen by remember { mutableStateOf(false) }
     val then: (suspend () -> Unit) -> Unit = { work ->
-        scope.launch { sheet.hide() }.invokeOnCompletion {
-            onGone()
-            store.launch(work)
+        if (!chosen) {
+            chosen = true
+            scope.launch { sheet.hide() }.invokeOnCompletion {
+                onGone()
+                store.launch(work)
+            }
         }
     }
     TGToolChoices(store, sheet, modern, title, items.map { (text, work) -> text to { then(work) } }, onGone,
@@ -593,16 +610,28 @@ private fun TGWallpaperChoices(store: TGStore, modern: Boolean, title: String, i
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun TGWallpaperEditorSheet(store: TGStore, editor: TGWallpaperEditor, modern: Boolean) {
+private fun TGWallpaperEditorSheet(store: TGStore, editor: TGWallpaperEditor, modern: Boolean, hiding: (TGWallpaperEditor?) -> Unit) {
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     // The colour being changed (its index), whose choices show under the colours.
     var changing by remember { mutableStateOf<Int?>(null) }
     val close: () -> Unit = { scope.launch { sheet.hide() }.invokeOnCompletion { store.wallpapers.closeEditor() } }
+    // 5.1: a second tap on «Apply» before it showed as busy cleared the copy kept for the sheet's way down (the
+    // sheet vanished in one frame again) and asked a second time.
+    var applying by remember { mutableStateOf(false) }
     val apply: () -> Unit = {
-        scope.launch {
-            if (store.wallpapers.applyEditor()) sheet.hide()
+        if (!applying && !editor.busy) {
+            applying = true
+            scope.launch {
+                hiding(editor.copy(busy = true))
+                try {
+                    if (store.wallpapers.applyEditor()) sheet.hide()
+                } finally {
+                    hiding(null)
+                    applying = false
+                }
+            }
         }
     }
     val title = store.t("Preview and edit")
@@ -616,6 +645,11 @@ private fun TGWallpaperEditorSheet(store: TGStore, editor: TGWallpaperEditor, mo
                     val file = editor.preview
                     if (file != null) TGWallpaperPicture(store.wallpaperUrl(file, preview = true), file.endsWith(".svg"), motion = false,
                         Modifier.fillMaxSize())
+                    else if (editor.previewFailed) {
+                        if (modern) TextButton({ store.wallpapers.retryPreview() }) {
+                            Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                        } else TGButton(store.t("Reintentar"), { store.wallpapers.retryPreview() })
+                    }
                     else if (modern) CircularProgressIndicator(color = theme.strong, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
                     else TGSpinner(theme.strong)
                 }
@@ -649,13 +683,15 @@ private fun TGWallpaperEditorSheet(store: TGStore, editor: TGWallpaperEditor, mo
                 if (!editor.ownColorsShown) TGButton(store.t("Restablecer"), {
                     store.wallpapers.change { it.copy(colors = it.ownColors) }
                 })
+                // 5.1: rounded, not cut: the slider's stops are not exact (134.99998), so 135° could come out as 90°
+                // and -30 as -20.
                 TGWallpaperSlider(store.t("Rotation"), "${editor.rotation}°", editor.rotation.toFloat(), 0f..315f, steps = 6, modern) { value ->
-                    store.wallpapers.change { it.copy(rotation = (value / 45f).toInt().coerceIn(0, 7) * 45) }
+                    store.wallpapers.change { it.copy(rotation = kotlin.math.round(value / 45f).toInt().coerceIn(0, 7) * 45) }
                 }
             }
             if (editor.pattern) {
                 TGWallpaperSlider(store.t("Intensity"), editor.intensity.toString(), editor.intensity.toFloat(), -100f..100f, steps = 19, modern) { value ->
-                    store.wallpapers.change { it.copy(intensity = (value / 10f).toInt() * 10) }
+                    store.wallpapers.change { it.copy(intensity = kotlin.math.round(value / 10f).toInt().coerceIn(-10, 10) * 10) }
                 }
             }
             TGComposeToggle(store.t("Motion"), editor.motion, { on -> store.wallpapers.change { it.copy(motion = on) } }, modern)
@@ -727,7 +763,7 @@ internal fun TGWallpaperSlider(label: String, shown: String, value: Float, range
     val step = (range.endInclusive - range.start) / (steps + 1)
     if (modern) {
         Column {
-            Row {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(label, style = theme.style(TGTextStyle.BODY), modifier = Modifier.weight(1f))
                 Text(shown, style = theme.style(TGTextStyle.BODY, color = theme.secondary))
             }

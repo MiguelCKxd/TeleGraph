@@ -365,11 +365,22 @@ class TGExports(private val store: TGStore) {
         return try {
             val job = TGExportJob.from(api.exportStart(peer = peer, account = account, format = format, includeMedia = media,
                 maxFileBytes = limit * 1048576L))
-            if (!showing(peer) || job == null) return false
+            if (!showing(peer)) return false
             mutable.update { it.copy(busy = false) }
+            // 5.1: an answer without its export left the sheet busy, every button off, until it was closed.
+            if (job == null) {
+                store.showToast(store.t("No disponible"))
+                store.play(TGHaptic.ERROR)
+                return false
+            }
             adopt(job)
-            // What it did while the answer travelled.
-            TGExportJob.from(api.exportStatus(peer = peer, account = account, id = job.id))?.let { if (showing(peer)) adopt(it) }
+            // What it did while the answer travelled. 5.1: if only this fails, the export started all the same
+            // (the `chat_export` event keeps it up to date): it is not said to be unavailable.
+            try {
+                TGExportJob.from(api.exportStatus(peer = peer, account = account, id = job.id))?.let { if (showing(peer)) adopt(it) }
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+            }
             true
         } catch (error: Exception) {
             if (showing(peer)) mutable.update { it.copy(busy = false) }

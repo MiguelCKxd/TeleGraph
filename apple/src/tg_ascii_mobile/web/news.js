@@ -405,7 +405,7 @@ window.tgNews = (() => {
     preferences = {...preferences, ...data, ...identity()};
     settingsPanel?.update(data);
     if (!eligible()) return;
-    const changed = key => Object.hasOwn(data,key) && JSON.stringify(previous?.[key]) !== JSON.stringify(data[key]);
+    const changed = key => Object.prototype.hasOwnProperty.call(data,key) && JSON.stringify(previous?.[key]) !== JSON.stringify(data[key]);
     if (visit.loading) { visit.loading = false; enter(visit, preferences); return; }
     if (data.section in sections) choose(data.section, false);
     if (typeof data.expanded === 'boolean') expand(visit.pages.get(selected), data.expanded, null, false);

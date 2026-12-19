@@ -28,7 +28,8 @@ class AndroidFluidity(unittest.TestCase):
         self.assertNotIn('SimpleDateFormat(', read('android/App/TGModernChatList.kt'))
 
     def test_link_preview_photos_use_the_media_cache(self):
-        self.assertIn('fetchImage(url)?.also { mediaCache.put(url, it) }', read('android/App/TGRichTextViews.kt'))
+        # 5.1: decoded at the size it is drawn, and kept only when it cannot empty the cache by itself.
+        self.assertIn('fetchImage(url, decodeSide, fit = true)?.also { mediaCache.keep(url, it) }', read('android/App/TGRichTextViews.kt'))
 
     def test_unchanged_messages_keep_their_object_on_catch_up(self):
         self.assertIn('known[m.id]?.takeIf { old -> old == m } ?: m', read('android/App/TGConversation.kt'))
@@ -36,7 +37,8 @@ class AndroidFluidity(unittest.TestCase):
     def test_media_previews_observe_only_their_fields(self):
         media = read('android/App/TGMedia.kt')
         self.assertNotIn('val shell by store.state.collectAsState()', media)
-        self.assertIn('TGMediaShell(it.inlineMedia, it.resourceKey, it.account)', media)
+        # 5.1: the connection too, so a picture that failed is asked for again when it comes back.
+        self.assertIn('TGMediaShell(it.inlineMedia, it.resourceKey, it.account, it.connection == "online")', media)
 
 
 class IOSFluidity(unittest.TestCase):

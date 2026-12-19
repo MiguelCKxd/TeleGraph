@@ -21,6 +21,8 @@ html[data-controls=icons] .btn[role=switch]::after {
 }
 html[data-controls=icons] .btn[role=switch][aria-checked=true]::after { inset-inline-start: 23px; }
 .control-icon svg, .app-navigation svg { width: 24px; height: 24px; display: block; }
+/* Back points the way the interface goes back: right in Arabic, Hebrew and Persian (the text «<» mirrors by itself). */
+html[dir=rtl] [data-ui-icon="<"] .control-icon svg { transform: scaleX(-1); }
 .bar .title, .row .name { color: var(--ui-title, var(--strong)); font-weight: var(--ui-title-weight, 700); }
 .btn:not(.danger), .sheet .item:not(.danger) { color: var(--ui-control, var(--text)); }
 .btn.primary { color: var(--ui-control, var(--strong)); }
@@ -68,19 +70,20 @@ html[data-message-gap] .bubbles .msg:not(.service) { margin-block: 0; }
 html[data-controls=icons] .btn[role=switch] { block-size: var(--ui-button-height, 44px); min-block-size: var(--ui-button-height, 44px); }
 html[data-controls=icons] .btn[role=switch]::before { inset-block-start: calc((var(--ui-button-height, 44px) - 32px) / 2); }
 html[data-controls=icons] .btn[role=switch]::after { inset-block-start: calc((var(--ui-button-height, 44px) - 26px) / 2); }
-html[data-preview-lines] :is(#chatlist, .presentation-preview-list) .preview {
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--ui-preview-lines, 1);
-  white-space: normal; overflow-wrap: anywhere;
-}
 html[data-hide-list-avatars] :is(#chatlist, .presentation-preview-list) .chat-avatar-button,
 html[data-hide-list-avatars] :is(#chatlist, .presentation-preview-list) .row > .avatar,
 html[data-hide-list-times] :is(#chatlist, .presentation-preview-list) .row .when,
 html[data-hide-list-badges] :is(#chatlist, .presentation-preview-list) .row .badge { display: none; }
-/* 5.0.1.1: «Lista de chats compacta»: shorter rows and photos, one line of preview. A size chosen
-   in «Altura mínima» or «Tamaño de fotos» still wins. */
-html[data-compact-list] :is(#chatlist, .presentation-preview-list) .row { padding-block: .35em; min-height: var(--ui-row-height, 0); }
-html[data-compact-list] :is(#chatlist, .presentation-preview-list) .row .avatar { width: var(--ui-avatar-size, 1.9em); height: var(--ui-avatar-size, 1.9em); }
-html[data-compact-list] :is(#chatlist, .presentation-preview-list) .preview { -webkit-line-clamp: 1; }
+/* 5.1.1: «Tamaño de los chats» and «Líneas de previsualización» (presentation.js sets --list-text, --list-pad,
+   --list-avatar and --ui-preview-lines): the row's text fits the lines chosen; the photo and the room around it
+   follow the size. Every row of a list reserves the same lines, so all of them are equally tall. */
+:is(#chatlist, .presentation-preview-list) .row { font-size: calc(1em * var(--list-text, 1)); padding-block: var(--list-pad, .3em); min-height: var(--ui-row-height, 0); }
+:is(#chatlist, .presentation-preview-list) .row .avatar { width: var(--ui-avatar-size, var(--list-avatar, 2.3em)); height: var(--ui-avatar-size, var(--list-avatar, 2.3em)); flex: none; }
+:is(#chatlist, .presentation-preview-list) .preview {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--ui-preview-lines, 2);
+  white-space: normal; overflow-wrap: anywhere; overflow: hidden;
+  min-block-size: calc(var(--ui-preview-lines, 2) * 1lh);
+}
 html[data-bubble-alignment=start] .bubbles .msg:not(.service) { align-self: flex-start; }
 html[data-bubble-alignment=end] .bubbles .msg:not(.service) { align-self: flex-end; }
 html[data-bubble-alignment=center] .bubbles .msg:not(.service) { align-self: center; }

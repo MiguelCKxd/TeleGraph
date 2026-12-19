@@ -9,6 +9,8 @@ struct ChatListView: View {
     @State private var chats: [ChatItem] = []
     @State private var problem: String?
     @State private var loading = true
+    /// 5.1: only the latest request writes the list; an older, slower answer arriving after it no longer puts back stale chats.
+    @State private var generation = 0
 
     var body: some View {
         List {
@@ -23,6 +25,7 @@ struct ChatListView: View {
             if let problem {
                 Text(problem).font(Theme.mono(13)).foregroundStyle(Theme.muted)
                 Button("↻") { Task { await load() } }.font(Theme.mono(15))
+                    .accessibilityLabel(L("Reintentar", "Retry"))
             } else if loading && chats.isEmpty {
                 ProgressView()
             }
@@ -39,8 +42,13 @@ struct ChatListView: View {
                         }
                         if !chat.preview.isEmpty {
                             Text(chat.preview).font(Theme.mono(11)).foregroundStyle(Theme.muted).lineLimit(2)
+                                .privacySensitive()  // 5.1: hidden with the wrist down (Always On)
                         }
                     }
+                    // 5.1: VoiceOver says what the number is.
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel([chat.name, chat.unread > 0 ? "\(chat.unread) " + L("sin leer", "unread") : "", chat.preview]
+                        .filter { !$0.isEmpty }.joined(separator: ", "))
                 }
                 .swipeActions {
                     if chat.pinned == true && chat.kind != "secret" {
@@ -61,7 +69,7 @@ struct ChatListView: View {
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink { SettingsView() } label: { Image(systemName: "gearshape") }
+                NavigationLink { SettingsView() } label: { SettingsGlyph() }
             }
         }
         .task {
@@ -103,18 +111,38 @@ struct ChatListView: View {
     }
 
     func load() async {
+        generation += 1
+        let current = generation
         loading = true
-        defer { loading = false }
+        defer { if current == generation { loading = false } }
         let own = engine.own
         do {
             let fresh = try await engine.request(["op": "chats"], as: [ChatItem].self)
-            chats = fresh
+            guard current == generation, own == engine.own else { return }
             problem = nil
-            WatchCache.save(chats: fresh, own: own)
+            // 5.1: an unchanged list is neither drawn nor written again (it comes back on every return and reconnection).
+            if fresh != chats {
+                chats = fresh
+                WatchCache.save(chats: fresh, own: own)
+            }
             Task { await Appearance.shared.refresh() }  // the list does not wait for the look
         } catch {
+            guard current == generation, !PhoneError.isCancellation(error) else { return }
             if PhoneError.isLocked(error) { chats = [] }
             problem = error.localizedDescription
+        }
+    }
+}
+
+/// The gear of the list's corner button. 5.1: from watchOS 26 the button is filled with the accent colour, and
+/// the gear, drawn in that same colour, could not be seen; it takes the theme's background there.
+private struct SettingsGlyph: View {
+    var body: some View {
+        if #available(watchOS 26.0, *) {
+            Image(systemName: "gearshape").foregroundStyle(Theme.background)
+                .accessibilityLabel(L("Ajustes", "Settings"))
+        } else {
+            Image(systemName: "gearshape").accessibilityLabel(L("Ajustes", "Settings"))
         }
     }
 }
@@ -166,20 +194,26 @@ struct WatchTopicsView: View {
                     }
                 }
             }
-            if loading { ProgressView() }
+            // 5.1: a spinner only while there is nothing to show; a row coming and going at the end made the list jump.
+            if loading && topics.isEmpty { ProgressView() }
             if let problem { Text(problem) }
             if topics.isEmpty && !loading && problem == nil { Text(L("No hay temas.", "No topics.")) }
             if cursor != nil || problem != nil {
-                Button(cursor == nil ? L("Reintentar", "Retry") : L("Más temas", "More topics")) { Task { await load(more: cursor != nil) } }
-                    .disabled(loading)
+                Button(loading && !topics.isEmpty ? L("Cargando...", "Loading...")
+                       : cursor == nil ? L("Reintentar", "Retry") : L("Más temas", "More topics")) {
+                    Task { await load(more: cursor != nil) }
+                }
+                .disabled(loading)
             }
         }
         .navigationTitle(chat.name)
-        .task { await load() }
+        // 5.1: back from a topic, the first page is brought up to date in place; the pages already loaded and the
+        // place in the list stay (they used to start again from the first page).
+        .task { await load(update: !topics.isEmpty) }
         .refreshable { await load() }
     }
 
-    private func load(more: Bool = false) async {
+    private func load(more: Bool = false, update: Bool = false) async {
         guard !loading else { return }
         loading = true
         defer { loading = false }
@@ -188,11 +222,17 @@ struct WatchTopicsView: View {
         do {
             let page = try await engine.request(request, as: WatchTopicPage.self)
             guard !Task.isCancelled else { return }
-            var ids = Set(more ? topics.map(\.id) : [])
-            topics = (more ? topics : []) + page.topics.filter { ids.insert($0.id).inserted }
-            cursor = page.next_cursor
+            if update {
+                let fresh = Dictionary(page.topics.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                let known = Set(topics.map(\.id))
+                topics = page.topics.filter { !known.contains($0.id) } + topics.map { fresh[$0.id] ?? $0 }
+            } else {
+                var ids = Set(more ? topics.map(\.id) : [])
+                topics = (more ? topics : []) + page.topics.filter { ids.insert($0.id).inserted }
+                cursor = page.next_cursor
+            }
             problem = nil
-        } catch { if !Task.isCancelled { problem = error.localizedDescription } }
+        } catch { if !Task.isCancelled && !PhoneError.isCancellation(error) { problem = error.localizedDescription } }
     }
 }
 
@@ -252,7 +292,12 @@ struct ChatView: View {
     @State private var messages: [MessageItem] = []
     @State private var selectedMessage: MessageItem?
     @State private var readDetails: WatchReadDetails?
-    @State private var portraits: [Int64: Data] = [:]
+    /// 5.1: decoded once when they arrive; decoding the bytes again on every redraw made the chat stutter.
+    @State private var portraits: [Int64: UIImage] = [:]
+    /// 5.1: whether the field at the end is on screen. A new message only scrolls down when it was: reading older
+    /// messages, the chat used to jump to the end every time one arrived.
+    @State private var atBottom = true
+    @Environment(\.scenePhase) private var scenePhase
     @State private var requestedPortraits: Set<Int64> = []
     @State private var draft = ""
     @State private var problem: String?
@@ -264,6 +309,13 @@ struct ChatView: View {
     @State private var loadingOlder = false
     @State private var noOlder = false
     @State private var recordingVoice = false
+    /// 5.1: the chat opened at its latest message once; coming back to it (from the contact card, after lowering
+    /// the wrist) keeps the place being read.
+    @State private var opened = false
+    /// 5.1: only the latest request writes the messages (a slow refresh used to put back the list without the one just sent).
+    @State private var generation = 0
+    /// 5.1: what is being sent shows at once at the end, as in Telegram, until the chat has it.
+    @State private var pending: [PendingMessage] = []
     private let quick = ["👍", "❤️", "😂", "OK", "¿?"]
     private var isSecret: Bool { chat.kind == "secret" || chat.id < -2_000_000_000_000 }
 
@@ -340,6 +392,10 @@ struct ChatView: View {
                         if !appearance.look.bubbles { Text(message.time).font(Theme.mono(9)).foregroundStyle(Theme.muted) }
                         Text(translations[String(message.id)] ?? message.text)
                             .font(Theme.mono(13)).foregroundStyle(message.out ? Theme.strong : Theme.text)
+                            .privacySensitive()  // 5.1: hidden with the wrist down (Always On)
+                            // 5.1: VoiceOver opens the details too (the row's tap gesture is invisible to it).
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction { readDetails = nil; selectedMessage = message }
                         if appearance.look.bubbles {
                             Text(message.time + (message.out ? (message.read == true ? "  ✓✓" : "  ✓") : ""))
                                 .font(Theme.mono(9)).foregroundStyle(Theme.muted)
@@ -362,6 +418,14 @@ struct ChatView: View {
                     .listRowBackground(appearance.look.bubbles ? Theme.panel : Color.clear)
                     .id(message.id)
                 }
+                ForEach(pending) { item in
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.text).font(Theme.mono(13)).foregroundStyle(Theme.strong.opacity(0.7)).privacySensitive()
+                        Text(L("Enviando...", "Sending...")).font(Theme.mono(9)).foregroundStyle(Theme.muted)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .listRowBackground(appearance.look.bubbles ? Theme.panel : Color.clear)
+                }
                 if let problem {
                     Text(problem).font(Theme.mono(11)).foregroundStyle(Theme.muted)
                     Button(L("Reintentar", "Retry")) { Task { await load() } }.font(Theme.mono(11))
@@ -378,14 +442,16 @@ struct ChatView: View {
                 if topic?.can_send != false {
                     LazyVGrid(columns: [GridItem(), GridItem(), GridItem()]) {
                         ForEach(quick, id: \.self) { item in
-                            Button(item) { send(item) }.font(Theme.mono(14))
+                            Button(item) { send(item, typed: false) }.font(Theme.mono(14))
                         }
                     }
                     .listRowBackground(Color.clear)
                     TextField(L("Mensaje", "Message"), text: $draft)
                         .font(Theme.mono(13))
-                        .onSubmit { send(draft) }
+                        .onSubmit { send(draft, typed: true) }
                         .id("composer")
+                        .onAppear { atBottom = true }
+                        .onDisappear { atBottom = false }
                 } else { Text(L("Este tema es de solo lectura.", "This topic is read-only.")) }
             }
             .navigationTitle(topic?.title ?? chat.name)
@@ -408,29 +474,54 @@ struct ChatView: View {
                     if !Task.isCancelled && selectedMessage?.id == message.id { readDetails = details }
                 }
             }
-            .task {
-                // 3.6: the last messages kept on the watch at once, then the fresh ones.
-                if messages.isEmpty, let cached = WatchCache.messages(chat, topic: topic, own: engine.own), !cached.isEmpty {
-                    messages = cached
-                    loaded = true
-                    try? await Task.sleep(nanoseconds: 50_000_000)
-                    withAnimation(nil) { proxy.scrollTo("composer", anchor: .bottom) }
-                }
-                await load()
-                // After the list has laid out the messages: open at the latest one.
-                try? await Task.sleep(nanoseconds: 200_000_000)
-                withAnimation(nil) { proxy.scrollTo("composer", anchor: .bottom) }
-                // While the chat stays open, new messages appear without leaving it.
+            // 5.1: the refresh runs only while the chat is on screen with the wrist raised. It used to read the phase
+            // captured when the chat opened, so it never stopped; and coming back it refreshes at once.
+            .task(id: scenePhase == .active) {
+                guard scenePhase == .active else { return }
+                if opened { await refresh(proxy) } else { await open(proxy) }
                 while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 15_000_000_000)
+                    // Every 15 s, or 30 s in Low Power Mode.
+                    let seconds: UInt64 = ProcessInfo.processInfo.isLowPowerModeEnabled ? 30 : 15
+                    try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
                     if Task.isCancelled { break }
-                    let newest = messages.last?.id
-                    await load(quiet: true)
-                    if messages.last?.id != newest {
-                        withAnimation { proxy.scrollTo("composer", anchor: .bottom) }
-                    }
+                    await refresh(proxy)
                 }
             }
+            // 5.1: the iPhone back in reach brings what arrived meanwhile without waiting for the next round.
+            .onChange(of: phone.reachable) { _, reachable in
+                if reachable && opened && !engine.own && scenePhase == .active { Task { await refresh(proxy) } }
+            }
+            // Sending scrolls to the end, as in Telegram.
+            .onChange(of: pending.count) { before, now in
+                if now > before { withAnimation { proxy.scrollTo("composer", anchor: .bottom) } }
+            }
+        }
+    }
+
+    /// The first time: the last messages kept on the watch at once, then the fresh ones, opened at the latest.
+    private func open(_ proxy: ScrollViewProxy) async {
+        // 3.6: the last messages kept on the watch at once, then the fresh ones.
+        if messages.isEmpty, let cached = WatchCache.messages(chat, topic: topic, own: engine.own), !cached.isEmpty {
+            messages = cached
+            loaded = true
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            withAnimation(nil) { proxy.scrollTo("composer", anchor: .bottom) }
+        }
+        await load()
+        guard !Task.isCancelled else { return }  // lowered the wrist first: opens again when raised
+        opened = true
+        // After the list has laid out the messages: open at the latest one.
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        withAnimation(nil) { proxy.scrollTo("composer", anchor: .bottom) }
+    }
+
+    /// New messages appear without leaving the chat; the end follows them only when it was on screen.
+    private func refresh(_ proxy: ScrollViewProxy) async {
+        let newest = messages.last?.id
+        let follow = atBottom
+        await load(quiet: true)
+        if follow, messages.last?.id != newest {
+            withAnimation { proxy.scrollTo("composer", anchor: .bottom) }
         }
     }
 
@@ -450,7 +541,7 @@ struct ChatView: View {
             Circle().fill(LinearGradient(colors: [Color(hex: palette[index].0), Color(hex: palette[index].1)],
                                          startPoint: .top, endPoint: .bottom))
             Text(initials.uppercased()).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
-            if let bytes = portraits[uid], let image = UIImage(data: bytes) {
+            if let image = portraits[uid] {
                 Image(uiImage: image).resizable().scaledToFill()
             }
         }
@@ -458,7 +549,7 @@ struct ChatView: View {
         .task(id: uid) {
             guard uid != 0, requestedPortraits.insert(uid).inserted else { return }
             if let portrait = try? await engine.request(chat.request("avatar", parameters: ["peer": uid]), as: SenderPortrait.self),
-               let data = portrait.image { portraits[uid] = data }
+               let data = portrait.image, let image = UIImage(data: data) { portraits[uid] = image }
         }
     }
 
@@ -466,14 +557,23 @@ struct ChatView: View {
     /// current messages when the phone cannot answer for a moment.
     func load(quiet: Bool = false) async {
         if !quiet { problem = nil }
+        generation += 1
+        let current = generation
         let own = engine.own
         do {
             let latest = try await engine.request(chat.request("messages", topic: topic), as: [MessageItem].self)
+            guard current == generation else { return }  // a newer request answers instead
             let oldest = latest.first?.id ?? Int64.max
-            messages = messages.filter { $0.id < oldest } + latest
+            let merged = messages.filter { $0.id < oldest } + latest
             problem = nil
-            WatchCache.save(messages: messages, of: chat, topic: topic, own: own)
+            // 5.1: an unchanged page is neither drawn nor written again (every 15 s while the chat is open).
+            if merged != messages {
+                messages = merged
+                WatchCache.save(messages: merged, of: chat, topic: topic, own: own)
+            }
         } catch {
+            guard current == generation else { return }
+            if PhoneError.isCancellation(error) { return }
             if PhoneError.isLocked(error) { messages = [] }
             if !quiet || messages.isEmpty { problem = error.localizedDescription }
         }
@@ -489,9 +589,9 @@ struct ChatView: View {
             let known = Set(messages.map(\.id))
             let added = older.filter { !known.contains($0.id) }
             noOlder = added.isEmpty
-            messages = added + messages
+            if !added.isEmpty { messages = added + messages }
         } catch {
-            problem = error.localizedDescription
+            if !PhoneError.isCancellation(error) { problem = error.localizedDescription }
         }
     }
 
@@ -538,22 +638,33 @@ struct ChatView: View {
         }
     }
 
-    func send(_ text: String) {
+    /// `typed`: from the text field, which empties at once and gets the text back if it cannot be sent.
+    func send(_ text: String, typed: Bool) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, topic?.can_send != false else { return }
+        let item = PendingMessage(text: text)
+        pending.append(item)
+        if typed && draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
         Task {
+            defer { pending.removeAll { $0.id == item.id } }
             do {
                 var request = chat.request("send", topic: topic)
                 request["text"] = text
                 _ = try await engine.request(request, as: [String: Bool].self)
-                if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
                 try? await Task.sleep(nanoseconds: 700_000_000)
                 await load()
             } catch {
+                if typed && draft.isEmpty { draft = text }
                 problem = error.localizedDescription
             }
         }
     }
+}
+
+/// A message on its way: shown at the end of the chat until the chat has it.
+struct PendingMessage: Identifiable {
+    let id = UUID()
+    let text: String
 }
 
 /// 3.6: the microphone for a voice message. Opus in CAF, as the iPhone app records (the iPhone
@@ -639,7 +750,8 @@ struct WatchVoiceView: View {
     @StateObject private var recorder = VoiceRecorder()
     @State private var problem: String?
     @State private var sending = false
-    @State private var sent = false
+    /// Sent, or queued for the iPhone (5.1: the screen no longer waits for ever when the iPhone is slow to take it).
+    @State private var sent: String?
 
     private var clock: String {
         let total = Int(recorder.seconds)
@@ -650,8 +762,8 @@ struct WatchVoiceView: View {
         ScrollView {
             VStack(spacing: 8) {
                 Text("🎤 " + L("Mensaje de voz", "Voice message")).font(Theme.mono(13, bold: true))
-                if sent {
-                    Text(L("Enviado.", "Sent.")).font(Theme.mono(12))
+                if let sent {
+                    Text(sent).font(Theme.mono(12))
                 } else if let problem {
                     Text(problem).font(Theme.mono(11)).foregroundStyle(Theme.muted)
                 } else if recorder.recording {
@@ -663,7 +775,7 @@ struct WatchVoiceView: View {
                 if recorder.recording && !sending {
                     Button(L("Enviar", "Send")) { Task { await send() } }.font(Theme.mono(13, bold: true))
                 }
-                if !sent {
+                if sent == nil {
                     Button(L("Cancelar", "Cancel")) {
                         recorder.cancel()
                         dismiss()
@@ -693,6 +805,7 @@ struct WatchVoiceView: View {
         }
         let request = chat.request("voice", topic: topic, parameters: ["duration": file.seconds])
         do {
+            var delivered = true
             if engine.own {
                 var local = request
                 local["path"] = file.url.path
@@ -702,9 +815,9 @@ struct WatchVoiceView: View {
                 // The iPhone checks the account and the chat first; the audio goes as a file
                 // transfer (too large for a WatchConnectivity message) and its outbox sends it.
                 _ = try await Phone.shared.request(chat.request("voice_check", topic: topic), as: [String: Bool].self)
-                try await Phone.shared.transfer(file.url, request: request)
+                delivered = try await Phone.shared.transfer(file.url, request: request)
             }
-            sent = true
+            sent = delivered ? L("Enviado.", "Sent.") : L("En cola", "Queued")
             try? await Task.sleep(nanoseconds: 900_000_000)
             dismiss()
         } catch {

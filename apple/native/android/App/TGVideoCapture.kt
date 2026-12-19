@@ -349,10 +349,14 @@ internal class TGVideoCapture(
                 val milliseconds = selected.durationMs()
                 exportVideoNote(context, selected, muted, encoded)
                 val file = limitTrackEnds(encoded, temporary(), milliseconds)
-                if (closed || !matches(store.conversation.state.value)) return@launch
+                // 5.1: another chat or account by now: the note is dropped. It returned with «Enviando...» on screen
+                // for good, and Back does nothing while sending.
+                if (closed) return@launch
+                if (!matches(store.conversation.state.value)) { this@TGVideoCapture.cancel(); return@launch }
                 staged = (store.client.upload(file, "video.mp4") as? JSONObject)?.optJSONObject("result")
                     ?.optString("key")?.takeIf { it.isNotBlank() } ?: throw IllegalStateException()
-                if (closed || !matches(store.conversation.state.value)) return@launch
+                if (closed) return@launch
+                if (!matches(store.conversation.state.value)) { this@TGVideoCapture.cancel(); return@launch }
                 store.client.api.sendVideoNote(peer = origin.peer, key = staged, duration = milliseconds / 1000.0,
                     replyTo = origin.replyTo ?: JSONObject.NULL, account = origin.account,
                     threadRoot = origin.threadRoot ?: Unset, topicId = origin.topic?.id ?: Unset)
@@ -363,6 +367,11 @@ internal class TGVideoCapture(
                 close()
                 finished()
             } catch (error: CancellationException) {
+                // 5.1: called off with the screen that started it, not by [cancel]: nothing is left waiting on it.
+                if (!closed) {
+                    close()
+                    finished()
+                }
                 throw error
             } catch (error: Exception) {
                 if (!closed) problem(error)

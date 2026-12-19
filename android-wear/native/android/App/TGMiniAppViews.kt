@@ -8,7 +8,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -22,20 +25,36 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import android.view.WindowManager
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 @Composable
 internal fun TGMiniAppButton(store: TGStore, chat: TGChat, modern: Boolean) {
     val apps = LocalTGMiniApps.current ?: return
-    val menu by produceState<TGMiniMenu?>(null, apps, chat.id) { value = apps.menu(chat) }
+    // 5.1: a menu that could not be asked for (a moment without connection) is asked again a few times, instead of
+    // the bot's app button staying away until the chat is opened again.
+    val menu by produceState(apps.knownMenu(chat.id), apps, chat.id) {
+        var wait = 2_000L
+        repeat(4) {
+            value = apps.menu(chat)
+            if (apps.knowsMenu(chat.id)) return@produceState
+            delay(wait)
+            wait *= 2
+        }
+    }
     val item = menu ?: return
     val theme = LocalTGTheme.current
     val label = item.text.ifBlank { store.t("Open app") }
@@ -63,7 +82,9 @@ internal fun TGMiniAppHost(apps: TGMiniApps) {
     if (request == null) return
     val page = apps.page
     if (page == null) {
-        TGMiniQuestion(apps.store, "Open mini app?", request.title, "Open", apps::close, apps.opening) { apps.confirm(theme) }
+        if (apps.failed) TGMiniQuestion(apps.store, "Mini app unavailable.", request.title, "Retry", apps::close) {
+            apps.retry(theme)
+        } else TGMiniQuestion(apps.store, "Open mini app?", request.title, "Open", apps::close, apps.opening) { apps.confirm(theme) }
         return
     }
     val closed by apps.store.miniAppClosed.collectAsState()
@@ -110,13 +131,33 @@ private fun TGMiniSheet(page: TGMiniPage) {
     val links = LocalUriHandler.current
     Dialog(onDismissRequest = page::goBack,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        val view = LocalView.current
+        val headerColor = page.header ?: theme.bar
+        // 5.1: the keyboard resizes the page on every Android version (below 11 the dialog panned it, hiding the
+        // field being typed in), and expanded, the status bar's icons stay readable over the app's header.
+        SideEffect {
+            (view.parent as? DialogWindowProvider)?.window?.let { window ->
+                @Suppress("DEPRECATION")
+                window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                if (page.expanded) WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars =
+                    headerColor.luminance() > 0.5f
+            }
+        }
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+            // 5.1: TalkBack read the area above the sheet as an unnamed button.
             if (!page.expanded) Spacer(Modifier.fillMaxWidth().fillMaxHeight(0.23f)
-                .clickable(onClickLabel = store.t("Cerrar"), onClick = page::requestClose))
+                .semantics { contentDescription = store.t("Cerrar") }
+                .clickable(role = Role.Button, onClick = page::requestClose))
             val radius = if (page.expanded) 0.dp else if (theme.modern) 22.dp else theme.menuRadius.dp
             Column(Modifier.fillMaxSize().clip(RoundedCornerShape(topStart = radius, topEnd = radius))
                 .background(page.background ?: theme.background)) {
-                TGMiniHeader(page)
+                // 5.1: expanded, the header's colour goes under the status bar, as in Telegram, instead of a dimmed
+                // strip of the chat above the app.
+                Box(Modifier.fillMaxWidth().background(headerColor)
+                    .then(if (page.expanded) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                        else Modifier)) {
+                    TGMiniHeader(page)
+                }
                 Box(Modifier.fillMaxWidth().weight(1f)) {
                     TGMiniBrowser(page, Modifier.fillMaxSize())
                     if (page.loading || page.sending) {
@@ -124,6 +165,9 @@ private fun TGMiniSheet(page: TGMiniPage) {
                     }
                 }
                 TGMiniActions(page)
+                // The navigation bar and, while typing, the keyboard: the page ends above them.
+                Spacer(Modifier.fillMaxWidth().background(page.bottom ?: theme.bar)
+                    .windowInsetsBottomHeight(WindowInsets.safeDrawing))
             }
         }
         if (page.confirmClose) {
@@ -181,33 +225,44 @@ private fun TGMiniPopup(page: TGMiniPage, data: JSONObject) {
     }
 }
 
+/** 5.1: as in Telegram, «Close» (or «Back» when the app asks for it) in words, and every other action named in
+ *  the menu. The bare «<», «⚙», «↑» and «x» of Clásico did not say what they did. */
 @Composable
 private fun TGMiniHeader(page: TGMiniPage) {
     val store = page.apps.store
     val theme = LocalTGTheme.current
     val ink = page.header?.let { TGTheme.gradientInk(listOf(it)) }
-    @Composable fun action(symbol: String, icon: ImageVector, label: String, click: () -> Unit) {
-        if (theme.modern) IconButton(click) { Icon(icon, store.t(label), tint = ink ?: theme.controlStrong) }
-        else CompositionLocalProvider(LocalTGTheme provides if (ink == null) theme else theme.copy(
-            presentation = theme.presentation.copy(controlColor = ink))) {
-            TGSymbolButton(symbol, store.t(label), click)
-        }
-    }
+    var more by remember(page) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().background(page.header ?: theme.bar).heightIn(min = 54.dp).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        if (page.back) action("<", Icons.AutoMirrored.Filled.ArrowBack, "Volver", page::goBack)
-        Column(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 6.dp)) {
+        TextButton(page::goBack, Modifier.widthIn(max = 132.dp)) {
+            if (page.back) Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.padding(end = 4.dp).size(20.dp),
+                tint = ink ?: theme.controlStrong)
+            Text(store.t(if (page.back) "Back" else "Close"), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = theme.style(TGTextStyle.BODY, color = ink ?: theme.controlStrong))
+        }
+        Column(Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(page.title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = ink ?: theme.strong),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(page.origin.removePrefix("https://"), style = theme.style(TGTextStyle.CAPTION, color = ink ?: theme.secondary),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (page.settings) action("⚙", Icons.Filled.Settings, "Ajustes") { page.pressed("settings_button_pressed") }
-        if (!page.expanded) action("↑", Icons.Filled.KeyboardArrowUp, "Expand") {
-            page.expanded = true
-            page.viewport()
+        Box {
+            IconButton({ more = true }) { Icon(Icons.Filled.MoreVert, store.t("More options"), tint = ink ?: theme.controlStrong) }
+            TGPlainDropdown(more, { more = false }) {
+                if (page.settings) item(store.t("Settings"), Icons.Filled.Settings) { page.pressed("settings_button_pressed") }
+                item(store.t("Reload"), Icons.Filled.Refresh, action = page::reload)
+                if (!page.expanded) item(store.t("Expand"), Icons.Filled.KeyboardArrowUp) {
+                    page.expanded = true
+                    page.viewport()
+                } else item(store.t("Minimize"), Icons.Filled.KeyboardArrowDown) {
+                    page.expanded = false
+                    page.viewport()
+                }
+                divider()
+                item(store.t("Close"), Icons.Filled.Close, action = page::requestClose)
+            }
         }
-        action("x", Icons.Filled.Close, "Cerrar", page::requestClose)
     }
 }
 

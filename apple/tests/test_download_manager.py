@@ -123,7 +123,11 @@ class DownloadTests(IsolatedAsyncioTestCase):
         items = [self.start(i) for i in range(12)]
         with self.assertRaisesRegex(ValueError, 'queue'):
             self.start(13)
-        await asyncio.sleep(.01)
+        for _ in range(200):
+            if active == 2:
+                break
+            await asyncio.sleep(.01)
+        await asyncio.sleep(.05)
         self.assertEqual((active, peak), (2, 2))
         cancelled = await self.manager.cancel(items[-1]['id'], 'a')
         self.assertEqual(cancelled['state'], 'cancelled')

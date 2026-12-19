@@ -5,6 +5,8 @@
 package org.tgas.nativeui
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,6 +17,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.BreakIterator
+import kotlin.math.roundToInt
 
 data class TGEmojiStatus(val id: String, val until: Long?) {
     fun active(): TGEmojiStatus? = takeIf { until == null || until > System.currentTimeMillis() / 1000 }
@@ -115,12 +118,26 @@ data class TGChat(
     val draftEmoji: List<TGDraftEmoji> = emptyList(),
     val previewEmoji: List<TGDraftEmoji> = emptyList(),
     val peerStyle: TGPeerStyle = TGPeerStyle(),
+    /** 5.1: who wrote the last message of a group («Ana: …»); null in private chats and channels, for one's own
+     *  message ([out]) and for service lines. */
+    val author: String? = null,
+    /** 5.1: unread @-mentions of this account and unread reactions to its messages (the «@» and «♥» badges). */
+    val mentions: Int = 0,
+    val reactions: Int = 0,
+    /** 5.1: Telegram's marks after the name. */
+    val verified: Boolean = false,
+    val scam: Boolean = false,
+    val fake: Boolean = false,
 ) {
     val hasUnread: Boolean get() = unread > 0 || unreadMark
 
+    /** 5.1: the sender before a group's preview («Ana: …»), as Telegram's list (one's own already says «Tú: »). */
+    val previewAuthor: String? get() = if (!out && preview.isNotEmpty()) author else null
+
     /** The first letter of the first and the last word, as app.js's initials(). */
     val initials: String get() {
-        val words = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        // 5.1: the pattern was compiled again for every avatar drawn without a photo.
+        val words = name.trim().split(SPACES).filter { it.isNotEmpty() }
         val first = { word: String ->
             val breaks = BreakIterator.getCharacterInstance().apply { setText(word) }
             word.substring(0, breaks.next().coerceAtLeast(1))
@@ -137,6 +154,8 @@ data class TGChat(
     }
 
     companion object {
+        private val SPACES = Regex("\\s+")
+
         val PALETTE = listOf(
             "#ff845e" to "#d45246", "#febb5b" to "#f68136", "#b694f9" to "#6c61df", "#9ad164" to "#46ba43",
             "#5bcbe3" to "#359ad4", "#5caffa" to "#408acf", "#ff8aac" to "#d95574",
@@ -174,14 +193,75 @@ data class TGChat(
                 emojiStatus = TGEmojiStatus.from(item),
                 nameEmoji = TGDraftEmoji.placed(item.optJSONArray("name_emojis"), text("name")),
                 previewEmoji = TGDraftEmoji.placed(item.optJSONArray("emojis"), text("preview")),
+                author = text("author").ifEmpty { null },
+                mentions = item.optInt("mentions"),
+                reactions = item.optInt("reactions"),
+                verified = item.optBoolean("verified"),
+                scam = item.optBoolean("scam"),
+                fake = item.optBoolean("fake"),
             )
         }
 
         fun list(value: Any?): List<TGChat> {
             val items = value as? JSONArray ?: return emptyList()
-            return (0 until items.length()).mapNotNull { from(items.opt(it)) }
+            // 5.1: the lists key their rows by chat id, and a chat sent twice (a global search that merges your
+            // results with Telegram's, a list patched while it was read) closed the app; the first one stays.
+            return (0 until items.length()).mapNotNull { from(items.opt(it)) }.distinctBy { it.id }
         }
     }
+}
+
+/** 5.1: what TalkBack says for a row's counter: «3 unread messages», not a bare «3». */
+internal fun tgUnreadLabel(chat: TGChat, t: (String) -> String): String =
+    if (chat.unread > 1) t("%d unread messages").replace("%d", chat.unread.toString()) else t("1 unread message")
+
+/** 5.1: the archive's news, for its row at the top of the list: how many archived chats have something unread, and
+ *  whether any of them is unmuted (the count in colour; grey when they are all muted, as in Telegram). */
+data class TGArchiveSummary(
+    val chats: Int = 0,
+    val unmuted: Boolean = false,
+    /** How many chats the archive holds, when the core says it (null: an older core, which only told the news). */
+    val total: Int? = null,
+) {
+    /** The row shows while the archive holds chats, as in Telegram; without [total], only while it has news. */
+    val shown: Boolean get() = (total ?: chats) > 0
+
+    companion object {
+        /** null when the answer is not an object (an old core): the row keeps what it had. */
+        fun from(value: Any?): TGArchiveSummary? {
+            val item = value as? JSONObject ?: return null
+            val total = if (item.has("total") && !item.isNull("total")) item.optInt("total") else null
+            return TGArchiveSummary(item.optInt("chats"), item.optBoolean("unmuted"), total)
+        }
+    }
+}
+
+/** 5.1: a colour (ARGB) nudged toward black or white until it reads on [background] (WCAG contrast 4.5:1), so a fixed
+ *  hue (Telegram's green for secret chats) holds in every palette, light or dark. Plain integers, so this file still
+ *  builds on the desktop JVM of the store's tests (Compose's colours broke it); tgReadable wraps it for the screens. */
+internal fun tgReadableArgb(color: Int, background: Int): Int {
+    fun channel(argb: Int, shift: Int): Double {
+        val value = ((argb shr shift) and 0xFF) / 255.0
+        return if (value <= 0.04045) value / 12.92 else Math.pow((value + 0.055) / 1.055, 2.4)
+    }
+    fun luminance(argb: Int): Float = (0.2126 * channel(argb, 16) + 0.7152 * channel(argb, 8) + 0.0722 * channel(argb, 0)).toFloat()
+    fun mix(from: Int, to: Int, fraction: Float): Int {
+        fun part(shift: Int): Int {
+            val a = (from shr shift) and 0xFF
+            val b = (to shr shift) and 0xFF
+            return (a + (b - a) * fraction).roundToInt().coerceIn(0, 255) shl shift
+        }
+        return part(24) or part(16) or part(8) or part(0)
+    }
+    val back = luminance(background)
+    val target = if (back > 0.5f) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+    var current = color
+    for (step in 1..10) {
+        val front = luminance(current)
+        if ((maxOf(front, back) + 0.05f) / (minOf(front, back) + 0.05f) >= 4.5f) break
+        current = mix(color, target, step / 10f)
+    }
+    return current
 }
 
 /** A Telegram folder: the chats it shows and its own pinned order. */
@@ -192,10 +272,11 @@ data class TGFolder(val id: Long, val title: String, val chats: Set<Long>, val p
                     val hidesTag: Boolean = false, val emoji: List<TGDraftEmoji> = emptyList(),
                     /** 4.2: the folder's icon (Telegram's emoticon) and whether it is a shared folder (a chat folder link). */
                     val icon: String = "", val shared: Boolean = false) {
-    /** The tag's short name: the title without its emoji, cut to a few letters. */
-    val tag: String get() {
+    /** The tag's short name: the title without its emoji, cut to a few letters. 5.1: worked out once per folder; every
+     *  row of the list asked for it on each change (someone typing redrew them all). */
+    val tag: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
         val text = title.filter { Character.isLetterOrDigit(it) || it == ' ' || it == '-' || it == '.' }.trim()
-        return if (text.length > 12) text.take(11) + "…" else text
+        if (text.length > 12) text.take(11) + "…" else text
     }
 
     companion object {
@@ -250,9 +331,19 @@ data class TGChatsState(
     val global: TGSearchResults? = null,
     val searching: Boolean = false,
     val localPins: Boolean = false,
+    /** 5.1: the archive's unread chats (the core's `archived_unread`), for the «Archivados» row. */
+    val archiveSummary: TGArchiveSummary = TGArchiveSummary(),
 ) {
+    // 5.1: the list asked for its rows on every recomposition (a menu, the search's focus), filtering and sorting
+    // every chat each time; the rows of the folder open are made once per state, and the same list comes back.
+    private val listRows by lazy(LazyThreadSafetyMode.PUBLICATION) { makeRows(false, folder) }
+    private val archiveRows by lazy(LazyThreadSafetyMode.PUBLICATION) { makeRows(true, folder) }
+
     /** The rows of the main list or the archive: folder, folder pins and the search filter. */
-    fun rows(archive: Boolean = false, folderId: Long? = folder): List<TGChat> {
+    fun rows(archive: Boolean = false, folderId: Long? = folder): List<TGChat> =
+        if (folderId != folder) makeRows(archive, folderId) else if (archive) archiveRows else listRows
+
+    private fun makeRows(archive: Boolean, folderId: Long?): List<TGChat> {
         var source = if (archive) archived.orEmpty() else chats
         val folder = if (archive) null else folders.firstOrNull { it.id == folderId }
         if (folder != null) {
@@ -294,7 +385,17 @@ data class TGChatsState(
         }
     }
 
-    fun chat(peer: Long): TGChat? = chats.firstOrNull { it.id == peer } ?: archived?.firstOrNull { it.id == peer }
+    /** 5.1: every chat by its id, made once per state (on first use) instead of a search of the whole list for each
+     *  row that asks (contacts, members, profiles: thousands of rows times thousands of chats on every change). A
+     *  chat of the list wins over the same one in the archive, as before. */
+    private val byId: Map<Long, TGChat> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        HashMap<Long, TGChat>(chats.size + (archived?.size ?: 0)).also { index ->
+            chats.forEach { index.putIfAbsent(it.id, it) }
+            archived?.forEach { index.putIfAbsent(it.id, it) }
+        }
+    }
+
+    fun chat(peer: Long): TGChat? = byId[peer]
 }
 
 class TGChats(
@@ -328,14 +429,24 @@ class TGChats(
         }
         mutable.update { it.copy(localPins = localPins) }
         if (mutable.value.account == account && (mutable.value.loaded || loading?.isActive == true)) return
+        val rows = seeded?.takeIf { it.first == account }?.second.orEmpty()
         clear()
-        mutable.update { it.copy(account = account, localPins = localPins) }
+        mutable.update { it.copy(account = account, localPins = localPins, chats = rows.map(store.peerPalette::apply)) }
         loading = scope.launch { load(account) }
+    }
+
+    /** 5.1: the startup list's rows of [account], shown by the live list until its first answer (see TGStore.adopt). */
+    private var seeded: Pair<String, List<TGChat>>? = null
+
+    internal fun seed(account: String, rows: List<TGChat>) {
+        seeded = account to rows
     }
 
     fun clear() {
         loading?.cancel()
         searchJob?.cancel()
+        retry?.cancel()
+        seeded = null
         mutable.value = TGChatsState()
     }
 
@@ -360,11 +471,41 @@ class TGChats(
         mutable.update { it.copy(chats = it.chats.map(palette::apply), archived = it.archived?.map(palette::apply)) }
     }
 
+    /** 5.1: a first load that failed asks again by itself (it was an endless «Cargando...»). */
+    private var retry: Job? = null
+    private var retryDelay = 1_000L
+    /** 5.1: bumped by every event that replaces or patches rows, so a list parsed meanwhile does not undo them. */
+    private var listVersion = 0
+
     private suspend fun load(account: String) {
         val chats = runCatching { api.chats() }.getOrNull()
         if (!current(account)) return
-        if (chats is JSONArray) mutable.update { it.copy(chats = TGChat.list(chats).map(store.peerPalette::apply), loaded = true) }
+        if (chats is JSONArray) {
+            // 5.1: the whole list was parsed on the main thread. It is parsed apart; events that arrived meanwhile
+            // are newer than it and win, unless nothing had been shown yet.
+            val version = listVersion
+            val palette = store.peerPalette
+            val rows = withContext(Dispatchers.Default) { TGChat.list(chats).map(palette::apply) }
+            if (!current(account)) return
+            if (version == listVersion || !mutable.value.loaded) mutable.update { it.copy(chats = rows, loaded = true) }
+            retry?.cancel()
+            retryDelay = 1_000L
+        } else if (!mutable.value.loaded) retryLater(account)
+        // 5.1: the archive's news, for a list that came after the core's last `archived_unread`.
+        TGArchiveSummary.from(runCatching { api.archivedUnread() }.getOrNull())?.let { summary ->
+            if (current(account)) mutable.update { it.copy(archiveSummary = summary) }
+        }
         refreshFolders(account, refresh = true)
+    }
+
+    private fun retryLater(account: String) {
+        if (retry?.isActive == true) return
+        val wait = retryDelay
+        retryDelay = (retryDelay * 2).coerceAtMost(30_000L)
+        retry = scope.launch {
+            delay(wait)
+            if (current(account) && !mutable.value.loaded && loading?.isActive != true) loading = scope.launch { load(account) }
+        }
     }
 
     private suspend fun refreshFolders(account: String, refresh: Boolean) {
@@ -383,7 +524,11 @@ class TGChats(
     suspend fun loadArchived() {
         val account = mutable.value.account ?: return
         val rows = runCatching { api.archived() }.getOrNull()
-        if (current(account) && rows is JSONArray) mutable.update { it.copy(archived = TGChat.list(rows).map(store.peerPalette::apply)) }
+        if (!current(account) || rows !is JSONArray) return
+        // 5.1: parsed apart from the main thread, as the main list.
+        val palette = store.peerPalette
+        val list = withContext(Dispatchers.Default) { TGChat.list(rows).map(palette::apply) }
+        if (current(account)) mutable.update { it.copy(archived = list) }
     }
 
     fun closeArchive() = mutable.update { it.copy(archived = null, archiveQuery = "") }
@@ -391,10 +536,16 @@ class TGChats(
     /** The list's events. True when the event was one of them. */
     fun receive(event: TGEvent): Boolean {
         val state = mutable.value
+        if (event.type == "chats" || event.type == "chat" || event.type == "chat_patch") listVersion++
         val mine = state.account != null && (event.account == null || event.account == state.account)
         when (event.type) {
             // 4.2: folders made, changed, deleted or reordered in another Telegram app, in Telegram's order.
             "folders" -> if (mine) adoptFolders(event.data)
+            "archived_unread" -> {
+                if (!mine) return true
+                val summary = TGArchiveSummary.from(event.data) ?: return true
+                mutable.update { if (it.archiveSummary == summary) it else it.copy(archiveSummary = summary) }
+            }
             "chats" -> {
                 if (!mine) return true
                 val rows = event.data as? JSONArray ?: return true
@@ -432,7 +583,19 @@ class TGChats(
                     if (index >= 0) list.removeAt(index)
                     val pinned = list.count { it.pinned }
                     if (!chat.archived) list.add(if (chat.pinned) (if (index >= 0) index else 0).coerceAtMost(list.size) else pinned, chat)
-                    old.copy(chats = list)
+                    // 5.1: with the archive open its row kept the old message and counter, and a chat that Telegram
+                    // took out of the archive (news in an unmuted chat) showed in both lists; it follows here too.
+                    val archived = old.archived?.let { rows ->
+                        val kept = rows.toMutableList()
+                        val at = kept.indexOfFirst { it.id == chat.id }
+                        if (at >= 0) kept.removeAt(at)
+                        if (chat.archived) {
+                            val top = kept.count { it.pinned }
+                            kept.add(if (chat.pinned) (if (at >= 0) at else 0).coerceAtMost(kept.size) else top, chat)
+                        }
+                        kept
+                    }
+                    old.copy(chats = list, archived = archived)
                 }
             }
             "typing" -> {
@@ -484,7 +647,11 @@ class TGChats(
         return try {
             work().takeIf { current(account) && store.state.value.revision == revision }
         } catch (error: java.io.IOException) {
-            if (current(account)) store.showToast((error as? TGClientError.Core)?.message ?: store.t("Error"))
+            // 5.1: a server change mid-request is a TGClientError (it was a CancellationException that skipped this
+            // and left the folder dialog on «Cargando...»); the store reconnects by itself, so it says nothing.
+            if (current(account) && error !is TGClientError.ServerChanged) {
+                store.showToast((error as? TGClientError.Core)?.message ?: store.t("Error"))
+            }
             null
         }
     }
@@ -546,9 +713,16 @@ class TGChats(
             mutable.update { it.copy(global = null, searching = false) }
             return
         }
-        if (mutable.value.global?.query == needle) return
-        mutable.update { it.copy(global = null, searching = true) }
+        // 5.1: back to a query already answered (a letter typed and erased), the request of the letter was called off
+        // above and its «searching» stayed on for good.
+        if (mutable.value.global?.query == needle) {
+            mutable.update { it.copy(searching = false) }
+            return
+        }
         val account = mutable.value.account ?: return
+        // 5.1: every keystroke emptied «Search in Telegram» (global = null) and it blinked to a spinner; the last
+        // results stay until the new ones arrive.
+        mutable.update { it.copy(searching = true) }
         searchJob = scope.launch {
             delay(600)
             val found = runCatching { api.searchGlobal(query = needle) as? JSONObject }.getOrNull()

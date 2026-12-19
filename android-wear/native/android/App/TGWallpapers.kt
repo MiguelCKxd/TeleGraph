@@ -232,6 +232,8 @@ data class TGWallpaperEditor(
     val busy: Boolean = false,
     /** What failed, said inside the sheet (a notice would sit under it). */
     val problem: String? = null,
+    /** 5.1: the last preview could not be drawn. The sheet showed a spinner for ever; now it offers to try again. */
+    val previewFailed: Boolean = false,
 ) {
     /** The colours are chosen for a fill, a pattern, and a Telegram background that has them. */
     val editableColors: Boolean get() = source == "fill" || record?.pattern == true || record?.colors?.isNotEmpty() == true
@@ -762,14 +764,24 @@ class TGWallpapers(private val store: TGStore) {
     suspend fun preview(record: TGGalleryWallpaper): String? {
         val owner = account ?: return null
         if (!current(owner)) return null
+        drawn["$owner|${record.id}"]?.let { return it }
         val name = try {
             api.wallpaperPreview(account = owner, id = record.id) as? String
         } catch (error: Exception) {
             if (error is kotlinx.coroutines.CancellationException) throw error
             null
         }
-        return if (current(owner)) name else null
+        if (!current(owner)) return null
+        name?.let { drawn["$owner|${record.id}"] = it }
+        return name
     }
+
+    /** 5.1: a tile asked the core again each time it scrolled back into view; the files it already drew, by
+     *  account and entry, so a tile that comes back shows its picture at once. */
+    private val drawn = HashMap<String, String>()
+
+    /** The file [preview] already has for [record], without asking the core. */
+    fun drawnPreview(record: TGGalleryWallpaper): String? = account?.let { drawn["$it|${record.id}"] }
 
     /** A Telegram background chosen from «Fondos de Telegram»: its editor. */
     fun pick(chat: TGChat, record: TGGalleryWallpaper) {
@@ -813,6 +825,7 @@ class TGWallpapers(private val store: TGStore) {
 
     private fun previewSoon(wait: Long) {
         previewing?.cancel()
+        if (mutable.value.editor?.previewFailed == true) mutable.update { it.copy(editor = it.editor?.copy(previewFailed = false)) }
         previewing = store.launchJob {
             if (wait > 0) delay(wait)
             preview()
@@ -826,8 +839,12 @@ class TGWallpapers(private val store: TGStore) {
         try {
             val answer = api.applyChatWallpaper(account = owner, target = editor.chat.target, source = editor.source,
                 options = editor.options(), key = editor.key ?: Unset, catalogId = editor.record?.id ?: Unset, preview = true) as? JSONObject
-            val file = answer?.optString("file")?.takeIf { TG_WALLPAPER_FILE.matches(it) } ?: return
             if (!current(owner)) return
+            val file = answer?.optString("file")?.takeIf { TG_WALLPAPER_FILE.matches(it) }
+            if (file == null) {
+                mutable.update { state -> if (state.editor?.settings == editor.settings) state.copy(editor = state.editor.copy(previewFailed = true)) else state }
+                return
+            }
             mutable.update { state ->
                 // Only for the editor that asked (another may have opened, or a later change asked again);
                 // choosing where to apply it meanwhile does not change the picture.
@@ -835,8 +852,14 @@ class TGWallpapers(private val store: TGStore) {
             }
         } catch (error: Exception) {
             failed(error, owner, inEditor = true)
+            if (current(owner)) mutable.update { state ->
+                if (state.editor?.settings == editor.settings) state.copy(editor = state.editor.copy(previewFailed = true)) else state
+            }
         }
     }
+
+    /** «Reintentar» under a preview that could not be drawn. */
+    fun retryPreview() = previewSoon(0)
 
     /** «Aplicar»: the background for the chat, where «Aplicar a» says. True when it went (the sheet goes). */
     suspend fun applyEditor(): Boolean {

@@ -57,7 +57,7 @@ def main():
             while not result.exists() and time.monotonic() < deadline:
                 time.sleep(.1)
             data = json.loads(result.read_text())
-            assert data['passed'] == 22 and data['appearance_restored_on_new_controller']
+            assert data['passed'] == 29 and data['appearance_restored_on_new_controller']
             assert data['duplex_actions_on_loopback']
             args.output.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(result, args.output)

@@ -71,6 +71,26 @@ extension EnvironmentValues {
     @Entry var tgTabRoot = false
     /// 4.0.1: where Moderno's contact card zooms from (none in Clásico, side by side or without animations).
     @Entry var tgHero: TGHero? = nil
+    /// 5.1: side by side, the chat open beside the list: its row stays marked, as in Telegram for iPad and Mac.
+    @Entry var tgOpenChat: Int64? = nil
+    /// 5.1: ⌘F with a keyboard: the chat list's search takes the focus each time this changes.
+    @Entry var tgSearchRequest = TGListRequest()
+    /// 5.1: «Chats» touched again while it is shown: the list goes back to its top, as every iOS tab bar does.
+    @Entry var tgScrollTopRequest = TGListRequest()
+    /// 5.1: the screen is the chat beside the list (the root of its column): it has nothing to go back to, so it
+    /// shows no «<» and cannot be swiped away to the empty placeholder.
+    @Entry var tgBesideList = false
+}
+
+/// 5.1: a request to a list (search, back to the top). `at` tells a fresh one from an old one when the list is built
+/// for it (a tab opened by the shortcut itself).
+struct TGListRequest: Equatable {
+    var count = 0
+    var at = Date.distantPast
+
+    func next() -> TGListRequest { TGListRequest(count: count &+ 1, at: Date()) }
+    /// Made a moment ago: a list that appears now is what it was for.
+    var fresh: Bool { count > 0 && Date().timeIntervalSince(at) < 1 }
 }
 
 /// Where the home's screens go: one stack (`path`), or the list's (`side`) and the conversation's (`main`).
@@ -95,6 +115,10 @@ final class TGHomeRouter: ObservableObject {
     @Published private(set) var wide = false
     /// 4.0.1: the bottom tab chosen, and the tabs on offer (none: the list's menu, as in 4.0).
     @Published var tab: TGTab = .chats
+    /// 5.1: ⌘F asks the list for its search field.
+    @Published var searchRequest = TGListRequest()
+    /// 5.1: the list's tab touched again at its root.
+    @Published var scrollTopRequest = TGListRequest()
     var tabs: [TGTab] = [] { didSet { if !tabs.contains(tab) { tab = home } } }
     // When Chats itself is hidden the system bar must still select an existing tab.
     private var home: TGTab { tabs.first ?? .chats }
@@ -116,6 +140,8 @@ final class TGHomeRouter: ObservableObject {
 
     /// A tab touched: its root (touched again: back to it, as Telegram).
     func choose(_ next: TGTab) {
+        // 5.1: touched again where it already is: back to the top of the list.
+        if next == tab, atRoot { scrollTopRequest = scrollTopRequest.next() }
         if wide { side = [] } else { path = [] }
         tab = next
     }
@@ -160,6 +186,47 @@ final class TGHomeRouter: ObservableObject {
     }
 
     func reset() { path = []; side = []; main = []; tab = home }
+
+    /// 5.1: a chat deleted or left from the list: beside it, its screens close (the empty placeholder, not a chat
+    /// that no longer exists). On one stack the chat's own screen goes back by itself.
+    func closeBeside(_ peer: Int64) {
+        guard wide, main.contains(where: { $0.peer == peer }) else { return }
+        main.removeAll { $0.peer == peer }
+    }
+
+    /// 5.1: the conversation's column: its first screen is the column's root (nothing to go back to beside the list),
+    /// the screens opened over it are the stack's path.
+    var mainTail: Binding<[TGRoute]> {
+        Binding(get: { Array(self.main.dropFirst()) }, set: { tail in self.main = Array(self.main.prefix(1)) + tail })
+    }
+
+    /// 5.1: the chat on screen (beside the list, or on top of the one stack), for ⌥↑ and ⌥↓.
+    var shownChat: Int64? {
+        if case .chat(let chat) = (wide ? main.last : path.last) { return chat.id }
+        return nil
+    }
+
+    /// 5.1: ⌥↑ / ⌥↓ with a keyboard: the chat above or below in the list, in place of the one shown (or the first).
+    func step(_ offset: Int, in rows: [TGChat]) {
+        guard tab == .chats, !rows.isEmpty else { return }
+        let next: TGChat
+        if let shown = shownChat, let index = rows.firstIndex(where: { $0.id == shown }) {
+            let target = index + offset
+            guard rows.indices.contains(target) else { return }
+            next = rows[target]
+        } else {
+            guard (wide ? main.isEmpty : path.isEmpty || path.last == .archive),
+                  let first = offset > 0 ? rows.first : rows.last else { return }
+            next = first
+        }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            if wide { main = [.chat(next)] }
+            else if shownChat != nil { path[path.count - 1] = .chat(next) }
+            else { path.append(.chat(next)) }
+        }
+    }
 
     /// 5.0: Esc or ⌘[ with a keyboard (iPad, and the app on a Mac): the screen on top goes back, and a chat
     /// beside the list closes, as in Telegram for Mac.
@@ -236,6 +303,8 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
     var tabs: [TGTab] = []
     var unread = 0
     var barHidden = false
+    /// 5.1: ⌘N with a keyboard.
+    var compose: () -> Void = {}
     @ViewBuilder let list: () -> List
     @ViewBuilder let destination: (TGRoute) -> Destination
     @ViewBuilder let floating: () -> Floating
@@ -252,7 +321,7 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
     @Namespace private var heroSpace
 
     init(store: TGStore, router: TGHomeRouter, modern: Bool, tabs: [TGTab] = [], unread: Int = 0, barHidden: Bool = false,
-         @ViewBuilder list: @escaping () -> List,
+         compose: @escaping () -> Void = {}, @ViewBuilder list: @escaping () -> List,
          @ViewBuilder destination: @escaping (TGRoute) -> Destination, @ViewBuilder floating: @escaping () -> Floating) {
         self.store = store
         self.router = router
@@ -261,24 +330,54 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
         self.tabs = tabs
         self.unread = unread
         self.barHidden = barHidden
+        self.compose = compose
         self.list = list
         self.destination = destination
         self.floating = floating
     }
 
-    /// The tab's root: the list, or the screen the tab names (pushed screens still come from `destination`).
-    @ViewBuilder private var root: some View {
-        Group {
-            if let route = router.tab.route, tabs.contains(router.tab) {
-                destination(route).environment(\.tgTabRoot, true).id(router.tab)
-            } else {
-                list()
-            }
+    /// 5.1: the tabs opened so far. Each keeps its own stack, hidden while another tab is chosen: rebuilt at every
+    /// change of tab, the chat list came back at the top, out of «Editar» and with its search gone.
+    @State private var visited: [TGTab] = []
+
+    private var kept: [TGTab] {
+        let all = tabs.contains(router.tab) ? tabs : [router.tab]
+        return all.filter { $0 == router.tab || visited.contains($0) }
+    }
+
+    /// One tab's stack: only the chosen one holds the router's path (the others are at their root).
+    @ViewBuilder private func tabStack(_ tab: TGTab) -> some View {
+        let chosen = tab == router.tab
+        NavigationStack(path: chosen ? (router.wide ? $router.side : $router.path) : .constant([])) {
+            tabRoot(tab)
+                // 5.1: a hidden tab's lists let the status bar's tap through to the shown one's (two of them on
+                // screen and UIKit scrolls neither).
+                .background(TGScrollsToTop(on: chosen))
+                // 4.0.2: an inset outside the NavigationStack never reaches its lists and scroll views, so their last
+                // row stayed under the bar. The room goes inside, on the tab's screen: content still scrolls under the
+                // bar, and at the end it stops above it.
+                .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: barSpace).allowsHitTesting(false) }
+                .navigationDestination(for: TGRoute.self, destination: screen)
         }
-        // 4.0.2: an inset outside the NavigationStack never reaches its lists and scroll views, so their last row
-        // stayed under the bar. The room goes inside, on the tab's screen: content still scrolls under the bar,
-        // and at the end it stops above it.
-        .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: barSpace).allowsHitTesting(false) }
+        .opacity(chosen ? 1 : 0)
+        .allowsHitTesting(chosen)
+        .accessibilityHidden(!chosen)
+        .zIndex(chosen ? 1 : 0)
+    }
+
+    /// The list's column (the whole screen on one stack): the tabs' stacks, the floating button and the bar.
+    private var column: some View {
+        ZStack {
+            ForEach(kept, id: \.self) { tab in tabStack(tab) }
+        }
+        .environment(\.tgHero, hero)
+        .environment(\.tgNavigate) { router.go($0) }
+        .environment(\.tgOpenChat, openChat)
+        .overlay { floating().padding(.bottom, showsBar ? barHeight : 0).animation(theme.spring, value: showsBar) }
+        .overlay(alignment: .bottom) {
+            // Only the bar slides; the screens under it keep the system's push and keyboard animations.
+            ZStack(alignment: .bottom) { bar }.modifier(barMotion)
+        }
     }
 
     /// The room the bar takes over a tab's screen. 5.0: it no longer follows pushes and the keyboard (the root is
@@ -305,14 +404,23 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
     /// Over a tab's root, without the keyboard up: Telegram's bar goes with the first push.
     private var showsBar: Bool {
         // 4.3 (point 20): on two columns too, the system's bar (in the list's column) instead of the old one.
+        router.atRoot && barWanted
+    }
+
+    /// The bar's place, whatever is on top of the root: changes here (the keyboard, a selection) slide it with the
+    /// theme's spring, while a push or a pop only fades it quickly (see `barMotion`).
+    private var barWanted: Bool {
         if #available(iOS 26.0, *), systemTabs { return false }
-        return tabs.count > 1 && router.atRoot && !barHidden && !keyboard
+        return tabs.count > 1 && !barHidden && !keyboard
     }
 
     @ViewBuilder private var bar: some View {
         if showsBar {
             TGTabBar(store: store, tabs: tabs, chosen: router.tab, unread: unread, modern: modern,
                      actions: { tabActions($0) }) { router.choose($0) }
+                // 5.1: as the system's own tab bar, it stops growing at the largest standard text size; with the
+                // accessibility sizes Clásico's labels and symbols pushed the bar over a fifth of the screen.
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 // 4.1: «Noticias» starts loading in the background, so it is ready when opened.
@@ -323,6 +431,11 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
                 }
         }
     }
+
+    /// 5.1: opening a chat used to slide the bar down with the spring for over half a second, so it sat on the
+    /// composer of the chat coming in; Telegram's goes with the list at once. A push or a pop now fades it in 0.16 s.
+    private var barMotion: TGBarMotion { TGBarMotion(spring: theme.spring, reduce: theme.reduceMotion, wanted: barWanted,
+                                                     atRoot: router.atRoot) }
 
     /// 4.0.2: Moderno on iOS 26 in one column uses the system's own tab bar (SwiftUI's TabView): its Liquid Glass,
     /// the drop that a held finger carries along it and everything else exactly as in Apple's apps.
@@ -347,6 +460,8 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
                     }
                     .environment(\.tgHero, wide ? nil : hero)
                     .environment(\.tgNavigate) { router.go($0) }
+                    // 5.1: the open chat's row stays marked here too, as in the column without the system's bar.
+                    .environment(\.tgOpenChat, wide ? openChat : nil)
                     .overlay { if tab == .chats { floating() } }
                 } label: {
                     // 4.0.2: «Settings» shows the account's own photo, as Telegram's bar.
@@ -459,71 +574,116 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
         return UIMenu(children: items)
     }
 
-    /// A tab's own root, for the system's tab view (each tab draws its own).
+    /// A tab's own root (each tab draws its own).
     @ViewBuilder private func tabRoot(_ tab: TGTab) -> some View {
-        if let route = tab.route {
+        if let route = tab.route, tabs.contains(tab) {
             destination(route).environment(\.tgTabRoot, true)
         } else {
             list()
+                .environment(\.tgSearchRequest, router.searchRequest)
+                .environment(\.tgScrollTopRequest, router.scrollTopRequest)
         }
     }
 
     /// render(): WIDE() and listCoversAll(). A window of its own (a scene with one chat) is never wide.
-    private var canBeWide: Bool { windows.wide && store.client.windowAccount == nil }
-    private var coversAll: Bool { windows.sideWidth >= 2 && windows.sideWidth >= windows.viewport.width - 160 * windows.textScale }
-
-    var body: some View {
-        Group {
-            if router.wide {
-                TGWideSplit(store: store, windows: windows, modern: modern) {
-                    if #available(iOS 26.0, *), systemTabs {
-                        // 4.3 (punto 20): the tab controller drops the column's top inset
-                        // (status bar), so it is given back as padding.
-                        systemTabView(wide: true)
-                            .safeAreaPadding(.top, tgWindowTop())
-                    } else {
-                        NavigationStack(path: $router.side) {
-                            root.navigationDestination(for: TGRoute.self, destination: destination)
-                        }
-                        .environment(\.tgNavigate) { router.go($0) }
-                        .overlay { floating().padding(.bottom, showsBar ? barHeight : 0).animation(theme.spring, value: showsBar) }
-                        .overlay(alignment: .bottom) {
-                    // Only the bar slides; the screens under it keep the system's push and keyboard animations.
-                    ZStack(alignment: .bottom) { bar }.animation(theme.spring, value: showsBar)
-                }
-                    }
-                } main: {
-                    NavigationStack(path: $router.main) {
-                        TGWidePlaceholder(store: store, modern: modern)
-                            .navigationDestination(for: TGRoute.self, destination: destination)
-                    }
-                    .environment(\.tgNavigate) { router.go($0, fromMain: true) }
-                }
-                .transition(.opacity)
-            } else if #available(iOS 26.0, *), systemTabs {
-                systemTabView().transition(.opacity)
-            } else {
-                NavigationStack(path: $router.path) {
-                    root.navigationDestination(for: TGRoute.self, destination: screen)
-                }
-                .environment(\.tgHero, hero)
-                .environment(\.tgNavigate) { router.go($0) }
-                .overlay { floating().padding(.bottom, showsBar ? barHeight : 0).animation(theme.spring, value: showsBar) }
-                .overlay(alignment: .bottom) {
-                    // Only the bar slides; the screens under it keep the system's push and keyboard animations.
-                    ZStack(alignment: .bottom) { bar }.animation(theme.spring, value: showsBar)
-                }
-                .transition(.opacity)
+    /// 5.1: the chat shown in the main column (the last one pushed there).
+    private var openChat: Int64? {
+        // A forum's topic marks its forum's row too.
+        for route in router.main.reversed() {
+            switch route {
+            case .chat(let chat), .topic(let chat, _): return chat.id
+            default: continue
             }
         }
-        .background { TGHomeKeys(router: router, tabs: tabs) }
+        return nil
+    }
+
+    /// 5.1: decided by the width this home really has. Measured on the whole window, the docked floating windows'
+    /// column was counted in: on an 11" iPad in portrait with one window docked the chat was left some 160 points
+    /// beside the list (some 50 with two).
+    /// 5.1.1: kept, not observed. A window's resize on a Mac changes it on every frame, and as state it redrew the whole
+    /// home (every row of the list) on each one; `widthRevision` redraws it only when one of its decisions changes.
+    @State private var measured = TGMeasuredWidth()
+    @State private var widthRevision = 0
+    private var ownWidth: CGFloat { measured.width > 0 ? measured.width : windows.viewport.width }
+    private var canBeWide: Bool {
+        _ = widthRevision
+        return canBeWide(ownWidth)
+    }
+    private var coversAll: Bool {
+        _ = widthRevision
+        return coversAll(ownWidth)
+    }
+    private func canBeWide(_ width: CGFloat) -> Bool {
+        windows.layout != "single" && store.client.windowAccount == nil
+            && width / windows.textScale >= (windows.layout == "double" ? 560 : 760)
+    }
+    private func coversAll(_ width: CGFloat) -> Bool {
+        windows.sideWidth >= 2 && windows.sideWidth >= width - 160 * windows.textScale
+    }
+
+    var body: some View {
+        // 5.1: one tree for one column and for two: crossing the width at which the chat goes beside the list (a turn,
+        // Split View, Stage Manager) keeps the list's column as it was (scroll, search, selection) instead of
+        // building another one; only the routes move between the stacks.
+        TGWideSplit(store: store, windows: windows, modern: modern, wide: router.wide) {
+            if #available(iOS 26.0, *), systemTabs {
+                // 4.3 (punto 20): beside the chat, the tab controller drops the column's top inset (status bar), so it
+                // is given back as padding.
+                systemTabView(wide: router.wide)
+                    .safeAreaPadding(.top, router.wide ? tgWindowTop() : 0)
+            } else {
+                column
+            }
+        } main: {
+            // 5.1: the chat chosen in the list is the column's root, not a screen pushed over the placeholder: it
+            // showed a back button and could be swiped back to the empty logo while the list was right beside it.
+            NavigationStack(path: router.mainTail) {
+                Group {
+                    if let first = router.main.first {
+                        destination(first).environment(\.tgBesideList, true).id(first)
+                    } else {
+                        TGWidePlaceholder(store: store, modern: modern)
+                    }
+                }
+                .navigationDestination(for: TGRoute.self, destination: destination)
+            }
+            .environment(\.tgNavigate) { router.go($0, fromMain: true) }
+        }
+        .background { TGHomeKeys(store: store, router: router, tabs: tabs, compose: compose) }
+        .onChange(of: router.tab, initial: true) { _, tab in
+            if !visited.contains(tab) { visited.append(tab) }
+        }
+        .onChange(of: router.tab) {
+            // 5.1: the list stays alive under another tab: its typing and selection end with it, or the keyboard
+            // and the hidden bar would follow into the other tab.
+            _ = TGFirstResponder.endTyping()
+            if !store.chats.selection.isEmpty { store.chats.selection.removeAll() }
+        }
+        // Another account (or none): the tabs kept from the last one go, so none shows its screens.
+        .onChange(of: store.account) { visited = [router.tab] }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            guard abs(width - measured.width) >= 0.5 else { return }
+            let before = (canBeWide(ownWidth), coversAll(ownWidth))
+            measured.width = width
+            if measured.width > 0, before != (canBeWide(width), coversAll(width)) || widthRevision == 0 { widthRevision &+= 1 }
+        }
         .onChange(of: canBeWide, initial: true) { _, wide in router.update(wide: wide, coversAll: coversAll) }
         .onChange(of: coversAll) { _, covers in router.update(wide: canBeWide, coversAll: covers) }
         .onChange(of: tabs, initial: true) { _, tabs in router.tabs = tabs }
         .sheet(isPresented: $editingFolders) { TGFoldersScreen(store: store, modern: modern) }
         .onChange(of: store.account) { _, _ in editingFolders = false }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboard = true }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboard = false }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+            // 5.1: only a change redraws the home (each keyboard frame used to). Only this app's own keyboard, and a
+            // real one: another app's in Split View, or the shortcut bar of a hardware keyboard, hid the tab bar.
+            let local = note.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? Bool ?? true
+            let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect ?? .zero
+            let up = local && end.height > 120
+            if keyboard != up { keyboard = up }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            if keyboard { keyboard = false }
+        }
     }
 }
 
@@ -630,12 +790,20 @@ struct TGTabBar: View {
     var actions: (TGTab) -> [[TGTabAction]] = { _ in [] }
     let choose: (TGTab) -> Void
     @Environment(\.tgTheme) private var theme
+    @Environment(\.layoutDirection) private var direction
     @State private var held: TGTab?
+    /// 5.1: the chosen action, run once the sheet has really gone. On the next turn of the run loop the sheet was
+    /// still sliding away, so a sheet the action opened («Editar carpetas») was refused and could not open again.
+    @State private var picked: TGAfterMenu?
 
     var body: some View {
         if modern { modernBar } else {
             classicBar
-                .sheet(item: $held) { tab in
+                .sheet(item: $held, onDismiss: {
+                    let action = picked
+                    picked = nil
+                    action?.run()
+                }) { tab in
                     TGSheet(title: store.t(tab.label)) {
                         let sections = actions(tab)
                         ForEach(sections.indices, id: \.self) { index in
@@ -644,9 +812,9 @@ struct TGTabBar: View {
                                 let item = sections[index][row]
                                 TGSheetItem((item.on ? "✓ " : "") + item.title + (item.note.map { " (\($0))" } ?? ""),
                                             danger: item.danger) {
-                                    held = nil
                                     // The sheet goes first, so what the action opens is not hidden under it.
-                                    DispatchQueue.main.async { item.run() }
+                                    picked = TGAfterMenu(run: item.run)
+                                    held = nil
                                 }
                                 .accessibilityAddTraits(item.on ? .isSelected : [])
                             }
@@ -681,12 +849,18 @@ struct TGTabBar: View {
     /// 5.0.1: where a hold began and when, to tell a still hold (the tab's actions) from a slide.
     @State private var pressed: (tab: TGTab?, at: Date)?
 
-    /// The tab under `x`, from the bar's leading edge.
+    /// 5.1: the tabs from left to right as drawn. The bar measures the finger and places the pill and the lens in
+    /// left-to-right points, so in Arabic, Hebrew or Persian it is laid out left to right with the tabs reversed;
+    /// mirrored by SwiftUI instead, the drop slid the opposite way to the finger and letting go chose the wrong tab.
+    private var ordered: [TGTab] { direction == .rightToLeft ? tabs.reversed() : tabs }
+
+    /// The tab under `x`, from the bar's left edge.
     private func tab(at x: CGFloat, _ width: CGFloat) -> TGTab {
-        guard tabs.count > 1, width > 0 else { return tabs.first ?? chosen }
-        let slot = width / CGFloat(tabs.count)
-        let index = min(max(Int(x / slot), 0), tabs.count - 1)
-        return tabs[index]
+        let ordered = ordered
+        guard ordered.count > 1, width > 0 else { return ordered.first ?? chosen }
+        let slot = width / CGFloat(ordered.count)
+        let index = min(max(Int(x / slot), 0), ordered.count - 1)
+        return ordered[index]
     }
 
     /// As iOS 26's own bar: hold and slide along it, and a drop of glass follows the finger over the tabs,
@@ -741,7 +915,7 @@ struct TGTabBar: View {
         GeometryReader { geo in
             let width = geo.size.width
             let slot = width / CGFloat(max(tabs.count, 1))
-            let rest = CGFloat(tabs.firstIndex(of: chosen) ?? 0) * slot + slot / 2
+            let rest = CGFloat(ordered.firstIndex(of: chosen) ?? 0) * slot + slot / 2
             let lit = over ?? chosen
             ZStack(alignment: .leading) {
                 if finger == nil {
@@ -751,7 +925,9 @@ struct TGTabBar: View {
                         .allowsHitTesting(false)
                 }
                 HStack(spacing: 0) {
-                    ForEach(tabs, id: \.self) { tab in item(tab, lit: tab == lit, selected: tab == chosen) }
+                    ForEach(ordered, id: \.self) { tab in
+                        item(tab, lit: tab == lit, selected: tab == chosen).environment(\.layoutDirection, direction)
+                    }
                 }
             }
             .coordinateSpace(name: "tgTabBar")
@@ -769,6 +945,7 @@ struct TGTabBar: View {
                         .transition(.scale(scale: 0.7).combined(with: .opacity))
                 }
             }
+            .environment(\.layoutDirection, .leftToRight)
         }
         .animation(theme.spring, value: chosen)
         .frame(height: 50)
@@ -814,7 +991,7 @@ struct TGTabBar: View {
                             Text(count).font(.system(size: 11, weight: .bold)).foregroundStyle(theme.background)
                                 .padding(.horizontal, 5).frame(minWidth: 17, minHeight: 17)
                                 .background(theme.modernBadge, in: Capsule())
-                                .offset(x: 12, y: -6)
+                                .offset(x: direction == .rightToLeft ? -12 : 12, y: -6)
                         }
                     }
                 Text(store.t(tab.label)).font(.system(size: 10, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
@@ -860,7 +1037,7 @@ struct TGTabBar: View {
                                 .padding(.horizontal, 3)
                                 .background(theme.strong)
                                 .fixedSize()
-                                .offset(x: 14, y: -4)
+                                .offset(x: direction == .rightToLeft ? -14 : 14, y: -4)
                         }
                     }
                 Text(store.t(tab.label))
@@ -950,12 +1127,35 @@ extension View {
     }
 }
 
+/// 5.1: what keeps a pane of the split inside its width while letting it draw above and below its frame, into the
+/// screen's top and bottom safe areas, as the system's bars and the panels that reach the edge do.
+/// 5.1.1: with «Bandas de margen» it also cuts at the top and/or the bottom of the safe area, which leaves the black
+/// bands of 5.1's first builds there, now only when chosen.
+struct TGSidesClip: Shape {
+    var top = false, bottom = false
+
+    func path(in rect: CGRect) -> Path {
+        let room = max(rect.height, 4000)
+        let minY = top ? rect.minY : rect.minY - room
+        let maxY = bottom ? rect.maxY : rect.maxY + room
+        return Path(CGRect(x: rect.minX, y: minY, width: rect.width, height: maxY - minY))
+    }
+}
+
+/// 5.1.1: a width read by a view without redrawing it each time it changes (TGHomeStacks).
+@MainActor
+final class TGMeasuredWidth {
+    var width: CGFloat = 0
+}
+
 /// The list's side, the divider and the conversation's side (`#app.wide`).
 @available(iOS 17.0, *)
 struct TGWideSplit<Side: View, Main: View>: View {
     @ObservedObject var store: TGStore
     @ObservedObject var windows: TGWindows
     let modern: Bool
+    /// 5.1: false: one column, the side alone over the whole width (the same view, so it keeps its state).
+    var wide = true
     @ViewBuilder let side: () -> Side
     @ViewBuilder let main: () -> Main
     @Environment(\.tgTheme) private var theme
@@ -973,34 +1173,50 @@ struct TGWideSplit<Side: View, Main: View>: View {
         if saved == 1 { return 0 }
         if saved >= 2 { return min(saved, total - grip) }
         let text = windows.textScale
-        return min(max(300 * text, windows.viewport.width * 0.34), 430 * text, total - grip)
+        // 5.1: a third of the width the split has (the window's whole width counted the docked windows' column).
+        return min(max(300 * text, total * 0.34), 430 * text, total - grip)
     }
 
     var body: some View {
+        // 5.1.1: the panes are made once per update of the split, outside the reader: made inside it, a window's resize
+        // on a Mac (every frame) made both again and redrew the list and the chat whole, not only their layout.
+        let sidePane = side(), mainPane = main()
         GeometryReader { geo in
             // The panes reach the screen's edges, as one screen does: the list's bar keeps clear of the
             // camera in landscape by its own safe area, and the chat's by its own on the other side.
-            let lead = geo.safeAreaInsets.leading
+            let lead = wide ? geo.safeAreaInsets.leading : 0
             let total = geo.size.width
-            let width = dragging ?? base(total)
+            let width = wide ? dragging ?? base(total) : total
             HStack(spacing: 0) {
-                if width >= 1 {
-                    side()
-                        .frame(width: width + lead)
-                        .clipped()
+                // 5.1: kept while it is dragged shut, at no width: removed, dragging it open again rebuilt the list
+                // at the top with its selection gone.
+                if width >= 1 || dragging != nil {
+                    sidePane
+                        .frame(width: max(width, 0) + (width >= 1 ? lead : 0))
+                        // 5.1: cut at the sides only. `.clipped()` also cut at the foot of the safe area: the system's
+                        // tab bar lost its rounded bottom and its labels' descenders, and the composer's panel ended
+                        // above the home indicator instead of reaching the screen's edge.
+                        .clipShape(TGSidesClip(top: theme.presentation.bandTop, bottom: theme.presentation.bandBottom))
+                        .opacity(width >= 1 ? 1 : 0)
+                        .allowsHitTesting(width >= 1)
+                        .accessibilityHidden(width < 1)
                         .transition(.move(edge: .leading))
-                } else if lead > 0 {
-                    theme.background.frame(width: lead)
                 }
-                divider(total: total, width: width)
-                main()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
+                if wide {
+                    if width < 1 && lead > 0 {
+                        theme.background.frame(width: lead)
+                    }
+                    divider(total: total, width: width)
+                    mainPane
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipShape(TGSidesClip(top: theme.presentation.bandTop, bottom: theme.presentation.bandBottom))
+                }
             }
             // 5.0: keyed on the width the person chose (or hiding the list), not on the window's: during a Mac
             // resize, Stage Manager or a rotation every intermediate width was sprung and the column wobbled.
             .animation(dragging == nil ? theme.spring : nil, value: windows.sideWidth)
-            .ignoresSafeArea(.container, edges: .horizontal)
+            // One column keeps the screen's own safe area (the notch of a phone in landscape).
+            .ignoresSafeArea(.container, edges: wide ? .horizontal : [])
         }
     }
 
@@ -1073,6 +1289,10 @@ struct TGWidePlaceholder: View {
 /// Phase 4a: who holds a conversation open. When the wide layout regroups its panes (the list grows over
 /// everything, the phone turns), the chat's screen shows in its new place while the old one is still
 /// there, in either order: the conversation closes only when the last screen showing it goes.
+/// 5.1: one conversation serves every chat screen. A back swipe from chat B (opened from chat A) makes A appear while
+/// B is still on screen: A opening at once turned B into a spinner, and a cancelled swipe left B stuck on it. A screen
+/// that comes back under a newer one of another chat now waits until that one has gone (a finished pop), and gives up
+/// if it goes first (a cancelled swipe), so B keeps its messages throughout.
 @available(iOS 17.0, *)
 struct TGConversationHold: ViewModifier {
     let conversation: TGConversation
@@ -1082,22 +1302,74 @@ struct TGConversationHold: ViewModifier {
     let open: () -> Void
     let close: () -> Void
     @State private var id = UUID()
+    /// 5.1: when this screen first appeared; a later one stands above it in its stack.
+    @State private var order: Int?
+    /// 5.1: lives as long as the screen does. A covered screen (its profile or a viewer over it) waits to be shown
+    /// again; if its stack is replaced meanwhile it never is, and the conversation stayed open with nothing showing it.
+    @State private var life = TGHoldLife()
 
     @MainActor private static var holders: [String: Set<UUID>] = [:]
 
+    /// 5.1: the screens on screen now, by holder: their conversation, what they show and when they first appeared.
+    private struct Shown {
+        let conversation: ObjectIdentifier
+        let target: String
+        let order: Int
+    }
+    @MainActor private static var shown: [UUID: Shown] = [:]
+    /// 5.1: the openings of screens waiting for a newer screen of another chat to go.
+    @MainActor private static var waiting: [UUID: () -> Void] = [:]
+    @MainActor private static var appeared = 0
+
     private var key: String { "\(ObjectIdentifier(conversation).hashValue)/\(target)" }
+
+    /// A newer screen of the same conversation, showing something else, is still there.
+    @MainActor private static func beneath(_ id: UUID) -> Bool {
+        guard let mine = shown[id] else { return false }
+        return shown.contains { other, entry in
+            other != id && entry.conversation == mine.conversation && entry.target != mine.target && entry.order > mine.order
+        }
+    }
+
+    /// The screens that waited for `conversation`'s newer screens to go open now, the topmost last.
+    @MainActor private static func release(_ conversation: ObjectIdentifier) {
+        let ready = waiting.keys.compactMap { id -> (UUID, Int)? in
+            guard let entry = shown[id], entry.conversation == conversation, !beneath(id) else { return nil }
+            return (id, entry.order)
+        }
+        for (id, _) in ready.sorted(by: { $0.1 < $1.1 }) {
+            waiting.removeValue(forKey: id)?()
+        }
+    }
 
     func body(content: Content) -> some View {
         content
             .onAppear {
+                life.ended = nil
+                let rank: Int
+                if let order { rank = order } else {
+                    Self.appeared += 1
+                    rank = Self.appeared
+                    order = rank
+                }
                 Self.holders[key, default: []].insert(id)
-                open()
+                Self.shown[id] = Shown(conversation: ObjectIdentifier(conversation), target: target, order: rank)
+                if Self.beneath(id) { Self.waiting[id] = open } else { open() }
             }
             .onDisappear {
+                Self.shown[id] = nil
+                // A screen that never opened (its back swipe was cancelled) has nothing to close.
+                let opened = Self.waiting.removeValue(forKey: id) == nil
                 Self.holders[key]?.remove(id)
                 if Self.holders[key]?.isEmpty == true { Self.holders[key] = nil }
-                guard !covered, Self.holders[key] == nil else { return }
-                close()
+                if opened, Self.holders[key] == nil {
+                    if !covered { close() } else {
+                        // 5.1: covered (its profile or a viewer over it): closed when the screen itself goes.
+                        let key = key, close = close
+                        life.ended = { if Self.holders[key] == nil { close() } }
+                    }
+                }
+                Self.release(ObjectIdentifier(conversation))
             }
             // 4.1: on a wide iPad, choosing another chat may reuse this screen for it (no new appearance):
             // the hold moves to the new chat and opens it, or the screen stayed on its spinner.
@@ -1106,11 +1378,72 @@ struct TGConversationHold: ViewModifier {
                 Self.holders[before]?.remove(id)
                 if Self.holders[before]?.isEmpty == true { Self.holders[before] = nil }
                 Self.holders[key, default: []].insert(id)
+                if let entry = Self.shown[id] {
+                    Self.shown[id] = Shown(conversation: entry.conversation, target: target, order: entry.order)
+                }
+                Self.waiting[id] = nil
                 open()
+                Self.release(ObjectIdentifier(conversation))
             }
     }
 }
 
+
+/// 5.1: turns the «tap the status bar to go to the top» of the scroll views of a hidden tab off, and back on when it
+/// is shown again (only those it turned off).
+struct TGScrollsToTop: UIViewRepresentable {
+    let on: Bool
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        let coordinator = context.coordinator
+        guard coordinator.on != on else { return }
+        coordinator.on = on
+        let on = on
+        DispatchQueue.main.async { [weak view] in
+            if on {
+                for scroll in coordinator.off.allObjects { scroll.scrollsToTop = true }
+                coordinator.off.removeAllObjects()
+                return
+            }
+            // The tab's own stack: up to its navigation controller's view, then every scroll view under it.
+            var node = view?.superview
+            while let current = node, !(current.next is UINavigationController) { node = current.superview }
+            guard let root = node else { return }
+            var stack: [UIView] = [root], seen = 0
+            while let next = stack.popLast(), seen < 4000 {
+                seen += 1
+                if let scroll = next as? UIScrollView, scroll.scrollsToTop {
+                    scroll.scrollsToTop = false
+                    coordinator.off.add(scroll)
+                }
+                stack.append(contentsOf: next.subviews)
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator {
+        var on: Bool?
+        let off = NSHashTable<UIScrollView>.weakObjects()
+    }
+}
+
+/// 5.1: runs `ended` when the screen that holds it is gone for good (SwiftUI lets go of its state then).
+final class TGHoldLife {
+    var ended: (@MainActor () -> Void)?
+
+    deinit {
+        guard let ended else { return }
+        DispatchQueue.main.async { MainActor.assumeIsolated { ended() } }
+    }
+}
 
 extension Notification.Name {
     /// 4.0.2: «Actualizar» or a section («added», «for_you») chosen from the held «News» tab.
@@ -1153,6 +1486,10 @@ struct TGTabBarMenus: UIViewRepresentable {
         /// Once per bar: the tab view's controller sits under the screen's root (the hosting controller holds it).
         func install() {
             guard let coordinator, window != nil else { return }
+            // 5.1: already on a bar still on screen: nothing to look for. Every redraw of the home walked the whole
+            // controller tree again.
+            if let bar = coordinator.attached, bar.window != nil,
+               coordinator.compact == (coordinator.overridden != nil) { return }
             func find(_ controller: UIViewController?) -> UITabBarController? {
                 guard let controller else { return nil }
                 if let tabs = controller as? UITabBarController { return tabs }
@@ -1168,6 +1505,14 @@ struct TGTabBarMenus: UIViewRepresentable {
                 DispatchQueue.main.async { [weak controller] in
                     guard let controller, !controller.traitOverrides.contains(UITraitHorizontalSizeClass.self) else { return }
                     controller.traitOverrides.horizontalSizeClass = .compact
+                }
+            }
+            // 5.1: back to one column (the same tab view now), the controller gets the window's own width class again.
+            if !coordinator.compact, let told = coordinator.overridden {
+                coordinator.overridden = nil
+                DispatchQueue.main.async { [weak told] in
+                    guard let told, told.traitOverrides.contains(UITraitHorizontalSizeClass.self) else { return }
+                    told.traitOverrides.remove(UITraitHorizontalSizeClass.self)
                 }
             }
             guard let bar = controller?.tabBar else {
@@ -1190,6 +1535,7 @@ struct TGTabBarMenus: UIViewRepresentable {
         var menu: (Int) -> UIMenu? = { _ in nil }
         var tries = 0
         private weak var bar: UITabBar?
+        var attached: UITabBar? { bar }
         private let press = UILongPressGestureRecognizer()
         /// The clear button whose menu opens: a new one each time, because a menu button remembers where it last
         /// opened and would show the next tab's menu over the previous tab.
@@ -1305,28 +1651,162 @@ struct TGTabBarMenus: UIViewRepresentable {
 
 
 /// 5.0: the keys a Mac app (and an iPad with a keyboard) answers: Esc and ⌘[ go back, ⌘1… open the tabs in the
-/// bar's order and ⌘, opens Settings. Invisible buttons, so only their shortcuts count; a sheet over the home
-/// takes the keyboard while it is open.
+/// bar's order and ⌘, opens Settings. 5.1: ⌘F searches the list, ⌘N starts a new chat and ⌥↑ / ⌥↓ open the chat above
+/// or below. Invisible buttons, so only their shortcuts count (each has its name, which the list of shortcuts shown
+/// while ⌘ is held reads); a sheet over the home takes the keyboard while it is open.
 @available(iOS 17.0, *)
 private struct TGHomeKeys: View {
+    let store: TGStore
     @ObservedObject var router: TGHomeRouter
     let tabs: [TGTab]
+    let compose: () -> Void
 
     var body: some View {
         ZStack {
-            Button("") { router.back() }.keyboardShortcut(.escape, modifiers: [])
-            Button("") { router.back() }.keyboardShortcut("[", modifiers: .command)
+            Button(store.t("Volver"), action: escape).keyboardShortcut(.escape, modifiers: [])
+            Button(store.t("Volver")) { router.back() }.keyboardShortcut("[", modifiers: .command)
             ForEach(Array(tabs.prefix(9).enumerated()), id: \.element) { index, tab in
-                Button("") { router.choose(tab) }
+                Button(store.t(tab.label)) { router.choose(tab) }
                     .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
             }
             if tabs.contains(.settings) {
-                Button("") { router.choose(.settings) }.keyboardShortcut(",", modifiers: .command)
+                Button(store.t("Ajustes")) { router.choose(.settings) }.keyboardShortcut(",", modifiers: .command)
             }
+            Button(store.t("Buscar"), action: search).keyboardShortcut("f", modifiers: .command)
+            Button(store.t("Nuevo chat"), action: compose).keyboardShortcut("n", modifiers: .command)
+            Button(store.t("Previous")) { router.step(-1, in: rows) }.keyboardShortcut(.upArrow, modifiers: .option)
+            Button(store.t("Next")) { router.step(1, in: rows) }.keyboardShortcut(.downArrow, modifiers: .option)
         }
         .frame(width: 0, height: 0)
         .opacity(0)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    /// The list's rows as they are shown (folder and search; the archive's when it is the list on screen).
+    private var rows: [TGChat] {
+        let archive = (router.wide ? router.side : router.path).contains(.archive)
+        return store.chats.rows(archive: archive, search: archive ? "" : store.chats.query)
+    }
+
+    /// 5.1: Esc closes the innermost thing first: the message menu, a selection, the reply or edit bar, the typing
+    /// (as everywhere on iPadOS); only then does the screen go back. It closed the chat with any of them open.
+    private func escape() {
+        if TGEscape.closeMenu() { return }
+        let conversation = store.conversation
+        if router.shownChat != nil || router.wide && !router.main.isEmpty {
+            if conversation.selection != nil { conversation.clearSelection(); return }
+            if conversation.editing != nil { conversation.cancelEditing(); return }
+            if conversation.replyTo != nil { conversation.reply(nil); return }
+        }
+        if !store.chats.selection.isEmpty, router.atList || router.wide {
+            store.chats.selection.removeAll()
+            return
+        }
+        if TGFirstResponder.endTyping() { return }
+        router.back()
+    }
+
+    /// 5.1: ⌘F: the list's search, when the list is what is shown (a chat's own search belongs to the chat).
+    private func search() {
+        guard router.tab == .chats || !tabs.contains(router.tab) else {
+            router.choose(.chats)
+            router.searchRequest = router.searchRequest.next()
+            return
+        }
+        if router.wide ? router.side.isEmpty : router.path.isEmpty { router.searchRequest = router.searchRequest.next() }
+    }
+}
+
+/// 5.1: the message menu of Clásico is a panel of its own over the window (no sheet that would take the keyboard):
+/// Esc closes it as VoiceOver's escape does.
+@MainActor enum TGEscape {
+    static func closeMenu() -> Bool {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow) else { return false }
+        func find(_ view: UIView) -> UIView? {
+            for child in view.subviews.reversed() {
+                if String(describing: type(of: child)) == "TGMenuOverlay", !child.isHidden { return child }
+                if let found = find(child) { return found }
+            }
+            return nil
+        }
+        guard let overlay = find(window) else { return false }
+        return overlay.accessibilityPerformEscape()
+    }
+}
+
+/// 5.1: the models of the tab screens (Settings, Stories, Calls), kept per account. A tab's screen is made again
+/// each time it is chosen, and with a model of its own every visit started from «Cargando…» and reloaded it all.
+@available(iOS 17.0, *)
+@MainActor
+enum TGTabModels {
+    private static var kept: [String: AnyObject] = [:]
+
+    static func shared<Model: AnyObject>(_ store: TGStore, make: () -> Model) -> Model {
+        let key = "\(Model.self)|\(store.account ?? "")|\(ObjectIdentifier(store).hashValue)"
+        if let model = kept[key] as? Model { return model }
+        let model = make()
+        kept = kept.filter { !$0.key.hasPrefix("\(Model.self)|") || $0.key.hasSuffix("|\(ObjectIdentifier(store).hashValue)") }
+        kept[key] = model
+        return model
+    }
+
+    /// Locked, signed out or another account: nothing of the last one stays in memory.
+    static func forget() { kept.removeAll() }
+
+    /// 5.1: a store that stops (its scene closed) takes its models with it; they hold it unowned, and an action
+    /// still running in one of them must not reach it after it is gone.
+    static func forget(_ store: TGStore) {
+        let suffix = "|\(ObjectIdentifier(store).hashValue)"
+        kept = kept.filter { !$0.key.hasSuffix(suffix) }
+    }
+}
+
+/// 5.1: the text field or view being typed in, if any, found through the responder chain.
+@MainActor enum TGFirstResponder {
+    fileprivate static weak var found: UIResponder?
+
+    /// Ends the typing in progress; false when nothing was being typed.
+    static func endTyping() -> Bool {
+        found = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.tgReportFirstResponder), to: nil, from: nil, for: nil)
+        guard let field = found, field is UITextField || field is UITextView else { return false }
+        field.resignFirstResponder()
+        return true
+    }
+}
+
+extension UIResponder {
+    @objc fileprivate func tgReportFirstResponder() { MainActor.assumeIsolated { TGFirstResponder.found = self } }
+}
+
+/// 5.1: an invisible button that answers ⌘↩.
+@available(iOS 17.0, *)
+struct TGSendKey: View {
+    let send: () -> Void
+
+    var body: some View {
+        Button("", action: send)
+            .keyboardShortcut(.return, modifiers: .command)
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// 5.1: the tab bar's two animations: the spring for what changes over the root, a quick fade for a push or a pop.
+private struct TGBarMotion: ViewModifier {
+    let spring: Animation?
+    let reduce: Bool
+    let wanted: Bool
+    let atRoot: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .animation(spring, value: wanted)
+            // Coming back, it waits for the screen going away to be mostly gone, so it never lies on its composer.
+            .animation(reduce ? nil : atRoot ? .easeOut(duration: 0.2).delay(0.15) : .easeOut(duration: 0.14), value: atRoot)
     }
 }

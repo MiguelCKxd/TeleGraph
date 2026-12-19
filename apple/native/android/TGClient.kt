@@ -11,7 +11,6 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicReference
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
@@ -39,6 +38,10 @@ sealed class TGClientError(message: String?) : IOException(message) {
     class Refused(val status: Int) : TGClientError("HTTP $status")
     /** The local server is restarting (the app came back from the background). */
     class Reconnecting : TGClientError(null)
+    /** 5.1: the local server moved to another port while the request was on its way. It used to be a
+     *  CancellationException thrown into coroutines that were not cancelled, so callers rethrew it and their
+     *  «busy»/«refreshing» flags never reset; as an ordinary failure their own handling runs. */
+    class ServerChanged : TGClientError("Local server changed")
 }
 
 /** One event from GET /events. [account] is the active account when emitted; null while locked. */
@@ -74,7 +77,7 @@ class TGClient private constructor(private val server: AtomicReference<Endpoint>
     fun forAccount(account: String): TGClient = if (windowAccount == null) TGClient(server, account) else this
 
     private fun Endpoint.checkCurrent() {
-        if (this !== server.get()) throw CancellationException("Local server changed")
+        if (this !== server.get()) throw TGClientError.ServerChanged()
     }
 
     // Bind even a queued request to its original server. Check again on the caller's dispatcher,
@@ -83,14 +86,14 @@ class TGClient private constructor(private val server: AtomicReference<Endpoint>
         val endpoint = server.get()
         // Until state confirms the owner, the server must reject actions from a previous account.
         val owner = windowAccount ?: endpoint.previousOwner
-        try {
-            return withContext(Dispatchers.IO) {
-                endpoint.checkCurrent()
-                endpoint.work(owner)
-            }
-        } finally {
+        // 5.1: checked again after the answer only when it arrived; a real cancellation (or the request's own
+        // error) is no longer replaced by the server check of a finally block.
+        val result = withContext(Dispatchers.IO) {
             endpoint.checkCurrent()
+            endpoint.work(owner)
         }
+        endpoint.checkCurrent()
+        return result
     }
 
     private fun Endpoint.open(path: String, method: String = "GET", owner: String? = windowAccount): HttpURLConnection =
@@ -117,8 +120,9 @@ class TGClient private constructor(private val server: AtomicReference<Endpoint>
         var attempt = 0
         while (true) {
             checkCurrent()
+            var opened: HttpURLConnection? = null
             val connection = try {
-                open("/api/$method", "POST", if (method == "state") windowAccount else owner).apply {
+                open("/api/$method", "POST", if (method == "state") windowAccount else owner).also { opened = it }.apply {
                     if (method == "state" && previousOwner != null) readTimeout = 5_000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json")
@@ -126,6 +130,8 @@ class TGClient private constructor(private val server: AtomicReference<Endpoint>
                     outputStream.use { it.write(body) }
                 }
             } catch (error: IOException) {
+                // 5.1: a request that failed while being sent kept its connection open until collected.
+                opened?.disconnect()
                 if (!retry || attempt >= 6) throw TGClientError.Reconnecting()
                 attempt += 1
                 delay(400L * attempt)
@@ -162,12 +168,12 @@ class TGClient private constructor(private val server: AtomicReference<Endpoint>
 
     /** POST /upload: a file chosen in the interface, staged for sending. Returns the core's answer. */
     suspend fun upload(file: File, name: String): Any? = onServer { owner ->
-        val connection = open("/upload?name=${encode(name)}", "POST", owner).apply {
-            doOutput = true
-            setFixedLengthStreamingMode(file.length())
-            file.inputStream().use { input -> outputStream.use { input.copyTo(it) } }
-        }
+        val connection = open("/upload?name=${encode(name)}", "POST", owner)
+        // 5.1: also released when sending the file fails (the server restarting, a file that went away).
         try {
+            connection.doOutput = true
+            connection.setFixedLengthStreamingMode(file.length())
+            file.inputStream().use { input -> connection.outputStream.use { input.copyTo(it) } }
             val status = connection.responseCode
             if (status != 200) throw TGClientError.Refused(status)
             JSONTokener(connection.inputStream.bufferedReader(Charsets.UTF_8).use(BufferedReader::readText)).nextValue()

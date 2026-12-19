@@ -168,12 +168,14 @@ final class TGWindowChat: ObservableObject, Identifiable {
 
     private func fail(_ error: Error) { failure = store.failureText(error); loading = false }
 
-    func allTopics(more: Bool = false) async {
+    /// [refreshing]: the core said the topics changed; what is on screen stays until the new list replaces it.
+    func allTopics(more: Bool = false, refreshing: Bool = false) async {
         guard context, !sending, !more || moreTopics != nil else { return }
         if topic != nil, !(await flush()) { return }
         generation += 1
         let request = generation
-        loading = true
+        // 5.1: every «forum_topics» event set this, inserting a spinner and dimming the topics each time.
+        if !refreshing { loading = true }
         failure = nil
         do {
             let result = try await api.forumTopics(peer: peer, cursor: more ? moreTopics : nil, account: owner, openView: .bool(!more), windowPeer: peer)
@@ -194,7 +196,8 @@ final class TGWindowChat: ObservableObject, Identifiable {
         generation += 1
         let request = generation
         let messagesAtStart = messageVersion, draftAtStart = draftVersion
-        loading = true
+        // 5.1: only a topic being opened shows the spinner, not a refresh of the one on screen (see allTopics).
+        if !refreshing { loading = true }
         failure = nil
         do {
             let page = try await api.forumOpen(peer: peer, topicId: .number(Double(next.id)), account: owner, windowPeer: peer)
@@ -336,7 +339,7 @@ final class TGWindowChat: ObservableObject, Identifiable {
         case "history_error": failure = data["error"]?.string
         case "forum_topics" where topics != nil:
             if let topic { Task { await choose(topic, refreshing: true) } }
-            else { Task { await allTopics() } }
+            else { Task { await allTopics(refreshing: true) } }
         default: break
         }
     }
@@ -375,11 +378,13 @@ final class TGWindowChat: ObservableObject, Identifiable {
 final class TGWindows: ObservableObject {
     unowned let store: TGStore
     @Published private(set) var items: [TGWindowChat] = []
-    @Published private(set) var layout = "auto"
+    @Published private(set) var layout = "auto" { didSet { updateWide() } }
     @Published var listing = false
-    /// 5.0: only the width is published (it decides one or two columns). The height changes with the keyboard
-    /// and every frame of a resize, and only places new chat windows, so it is read when one opens.
-    @Published private(set) var viewportWidth: CGFloat = 380
+    /// 5.1.1: the size is not published, only what it decides (`wide`: one or two columns). The width changes on every
+    /// frame of a window's resize on a Mac (and of Stage Manager or Split View on an iPad), and publishing it redrew
+    /// the whole home, every row of the list included, on each of those frames. The size places new chat windows,
+    /// so it is read when one opens.
+    private(set) var viewportWidth: CGFloat = 380
     private var viewportHeight: CGFloat = 600
     var viewport: CGSize { CGSize(width: viewportWidth, height: viewportHeight) }
     /// Phase 4a: the list's width beside the chat (`side_width`): 0 by default, 1 hidden, else points.
@@ -392,14 +397,23 @@ final class TGWindows: ObservableObject {
 
     /// How much the text grows (Dynamic Type). The web's px grow with the browser's zoom, which also narrows
     /// the window it measures: its widths (WIDE(), the list's beside the chat) grow with the text here.
-    @Published private(set) var textScale: CGFloat = 1
+    @Published private(set) var textScale: CGFloat = 1 { didSet { updateWide() } }
 
-    var wide: Bool { layout != "single" && viewport.width / textScale >= (layout == "double" ? 560 : 760) }
+    /// Two columns (docked windows beside the home): changes only when the window crosses the width that decides it.
+    @Published private(set) var wide = false
+
+    private func updateWide() {
+        let next = layout != "single" && viewportWidth / textScale >= (layout == "double" ? 560 : 760)
+        if next != wide { wide = next }
+    }
 
     func measure(_ size: CGSize) {
         guard size.width > 0, size.height > 0 else { return }
         viewportHeight = size.height
-        if size.width != viewportWidth { viewportWidth = size.width }
+        if size.width != viewportWidth {
+            viewportWidth = size.width
+            updateWide()
+        }
     }
 
     func measure(text size: DynamicTypeSize) {
@@ -420,9 +434,13 @@ final class TGWindows: ObservableObject {
         sideWidth = value
         guard let owner = store.account, store.client.windowAccount == nil, !store.locked else { return }
         let api = store.client.bound(to: owner)
-        Task {
+        // 5.1: `store` is unowned here; the save can outlive it (retries), so it is held weakly.
+        Task { [weak store] in
             do { _ = try await api.appearance(values: ["side_width": .number(value)], account: .string(owner)) }
-            catch { if store.account == owner && !store.locked { store.toast = store.failureText(error) } }
+            catch {
+                guard let store, store.account == owner, !store.locked else { return }
+                store.toast = store.failureText(error)
+            }
         }
     }
 
@@ -459,7 +477,9 @@ final class TGWindows: ObservableObject {
     func open(_ chat: TGChat) async {
         guard store.stage == .ready, !store.locked, let owner = store.account, opening.insert(chat.id).inserted else { return }
         let revision = store.revision
-        defer { if store.revision == revision { opening.remove(chat.id) } }
+        // 5.1: kept when the session changed meanwhile (a reconnect), the chat stayed «opening» for good and its
+        // floating window never opened again.
+        defer { opening.remove(chat.id) }
         if let existing = items.first(where: { $0.id == chat.id }) {
             bringForward(existing)
             existing.frame.minimized = false
@@ -514,10 +534,14 @@ final class TGWindows: ObservableObject {
         guard let owner = store.account, store.client.windowAccount == nil, !store.locked, restored == owner else { return }
         let records = JSONValue.array(items.map { $0.frame.record($0.chat) })
         let api = store.client.bound(to: owner), previous = persistence
-        persistence = Task {
+        // 5.1: held weakly, as in saveSide: the chain of saves can outlive the unowned store.
+        persistence = Task { [weak store] in
             await previous?.value
             do { _ = try await api.appearance(values: ["windows": records], account: .string(owner)) }
-            catch { if store.account == owner && !store.locked { store.toast = store.failureText(error) } }
+            catch {
+                guard let store, store.account == owner, !store.locked else { return }
+                store.toast = store.failureText(error)
+            }
         }
     }
 

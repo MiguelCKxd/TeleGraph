@@ -31,12 +31,19 @@ final class TGFolderUnjoinedModel: ObservableObject {
     func join(_ peer: TGFolderPeer, store: TGStore, chats: TGChatList) async {
         joining.insert(peer.id)
         defer { joining.remove(peer.id) }
+        let account = store.account
         do {
             _ = try await store.client.join(peer: .number(Double(peer.id)))
             peers.removeAll { $0.id == peer.id }
+            // 5.1: the cache kept it, so the next load (the list's refresh) showed it with «Join» again until
+            // Telegram answered. It goes from every folder of this account kept here.
+            if let account {
+                for key in known.keys where key.hasPrefix(account + ":") { known[key]?.removeAll { $0.id == peer.id } }
+            }
             await chats.refresh()
         } catch {
-            store.toast = store.failureText(error) ?? store.t("Error")
+            // 5.1: nothing for a cancelled request; it said «Error».
+            if let message = store.failureText(error) { store.toast = message }
         }
     }
 }
@@ -98,6 +105,14 @@ struct TGFolderUnjoined: View {
         .padding(.vertical, modern ? 4 : 2)
         .contentShape(Rectangle())
         .onTapGesture { open(peer) }
+        // 5.1: for VoiceOver the row opens the chat like a tap, and «Unirse» is one of its actions (the row was
+        // read as plain text and could not be opened).
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { open(peer) }
+        .accessibilityAction(named: store.t("Unirse")) {
+            if !model.joining.contains(peer.id) { Task { await model.join(peer, store: store, chats: chats) } }
+        }
         .listRowBackground(Color.clear)
     }
 }

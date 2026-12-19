@@ -244,6 +244,8 @@ final class TGNews: ObservableObject {
     @Published private(set) var hidden: [TGNewsChoice] = []
     @Published private(set) var nextHidden = ""
     @Published private(set) var loadingHidden = false
+    /// The load running is «Cargar más» (its progress goes under the rows), not a new search.
+    @Published private(set) var pagingHidden = false
     private var hiddenSerial = 0
     private var settingsSerial = 0
     /// 5.0.1: the first settings answer of this session arrived (see `merge`).
@@ -290,8 +292,13 @@ final class TGNews: ObservableObject {
     /// 4.1: the feed starts loading as soon as the app is ready, before «Noticias» is opened.
     /// 5.0: only once the core is ready: with the kept chat list on screen during «loading», the core turns away
     /// News' requests until then.
+    /// 5.1: the background start runs once per account and session. The tab bar that asks for it is rebuilt on
+    /// every return to a tab, and each time it fetched News's settings again.
+    private static var warmed: Set<String> = []
+
     static func warm(_ store: TGStore) async {
-        guard store.account != nil, !store.locked, store.stage == .ready else { return }
+        guard let account = store.account, !store.locked, store.stage == .ready,
+              warmed.insert(account).inserted else { return }
         await feed(store).start()
     }
 
@@ -460,16 +467,20 @@ final class TGNews: ObservableObject {
         hiddenSerial += 1
         let token = hiddenSerial
         loadingHidden = true
-        if !more { hidden = []; nextHidden = "" }
-        defer { if token == hiddenSerial { loadingHidden = false } }
+        pagingHidden = more
+        // 5.1: a new search emptied the list first, so each keystroke swapped the rows for a spinner and back. The
+        // rows on screen stay now until the answer replaces them.
+        let offset = more ? nextHidden : ""
+        defer { if token == hiddenSerial { loadingHidden = false; pagingHidden = false } }
         do {
-            let value = try await api.newsHidden(account: .string(account), offset: .string(nextHidden), query: .string(query))
+            let value = try await api.newsHidden(account: .string(account), offset: .string(offset), query: .string(query))
             guard current(), token == hiddenSerial, !Task.isCancelled else { return }
             problem = nil
-            var known = Set(hidden.map(\.id))
-            hidden += (value["channels"]?.array?.compactMap(TGNewsChoice.init) ?? []).filter { known.insert($0.id).inserted }
+            let kept = more ? hidden : []
+            var known = Set(kept.map(\.id))
+            hidden = kept + (value["channels"]?.array?.compactMap(TGNewsChoice.init) ?? []).filter { known.insert($0.id).inserted }
             let next = value["next"]?.string ?? ""
-            nextHidden = next == nextHidden ? "" : next
+            nextHidden = next == offset ? "" : next
         } catch {
             if current(), token == hiddenSerial { problem = store.failureText(error) }
         }

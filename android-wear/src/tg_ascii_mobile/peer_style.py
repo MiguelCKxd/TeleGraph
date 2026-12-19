@@ -5,6 +5,10 @@ import time
 from tg_ascii.media_cache import has_expiry
 
 
+# 5.1: a reply's preview line, as Telegram cuts it.
+REPLY_TEXT_LIMIT = 120
+
+
 def _hex(values):
     return ['#%06x' % (value & 0xFFFFFF) for value in (values or ())[:3] if type(value) is int]
 
@@ -137,6 +141,12 @@ class PeerStyles:
         if not message or message.service or message.protected or has_expiry(message):
             return {}
         result = {'reply_sender': core.text(message.sender)}
+        # 5.1: the replied message's words (and what it holds), for a reply whose original is not on screen.
+        words = ' '.join((message.raw_text or '').split())[:REPLY_TEXT_LIMIT]
+        if words:
+            result['reply_text'] = core.text(words)
+        if message.media_kind:
+            result['reply_kind'] = message.media_kind
         style = self.message(message)
         if style:
             result['reply_style'] = style['peer_style']
@@ -214,7 +224,8 @@ class PeerStyles:
                 expires = time.monotonic() + 300
                 for ident in ids.intersection(pending):
                     header = self._header(core, originals.get(ident))
-                    # Retain neither bodies nor media for messages outside the loaded history.
+                    # Retain neither bodies nor media for messages outside the loaded history: only the
+                    # header, whose preview line is at most REPLY_TEXT_LIMIT characters.
                     self.headers[peer, ident] = (expires, header)
                     if header:
                         updates.append(dict(id=ident, **header))

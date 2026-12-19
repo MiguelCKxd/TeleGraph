@@ -21,7 +21,9 @@ struct TGModernChatScreen: View {
     @ObservedObject private var conversation: TGConversation
     @ObservedObject private var wallpapers: TGWallpapers
     @Environment(\.tgTheme) private var baseTheme
-    private var theme: TGTheme { baseTheme.conversation(wallpapers.look.palette(chat.id, dark: baseTheme.dark)) }
+    private var theme: TGTheme { themeMemo.theme(baseTheme, wallpapers.look.palette(chat.id, dark: baseTheme.dark)) }
+    /// 5.1: the chat's theme made once, not on each of the many times the screen reads it while drawing.
+    @State private var themeMemo = TGChatThemeMemo()
     @Environment(\.tgNavigate) private var navigate
     @Environment(\.dismiss) private var dismiss
     /// Phase 3j: «Clear history», «Leave» or «Delete chat», asked before it happens.
@@ -32,7 +34,14 @@ struct TGModernChatScreen: View {
     @State private var stickerPhoto: TGStickerRequest?
     /// Phase 3c: the question before deleting the chosen messages.
     @State private var deleting = false
+    /// 5.1: the keyboard's height kept while the sticker panel stands in for it (TGKeyboardHold).
+    @State private var keyboardHold: CGFloat = 0
     @Namespace private var hero
+    /// 5.1 (M23): a chat photo grows into the viewer and the viewer shrinks back into the tile of the page it closes
+    /// on (iOS 18 and later; not with Reduce Motion, where the viewer fades as before).
+    @Namespace private var media
+    @State private var mediaFocus = TGViewerFocus()
+    private var mediaZoom: TGViewerZoom? { theme.reduceMotion ? nil : TGViewerZoom(space: media, focus: mediaFocus) }
     /// 4.3 (point 16): where the header's photo is, on screen. It sits in the system's bar, which iOS does not
     /// take as the source of a zoom (the profile grew from the middle of the screen), so the source is a copy
     /// of the photo laid over it in the chat itself. Only that copy reads it (TGModernPhotoSource).
@@ -54,6 +63,10 @@ struct TGModernChatScreen: View {
     /// The chat the messages are in: for a post's comments, its discussion group.
     private var chat: TGChat { comments == nil ? whole : conversation.discussionChat(whole) }
     private var mine: Bool { conversation.shows(seed.id, topic: topic, comments: comments) }
+    /// 5.1.1: Telegram's search in this chat is open.
+    private var searching: Bool { mine && conversation.finding }
+    /// 5.1.1: the chat's width, so the search field and «Cancelar» fill the bar (the bar's middle does not stretch).
+    @State private var barWidth: CGFloat = 0
     /// The header's name: the topic's (as it is now), «Comments», or the chat's.
     private var heading: String {
         if comments != nil { return store.t("Comments") }
@@ -69,7 +82,10 @@ struct TGModernChatScreen: View {
             .onChange(of: store.locked) { if store.locked { messageMenu.dismiss() } }
             .onChange(of: conversation.peer) { messageMenu.dismiss() }
             .onChange(of: store.revision) { messageMenu.dismiss() }
-            .onChange(of: scenePhase) { _, phase in if phase != .active { messageMenu.dismiss() } }
+            // 5.1: the draft is saved as the app leaves (it waited 0.8 s, and a phone call or the Home gesture lost it).
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { messageMenu.dismiss(); conversation.flushDraft() } else { conversation.refreshPinnedSoon() }
+            }
             .modifier(TGChatAudioScope(store: store, revision: store.revision, active: mine && viewer == nil && stickerPhoto == nil))
             .fullScreenCover(item: $stickerPhoto) { request in
                 TGPhotoEditor(store: store, sticker: request).environment(\.tgTheme, theme)
@@ -78,9 +94,12 @@ struct TGModernChatScreen: View {
                 TGViewer(store: store, request: request, modern: true, jumpInChat: { id in
                     guard mine, conversation.peer == request.peer else { return }
                     await conversation.jump(id)
-                }) { tgPresentViewer($viewer, nil) }
+                }) { tgPresentViewer($viewer, nil, zoom: mediaZoom?.focus) }
                 .environment(\.tgTheme, theme)
+                .tgViewerZoomTarget(mediaZoom)
             }
+            // Above the cover, so the list's tiles and the viewer in the cover both see it.
+            .environment(\.tgViewerZoom, mediaZoom)
             .background { Color.clear.tgArticleReader(store, conversation, peer: chat.id, modern: true) }
             .background { Color.clear.tgMessageTools(store, conversation, modern: true) }
             .confirmationDialog(store.t("Selected") + ": \(conversation.selection?.count ?? 0)", isPresented: $deleting,
@@ -94,6 +113,8 @@ struct TGModernChatScreen: View {
                 Button(store.t("Cancelar"), role: .cancel) {}
             }
             .tgEndingQuestion(store, $ending, modern: true) { done in if !done.clear { dismiss() } }
+            .modifier(TGDeleteQuestion(store: store, conversation: conversation, modern: true,
+                                       peerName: chat.kind == "user" && !whole.isSelf ? whole.name : nil))
     }
 
     /// The pinned messages under the bar: the latest one; a tap goes to it, or offers them all.
@@ -106,7 +127,7 @@ struct TGModernChatScreen: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(store.t("Pinned messages") + (count > 1 ? " (\(count))" : ""))
                     .font(theme.font(.footnote, bold: true)).foregroundStyle(theme.strong).lineLimit(1)
-                TGInlineLabel(store: store, text: latest.quote, emoji: latest.emoji).font(theme.font(.footnote)).foregroundStyle(theme.secondary).lineLimit(2)
+                TGInlineLabel(store: store, text: latest.quote(store), emoji: latest.emoji).font(theme.font(.footnote)).foregroundStyle(theme.secondary).lineLimit(2)
             }
             Spacer(minLength: 0)
             if count > 1 { Image(systemName: "list.bullet").font(.footnote).foregroundStyle(theme.secondary) }
@@ -119,11 +140,11 @@ struct TGModernChatScreen: View {
         // Phase 4b: like the system's bars it stops growing at the largest standard text size (with the accessibility
         // sizes it took a third of the screen, and turned sideways almost all of it); held, it shows its words large.
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .accessibilityShowsLargeContentViewer { Text(store.t("Pinned messages") + ": " + latest.quote) }
+        .accessibilityShowsLargeContentViewer { Text(store.t("Pinned messages") + ": " + latest.quote(store)) }
         if count > 1 {
             Menu {
                 ForEach(conversation.pinned) { message in
-                    Button(String(message.quote.prefix(60)).isEmpty ? "…" : String(message.quote.prefix(60))) {
+                    Button(String(message.quote(store).prefix(60)).isEmpty ? "…" : String(message.quote(store).prefix(60))) {
                         Task { await conversation.jump(message.id) }
                     }
                 }
@@ -195,106 +216,112 @@ struct TGModernChatScreen: View {
         }
         let conversation = conversation
         var reply: (@MainActor (TGMessage) -> Void)?
-        if conversation.canWrite { reply = { (picture: TGMessage) in conversation.reply(picture.id) } }
+        if conversation.canWrite { reply = { (picture: TGMessage) in conversation.reply(picture.id, focusAfter: .milliseconds(450)) } }
         tgPresentViewer($viewer, TGViewerRequest(peer: chat.id, title: heading,
                                                  selected: message, items: { conversation.messages },
                                                  more: { await conversation.older(); return !conversation.reachedStart },
-                                                 reply: reply))
+                                                 reply: reply), zoom: mediaZoom?.focus)
     }
 
     private var screen: some View {
         Group {
-            if !mine || (conversation.loading && conversation.messages.isEmpty) {
-                ProgressView().tint(theme.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if conversation.rowsEmpty {
+            if !mine {
+                // 5.1: another chat's messages are still in the conversation: an empty list with the loading row
+                // where the list draws it, instead of a spinner over the whole screen.
+                TGOpeningList(store: store)
+            } else if conversation.rowsEmpty && !conversation.loading {
                 Text(store.t("No hay mensajes en este chat.")).font(theme.font(.subheadline)).foregroundStyle(theme.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                TGConversationList(conversation: conversation, spacing: 4,
+                let look = TGRowLook(store)
+                // 5.1: 2 points inside a run of one author's messages, 8 between runs (TGChatRows.run).
+                TGConversationList(conversation: conversation, spacing: 2,
                                    padding: EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10)) { line in
                     switch line {
                     case .message(let message):
-                        if let chosen = conversation.selection {
-                            // While choosing: a mark before each message, and a tap chooses it.
-                            let picked = message.albumIDs.allSatisfy(chosen.contains)
-                            let shown = message.albumCarrier
-                            HStack(alignment: .center, spacing: 8) {
-                                if !message.service {
-                                    Image(systemName: picked ? "checkmark.circle.fill" : "circle")
-                                        .font(.title3).foregroundStyle(picked ? theme.controlStrong : theme.secondary)
-                                        .transition(.scale.combined(with: .opacity))
-                                }
-                                TGModernMessageView(store: store, chat: chat, message: message,
-                                                    replied: conversation.message(message.replyTo),
-                                                    translation: conversation.translation(shown),
-                                                    showsOriginal: conversation.originals.contains(shown.id),
-                                                    picked: chosen, pick: { conversation.toggleSelected([$0]) })
-                                    .allowsHitTesting(message.visualAlbum)
+                        // 5.1: one structure while choosing or not: only the mark's slot comes and goes, and the
+                        // bubble keeps its identity (a sticker no longer restarts, the mark slides in, nothing snaps).
+                        // What choosing turns off is turned off by flags, not by another view.
+                        let chosen = conversation.selection
+                        let selecting = chosen != nil
+                        let picked = chosen.map { message.albumIDs.allSatisfy($0.contains) } ?? false
+                        let shown = message.albumCarrier
+                        let run = conversation.rows.run(message.id)
+                        HStack(alignment: .center, spacing: selecting && !message.service ? 8 : 0) {
+                            if selecting && !message.service {
+                                Image(systemName: picked ? "checkmark.circle.fill" : "circle")
+                                    .font(.title3).foregroundStyle(picked ? theme.controlStrong : theme.secondary)
+                                    .contentTransition(.symbolEffect(.replace))
+                                    .transition(.move(edge: .leading).combined(with: .opacity))
                             }
-                            .background(picked ? theme.selected.opacity(0.6) : .clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .contentShape(Rectangle())
-                            .onTapGesture { conversation.toggleSelected(message.albumIDs) }
-                            .accessibilityAddTraits(picked ? [.isButton, .isSelected] : .isButton)
-                        } else {
-                            let shown = message.albumCarrier
                             TGModernMessageView(store: store, chat: chat, message: message, replied: conversation.message(message.replyTo),
                                                 translation: conversation.translation(shown),
                                                 showsOriginal: conversation.originals.contains(shown.id),
-                                                quickReact: { react(message, conversation.doubleTapReaction) },
+                                                quickReact: { if conversation.selection == nil { TGHaptics.tap(); react(message, conversation.doubleTapReaction) } },
                                                 react: { react(message, $0) }, view: { view(message) }, viewItem: { view($0) },
-                                                jump: { if let id = message.replyTo { Task { await conversation.jump(id) } } })
+                                                picked: message.visualAlbum ? chosen : nil,
+                                                pick: { conversation.toggleSelected([$0]) },
+                                                jump: { if let id = message.replyTo { conversation.returnTo.append(message.id); Task { await conversation.jump(id) } } },
+                                                look: look, top: run.top, bottom: run.bottom)
                                 .equatable()
+                                .allowsHitTesting(!selecting || message.visualAlbum)
                                 .accessibilityActions {
-                                    TGModernRowActions(message: message, chat: chat, choices: conversation.reactionChoices,
-                                                       pinned: conversation.isPinned(message.id), language: store.language,
-                                                       react: { react(message, $0) }, actions: { actions(message) })
-                                        .equatable()
+                                    if !selecting {
+                                        TGModernRowActions(message: message, chat: chat, choices: conversation.reactionChoices,
+                                                           pinned: conversation.isPinned(message.id), language: store.language,
+                                                           react: { react(message, $0) }, actions: { actions(message) })
+                                            .equatable()
+                                    }
                                 }
-                                .environment(\.tgMenuLink, TGMenuLink(host: messageMenu, id: message.id, modern: true) {
+                                .environment(\.tgMenuLink, selecting ? nil : TGMenuLink(host: messageMenu, id: message.id, modern: true) {
                                     TGMenuContent(store: store, conversation: conversation, chat: chat,
                                                   message: message, actions: actions(message))
                                 })
-                                .tgSwipeToReply(!message.service, rtl: store.rtl) { conversation.reply(message.id) }
+                                .tgSwipeToReply(!message.service && !selecting && conversation.canReply, rtl: store.rtl) { conversation.reply(message.id) }
                         }
+                        .background(picked ? theme.selected.opacity(0.6) : .clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .padding(.top, run.top ? 6 : 0)
+                        .contentShape(Rectangle())
+                        // While choosing, a tap chooses; otherwise the row takes no tap of its own (`.subviews`).
+                        .gesture(TapGesture().onEnded { conversation.toggleSelected(message.albumIDs) },
+                                 including: selecting ? .all : .subviews)
+                        .accessibilityAddTraits(selecting ? (picked ? [.isButton, .isSelected] : .isButton) : [])
+                        .animation(theme.spring, value: selecting)
                     case .pending(let pending):
-                        TGModernPendingView(store: store, conversation: conversation, pending: pending)
+                        // 5.1: one's first message on its way starts a run unless one's own came last.
+                        let joins = conversation.pending.first?.key != pending.key
+                            || conversation.messages.last.map { $0.out && !$0.service } == true
+                        TGModernPendingView(store: store, conversation: conversation, chat: chat, pending: pending, look: look)
+                            .padding(.top, joins ? 0 : 6)
                     }
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    // After going to an old message: back to the newest ones. Only the button springs: animating the
-                    // whole screen on the jump moved every message of the new page with it.
-                    ZStack {
-                        if conversation.detached {
-                            Button { Task { await conversation.latest() } } label: {
-                                Image(systemName: "chevron.down").font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(theme.controlStrong)
-                                    .frame(width: 42, height: 42)
-                                    .background(theme.fill(theme.panel), in: Circle())
-                                    .overlay(Circle().stroke(theme.line, lineWidth: 0.5))
-                            }
-                            .padding(12)
-                            .transition(.scale.combined(with: .opacity))
-                            .accessibilityLabel(store.t("Bajar"))
-                        }
-                    }
-                    .animation(theme.spring, value: conversation.detached)
                 }
             }
         }
+        // 5.1.1: the search's results as a list, over the chat.
+        .overlay { if mine, conversation.finding { TGChatFinderResults(store: store, finder: conversation.finder, modern: true) } }
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 if mine, conversation.preview { TGPreviewStrip(store: store, conversation: conversation, modern: true) }
-                if mine, let latest = conversation.pinned.first { pinnedBar(latest) }
+                if mine, !searching, let latest = conversation.pinned.first { pinnedBar(latest) }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Group { if mine {
-                if conversation.selection != nil {
+            Group { if !mine {
+                TGComposerShell(store: store, modern: true)
+            } else {
+                if conversation.finding {
+                    // 5.1.1: while searching, the search's bar stands for the composer (Telegram's).
+                    TGChatFinderBar(store: store, finder: conversation.finder, modern: true)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else if conversation.selection != nil {
                     selectionBar(conversation.selected)
                 } else if conversation.canJoin, conversation.topic == nil {
                     TGJoinBar(store: store, conversation: conversation, modern: true)
+                } else if let reason = conversation.sendBlocked {
+                    TGReadOnlyBar(store: store, chats: store.chats, chat: chat, reason: reason, modern: true)
                 } else if conversation.canWrite {
-                    TGModernComposer(store: store, chat: chat, conversation: conversation, menu: messageMenu)
+                    TGModernComposer(store: store, chat: chat, conversation: conversation, menu: messageMenu, hold: $keyboardHold)
+                        .modifier(TGCornerRoom())
                 } else {
                     // forums.js: a closed topic, or one that is gone, cannot be written to.
                     Label(store.t(conversation.topicGone ? "This topic is no longer available." : "No puedes enviar mensajes a este tema"),
@@ -308,45 +335,74 @@ struct TGModernChatScreen: View {
             // 5.0.1: only the bar under the messages animates when choosing starts or ends: on the whole screen
             // every bubble was replaced by a fade, which flickered.
             .animation(theme.spring, value: conversation.selection == nil)
+            .animation(theme.reduceMotion ? nil : theme.spring, value: conversation.finding)
             .animation(theme.spring, value: conversation.canJoin)
+            .animation(theme.spring, value: conversation.sendBlocked)
         }
+        .tgKeyboardHeld($keyboardHold)
         // Phase 3l: the chat's own background (or the interface's picture).
         .background { ZStack { theme.background; TGChatBackdropView(store: store, wallpapers: store.wallpapers, peer: chat.id) }.ignoresSafeArea() }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
         .navigationBarTitleDisplayMode(.inline)
         .tgBarBackground(theme)
         .tgNoTopBlur(theme)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                // 4.0.2: «Modo transparente» and «Translúcido»: the name floats on a pill of glass, as the buttons beside it.
-                Button { profile = true } label: { title.tgGlassPill(theme) }
-                    .buttonStyle(.plain)
-                    .accessibilityHint(store.t("Profile"))
+                if searching {
+                    // 5.1.1: while searching, the search field and «Cancelar» fill the header (Telegram's, and the
+                    // system's own search bar).
+                    HStack(spacing: 12) {
+                        TGChatFinderField(store: store, finder: conversation.finder, modern: true)
+                        Button(store.t("Cancelar")) {
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                            conversation.endFinding()
+                        }
+                        .buttonStyle(.plain)
+                        .font(theme.font(.body))
+                        .foregroundStyle(theme.controlStrong)
+                        .fixedSize()
+                    }
+                    .frame(width: barWidth > 0 ? max(barWidth - 32, 200) : nil)
+                    .transition(.opacity)
+                } else {
+                    // 4.0.2: «Modo transparente» and «Translúcido»: the name floats on a pill of glass, as the buttons beside it.
+                    Button { profile = true } label: { title.tgGlassPill(theme) }
+                        .buttonStyle(.plain)
+                        .accessibilityHint(store.t("Profile"))
+                        .transition(.opacity)
+                }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                if wideWindows, comments == nil {
+                if wideWindows, comments == nil, !searching {
                     Button { Task { await store.windows.open(whole) } } label: { Image(systemName: "macwindow.badge.plus") }
                         .accessibilityLabel(store.t("Open chat in new window"))
                 }
             }
             // Phase 3k: a secret chat's key and timer (app.js «🔒» in the header).
             ToolbarItem(placement: .topBarTrailing) {
-                if whole.kind == "secret" && comments == nil {
+                if whole.kind == "secret" && comments == nil && !searching {
                     Button { Task { await store.secrets.show(whole) } } label: { Image(systemName: "lock.fill") }
                         .foregroundStyle(theme.controlStrong)
                         .accessibilityLabel(store.t("Clave de cifrado y autodestrucción"))
                 }
             }
             // Phase 3i: «Buscar en el chat» (app.js conversationMenu).
+            // 5.1: this and «⋯» are there from the first frame, usable once the chat is open (they came late and
+            // pushed the title aside).
+            // 5.1.1: Telegram's search in the chat itself, or the sheet with «Búsqueda clásica en el chat».
             ToolbarItem(placement: .topBarTrailing) {
-                if mine {
-                    Button { conversation.tool = .search("") } label: { Image(systemName: "magnifyingglass") }
+                if !searching {
+                    Button { conversation.findInChat(classic: theme.presentation.classicChatSearch) } label: { Image(systemName: "magnifyingglass") }
                         .foregroundStyle(theme.controlStrong)
+                        .disabled(!mine)
                         .accessibilityLabel(store.t("Buscar en el chat"))
                 }
             }
             // Phase 3j (app.js conversationMenu): the linked discussion, then clearing, leaving or deleting the chat.
             ToolbarItem(placement: .topBarTrailing) {
-                if mine && topic != nil && comments == nil {
+                if searching {
+                    EmptyView()
+                } else if topic != nil && comments == nil {
                     Menu {
                         TGModernChatActions(store: store, chats: chats, chat: chat, topic: topic)
                         scheduledItem
@@ -354,8 +410,9 @@ struct TGModernChatScreen: View {
                         Image(systemName: "ellipsis.circle")
                     }
                     .foregroundStyle(theme.controlStrong)
+                    .disabled(!mine)
                     .accessibilityLabel(store.t("More options"))
-                } else if mine && topic == nil && comments == nil {
+                } else if topic == nil && comments == nil {
                     Menu {
                         TGModernChatActions(store: store, chats: chats, chat: chat)
                         scheduledItem
@@ -387,10 +444,13 @@ struct TGModernChatScreen: View {
                         }
                     } label: { Image(systemName: "ellipsis.circle") }
                         .foregroundStyle(theme.controlStrong)
+                        .disabled(!mine)
                         .accessibilityLabel(store.t("More options"))
                 }
             }
         }
+        // 5.1.1: while searching, «Cancelar» stands where the way back was (Telegram's).
+        .navigationBarBackButtonHidden(searching)
         .onChange(of: seed.id) { _, peer in watch.follow(peer) }
         .tgConversation(conversation, peer: seed.id, topic: topic, comments: comments, channel: whole.name,
                         covered: profile || viewer != nil || stickerPhoto != nil)
@@ -434,8 +494,11 @@ struct TGModernChatScreen: View {
                                      ? whole.peerStyle.nameColor(dark: theme.dark) ?? theme.title : theme.title).lineLimit(1)
                 let typing = watch.typing && topic == nil && comments == nil
                 // In a topic, under its name: the group's; in a post's comments, the channel's.
+                // 5.1: until the chat says its status, a blank line holds its place (except in «Saved Messages», which
+                // has none): the name came centred and jumped up when the status arrived just after the push.
                 let status = comments != nil ? whole.name : topic != nil ? chat.name : typing ? store.t("Typing…")
-                    : mine && !conversation.status.isEmpty ? conversation.status : chat.online ? store.t("Online") : nil
+                    : mine && !conversation.status.isEmpty ? conversation.status : chat.online ? store.t("Online")
+                    : whole.isSelf || !(conversation.statusPending || !mine) ? nil : " "
                 if let status {
                     Text(status).font(theme.ems(1, px: 11 * theme.barFontScale)).lineLimit(1)
                         .foregroundStyle(typing ? theme.strong : theme.secondary)
@@ -529,10 +592,12 @@ struct TGModernMessageView: View, Equatable {
     // stay outside, as their availability depends on the conversation as well.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.message == rhs.message && lhs.replied == rhs.replied && lhs.chat.drawsMessagesAs(rhs.chat)
-            && lhs.translation == rhs.translation && lhs.showsOriginal == rhs.showsOriginal
+            && lhs.translation == rhs.translation && lhs.showsOriginal == rhs.showsOriginal && lhs.picked == rhs.picked
+            && lhs.look == rhs.look && lhs.top == rhs.top && lhs.bottom == rhs.bottom
     }
 
-    @ObservedObject var store: TGStore
+    /// 5.1: not observed: a toast or the connection redrew every visible message (TGRowLook).
+    let store: TGStore
     let chat: TGChat
     let message: TGMessage
     let replied: TGMessage?
@@ -550,7 +615,24 @@ struct TGModernMessageView: View, Equatable {
     var pick: ((Int64) -> Void)?
     /// Goes to the message this one answers.
     var jump: (() -> Void)?
+    /// 5.1: what it takes from the store (TGRowLook).
+    var look = TGRowLook()
+    /// 5.1: first and last of a run of the same author's messages (TGChatRows.run): the name only on the first, and
+    /// the corners on the author's side tighter where the bubbles meet, as Telegram joins them.
+    var top = true
+    var bottom = true
     @Environment(\.tgTheme) private var theme
+
+    /// 5.1: the bubble, its corners on the author's side tightened where it meets the one before or after.
+    private var shape: UnevenRoundedRectangle {
+        let round = theme.bubbleRadius > 0 ? theme.bubbleRadius : 18
+        let joined = min(round, 6)
+        let mine = message.out && theme.bubbles
+        return UnevenRoundedRectangle(topLeadingRadius: !mine && !top ? joined : round,
+                                      bottomLeadingRadius: !mine && !bottom ? joined : round,
+                                      bottomTrailingRadius: mine && !bottom ? joined : round,
+                                      topTrailingRadius: mine && !top ? joined : round, style: .continuous)
+    }
 
     var body: some View {
         if message.service {
@@ -579,19 +661,69 @@ struct TGModernMessageView: View, Equatable {
         let tinted = filled || chosen != nil
         let quiet = tinted ? ink.opacity(0.72) : theme.muted
         // A sticker on its own goes without a bubble, as in the system's chat apps.
-        let bare = message.round || (message.kind == "sticker" && message.body.isEmpty && message.replyTo == nil && message.forwarded == nil)
+        // 5.1: and so do one to three emoji, drawn large (TGBigEmoji).
+        let big = message.bigEmoji(store, translated: translation != nil)
+        let bare = message.round || message.bareEmoji(big)
+            || (message.kind == "sticker" && message.body.isEmpty && message.replyTo == nil && message.forwarded == nil)
         let fill: Color = bare ? .clear : chosen ?? (filled ? theme.strong : theme.bubbles ? theme.panel : .clear)
         // 4.3: an album's text and reactions are those of one of its messages (TGMessage.albumCarrier).
         let shown = message.albumCarrier
         let reactions = message.albumReactor.reactions
+        // 5.1: pictures follow the bubble's corners, inset by the bubble's padding (a fixed 10 looked off with
+        // rounder or squarer bubbles).
+        // 5.1: in a bubble a picture goes almost to its edges (2 points), its corners following the bubble's, as in
+        // Telegram; the caption keeps the bubble's padding. A picture with nothing under it carries the time on itself.
+        let named = top && (!theme.bubbles || (!message.out && chat.kind == "group"))
+        let pictured = theme.bubbles && !bare && !message.round && (message.visualAlbum || message.visual)
+        let mediaFirst = pictured && !named && message.viaBot == nil && message.forwarded == nil && message.replyTo == nil
+        let mediaOnly = pictured && shown.body.isEmpty && message.webpage == nil && message.keyboard.isEmpty
+            && message.comments == nil && reactions.isEmpty && message.poll == nil && !message.fileBox
+            && message.albumItems.allSatisfy { !$0.fileBox } && message.kind != "article" && message.kind != "conference"
+        let mediaRadius = max(0, (theme.bubbleRadius > 0 ? theme.bubbleRadius : 18) - (pictured ? 2 : 7))
+        let onPicture = bare || mediaOnly
+        let views = message.viewCount(store)
+        let footer = HStack(spacing: 4) {
+            // 5.1: a channel post's signature and views before the time, as in Telegram.
+            if let author = message.postAuthor { Text(author).lineLimit(1) }
+            if let views {
+                HStack(spacing: 2) {
+                    Image(systemName: "eye")
+                    Text(views.shown)
+                }
+                .accessibilityElement(children: .ignore).accessibilityLabel(views.spoken)
+            }
+            if message.edited { Text(store.t("editado")) }
+            Text(message.clock(store))
+            // 4.0.1: one tick sent, two read, as in Clásico and Telegram (it was a tick in a circle).
+            // 5.1: in a box as wide as two ticks, against its end: being read no longer moves the time.
+            if message.out { TGModernTicks(read: message.read).frame(width: message.read ? 16 : 12, height: 11).modernTickSlot() }
+        }
+        .font(theme.font(.caption2))
+        .foregroundStyle(onPicture ? Color.white : message.out ? theme.chatLink(out: true, fallback: quiet) : quiet)
+        .padding(.horizontal, onPicture ? 6 : 0).padding(.vertical, onPicture ? 2 : 0)
+        .background(onPicture ? Color.black.opacity(0.5) : .clear, in: Capsule())
+        // 5.1: the time and ticks at the end of the last line when it has room, as Telegram does (a line of their own
+        // made every short message twice as tall).
+        let inline = !bare && big == nil && message.endsInWords(translated: translation != nil)
+            // A message written the other way round ends its last line on the other side.
+            && (message.albumCarrier.body.tgWritingDirection ?? .leftToRight) == (store.rtl ? .rightToLeft : .leftToRight)
+        let said = [message.postAuthor, views.map { "👁 " + $0.shown }, message.edited ? store.t("editado") : nil,
+                    message.clock(store)].compactMap { $0 }
+        let room = TGTrailingRoom(words: "\u{2003}\u{2002}" + said.joined(separator: " ") + (message.out ? " ✓✓\u{2002}" : "\u{2002}"),
+                                  font: theme.font(.caption2))
         return VStack(alignment: .trailing, spacing: 3) {
           VStack(alignment: .leading, spacing: 3) {
-            if !theme.bubbles || (!message.out && chat.kind == "group") {
-                Text(message.who(store, chat)).font(theme.font(.subheadline, bold: true))
-                    .foregroundStyle(author.nameColor(dark: theme.dark) ?? theme.strong).tgReadableLines()
+            if top && (!theme.bubbles || (!message.out && chat.kind == "group")) {
+                (Text(message.who(store, chat)).font(theme.font(.subheadline, bold: true))
+                    .foregroundColor(author.nameColor(dark: theme.dark) ?? theme.strong)
+                 // 5.1: sent with an inline bot («via @gif»), as Telegram says it.
+                 + Text(verbatim: message.viaBot.map { " via @" + $0 } ?? "").font(theme.font(.subheadline)).foregroundColor(quiet))
+                    .tgReadableLines()
+            } else if let bot = message.viaBot {
+                Text(verbatim: "via @" + bot).font(theme.font(.subheadline)).foregroundStyle(quiet).lineLimit(1)
             }
             if message.forwarded != nil {
-                Label(store.t("reenviado"), systemImage: "arrowshape.turn.up.right.fill")
+                Label(message.forwardLine(store), systemImage: "arrowshape.turn.up.right.fill")
                     .font(theme.font(.footnote)).foregroundStyle(quiet)
             }
             if message.replyTo != nil {
@@ -605,36 +737,44 @@ struct TGModernMessageView: View, Equatable {
                         .padding(10)
                         .background(theme.panel.opacity(0.9), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
-            } else if message.visualAlbum {
-                TGAlbumGrid(store: store, peer: chat.id, items: message.albumItems, side: 280, radius: 10,
-                            fill: ink.opacity(0.08), ink: quiet, modern: true, open: { viewItem?($0) },
-                            picked: picked, pick: pick)
-            } else if message.visual {
-                TGMediaPreview(store: store, peer: chat.id, message: message,
-                               side: message.kind == "sticker" ? 150 : 280,
-                               shape: AnyShape(RoundedRectangle(cornerRadius: 10, style: .continuous)),
-                               fill: ink.opacity(0.08), ink: quiet, modern: true)
-                    .onTapGesture { if message.viewable || message.stickerID != nil { view?() } }
-                    .accessibilityAddTraits(message.viewable || message.stickerID != nil ? .isButton : [])
+            } else if message.visualAlbum || message.visual {
+                Group {
+                    if message.visualAlbum {
+                        TGAlbumGrid(store: store, peer: chat.id, items: message.albumItems, side: 280, radius: mediaRadius,
+                                    fill: ink.opacity(0.08), ink: quiet, modern: true, open: { viewItem?($0) },
+                                    picked: picked, pick: pick, look: look)
+                    } else {
+                        TGMediaPreview(store: store, peer: chat.id, message: message,
+                                       side: message.kind == "sticker" ? 150 : 280,
+                                       shape: AnyShape(RoundedRectangle(cornerRadius: mediaRadius, style: .continuous)),
+                                       fill: ink.opacity(0.08), ink: quiet, modern: true, look: look)
+                            .onTapGesture { if message.viewable || message.stickerID != nil { view?() } }
+                            .accessibilityAddTraits(message.viewable || message.stickerID != nil ? .isButton : [])
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) { if mediaOnly { footer.padding(6).allowsHitTesting(false) } }
+                .padding(.horizontal, pictured ? -10 : 0)
+                .padding(.top, mediaFirst ? -5 : 0)
+                .padding(.bottom, mediaOnly ? -5 : 0)
             }
             if !message.albumItems.isEmpty && !message.visualAlbum {
                 TGAlbumFiles(items: message.albumItems) { item in
-                    if item.fileBox { TGModernFileBox(store: store, peer: chat.id, message: item, ink: ink, quiet: quiet) }
+                    if item.fileBox { TGModernFileBox(store: store, peer: chat.id, message: item, ink: ink, quiet: quiet, look: look) }
                 }
             } else if message.fileBox {
-                TGModernFileBox(store: store, peer: chat.id, message: message, ink: ink, quiet: quiet)
+                TGModernFileBox(store: store, peer: chat.id, message: message, ink: ink, quiet: quiet, look: look)
             }
             if let poll = message.poll {
-                TGPollBox(store: store, peer: chat.id, message: message, poll: poll, modern: true, ink: ink, quiet: quiet)
-            } else if !store.asciiText, shown.emoji.isEmpty, shown.formats.isEmpty, shown.body.tgSingleEmoji, translation == nil {
-                TGReactionEmoji(store: store, value: shown.body, font: .largeTitle, side: 48)
-                    .frame(width: 48, height: 48)
+                TGPollBox(store: store, peer: chat.id, message: message, poll: poll, modern: true, ink: ink, quiet: quiet, look: look)
+            } else if let big {
+                TGBigEmoji(store: store, marks: big)
             } else if !shown.body.isEmpty {
                 // Phase 3i: its formatting, links and quotes.
                 // Phase 3l: or its translation, while the chat is translated.
                 TGMessageBody(store: store, conversation: store.conversation, message: shown, translation: translation,
                               original: showsOriginal, font: theme.messageFont, ink: ink,
-                              linkColor: theme.chatLink(out: message.out, fallback: tinted ? ink : theme.strong), quiet: quiet, modern: true, quoteStyle: author)
+                              linkColor: theme.chatLink(out: message.out, fallback: tinted ? ink : theme.strong), quiet: quiet, modern: true, quoteStyle: author,
+                              look: look)
             }
             if let page = message.webpage {
                 TGLinkPreviewCard(store: store, chat: chat, message: message, page: page, author: author,
@@ -650,46 +790,44 @@ struct TGModernMessageView: View, Equatable {
                 TGCommentsButton(store: store, chat: chat, message: message, modern: true, ink: tinted ? ink : nil)
             }
             if !reactions.isEmpty {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 4) {
-                        ForEach(reactions, id: \.value) { reaction in
-                            Button { if !TGReactionChip.endsHold() { react(reaction.value) } } label: {
-                                HStack(spacing: 3) {
-                                    TGReactionEmoji(store: store, value: reaction.value, font: theme.font(.footnote), side: 17)
-                                    Text("\(reaction.count)")
-                                }
-                                .font(theme.font(.footnote, bold: reaction.chosen))
-                                    .foregroundStyle(!reaction.chosen ? ink : tinted ? (chosen ?? theme.strong) : theme.background)
-                                    .padding(.horizontal, 8).padding(.vertical, 3)
-                                    .background(reaction.chosen ? (tinted ? ink : theme.strong) : ink.opacity(0.1), in: Capsule())
-                                    // 4.3: a long press here lists who reacted (TGMessageMenuHost asks).
-                                    .background(TGReactionChip(value: reaction.value))
+                // 5.1: on as many lines as they need inside the bubble (a single line ran past it and off the screen).
+                TGWrap(spacing: 4, lineSpacing: 4) {
+                    ForEach(reactions, id: \.value) { reaction in
+                        Button { if !TGReactionChip.endsHold() { react(reaction.value) } } label: {
+                            HStack(spacing: 3) {
+                                TGReactionEmoji(store: store, value: reaction.value, font: theme.font(.footnote), side: 17)
+                                // 5.1 (C3-14): chosen shows by the fill alone, in the same weight (bold digits are wider:
+                                // reacting moved a chip to the next line and the bubble grew).
+                                Text("\(reaction.count)").monospacedDigit()
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityAction(named: store.t("Reactions")) {
-                                store.conversation.showReactors(message.albumReactor, value: reaction.value)
-                            }
+                            .font(theme.font(.footnote, bold: true))
+                                .foregroundStyle(!reaction.chosen ? ink : tinted ? (chosen ?? theme.strong) : theme.background)
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(reaction.chosen ? (tinted ? ink : theme.strong) : ink.opacity(0.1), in: Capsule())
+                                // 4.3: a long press here lists who reacted (TGMessageMenuHost asks).
+                                .background(TGReactionChip(value: reaction.value))
+                                .contentShape(.hoverEffect, Capsule())
+                                .hoverEffect(.highlight)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAction(named: store.t("Reactions")) {
+                            store.conversation.showReactors(message.albumReactor, value: reaction.value)
                         }
                     }
                 }
             }
           }
-            HStack(spacing: 4) {
-                if message.edited { Text(store.t("editado")) }
-                Text(message.time)
-                // 4.0.1: one tick sent, two read, as in Clásico and Telegram (it was a tick in a circle).
-                if message.out { TGModernTicks(read: message.read).frame(width: message.read ? 16 : 12, height: 11) }
-            }
-            .font(theme.font(.caption2))
-            .foregroundStyle(bare ? Color.white : message.out ? theme.chatLink(out: true, fallback: quiet) : quiet)
-            .padding(.horizontal, bare ? 6 : 0).padding(.vertical, bare ? 2 : 0)
-            .background(bare ? Color.black.opacity(0.5) : .clear, in: Capsule())
+          .environment(\.tgTrailingRoom, inline ? room : nil)
+          .overlay(alignment: .bottomTrailing) { if inline { footer } }
+            if !inline && !mediaOnly { footer }
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
-        .tgChatBubble(theme, out: message.out && !bare, fill: fill, shape: theme.modernBubbleShape)
+        .tgChatBubble(theme, out: message.out && !bare, fill: fill, shape: shape)
         .overlay(alignment: .leading) { if message.out && !theme.bubbles && !bare { Capsule().fill(theme.line).frame(width: 3) } }
         .tgMenuTarget()
-        .contentShape(theme.modernBubbleShape)
+        .contentShape(shape)
+        // 5.1: under an iPad's pointer the message lights up, as the system's lists do.
+        .hoverEffect(.highlight)
         .onTapGesture(count: 2, perform: quickReact)
         .accessibilityElement(children: message.ownButtons ? .contain : .combine)
         .accessibilityAction(named: store.t("React"), quickReact)
@@ -699,9 +837,12 @@ struct TGModernMessageView: View, Equatable {
 /// A message on its way: my bubble, faded, with the clock (or the warning and its error).
 @available(iOS 17.0, *)
 struct TGModernPendingView: View {
-    @ObservedObject var store: TGStore
+    /// 5.1: not observed (TGRowLook).
+    let store: TGStore
     let conversation: TGConversation
+    let chat: TGChat
     let pending: TGPending
+    var look = TGRowLook()
     @Environment(\.tgTheme) private var theme
 
     /// Phase 3g: unless it is going right now, a tap offers to send it again, change it or take it back
@@ -736,26 +877,49 @@ struct TGModernPendingView: View {
         }
     }
 
+    /// 5.1: drawn as the message that takes its place: the same header without «Burbujas», its time where the
+    /// message's goes and the clock in the ticks' box, the same line at its start, and no fading. The clock alone
+    /// (and a faded bubble) changed the footer's width and the bubble's look the moment Telegram's copy came.
     @ViewBuilder private var bubble: some View {
         let ink = theme.bubbles ? theme.bubbleInk(out: true) ?? theme.background : theme.text
+        let quiet = theme.bubbles ? ink.opacity(0.72) : theme.muted
+        let pictured = !pending.visualMedia.isEmpty && look.media
         VStack(alignment: .trailing, spacing: 3) {
-            if !pending.text.isEmpty { Text(pending.text).font(theme.messageFont).foregroundStyle(ink).tgMessageText(theme) }
-            ZStack(alignment: .trailing) {
-                // As tall as the time that takes the clock's place (a symbol alone is shorter than a line).
-                Text(verbatim: "0").hidden().accessibilityHidden(true)
-                HStack(spacing: 4) {
-                    if pending.files { Image(systemName: "paperclip") }
-                    if pending.failed && !pending.error.isEmpty { Text(pending.error).tgReadableLines() }
-                    Image(systemName: pending.failed ? "exclamationmark.triangle.fill" : "clock")
+            VStack(alignment: .leading, spacing: 3) {
+                if !theme.bubbles {
+                    let author = conversation.messages.last(where: { $0.out && !$0.service })
+                        .map { store.peerPalette.apply($0.authorStyle(in: chat)) }
+                    Text(store.t("Tú")).font(theme.font(.subheadline, bold: true))
+                        .foregroundStyle(author?.nameColor(dark: theme.dark) ?? theme.strong).tgReadableLines()
                 }
+                if pictured {
+                    TGPendingMediaBox(store: store, conversation: conversation, pending: pending, side: 280, radius: 14,
+                                      fill: ink.opacity(0.08), modern: true)
+                        .padding(.horizontal, -8).padding(.top, pending.text.isEmpty ? -3 : 0)
+                }
+                if !pending.text.isEmpty { Text(pending.text).font(theme.messageFont).foregroundStyle(ink).tgMessageText(theme) }
+            }
+            HStack(spacing: 4) {
+                if pending.files && !pictured { Image(systemName: "paperclip") }
+                if !pending.settled, pending.progress >= 0, !pictured { Text(verbatim: "\(pending.progress)%").monospacedDigit() }
+                if pending.failed && !pending.error.isEmpty { Text(pending.error).tgReadableLines() }
+                if let time = pending.time(store) { Text(time) }
+                Image(systemName: pending.failed ? "exclamationmark.triangle.fill" : "clock").modernTickSlot()
             }
             .font(theme.font(.caption2))
-            .foregroundStyle(pending.failed && !theme.bubbles ? theme.danger : ink.opacity(0.72))
+            .foregroundStyle(pending.failed && !theme.bubbles ? theme.danger
+                             : theme.bubbles ? quiet : theme.chatLink(out: true, fallback: quiet))
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
         .tgChatBubble(theme, out: true, fill: theme.bubbles ? theme.bubbleOut ?? theme.strong : .clear, shape: theme.modernBubbleShape)
-        .opacity(pending.failed ? 1 : 0.75)
+        .overlay(alignment: .leading) { if !theme.bubbles { Capsule().fill(theme.line).frame(width: 3) } }
     }
+}
+
+@available(iOS 17.0, *)
+private extension View {
+    /// 5.1: the box of Moderno's ticks (two ticks wide, against its end), shared by the clock of a message on its way.
+    func modernTickSlot() -> some View { frame(width: 16, alignment: .trailing) }
 }
 
 /// The composer: what it answers or edits over a round field, and the round «send».
@@ -765,6 +929,9 @@ struct TGModernComposer: View {
     let chat: TGChat
     @ObservedObject var conversation: TGConversation
     let menu: TGMessageMenuHost
+    /// 5.1: the keyboard's height the screen keeps while the sticker panel stands in for it (TGKeyboardHold).
+    @Binding var hold: CGFloat
+    @State private var keyboardLift: CGFloat = 0
     @Environment(\.tgTheme) private var theme
     @State private var text = ""
     @State private var focused = false
@@ -778,7 +945,7 @@ struct TGModernComposer: View {
     @State private var caret: Int?
 
     var body: some View {
-        let target = conversation.message(conversation.editing ?? conversation.replyTo)
+        let target = conversation.replyTarget(store)
         let ready = conversation.canSubmit
         VStack(spacing: 6) {
             if conversation.composesAttachments { TGModernAttachmentsBar(store: store, conversation: conversation) }
@@ -809,17 +976,16 @@ struct TGModernComposer: View {
                     Menu {
                         ForEach(TGAttachKind.offered(store, chat)) { kind in
                             Button {
-                                // Once the menu has closed: two presentations cannot rise at once.
-                                Task {
-                                    try? await Task.sleep(nanoseconds: 350_000_000)
-                                    attaching = kind
-                                }
+                                // 5.1: at once. A menu is not a presentation, so the sheet can rise as it closes;
+                                // the 350 ms wait made the paperclip feel slow.
+                                attaching = kind
                             } label: { Label(kind.label(store), systemImage: kind.symbol) }
                         }
                     } label: {
                         Image(systemName: "paperclip").font(.system(size: 19, weight: .medium))
                             .foregroundStyle(theme.controlStrong)
-                            .frame(width: theme.glassChat ? 44 : 40, height: 44)
+                            // 5.1: every control of the bar 44 points wide, so the gaps between them are even.
+                            .frame(width: 44, height: 44)
                             // 4.0.2: «Modo transparente» and «Translúcido»: a circle of glass, as the microphone's beside it.
                             .tgGlassCircle(theme)
                     }
@@ -828,9 +994,10 @@ struct TGModernComposer: View {
                     .modifier(TGAIWriterAccess(store: store, conversation: conversation, chat: chat, modern: true, visible: showWriter))
                 }
                 HStack(alignment: .bottom, spacing: 0) {
-                    TGComposerField(text: menu.draft($text), choice: $choice, caret: $caret, prompt: TGPrompt(store.t("Escribe un mensaje"), theme),
+                    TGComposerField(text: menu.draft($text), choice: $choice, caret: $caret,
+                                    prompt: TGPrompt(conversation.composerPrompt(store.t("Escribe un mensaje")), theme),
                                     focus: $focused, store: store, emoji: conversation.visibleEmoji(in: text))
-                        .lineLimit(1...6)
+                        .modifier(TGComposerLineLimit())
                         .modifier(TGAIWriterMeasure(visible: $showWriter))
                         .font(theme.font(.body))
                         .foregroundStyle(theme.text)
@@ -841,14 +1008,16 @@ struct TGModernComposer: View {
                         .padding(.leading, 16).padding(.vertical, 8)
                         .frame(minHeight: 44)
                         .accessibilityLabel(store.t("Escribe un mensaje"))
+                    TGReplyKeyboardToggle(store: store, conversation: conversation, modern: true, focused: $focused)
                     // Phase 3h: stickers and custom emoji (app.js stickerPicker, custom emoji first).
                     if conversation.composesAttachments {
                         Button {
-                            if !theme.closePicker { focused = false }
+                            if focused { hold = keyboardLift }
                             conversation.tool = .stickers(custom: true, reactTo: nil)
+                            if !theme.closePicker { focused = false }
                         } label: {
                             Image(systemName: "face.smiling").font(.system(size: 20)).foregroundStyle(theme.muted)
-                                .frame(width: 42, height: 44)
+                                .frame(width: 44, height: 44)
                         }
                         .accessibilityLabel(store.t("Custom emoji") + " / " + store.t("Stickers"))
                     }
@@ -862,6 +1031,7 @@ struct TGModernComposer: View {
                         attaching = .voice
                     }.disabled(conversation.uploading > 0)
                 } else {
+                  TGSlowWait(store: store, conversation: conversation, modern: true) {
                     // 4.3: a tap sends; holding opens the choices as the button's own menu, where it is: the
                     // button is not lifted out of the bar and the keyboard stays up (a context menu took both).
                     Menu { sendMenu } label: {
@@ -871,6 +1041,8 @@ struct TGModernComposer: View {
                             .frame(width: 44, height: 44)
                             .background(theme.strong, in: Circle())
                     } primaryAction: { if ready { Task { await conversation.submit() } } }
+                    // 5.1: ⌘↩ sends from a hardware keyboard (Return adds a line).
+                    .background { TGSendKey { if ready { Task { await conversation.submit() } } } }
                     .menuIndicator(.hidden)
                     .menuStyle(.button)
                     .buttonStyle(.plain)
@@ -879,15 +1051,19 @@ struct TGModernComposer: View {
                     .animation(theme.spring, value: ready)
                     .accessibilityLabel(store.t(conversation.editing == nil ? "Enviar" : "Save"))
                     .accessibilityActions { sendMenu }
+                  }
                 }
             }
             // Phase 3i: the format bar, under the field (the system's menu goes over the chosen words).
             TGFormatBar(store: store, conversation: conversation, choice: choice, modern: true, focused: focused) { caret = $0 }
+            TGReplyKeyboardPanel(store: store, conversation: conversation, modern: true)
         }
+        .modifier(TGReplyKeyboardFollow(conversation: conversation, focused: $focused))
         .padding(.horizontal, 8).padding(.vertical, 6)
         .background(theme.glassBars ? AnyShapeStyle(Color.clear) : theme.fill(theme.bar))
         .modifier(TGComposerText(conversation: conversation, text: $text, focus: $focused))
         .modifier(TGKeyboardDismiss(store: store, focused: $focused, modern: true))
+        .modifier(TGKeyboardHold(toolOpen: conversation.tool != nil, lift: $keyboardLift, hold: $hold))
         .tgAttachPickers(store, conversation, kind: $attaching, modern: true)
         .background { Color.clear.tgSendSheets(store, conversation, chat: chat, modern: true, sheet: $sending) }
     }
@@ -913,24 +1089,21 @@ struct TGModernComposer: View {
         }
     }
 
-    /// Once the menu has closed: two presentations cannot rise at once.
-    private func raise(_ sheet: TGSendSheet) {
-        Task {
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            sending = sheet
-        }
-    }
+    /// 5.1: at once. A menu is not a presentation, so the sheet can rise as it closes; the 350 ms wait felt slow.
+    private func raise(_ sheet: TGSendSheet) { sending = sheet }
 }
 
 /// A file, song or voice message in the bubble: an icon, its name and size, and a menu to open, save or
 /// share it (each fetches it once through the downloads). A tap opens it.
 @available(iOS 17.0, *)
 struct TGModernFileBox: View {
-    @ObservedObject var store: TGStore
+    /// 5.1: not observed (TGRowLook).
+    let store: TGStore
     let peer: Int64
     let message: TGMessage
     let ink: Color
     let quiet: Color
+    var look = TGRowLook()
     @Environment(\.tgTheme) private var theme
 
     var body: some View {

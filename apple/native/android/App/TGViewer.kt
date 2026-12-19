@@ -21,7 +21,9 @@ import android.widget.FrameLayout
 import android.widget.MediaController
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -32,6 +34,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -127,7 +130,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
@@ -214,10 +219,17 @@ class TGViewerRequest(
 /** A picture or a video the viewer can show (stickers and round videos stay in the chat). */
 val TGMessage.viewable: Boolean get() = visual && (kind == "image" || kind == "video" || kind == "gif")
 
-/** Reuse full pictures when paging back. Count decoded bytes and let them go with the viewer. */
-private class TGViewerPictures : LruCache<String, ImageBitmap>(24 * 1024 * 1024) {
+/** Reuse full pictures when paging back. Count decoded bytes and let them go with the viewer.
+ *  5.1: 24 MiB with photos decoded up to 2048 px held about one picture, so paging back flashed the thumbnail
+ *  and a spinner. Pictures are now decoded at the screen's size and the cache is an eighth of the app's heap. */
+private class TGViewerPictures : LruCache<String, ImageBitmap>(
+    (Runtime.getRuntime().maxMemory() / 8).coerceIn(24L * 1024 * 1024, 128L * 1024 * 1024).toInt()) {
     override fun sizeOf(key: String, value: ImageBitmap) = value.asAndroidBitmap().allocationByteCount
 }
+
+/** 5.1: what the viewer needs of the shell. Collecting all of it recomposed every page on any change (a toast,
+ *  the connection, a chat's unread count). */
+private data class TGViewerShell(val revision: Int, val account: String?, val inlineMedia: Boolean, val locked: Boolean)
 
 @Composable
 private fun viewerThumb(url: String): ImageBitmap? = key(url) {
@@ -260,11 +272,12 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
     val theme = LocalTGTheme.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val shell by store.state.collectAsState()
+    val shell by remember(store) {
+        store.state.map { TGViewerShell(it.revision, it.account, it.inlineMedia, it.locked) }.distinctUntilChanged()
+    }.collectAsState(store.state.value.let { TGViewerShell(it.revision, it.account, it.inlineMedia, it.locked) })
     val revision = remember(request) { shell.revision }
     val mediaClient = remember(request, store.client) { shell.account?.let(store.client::forAccount) ?: store.client }
     val navigate = LocalTGGalleryNavigation.current
-    val downloads by store.downloads.state.collectAsState()
     fun gather(known: List<TGMessage>): List<TGMessage> {
         if (request.profilePhotos != null) return request.items()
         val all = known.associateByTo(LinkedHashMap()) { it.id }
@@ -277,6 +290,8 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
     var chrome by remember { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }
     var drag by remember { mutableFloatStateOf(0f) }
+    /** The speed the finger let go at, so closing carries on from it. */
+    var release by remember { mutableFloatStateOf(0f) }
     var shown by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var exhausted by remember { mutableStateOf(false) }
@@ -316,10 +331,18 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
         if (loading || exhausted) return
         loading = true
         scope.launch {
-            val found = more()
-            entries = gather(entries)
-            loading = false
-            if (!found) exhausted = true
+            // 5.1: a page that failed to load (or a cancelled one) left the viewer «loading» for good, and an error
+            // thrown here would have closed the app; it can be asked for again from the first picture.
+            try {
+                val found = more()
+                entries = gather(entries)
+                if (!found) exhausted = true
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+            } finally {
+                loading = false
+            }
         }
     }
 
@@ -391,10 +414,18 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
 
     LaunchedEffect(Unit) { shown = true }
     LaunchedEffect(shell.revision) { if (shell.revision != revision) leave() }
+    // 5.1: a call that starts ringing is drawn under this window, so it could not be seen or answered: the viewer
+    // steps aside for it.
+    val calling by remember(store) { store.calls.state.map { it.call != null }.distinctUntilChanged() }
+        .collectAsState(store.calls.state.value.call != null)
+    val callingAtOpen = remember(request) { calling }
+    LaunchedEffect(calling) { if (calling && !callingAtOpen) leave() }
     LaunchedEffect(leaving) {
         if (!leaving) return@LaunchedEffect
         resolving?.cancel()
-        if (drag != 0f) animate(drag, if (drag > 0) travel * 1.5f else -travel * 1.5f, animationSpec = tween(if (theme.reduceMotion) 0 else 180)) { value, _ -> drag = value }
+        // 5.1: a thrown picture keeps the speed it was let go at (a spring started from it) instead of a fixed tween.
+        if (drag != 0f) animate(drag, if (drag > 0) travel * 1.5f else -travel * 1.5f, release,
+            if (theme.reduceMotion) tween(0) else spring(stiffness = Spring.StiffnessMedium, visibilityThreshold = 4f)) { value, _ -> drag = value }
         else delay(if (theme.reduceMotion) 0 else 180)
         close()
         if (store.state.value.revision == revision) afterClose?.invoke()
@@ -438,8 +469,12 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
                     Orientation.Vertical,
                     enabled = !zoomed,
                     onDragStopped = { velocity ->
-                        if (abs(drag) > with(density) { 140.dp.toPx() } || abs(velocity) > 2400f) leave()
-                        else animate(drag, 0f, animationSpec = theme.spring()) { value, _ -> drag = value }
+                        // 5.1: back to rest from the release velocity, so the picture does not stop dead first; a fling
+                        // towards the edge closes even when short, one back towards the middle does not.
+                        release = velocity
+                        val toward = velocity == 0f || (velocity > 0) == (drag > 0)
+                        if (abs(drag) > with(density) { 140.dp.toPx() } && toward || abs(velocity) > 2400f && toward) leave()
+                        else animate(drag, 0f, velocity, theme.spring()) { value, _ -> drag = value }
                     },
                 ),
             key = { entries[it].id },
@@ -489,9 +524,12 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
                             enabled = (index ?: 0) < entries.size - 1 || (request.profilePhotos != null && request.more != null && !exhausted)) { go(1) }
                     }
                     // 4.0.2: a photo of the chat that is open, which may be kept, can be edited and sent again (as Telegram).
-                    val conversation by store.conversation.state.collectAsState()
+                    // 5.1: only whether that chat is open and takes a file, not every change of the conversation.
+                    val editable by remember(request.peer) {
+                        store.conversation.state.map { it.peer == request.peer && it.attachmentRoom > 0 }.distinctUntilChanged()
+                    }.collectAsState(store.conversation.state.value.let { it.peer == request.peer && it.attachmentRoom > 0 })
                     item?.takeIf { it.kind == "image" && !it.protected && request.profilePhotos == null &&
-                        conversation.peer == request.peer && conversation.attachmentRoom > 0 && !shell.locked }?.let { photo ->
+                        editable && !shell.locked }?.let { photo ->
                         // One's own photo, outside a secret chat, can also take the edit in its own message (Telegram).
                         val own = photo.out && photo.forwarded == null && !photo.service &&
                             store.chats.state.value.chat(request.peer)?.kind != "secret"
@@ -533,11 +571,7 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val job = item?.takeIf { request.profilePhotos == null }?.let { downloads.item(request.peer, it.id) }
-                    val status = if (job != null && (job.coming || job.state == "opening" || job.state == "pausing"))
-                        store.t(job.stateKey) + if (job.coming) " " + (job.percent?.let { "$it%" } ?: job.amount) else ""
-                    else shell.toast
-                    (jumpNotice ?: status)?.let { TGDarkPill(it, modern) }
+                    TGViewerStatus(store, item?.takeIf { request.profilePhotos == null }, request.peer, jumpNotice, modern)
                     item?.caption?.takeIf { it.isNotEmpty() }?.let {
                         Text(it, style = theme.small(1f, Color.White), maxLines = 6, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp))
@@ -565,6 +599,19 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
             }
         }
     }
+}
+
+/** What saving or sharing the picture is doing, or the app's notice.
+ *  5.1: the whole viewer collected the downloads and recomposed every page at each percent; only this pill does. */
+@Composable
+private fun TGViewerStatus(store: TGStore, item: TGMessage?, peer: Long, jumpNotice: String?, modern: Boolean) {
+    val downloads by store.downloads.state.collectAsState()
+    val toast by remember(store) { store.state.map { it.toast }.distinctUntilChanged() }.collectAsState(store.state.value.toast)
+    val job = item?.let { downloads.item(peer, it.id) }
+    val status = if (job != null && (job.coming || job.state == "opening" || job.state == "pausing"))
+        store.t(job.stateKey) + if (job.coming) " " + (job.percent?.let { "$it%" } ?: job.amount) else ""
+    else toast
+    (jumpNotice ?: status)?.let { TGDarkPill(it, modern) }
 }
 
 /** A bar button: an icon in a dark circle (Moderno) or «[×]» in white (Clásico). */
@@ -630,10 +677,14 @@ private fun TGViewerPhoto(store: TGStore, thumb: String?, full: String, active: 
     var attempt by remember { mutableIntStateOf(0) }
     var failed by remember(full) { mutableStateOf(false) }
     val cached = remember(full) { pictures.get(full) }
+    // 5.1: decoded at the screen's size (at least: the sampling keeps it between one and two screens), not 2048 px.
+    val metrics = androidx.compose.ui.platform.LocalContext.current.resources.displayMetrics
+    val screen = max(metrics.widthPixels, metrics.heightPixels)
     val picture by produceState(cached, full, attempt) {
         if (value == null) {
-            val found = fetchImage(full)
-            if (found == null) failed = true else { pictures.put(full, found); value = found }
+            val found = fetchImage(full, screen)
+            // 5.1: kept only when it fits: a picture larger than the cache emptied it of every other page.
+            if (found == null) failed = true else { pictures.keep(full, found, pictures.maxSize()); value = found }
         }
     }
     var scale by remember { mutableFloatStateOf(1f) }
@@ -660,19 +711,61 @@ private fun TGViewerPhoto(store: TGStore, thumb: String?, full: String, active: 
         }
         Box(
             Modifier.fillMaxSize()
-                .pointerInput(width, height) {
+                .pointerInput(width, height, theme.reduceMotion) {
+                    // 5.1: the pinch zoomed around the middle of the picture and let go with a jump. Now the point
+                    // between the fingers stays under them, a zoomed picture keeps moving with the speed it was
+                    // let go at, and one pinched back to almost its size springs to it from where it is.
+                    val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                         zoomAnimation?.cancel()
+                        tracker.resetTracking()
+                        var moved = false
                         do {
                             val event = awaitPointerEvent()
-                            if (event.changes.count { it.pressed } > 1 || scale > 1f) {
-                                scale = (scale * event.calculateZoom()).coerceIn(1f, 5f)
-                                offset = clamp(offset + event.calculatePan())
+                            val fingers = event.changes.count { it.pressed }
+                            if (fingers > 1 || scale > 1f) {
+                                val centre = event.calculateCentroid(useCurrent = true) - Offset(width / 2, height / 2)
+                                val next = (scale * event.calculateZoom()).coerceIn(1f, 5f)
+                                val factor = next / scale
+                                offset = clamp((offset - centre) * factor + centre + event.calculatePan(), next)
+                                scale = next
+                                moved = true
                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                if (fingers == 1) event.changes.firstOrNull { it.pressed }?.let {
+                                    tracker.addPosition(it.uptimeMillis, offset)
+                                } else tracker.resetTracking()
                             }
                         } while (event.changes.any { it.pressed })
-                        if (scale < 1.05f) { scale = 1f; offset = Offset.Zero }
+                        if (!moved) return@awaitEachGesture
+                        val from = scale
+                        val start = offset
+                        if (scale < 1.05f) {
+                            zoomAnimation = scope.launch {
+                                animate(0f, 1f, animationSpec = theme.spring()) { fraction, _ ->
+                                    scale = from + (1f - from) * fraction
+                                    offset = start * (1f - fraction)
+                                }
+                            }
+                        } else if (!theme.reduceMotion) {
+                            val velocity = tracker.calculateVelocity()
+                            zoomAnimation = scope.launch {
+                                launch {
+                                    androidx.compose.animation.core.animateDecay(start.x, velocity.x,
+                                        androidx.compose.animation.core.FloatExponentialDecaySpec()) { value, _ ->
+                                        offset = clamp(Offset(value, offset.y))
+                                        if (offset.x != value) throw CancellationException()
+                                    }
+                                }
+                                launch {
+                                    androidx.compose.animation.core.animateDecay(start.y, velocity.y,
+                                        androidx.compose.animation.core.FloatExponentialDecaySpec()) { value, _ ->
+                                        offset = clamp(Offset(offset.x, value))
+                                        if (offset.y != value) throw CancellationException()
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 .pointerInput(width, height, theme.reduceMotion) {
@@ -683,7 +776,7 @@ private fun TGViewerPhoto(store: TGStore, thumb: String?, full: String, active: 
                             val start = offset
                             val end = if (target > 1f) clamp(Offset((width / 2 - point.x) * 1.5f, (height / 2 - point.y) * 1.5f), target) else Offset.Zero
                             zoomAnimation = scope.launch {
-                                animate(0f, 1f, animationSpec = tween(if (theme.reduceMotion) 0 else 250)) { fraction, _ ->
+                                animate(0f, 1f, animationSpec = theme.spring()) { fraction, _ ->
                                     scale = from + (target - from) * fraction
                                     offset = start + (end - start) * fraction
                                 }
@@ -736,7 +829,9 @@ private fun TGViewerVideo(store: TGStore, url: String, poster: String?, active: 
     var broken by remember(url) { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
     var ready by remember(url, active, attempt) { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { toggle() }) }, contentAlignment = Alignment.Center) {
+    val label = store.t("Vídeo")
+    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { toggle() }) }
+        .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
         if ((!ready || broken) && poster != null) {
             viewerThumb(poster)?.let { Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
         }
@@ -790,6 +885,7 @@ private class TGVideoView(context: Context, private val uri: Uri, private val lo
                         session?.command { pause() }
                     }
                 }
+                dropFocus()
             }
             else -> Unit
         }
@@ -797,6 +893,44 @@ private class TGVideoView(context: Context, private val uri: Uri, private val lo
     private var buffered = 0
     private var pictureWidth = 0
     private var pictureHeight = 0
+
+    // 5.1: a video with sound takes the audio focus while it plays, as in Telegram: the music of another app, or a
+    // voice message of the chat, pauses for it and goes on after it (they played over each other). A GIF does not.
+    private val audio get() = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+    private var focus: Any? = null
+    private val focusListener = android.media.AudioManager.OnAudioFocusChangeListener { change ->
+        ui.post {
+            if (change == android.media.AudioManager.AUDIOFOCUS_LOSS || change == android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                if (playing) {
+                    playing = false
+                    session?.command { pause() }
+                }
+                if (change == android.media.AudioManager.AUDIOFOCUS_LOSS) dropFocus()
+            }
+        }
+    }
+
+    private fun takeFocus() {
+        if (loop || focus != null) return
+        val manager = audio ?: return
+        focus = if (android.os.Build.VERSION.SDK_INT >= 26) {
+            android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setOnAudioFocusChangeListener(focusListener).build().also { manager.requestAudioFocus(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            manager.requestAudioFocus(focusListener, android.media.AudioManager.STREAM_MUSIC,
+                android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            focusListener
+        }
+    }
+
+    private fun dropFocus() {
+        val held = focus ?: return
+        focus = null
+        val manager = audio ?: return
+        if (android.os.Build.VERSION.SDK_INT >= 26 && held is android.media.AudioFocusRequest) manager.abandonAudioFocusRequest(held)
+        else @Suppress("DEPRECATION") manager.abandonAudioFocus(focusListener)
+    }
 
     init {
         addView(texture, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER))
@@ -879,7 +1013,7 @@ private class TGVideoView(context: Context, private val uri: Uri, private val lo
                         }
                     }
                     media.setOnBufferingUpdateListener { _, percent -> report { buffered = percent } }
-                    media.setOnCompletionListener { report { playing = false; position = duration } }
+                    media.setOnCompletionListener { report { playing = false; position = duration; dropFocus() } }
                     media.setOnErrorListener { _, _, _ -> report { failed() }; true }
                     media.setDataSource(context, uri)
                     if (!closed) media.prepareAsync()
@@ -950,6 +1084,7 @@ private class TGVideoView(context: Context, private val uri: Uri, private val lo
     fun release() {
         showRequested = false
         controller?.hide()
+        dropFocus()
         ui.removeCallbacksAndMessages(null)
         session?.close()
         prepared = false
@@ -994,11 +1129,13 @@ private class TGVideoView(context: Context, private val uri: Uri, private val lo
         resumeWhenVisible = true
         if (foreground && prepared) {
             playing = true
+            takeFocus()
             session?.command { start() }
         }
     }
     override fun pause() {
         resumeWhenVisible = false
+        dropFocus()
         if (prepared) {
             playing = false
             session?.command { pause() }

@@ -76,8 +76,9 @@ class TGProfileGallery(private val model: TGProfileModel, private val profile: T
     }
 
     fun url(id: Long, thumb: Boolean): String {
-        val row = photos.getValue(id)
         val query = mutableMapOf("peer" to model.peer.toString())
+        // 5.1: getValue threw (and closed the app) for an id the history no longer had; the current photo instead.
+        val row = photos[id] ?: Photo(id, 0, "image", current = true)
         if (row.current) {
             query["big"] = if (thumb) "0" else "1"
             query["v"] = profile.photoId ?: "current"
@@ -192,7 +193,8 @@ internal fun TGProfileToolSheets(store: TGStore, tools: TGProfileTools, profile:
                     if (ok) model.updateNote(note)
                     ok
                 }, onGone = close) {
-                TGComposeField(store.t("Note (only you can see it)"), note, { if (it.length <= 4096) note = it }, modern, lines = 4)
+                // 5.1: a paste past the limit was dropped whole; it is cut at the limit instead.
+                TGComposeField(store.t("Note (only you can see it)"), note, { note = it.take(4096) }, modern, lines = 4)
             }
         }
         "birthday" -> {
@@ -213,7 +215,11 @@ internal fun TGProfileToolSheets(store: TGStore, tools: TGProfileTools, profile:
                     val cal = date ?: Calendar.getInstance()
                     picker = DatePickerDialog(context, { _, year, month, day ->
                         date = Calendar.getInstance().apply { set(year, month, day) }
-                    }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).also { it.show() }
+                    }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).also {
+                        // 5.1: a birthday cannot be in the future.
+                        it.datePicker.maxDate = System.currentTimeMillis()
+                        it.show()
+                    }
                     Unit
                 }
                 if (modern) TextButton(choose) { Text(label ?: store.t("Birthday")) }
@@ -316,28 +322,41 @@ internal fun TGProfileActions(store: TGStore, model: TGProfileModel, profile: TG
     }
 }
 
+/** One tab's rows of a profile, kept by [TGProfileModel] while the profile is open. */
+internal class TGProfileTabPage {
+    var items by mutableStateOf(emptyList<JSONObject>())
+    var next by mutableStateOf<Any?>(0)
+    var busy by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+    /** Its first page came (or failed): until then it says «Cargando...», not «No results.». */
+    var tried by mutableStateOf(false)
+}
+
 @Composable
 internal fun TGProfileTab(store: TGStore, model: TGProfileModel, kind: String, modern: Boolean, open: (TGChat) -> Unit) {
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
-    var items by remember(model, kind) { mutableStateOf(emptyList<JSONObject>()) }
-    var next by remember(model, kind) { mutableStateOf<Any?>(0) }
-    var busy by remember(model, kind) { mutableStateOf(false) }
-    var error by remember(model, kind) { mutableStateOf<String?>(null) }
+    val page = remember(model, kind) { model.tabPages.getOrPut(kind) { TGProfileTabPage() } }
+    val items = page.items
+    val next = page.next
+    val busy = page.busy
+    val error = page.error
     suspend fun load() {
-        val offset = next ?: return
-        if (busy) return
-        busy = true
+        val offset = page.next ?: return
+        if (page.busy) return
+        page.busy = true
         try {
             val result = model.answer { model.client.api.profileTab(model.peer, kind, offset) }?.getOrNull() as? JSONObject
-            if (result == null) { error = store.state.value.toast ?: store.t("Error"); return }
-            error = null
-            items = items + result.optJSONArray("items").objects()
+            if (result == null) { page.error = store.state.value.toast ?: store.t("Error"); page.tried = true; return }
+            page.error = null
+            page.items = page.items + result.optJSONArray("items").objects()
             // Gift cursors are opaque strings. The other cursors are integers.
-            next = result.opt("next")?.takeUnless { it == JSONObject.NULL || it == offset }
-        } finally { busy = false }
+            page.next = result.opt("next")?.takeUnless { it == JSONObject.NULL || it == offset }
+            page.tried = true
+        } finally { page.busy = false }
     }
-    LaunchedEffect(model, kind) { load() }
+    // 5.1: only when the page has nothing yet (it comes back from the model when the row scrolls into view again).
+    LaunchedEffect(model, kind) { if (!page.tried) load() }
     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items.forEach { row ->
             fun text(key: String) = if (row.isNull(key)) "" else row.optString(key)
@@ -381,14 +400,14 @@ internal fun TGProfileTab(store: TGStore, model: TGProfileModel, kind: String, m
             }
         }
         when {
-            busy -> Text(store.t("Cargando..."), style = theme.small(0.9f, theme.muted))
+            busy || !page.tried -> Text(store.t("Cargando..."), style = theme.small(0.9f, theme.muted))
             error != null -> {
-                Text(error!!, style = theme.small(0.9f, theme.danger))
+                Text(error, style = theme.small(0.9f, theme.danger))
                 ProfileButton(store, "Reintentar", modern) { scope.launch { load() } }
             }
             items.isEmpty() -> Text(store.t("No results."), style = theme.small(0.9f, theme.muted))
         }
-        if (next != null && !busy && error == null) ProfileButton(store, "More", modern) { scope.launch { load() } }
+        if (next != null && !busy && error == null && page.tried) ProfileButton(store, "More", modern) { scope.launch { load() } }
     }
 }
 
@@ -471,7 +490,13 @@ internal fun TGCardHead(store: TGStore, chat: TGChat, profile: TGProfile?, name:
         val accent = card.optString("contact_accent").takeIf { it.startsWith("#") }?.let(TGTheme::hex)
         val photoId = if (!tools.model.current() || profile?.hasPhoto == false) null else profile?.photoId ?: chat.photo
         val url = photoId?.let { tools.model.client.resource("/avatar", mapOf("peer" to chat.id.toString(), "v" to it)) }
-        val picture by key(url) { produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, url) { if (url != null) value = fetchImage(url) } }
+        // 5.1: with no cache, the header flashed the initials every time the profile opened, and on a new photo or a
+        // failed load. It starts from the shared cache and keeps the picture it has until another one is ready.
+        val picture by key(chat.id) {
+            produceState(url?.let { mediaCache.get(it) }, url) {
+                value = if (url == null) null else mediaCache.get(url) ?: fetchImage(url)?.also { mediaCache.put(url, it) } ?: value
+            }
+        }
         Box(Modifier.size(size)) {
             // Centre on the avatar in either alignment. Only the header clips the pattern.
             if (band.icon != null) {
