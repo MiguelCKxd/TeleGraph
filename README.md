@@ -1,6 +1,6 @@
 # TeleGraph 5.1 para móviles, relojes y Apple TV
 
-Las aplicaciones de teléfono y reloj comparten el núcleo de escritorio de TeleGraph. Apple TV muestra las conversaciones y publicaciones que elijas compartir desde un iPhone o iPad vinculado. La versión 5.1.1 usa la compilación 1 para iOS, iPadOS, Apple Watch, Android y Wear OS. Apple TV está en la 5.1.0, compilación 1. En iPhone, iPad y Android se elige entre tres diseños: Web, Clásico y Moderno.
+Las aplicaciones de teléfono y reloj comparten el núcleo de escritorio de TeleGraph. Apple TV muestra las conversaciones y publicaciones que elijas compartir desde un iPhone o iPad vinculado. La versión 5.1.1 usa la compilación 1 para iOS, iPadOS, Apple Watch, Apple TV, Android y Wear OS. En iPhone, iPad y Android se elige entre tres diseños: Web, Clásico y Moderno.
 
 ## Preparar el código
 
