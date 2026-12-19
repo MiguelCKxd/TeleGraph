@@ -65,7 +65,7 @@ class ServerKindsTests(TestCase):
         shown = adapter.transport.shown[-1]
         self.assertEqual(shown.actions, ['default', tr('Open'), 'inline-reply', tr('Reply')])
         self.assertIn('x-kde-reply-placeholder-text', shown.hints)
-        self.assertEqual(shown.hints['desktop-entry'], ('s', 'tg-ascii'))
+        self.assertEqual(shown.hints['desktop-entry'], ('s', 'telegraph'))
         adapter.signal('NotificationReplied', (shown.id, 'respuesta sintética'))
         adapter.signal('NotificationReplied', (shown.id, 'duplicada'))           # server repeats itself
         adapter.signal('ActionInvoked', (shown.id, 'inline-reply'))
@@ -484,7 +484,7 @@ def mac_process():
 
 
 class ColdStartTests(TestCase):
-    """A card still on screen after TeleGraph quit, answered from the system (Codex, 19:2x)."""
+    """A card still on screen after TeleGraph quit, answered from the system."""
 
     def setUp(self):
         from tg_ascii import notifications
@@ -678,7 +678,7 @@ class MacStoredTargetTests(TestCase):
         adapter.targets = ReplyTargets(None)
         self.assertFalse(adapter.keeps_cards)
         adapter.targets = Mock(persistent=True)
-        self.assertTrue(adapter.keeps_cards)
+        self.assertFalse(adapter.keeps_cards)  # macOS does not hand a relaunched TeleGraph the reply
         adapter.set_locked(True)
         adapter.targets.clear.assert_called_once()
         self.assertEqual(adapter.center.removed, ['pending', 'delivered'])
@@ -715,6 +715,51 @@ class MacStoredTargetTests(TestCase):
         heard = []
         notifications.set_orphan_listener(heard.append)
         self.assertEqual(heard, [('respuesta al relanzar', 'token-frio')])
+
+    def test_mac_registers_background_reply_before_posting_and_withdraws_it_on_quit(self):
+        from tg_ascii import notifications
+        center, content = Mock(), Mock()
+        events = []
+        action = Mock()
+        category = Mock()
+        def make_action(ident, title, options, button, placeholder):
+            self.assertEqual((ident, options), ('reply', 1))
+            return action
+        def make_category(ident, actions, intents, options):
+            self.assertEqual(actions, [action])
+            category.identifier.return_value = ident
+            return category
+        def registered(categories):
+            self.assertEqual(categories, {category})
+            events.append('registered')
+        def posted(request, completion):
+            self.assertEqual(request, content)
+            content.setCategoryIdentifier_.assert_called_once_with(category.identifier())
+            events.append('posted')
+            completion(None)
+        center.setNotificationCategories_.side_effect = registered
+        center.addNotificationRequest_withCompletionHandler_.side_effect = posted
+        center.requestAuthorizationWithOptions_completionHandler_.side_effect = lambda opts, done: done(True, None)
+        api = NS(UNNotificationActionOptionAuthenticationRequired=1, UNNotificationActionOptionForeground=4,
+                 UNAuthorizationOptionAlert=1, UNUserNotificationCenter=NS(currentNotificationCenter=lambda: center),
+                 UNMutableNotificationContent=NS(alloc=lambda: NS(init=lambda: content)),
+                 UNNotificationRequest=NS(requestWithIdentifier_content_trigger_=lambda ident, obj, trigger: obj),
+                 UNTextInputNotificationAction=NS(actionWithIdentifier_title_options_textInputButtonTitle_textInputPlaceholder_=make_action),
+                 UNNotificationCategory=NS(categoryWithIdentifier_actions_intentIdentifiers_options_=make_category))
+        foundation = NS(NSBundle=NS(mainBundle=lambda: NS(bundleIdentifier=lambda: notifications.APP_ID)))
+        with patch.dict(sys.modules, {'Foundation': foundation, 'UserNotifications': api, 'objc': Mock()}), \
+                patch.object(notifications, '_mac_delegate_class', Mock()):
+            adapter = notifications.MacCenter()
+        self.assertEqual(events, ['registered'])
+        adapter.targets = NS(persistent=True, put=Mock())
+        reply = Mock()
+        reply.target = ('one', 42, 7)
+        adapter.show('Test', 'Synthetic', 'sample', Mock(), reply)
+        hub = NotificationCenter(Mock())
+        hub.adapter = adapter
+        hub.withdraw_all()
+        self.assertEqual(events, ['registered', 'posted'])
+        center.removeAllDeliveredNotifications.assert_called_once_with()  # even with a persistent store
 
     def test_install_early_does_nothing_off_macos_or_unbundled(self):
         from tg_ascii import notifications
@@ -816,3 +861,106 @@ class ColdReplyRouteTests(IsolatedAsyncioTestCase):
             DesktopPlus.notification_reply_orphaned(self.app, ('respuesta en frío', 'token-1'))
         self.backend.send_formatted.assert_not_awaited()
         self.assertEqual(self.store.peek('token-1'), ('one', 42, 7))
+
+
+class WindowsActivatorTests(TestCase):
+    """3.5: a reply typed on a Windows card after quitting reaches TeleGraph through its COM activator."""
+
+    def setUp(self):
+        from tg_ascii import notifications
+        self.notifications = notifications
+        notifications.set_orphan_listener(None)
+        self.addCleanup(notifications.set_orphan_listener, None)
+        self.addCleanup(setattr, notifications, '_windows_center', None)
+
+    def windows(self, store):
+        from collections import OrderedDict
+        from tg_ascii.notifications import WindowsCenter
+        adapter = WindowsCenter.__new__(WindowsCenter)
+        adapter.notifier, adapter.retained, adapter.targets = Mock(setting=1), OrderedDict(), store
+        return adapter
+
+    def test_reply_arguments_and_typed_text(self):
+        from tg_ascii.windows_activation import reply_of
+        self.assertEqual(reply_of('reply:abc', {'reply': 'hola'}), ('abc', 'hola'))
+        self.assertEqual(reply_of('reply', {'reply': 'hola'}), (None, 'hola'))
+        self.assertIsNone(reply_of('open', {'reply': 'hola'}))
+        self.assertIsNone(reply_of('reply:abc', {'reply': '  '}))
+        self.assertIsNone(reply_of(None, {}))
+
+    def test_registration_names_this_executable_per_user(self):
+        from tg_ascii.windows_activation import CLSID, registry_values
+        values = registry_values('C:\\Users\\qa\\TeleGraph\\TeleGraph.exe', 'org.tgas.desktop')
+        self.assertIn((f'Software\\Classes\\CLSID\\{CLSID}\\LocalServer32', None, '"C:\\Users\\qa\\TeleGraph\\TeleGraph.exe"'), values)
+        self.assertIn(('Software\\Classes\\AppUserModelId\\org.tgas.desktop', 'CustomActivator', CLSID), values)
+
+    def test_source_runs_neither_serve_nor_register(self):
+        from tg_ascii import windows_activation
+        with patch.object(sys, 'platform', 'win32'):
+            self.assertFalse(windows_activation.serve(Mock()))
+            self.assertFalse(windows_activation.register('org.tgas.desktop'))
+
+    def test_card_carries_an_opaque_token_bound_to_its_target(self):
+        from tg_ascii.notification_targets import ReplyTargets
+        store = ReplyTargets(None)
+        adapter, document, toast = self.windows(store), Mock(), Mock()
+        reply = Mock(); reply.target = ('qa-a', 42, 7)
+        modules = {'winrt.windows.data.xml.dom': NS(XmlDocument=Mock(return_value=document)),
+                   'winrt.windows.ui.notifications': NS(ToastNotification=Mock(return_value=toast), ToastActivatedEventArgs=object,
+                                                        NotificationSetting=NS(ENABLED=1)),
+                   'winrt.system': NS(unbox_string=lambda value: value)}
+        with patch.dict('sys.modules', modules):
+            adapter.show('QA', 'sintético', 'key', Mock(), reply)
+        token, = adapter.actions
+        self.assertIn(f'arguments="reply:{token}"', document.load_xml.call_args.args[0])
+        self.assertIn('activationType="foreground"', document.load_xml.call_args.args[0])
+        self.assertNotIn('qa-a', document.load_xml.call_args.args[0])
+        self.assertEqual(store.peek(token), ('qa-a', 42, 7))
+        # The WinRT event and the COM activator may both deliver the same reply: it is sent once.
+        heard = []
+        self.notifications.set_orphan_listener(heard.append)
+        event = Mock(); event.as_.return_value = NS(arguments=f'reply:{token}', user_input={'reply': 'hola'})
+        with patch.dict('sys.modules', modules):
+            toast.add_activated.call_args.args[0](None, event)
+        adapter.handle_reply(token, 'hola')
+        reply.assert_called_once_with('hola')
+        self.assertEqual(store.peek(token), self.notifications_taken())
+        self.assertEqual(heard, [('hola', token)])  # the duplicate reaches the app, which finds it taken
+
+    def notifications_taken(self):
+        from tg_ascii.notification_targets import TAKEN
+        return TAKEN
+
+    def test_cards_stay_after_quitting_only_with_activator_and_persistent_store(self):
+        adapter = self.windows(Mock(persistent=True))
+        self.assertFalse(adapter.keeps_cards)
+        adapter.activator = True
+        self.assertTrue(adapter.keeps_cards)
+        adapter.targets = Mock(persistent=False)
+        self.assertFalse(adapter.keeps_cards)
+
+    def test_lock_forgets_stored_targets(self):
+        store = Mock(persistent=True)
+        adapter = self.windows(store)
+        adapter.actions['t'] = {'reply': Mock(), 'open': None}
+        modules = {'winrt.windows.ui.notifications': NS(ToastNotificationManager=NS(history=Mock()))}
+        with patch.dict('sys.modules', modules):
+            adapter.set_locked(True)
+        store.clear.assert_called_once_with()
+        self.assertIsNone(adapter.actions['t']['reply'])
+
+    def test_activator_reply_waits_for_the_app_then_goes_to_the_center(self):
+        heard = []
+        self.notifications._activated_reply('tok-1', 'antes')
+        self.notifications.set_orphan_listener(heard.append)
+        self.assertEqual(heard, [('antes', 'tok-1')])
+        center = Mock()
+        self.notifications._windows_center = center
+        self.notifications._activated_reply('tok-2', 'después')
+        center.handle_reply.assert_called_once_with('tok-2', 'después')
+
+    def test_install_early_serves_the_activator_on_windows(self):
+        from tg_ascii import windows_activation
+        with patch.object(sys, 'platform', 'win32'), patch.object(windows_activation, 'serve') as serve:
+            self.notifications.install_early()
+        serve.assert_called_once_with(self.notifications._activated_reply)

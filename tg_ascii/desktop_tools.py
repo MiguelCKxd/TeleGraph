@@ -1,5 +1,6 @@
 """Composer formatting, audio dialogs, Telegram translation/AI and background mode."""
 from pathlib import Path
+import sys
 import tempfile
 import tkinter as tk
 from tkinter import ttk, font as tkfont
@@ -37,8 +38,14 @@ class DesktopTools:
         more.configure(command=lambda:popup_menu(self.root,self.composer_tool_actions(),anchor=more))
         more.pack(side='left')
         self.buttons.extend([emoji,more])
+        # Tk's own Control-B/I/U (move the cursor, …) must not run after the
+        # format; Command-B/I/U is the usual shortcut on macOS; Caps Lock on
+        # sends the upper-case key.
+        modifiers = ('Control', 'Command') if sys.platform == 'darwin' else ('Control',)
         for key, style in [('b', 'bold'), ('i', 'italic'), ('u', 'underline')]:
-            self.editor.bind('<Control-' + key + '>', lambda e, s=style: self.apply_format(s))
+            for modifier in modifiers:
+                for letter in (key, key.upper()):
+                    self.editor.bind(f'<{modifier}-{letter}>', lambda e, s=style: (self.apply_format(s), 'break')[1])
         self.format_tags = {}
 
     def composer_tool_actions(self):
@@ -283,6 +290,8 @@ class DesktopTools:
             state = self.account_states.get(self.ui_account, {})
             self.active, self.messages = state.get('active'), state.get('messages', [])
             self.chats, self.drafts = state.get('chats', []), state.get('drafts', {})
+            self.folder_records = state.get('folders', [])
+            self.archive_view = state.get('archive_view', False)
             if manager is not None:
                 manager.restore_account()
             self.attachment = None
@@ -325,6 +334,8 @@ class DesktopTools:
         self.audio_jobs = [job for job in self.audio_jobs if not job.done.is_set()]
         account, peer, backend = self.ui_account, self.active, self.service.backend
         window, frame = self.dialog('Audio', '520x360')
+        if recording:
+            window._replaceable_dialog = None  # Playing a voice message must not stop this recording.
         if media_lease is not None:
             media_lease.attach(window)
             media_lease.on_expire=window.destroy
@@ -365,8 +376,11 @@ class DesktopTools:
                     status.set(tr('Ready'))
                     if sending: send.configure(state='normal')
         def transmit():
-            if self.busy or self.ui_account != account or self.active != peer or sent[0]: return
-            if not chat_capabilities(self).allows(permission):
+            # The recording belongs to the chat it was made in: it is sent
+            # there even if another chat was opened meanwhile (it used to do
+            # nothing at all).
+            if self.busy or self.ui_account != account or backend is not self.service.backend or sent[0]: return
+            if not chat_capabilities(self, peer).allows(permission):
                 send.pack_forget()
                 return
             if job[0] and not job[0].done.is_set(): stop(); return
@@ -426,6 +440,7 @@ class DesktopTools:
             # The player takes ownership before the loading window closes.
             # Its title differs so dialog uniqueness cannot destroy that owner early.
             window.title(tr('Descargando...'))
+            window._replaceable_dialog = None
             self.audio_dialog(Path(path),sending=False,filename=message.filename,media_lease=lease)
             if window.winfo_exists():window.destroy()
         def failed(error):
@@ -569,6 +584,7 @@ class DesktopTools:
         # silently and reopening the app (Dock, Finder, Desktop icon) showed
         # nothing while the window was hidden. Tk calls this documented hook.
         try:
+            self.root.createcommand('::tk::mac::Quit', self.mac_quit)
             self.root.createcommand('::tk::mac::ReopenApplication', lambda *_: self.root.after(0, self.reopen_window))
         except tk.TclError:
             pass
@@ -622,13 +638,15 @@ class DesktopTools:
                 self.background = Background(lambda action: self.worker.events.put((lambda _: action(), None)), self.reopen_window, self.close, icon_path=icon)
             # run_detached signals visibility asynchronously on some platforms.
             self.root.after(300, self.hide_if_tray_ready)
+        elif sys.platform == 'darwin':
+            self.hide_if_tray_ready()
         else: self.close()
 
     def hide_if_tray_ready(self):
         if self.closed or self.closing: return
         from .app_lock import lock_on_hide,is_locked
         lock_on_hide(self)
-        if self.background and self.background.ready:
+        if sys.platform == 'darwin' or (self.background and self.background.ready):
             # 1.5.0.1: keep dialogs and chat windows as they were; hide them
             # with the main window and bring them back on reopen.
             hidden=[]

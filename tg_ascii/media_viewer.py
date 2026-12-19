@@ -151,7 +151,11 @@ def show_image(parent, path, caption='', preview_only=False, *, navigate=None, n
     window=tk.Toplevel(parent)
     window.title(tr('Visor de archivos'))
     window.configure(bg='#08100c')
-    window.geometry('820x680')
+    try:  # Small screens: never larger than the screen itself.
+        size=(min(820,int(window.winfo_screenwidth())-48),min(680,int(window.winfo_screenheight())-80))
+    except (TypeError,ValueError,tk.TclError):
+        size=(820,680)
+    window.geometry(f'{max(420,size[0])}x{max(360,size[1])}')
     label = tk.Canvas(window, bg='#08100c', highlightthickness=0)
     label.pack(fill='both', expand=True, padx=16, pady=16)
     caption_label=ttk.Label(window,text=caption,wraplength=760)
@@ -212,7 +216,10 @@ def show_image(parent, path, caption='', preview_only=False, *, navigate=None, n
             label.coords('picture',pan[0]-shown_pan[0],pan[1]-shown_pan[1])
             if timer is None and renderer.count>1:
                 timer=window.after(max(40,duration),advance)
-        except (EOFError, OSError, ValueError, ImportError, tk.TclError) as error:
+        except Exception as error:
+            # Pillow's DecompressionBombError and some decoder errors are plain
+            # Exceptions: show the message instead of a blank viewer that
+            # repeats the error on every resize.
             handler=getattr(window,'_media_error',None)
             if handler is not None and handler(error):return
             from .app_dialogs import messagebox
@@ -259,7 +266,10 @@ def show_image(parent, path, caption='', preview_only=False, *, navigate=None, n
             if abs(dx)>=70 and abs(dx)>abs(dy)*1.5:navigate(1 if dx<0 else -1)
         drag[0]=None
     label.bind('<ButtonRelease-1>',release)
-    controls=ttk.Frame(window); controls.pack(pady=4)
+    from .scrolling import FlowFrame
+    # Wraps onto a second row instead of cutting off "Full screen" and
+    # "Open with system viewer" in longer languages or narrow windows.
+    controls=FlowFrame(window); controls.pack(fill='x',padx=16,pady=4)
     def step(direction):
         # Arrows move a zoomed picture; at fit they browse the gallery.
         if scale[0]>1.05:

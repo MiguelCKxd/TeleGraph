@@ -116,12 +116,35 @@ class TelegramActions:
         await self.resolve_missing_senders(messages)
         return [self.message(m) for m in messages]
 
+    async def search_chat(self, peer, query, offset=0, limit=50):
+        """5.1.1: one page of a search inside a chat, newest first, as Telegram's own search bar shows it.
+
+        Returns {'messages': [...], 'total': matches in the whole chat (None when unknown), 'more': bool}.
+        ``offset`` is the id of the oldest message of the previous page."""
+        query = ' '.join(str(query or '').split())[:256]
+        if not query:
+            return {'messages': [], 'total': 0, 'more': False}
+        limit = max(1, min(100, int(limit)))
+        from .secret_chats import is_secret_peer
+        if is_secret_peer(peer):
+            rows = self.secret_chats.search_messages(peer, query, 'all', offset)[:limit]
+            return {'messages': rows, 'total': None, 'more': len(rows) >= limit}
+        page = await self.client.get_messages(peer, search=query, limit=limit, offset_id=int(offset or 0))
+        total = getattr(page, 'total', None)  # Telegram counts the matches of the whole chat.
+        found = [item for item in page if isinstance(item, types.Message)]
+        await self.resolve_missing_senders(found)
+        messages = [self.message(m) for m in found]
+        return {'messages': messages, 'total': total if isinstance(total, int) else None,
+                'more': len(page) >= limit}
+
     async def save_contact(self, peer, first, last='', phone=''):
         if not first.strip(): raise ValueError(tr('El nombre es obligatorio.'))
         entity = await self.client.get_entity(peer)
         if not isinstance(entity, types.User): raise ValueError(tr('Choose a person, not a channel or group.'))
         # An empty phone preserves the ability to add a contact by username.
         await self.client(functions.contacts.AddContactRequest(entity, first.strip(), last.strip(), phone.strip(), add_phone_privacy_exception=False))
+        from .contact_facts import forget_saved_dates
+        forget_saved_dates(self.client)
         return entity
 
     async def mute_chat(self, peer, muted, duration=None):

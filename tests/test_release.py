@@ -93,7 +93,7 @@ class DistributionTests(unittest.TestCase):
                 self.assertEqual(release.runtime_tls_data(), [])
                 (root / 'unrelated-private.pem').write_text('must not be packaged', encoding='utf-8')
                 self.assertEqual(release.runtime_tls_data(), [])
-                policy = root / 'codex-rejected-cas.pem'
+                policy = root / 'runtime-rejected-cas.pem'
                 policy.write_text('synthetic public TLS policy', encoding='utf-8')
                 self.assertEqual(release.runtime_tls_data(), ['--add-data', str(policy) + os.pathsep + '.'])
 
@@ -131,7 +131,7 @@ class DistributionTests(unittest.TestCase):
                 (source / 'tg_ascii' / name).write_text('must not be copied', encoding='utf-8')
             with patch.object(release, 'ROOT', source):
                 release.stage_source(staged, (12345, 'b' * 32))
-            files = {str(p.relative_to(staged)) for p in staged.rglob('*') if p.is_file()}
+            files = {p.relative_to(staged).as_posix() for p in staged.rglob('*') if p.is_file()}
             expected = {'tg_ascii/' + name for name in release.SOURCE_MODULES}
             expected |= {'run.py', 'tg_ascii/_app_credentials.py'}
             expected |= {'tg_ascii/assets/' + name for name in release.ASSETS}
@@ -173,10 +173,10 @@ class DistributionTests(unittest.TestCase):
                     self.assertIn('--windowed', command)
                     self.assertEqual(Path(kwargs['env']['PYINSTALLER_CONFIG_DIR']).parent, Path(kwargs['cwd']).parent)
                     self.assertNotIn('--console', command)
-                    app = Path(command[command.index('--distpath') + 1]) / 'TG-ASCII'
+                    app = Path(command[command.index('--distpath') + 1]) / 'TeleGraph'
                     (app / '_internal' / 'wcwidth').mkdir(parents=True)
                     (app / '_internal' / 'wcwidth' / '_wcwidth_c.pyd').write_bytes(b'locked fixture')
-                    (app / 'TG-ASCII.exe').write_bytes(b'fake exe for archive test')
+                    (app / 'TeleGraph.exe').write_bytes(b'fake exe for archive test')
                     return SimpleNamespace(returncode=int(compiler_fails), stdout='original compiler error' if compiler_fails else '')
                 report = Path(command[command.index('--self-test') + 1])
                 import json
@@ -198,10 +198,11 @@ class DistributionTests(unittest.TestCase):
                     self.assertEqual(list((base / 'output').glob('*.zip')), [])
                 else:
                     archive = release.build(base / 'output', demo_only=True, keep_app=True)
-                    self.assertTrue((archive.with_suffix('') / 'TG-ASCII.exe').exists())
+                    self.assertTrue((archive.with_suffix('') / 'TeleGraph.exe').exists())
                     with zipfile.ZipFile(archive) as bundle:
                         self.assertIsNone(bundle.testzip())
-                        self.assertTrue(any(name.endswith('/TG-ASCII.exe') for name in bundle.namelist()))
+                        self.assertTrue(any(name.endswith('/TeleGraph.exe') for name in bundle.namelist()))
+                        self.assertFalse(any('TG-ASCII' in name for name in bundle.namelist()))
                 # The lock was actually exercised; cleanup removed everything
                 # it could while leaving the locked extension for the OS.
                 self.assertTrue(list(base.rglob('_wcwidth_c.pyd')))

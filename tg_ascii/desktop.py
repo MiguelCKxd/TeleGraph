@@ -268,7 +268,7 @@ class Desktop(DesktopFeatures):
         root.bind('<Map>', lambda event: schedule_read(self, 200) if event.widget is root else None, add='+')
         watch_reading(self)
         if sys.platform == 'darwin':
-            root.bind('<Command-q>', lambda _: self.close())
+            root.bind('<Command-q>', self.mac_quit)
             root.bind('<Command-w>', lambda _: self.close() if linked_owner is not None else self.window_close())
             if linked_owner is None:
                 self._install_macos_dock_handler()
@@ -360,8 +360,9 @@ class Desktop(DesktopFeatures):
                   foreground=[('disabled', MUTED), ('selected', GREEN)])
         style.configure('TSpinbox', fieldbackground=PANEL, foreground=GREEN,
                         insertcolor=GREEN, arrowcolor=GREEN, bordercolor=LINE)
+        # Other lists keep this height; the chat list has its own style (Chats.Treeview, «Tamaño de los chats»).
         style.configure('Treeview', background=PANEL, fieldbackground=PANEL,
-                        foreground=GREEN, rowheight=26 if self.preferences.values['compact'] else 38, bordercolor=LINE)
+                        foreground=GREEN, rowheight=38, bordercolor=LINE)
         style.map('Treeview', background=[('selected', colors['selected'])], foreground=[('selected', colors['text'])])
         style.configure('Vertical.TScrollbar', background=LINE, troughcolor=BG,
                         bordercolor=BG, arrowcolor=GREEN)
@@ -398,7 +399,7 @@ class Desktop(DesktopFeatures):
         self._idle_pumps=idle
         self.root.after(8 if processed else 30 if idle<34 else 50, self.pump)
 
-    def call(self, coroutine, success, status, failure=None, timeout=90):
+    def call(self, coroutine, success, status, failure=None, timeout=90, blocking=True, grace=True):
         if getattr(self,'closed',False) or getattr(self,'closing',False) or getattr(self.worker,'_stopping',False) is True:
             # Do this before creating bounded(): closing that wrapper without
             # starting it would otherwise leave the captured coroutine unawaited.
@@ -409,11 +410,16 @@ class Desktop(DesktopFeatures):
         # token, and after BUSY_UI_GRACE seconds the UI is unlocked even if the
         # network never answers (the operation keeps running; its callbacks
         # still arrive and still check that their chat/account is current).
+        # A non-blocking call (opening a chat) only shows its status: the
+        # composer, the chat list and the menus stay usable meanwhile.
         tokens=self.__dict__.setdefault('_busy_tokens',set())
-        token=object();tokens.add(token)
-        self.busy = True
+        token=object()
+        if blocking:
+            tokens.add(token)
+            self.busy = True
         self.status.set(status)
-        self.update_controls()
+        if blocking:
+            self.update_controls()
         def release():
             if token not in tokens:return
             tokens.discard(token)
@@ -433,13 +439,14 @@ class Desktop(DesktopFeatures):
                 self.show_error(exc)
         async def bounded():return await asyncio.wait_for(coroutine,timeout)
         future=self.worker.submit(bounded(), done, failed)
-        def grace():
+        def grace_expired():
             if token in tokens and not getattr(self,'closed',False):
                 release()
                 try:self.status.set(tr('Sin conexion') if self.connection_offline() else status)
                 except Exception:pass
-        try:self.root.after(int(BUSY_UI_GRACE*1000),grace)
-        except (tk.TclError,RuntimeError,AttributeError):pass
+        if blocking and grace:
+            try:self.root.after(int(BUSY_UI_GRACE*1000),grace_expired)
+            except (tk.TclError,RuntimeError,AttributeError):pass
         def release_unstarted(result):
             # Shutdown may cancel bounded before it first runs, so its body or
             # finally block cannot release the inner operation in that case.
@@ -669,15 +676,17 @@ class Desktop(DesktopFeatures):
             # The chat layout also keeps a minimum message area (viewport.minimum).
             need_h = max(content.winfo_reqheight(), self.viewport.minimum[1]) + chrome_h + 2
             need_w = max(self.root.winfo_width(), min(content.winfo_reqwidth(), self.viewport.minimum[0]) + chrome_w)
-            limit_h = self.root.winfo_screenheight() - 90
-            limit_w = self.root.winfo_screenwidth() - 40
+            from .monitors import window_area
+            left, top, right, bottom = window_area(self.root)  # Keep it on its own monitor.
+            limit_h = bottom - top - 90
+            limit_w = right - left - 40
             height = min(limit_h, max(self.root.winfo_height(), need_h))
             width = min(limit_w, need_w)
             if (width, height) == (self.root.winfo_width(), self.root.winfo_height()):
                 return
             self._expected_size = (width, height)
-            x = min(max(0, self.root.winfo_x()), max(0, self.root.winfo_screenwidth() - width - 8))
-            y = min(max(0, self.root.winfo_y()), max(0, self.root.winfo_screenheight() - height - 60))
+            x = min(max(left, self.root.winfo_x()), max(left, right - width - 8))
+            y = min(max(top, self.root.winfo_y()), max(top, bottom - height - 60))
             self.root.geometry(f'{width}x{height}+{x}+{y}')
         except tk.TclError:
             pass
@@ -802,6 +811,7 @@ class Desktop(DesktopFeatures):
         self.remove_button = ttk.Button(attachment_bar, text=tr('Quitar archivo'), command=self.remove_attachment)
         from .composer import Composer
         self.editor = Composer(conversation, self, height=2, bg=PANEL, fg=GREEN, font=FONT,
+            undo=True, autoseparators=True, maxundo=200,
             insertbackground=GREEN, wrap='word', relief='flat', padx=8, pady=5,
             highlightbackground=LINE, highlightthickness=1, selectbackground=LINE)
         self.editor.pack(fill='x', pady=(4, 4))
@@ -827,6 +837,10 @@ class Desktop(DesktopFeatures):
         self.setup_tools(conversation)
         self.build_feature_controls(sidebar, conversation)
         self.root.bind('<Control-o>', lambda _: self.pick_attachment())
+        # Tk's Text class turns Control-O into a new line before the window
+        # binding runs: in the composer, attach and stop there.
+        self.editor.bind('<Control-o>', lambda _: (self.pick_attachment(), 'break')[1])
+        self.editor.paste_without_text = self.paste_clipboard_files
         if sys.platform == 'darwin':
             self.root.bind('<Command-o>', lambda _: self.pick_attachment())
         self.root.bind('<F5>', lambda _: self.refresh(reconnect=True))
@@ -890,9 +904,13 @@ class Desktop(DesktopFeatures):
         if getattr(self, '_chat_only', False):
             self.refresh_chat_window(reconnect)
             return
-        if getattr(self,'_refresh_pending',False):return
         account=self.ui_account;backend=self.service.backend
-        self._refresh_pending=True
+        # A request still running for another account (switched meanwhile)
+        # must not hold back this account's list: its answer is dropped anyway.
+        pending=getattr(self,'_refresh_pending',False)
+        if pending and getattr(self,'_refresh_scope',None)==(account,backend):return
+        self._refresh_pending=True;self._refresh_scope=(account,backend)
+        token=self._refresh_token=object()
         async def fetch():
             if not self.demo:
                 if reconnect:
@@ -901,8 +919,11 @@ class Desktop(DesktopFeatures):
                     await self.service.recover(account)
             return await asyncio.gather(asyncio.wait_for(backend.chats(),45),asyncio.wait_for(backend.folders(),15))
         def current():return account==self.ui_account and backend is self.service.backend and getattr(self,'stage','ready')=='ready' and not self.closed and not self.closing
+        def settle():
+            # Only the newest request releases the flag.
+            if getattr(self,'_refresh_token',token) is token:self._refresh_pending=False
         def loaded(result):
-            self._refresh_pending=False
+            settle()
             if not current():return
             selected=next((item for item in self.chats if item.id==self.active),None)
             self.chats,self.folder_records=result
@@ -921,7 +942,7 @@ class Desktop(DesktopFeatures):
             from .offline_store import schedule_save
             schedule_save(self)
         def failed(exc):
-            self._refresh_pending=False
+            settle()
             if not current():return
             from .pending_actions import transport_failure
             if transport_failure(exc) or self.connection_offline():
@@ -948,7 +969,14 @@ class Desktop(DesktopFeatures):
         from telethon import utils
         pins={utils.get_peer_id(p):i for i,p in enumerate(folder.pinned_peers)} if folder else {}
         local_rank = {peer: i for i, peer in enumerate(self.local_pins.values.get(self.ui_account, ())) if peer in local_pins}
-        tails, emoji_rows = {}, {}
+        tails, emoji_rows, previews, tag_lines = {}, {}, {}, {}
+        # 5.1.1: «Tamaño de los chats»: photo and space by percentage, the lines of the last message
+        # apart, and a text size that makes the name, the folder tags and those lines fit the row.
+        backend = getattr(getattr(self, 'service', None), 'backend', None)
+        tags_on = bool(getattr(backend, 'folder_tags_enabled', False))
+        from .chat_list_size import metrics as list_metrics, known_previews as previews_of
+        size = list_metrics(self.preferences.values, tags_on)
+        known_previews = previews_of(backend)
         for chat in sorted(self.chats, key=lambda c: (local_rank.get(c.id, len(local_rank)), pins.get(c.id,len(pins)) if folder else not c.pinned)):
             if not in_chat_list(chat, folder, compiled, archive_view):
                 continue
@@ -959,25 +987,41 @@ class Desktop(DesktopFeatures):
                 from .interface_layout import caption
                 badge += caption(' [Draft]', ' [Borrador]')
             from .chat_activity import mark as activity_mark
-            tail = activity_mark(self, chat) + badge + self.folder_tags_text(chat)
-            if hasattr(self, 'folder_tag_docs'):
-                emoji_rows[str(chat.id)] = self.folder_tag_docs(chat)
+            tail = activity_mark(self, chat) + badge
+            if tags_on:
+                # Folder tags have their own line under the last message, as in Telegram.
+                tag_lines[str(chat.id)] = self.folder_tags_text(chat).strip()
+                if hasattr(self, 'folder_tag_docs'):
+                    emoji_rows[str(chat.id)] = self.folder_tag_docs(chat)
             rows.append((str(chat.id),self.chat_selection_prefix(chat.id)+('[L] ' if chat.id in local_pins else '[*] ' if (chat.id in pins if folder else chat.pinned) else '') + self.text_display(chat.name, True) + tail))
             tails[str(chat.id)] = tail
-        from .tree_fit import fit_column, wrap_label, text_width, fit_row_height
+            previews[str(chat.id)] = self.text_display(known_previews.get(chat.id, ''), True)
+        from .tree_fit import fit_column, wrap_label, text_width, fit_row_height, preview_lines, reserve_lines
+        linespace = self.chat_list_font(size['scale'])
+        self.chat_list._avatar_px = size['avatar']
         width=text_width(self.chat_list)
-        self.chat_list._full_labels={ident:label for ident,label in rows}
-        compact=bool(self.preferences.values.get('compact'))
+        self.chat_list._full_labels={ident:label+('\n'+previews[ident] if previews.get(ident) else '')+('\n'+tag_lines[ident] if tag_lines.get(ident) else '') for ident,label in rows}
         laid_out=self.chat_list.winfo_width()>1
-        if compact and laid_out:
-            # Compact list: long rows continue on more lines (counter kept).
-            rows=[(ident,wrap_label(self.chat_list,label,width,keep=tails.get(ident,''))) for ident,label in rows]
-        # Normal list: one line; the column grows and scrolls left/right.
-        # Not laid out yet: draw plain rows; <Configure> re-wraps at the real
-        # width. Wrapping at 1 px changed the list's requested width and moved
-        # the divider (compact list looked resized in 1.5.0).
+        limit=width if laid_out else None
+        def one_line(text, keep=''):
+            # Every line stays in the visible width: a long name ends in «…» before its counters.
+            if laid_out:
+                return wrap_label(self.chat_list,text,width,max_lines=1,keep=keep)
+            return text
+        # Not laid out yet: plain rows; <Configure> draws them again at the real width.
+        # Every row reserves the lines of the setting (as Telegram does), so all rows are equally tall
+        # and their text starts at the same height, with or without tags or a long last message.
+        built=[]
+        for ident,label in rows:
+            lines=[one_line(label,tails.get(ident,''))]
+            lines.append(reserve_lines(preview_lines(self.chat_list,previews.get(ident,''),limit,size['lines']),size['lines']))
+            if tags_on:
+                lines.append(preview_lines(self.chat_list,tag_lines.get(ident,''),limit,1))
+            built.append((ident,'\n'.join(lines)))
+        rows=built
         self._chat_list_wrap_width=width if laid_out else None
-        fit_row_height(self.chat_list,[label for _,label in rows],self.preferences.values.get('chat_row_height') or (26 if compact else 38),'Chats.Treeview')
+        from .chat_list_size import row_height
+        fit_row_height(self.chat_list,[label for _,label in rows],row_height(self.preferences.values,linespace,tags_on),'Chats.Treeview',padding=2*size['padding'])
         sync_tree_rows(self.chat_list,rows)
         if laid_out:fit_column(self.chat_list,(label for _,label in rows))
         if getattr(self, 'row_emoji', None) is not None:
@@ -1035,6 +1079,11 @@ class Desktop(DesktopFeatures):
             # first unread before reading anything (released in loaded/failed).
             self._read_hold_until = time.monotonic() + 8.0
         self.active, self.messages = chat_id, list(cached) if cached else []
+        self._jumped = False  # A jump to an old message belonged to the previous chat.
+        self._history_loading = (account, chat_id)
+        # 5.1.1: a search belongs to the chat it was opened in.
+        from .desktop_chat_search import close_search
+        close_search(self)
         # 3.5: a forum shows its topics in this window at once; other chats hide them.
         from .desktop_forums import chat_selected
         chat_selected(self, chat_id)
@@ -1046,6 +1095,7 @@ class Desktop(DesktopFeatures):
             if (self.active != chat_id or self.ui_account != account
                     or getattr(self, '_history_request_token', None) is not request_token):
                 return  # The user moved on while this chat was loading.
+            self._history_loading = None
             merged = {m.id: m for m in messages + [m for m in self.messages if not cached or m.id > max((c.id for c in messages), default=0)]}
             from .telegram_extras import reconcile_history
             self.messages = reconcile_history(merged.values(), self._history_changes, chat_id)[-200:]
@@ -1086,6 +1136,7 @@ class Desktop(DesktopFeatures):
                 return
             self._history_key, self._history_changes = None, []
             self._read_hold_until = 0
+            self._history_loading = None
             if cached and self.active == chat_id and self.ui_account == account:
                 # Keep the chat open on what we already have; writing still works
                 # (messages wait in the send queue) and Refresh reloads it.
@@ -1094,12 +1145,24 @@ class Desktop(DesktopFeatures):
                 return
             if self.active != chat_id or self.ui_account != account:
                 return
+            # Opening no longer locks the composer: keep what was typed here.
+            typed = self.editor.get('1.0', 'end-1c')
+            if typed.strip() or self.attachment is not None:
+                self.drafts[chat_id] = (typed, self.attachment)
+            if old_id is not None and not old_messages:
+                # The previous chat had not loaded either (quick switching):
+                # going back to an empty view helps nobody. Stay here.
+                self.render_messages()
+                self.show_error(exc)
+                return
             self.active, self.messages = old_id, old_messages
             self.restore_draft()
             self.render_chats()
             self.render_messages()
             self.show_error(exc)
-        self.call(self.service.backend.history(chat_id), loaded, tr('Cargando mensajes...'), failed, timeout=45)
+        # Not blocking: another chat can be chosen (the late answer of this
+        # one is ignored by its token) and the composer takes text at once.
+        self.call(self.service.backend.history(chat_id), loaded, tr('Cargando mensajes...'), failed, timeout=45, blocking=False)
 
     def restore_draft(self):
         manager = getattr(self, 'draft_manager', None)
@@ -1118,6 +1181,8 @@ class Desktop(DesktopFeatures):
             self.title.set(self.text_display(chat.name, True) if chat else tr('Elige un chat'))
             if hasattr(self.editor, 'edit_modified'):
                 self.editor.edit_modified(False)
+            if hasattr(self.editor, 'edit_reset'):
+                self.editor.edit_reset()  # Undo never brings back another chat's draft.
             if hasattr(self, 'pending_strip'): self.render_pending()
         finally:
             if manager is not None:
@@ -1129,8 +1194,17 @@ class Desktop(DesktopFeatures):
                 getattr(self, '_history_key', None) == (self.ui_account, chat_id)):
             self._history_incoming[message.id] = message
         duplicate = chat_id == self.active and any(m.id == message.id for m in self.messages)
-        if chat_id == self.active and not duplicate:
-            follow = (self.bubble_view if getattr(self,'_canvas_chat_view',self.preferences.values['bubbles']) and hasattr(self,'bubble_view') else self.history).yview()[1] >= 0.98
+        if chat_id == self.active and not duplicate and getattr(self, '_jumped', False):
+            # Reading an old part of the chat: a new message would be drawn
+            # right after it, with a gap nobody can see. ↓ loads the latest;
+            # a message of one's own goes there at once.
+            from .scrolling import near_bottom
+            view = self.bubble_view if getattr(self, '_canvas_chat_view', False) and hasattr(self, 'bubble_view') else self.history
+            if (message.outgoing or near_bottom(view)) and hasattr(self, 'latest_messages'):
+                self.latest_messages()
+        elif chat_id == self.active and not duplicate:
+            from .scrolling import near_bottom
+            follow = near_bottom(self.bubble_view if getattr(self,'_canvas_chat_view',self.preferences.values['bubbles']) and hasattr(self,'bubble_view') else self.history)
             window_size=max(200,len(self.messages))
             self.messages = sorted(self.messages + [message], key=lambda m: m.id)
             # Keep the live tail bounded while preserving extra pages explicitly
@@ -1140,6 +1214,7 @@ class Desktop(DesktopFeatures):
             if hasattr(self, 'preview_cache'):
                 from .read_visibility import schedule as schedule_read
                 schedule_read(self, 300)
+        previewed = not duplicate and self.remember_chat_preview(chat_id, message)
         if not message.outgoing and not duplicate:
             for chat in self.chats:
                 if chat.id == chat_id:
@@ -1147,7 +1222,48 @@ class Desktop(DesktopFeatures):
                     if hasattr(self, 'chat_list') and self.chat_list.exists(str(chat.id)):
                         from .chat_activity import mark as activity_mark
                         self.render_chats()
+                        previewed = False
                     break
+        if previewed and hasattr(self, 'chat_list') and self.chat_list.exists(str(chat_id)):
+            self.render_chats()
+
+    def chat_list_font(self, k):
+        """5.1.1: the chat list's own font, the app's text size times ``k``; returns its line height."""
+        from .chat_list_size import scaled_font_size
+        from .tree_fit import _measure
+        family = getattr(self, 'font_family', None) or FONT[0]
+        font = (family, scaled_font_size(self.preferences.values.get('font_size', FONT[1]), k))
+        style_root = self._linked_owner.root if getattr(self, '_linked_owner', None) is not None else self.root
+        try:
+            style = ttk.Style(style_root)
+            if getattr(style_root, '_chat_list_font', None) != font:
+                style.configure('Chats.Treeview', font=font)
+                style_root._chat_list_font = font
+            if str(self.chat_list.cget('style')) != 'Chats.Treeview':
+                self.chat_list.configure(style='Chats.Treeview')
+            if getattr(self.chat_list, '_chat_list_font', None) != font:
+                # Measure again with the new font (each window's list keeps its own measurements).
+                self.chat_list.__dict__.pop('_fit_cache', None)
+                self.chat_list._chat_list_font = font
+            return _measure(self.chat_list)['font'].metrics('linespace')
+        except tk.TclError:
+            return 0
+
+    def remember_chat_preview(self, chat_id, message):
+        """5.1.1: a new message becomes the last-message line of its chat; True when it changed."""
+        backend = getattr(getattr(self, 'service', None), 'backend', None)
+        if backend is None or getattr(message, 'service', False) and not getattr(message, 'text', ''):
+            return False
+        from .chat_list_size import known_previews, message_preview
+        previews = known_previews(backend, create=True)
+        if previews is None:
+            return False
+        chat = next((item for item in self.chats if item.id == chat_id), None)
+        text = message_preview(message, group=getattr(chat, 'kind', '') == 'group', you=tr('Tu'))
+        if previews.get(chat_id) == text:
+            return False
+        previews[chat_id] = text
+        return True
 
     def request_message_render(self,follow=False):
         """Collapse bursts of Telegram updates into one frame without dropping data."""
@@ -1166,6 +1282,7 @@ class Desktop(DesktopFeatures):
         """Retain unchanged native-text messages; redraw the changed suffix only."""
         if not isinstance(self.history,tk.Text) or not self.messages or getattr(self,'selection_kind',None):return False
         from .translated_view import presentation, clear_buttons
+        from .rtl_ui import align_message
         from .animated_emojis import animated_content, ensure_pack
         from .bubbles import message_signature
         from .advanced_features import feature_enabled
@@ -1180,7 +1297,8 @@ class Desktop(DesktopFeatures):
         context=(self.history,self.ui_account,self.active,self.font_family,feature_enabled(self,'links'),
                  tuple(sorted(self.preferences.values.items())))
         state=getattr(self,'_plain_render_state',None)
-        position=self.history.yview()[0]
+        from .scrolling import text_anchor,restore_text_anchor
+        position=self.history.yview()[0];anchor=None if follow else text_anchor(self.history)
         self.history.configure(state='normal')
         from .day_separators import day_headers
         headers=day_headers(self.messages)
@@ -1229,7 +1347,9 @@ class Desktop(DesktopFeatures):
                 ('sender',f'sender_profile_{message.id}'),
                 (' ✓✓' if message.read else ' ✓' if message.outgoing else '')+'\n','sender')
             before=getattr(self,'_link_counter',0)
+            body_start=self.history.index('end-1c')
             self.insert_message_content(message)
+            align_message(self.history,body_start,'end-1c',getattr(message,'text',''))
             self.history.insert('end','\n')
             self.history.tag_add(f'msg_{message.id}',start,'end-1c')
             links=tuple(f'link_{number}' for number in range(before+1,getattr(self,'_link_counter',0)+1))
@@ -1240,7 +1360,7 @@ class Desktop(DesktopFeatures):
         align_text(self.history)
         self.history.configure(state='disabled')
         if follow:self.history.see('end')
-        else:self.history.yview_moveto(position)
+        else:restore_text_anchor(self.history,anchor,position)  # The message being read stays put.
         self.schedule_translations();self.update_modern_view(follow);ensure_pack(self)
         return True
 
@@ -1253,7 +1373,11 @@ class Desktop(DesktopFeatures):
     def render_messages(self, follow=True):
         from .desktop_forums import sync_pane
         sync_pane(self)
-        self.history.configure(spacing2=self.preferences.values.get('message_line_spacing',0))
+        from .rtl_ui import align_message
+        spacing=self.preferences.values.get('message_line_spacing',0)
+        # Setting a line option re-measures the whole Text: only when it changes.
+        if getattr(self.history,'_line_spacing',None)!=spacing:
+            self.history.configure(spacing2=spacing);self.history._line_spacing=spacing
         if hasattr(self, 'preview_cache') and getattr(self, 'active', None) is not None and not getattr(self, 'closing', False):
             # Every draw (classic, incremental or canvas) re-checks what is on
             # screen once it has settled (1.5.0.1).
@@ -1263,6 +1387,8 @@ class Desktop(DesktopFeatures):
         from .animated_emojis import animated_content, ensure_pack
         job=getattr(self,'_message_render_job',None)
         if job is not None:job.cancel()
+        # A message that arrived at the bottom a moment ago still follows.
+        follow=bool(follow or getattr(self,'_message_render_follow',False))
         self._message_render_follow=False
         from .interface_background import chat_backdrop
         from .visual_effects import text_effects_enabled
@@ -1287,6 +1413,8 @@ class Desktop(DesktopFeatures):
                 return
         self._classic_rendered=True
         previews = []
+        from .scrolling import text_anchor, restore_text_anchor
+        anchor = None if follow or not hasattr(self.history, 'mark_previous') else text_anchor(self.history)
         if hasattr(self.history, 'mark_names'):
             for mark in self.history.mark_names():
                 if mark.startswith(('preview_', 'message_')): self.history.mark_unset(mark)
@@ -1327,8 +1455,10 @@ class Desktop(DesktopFeatures):
             self.history.insert('end', (' ✓✓' if message.read else ' ✓' if message.outgoing else '') + (' ↪ #' + str(message.reply_to_id) if message.reply_to_id else '') + '\n', 'sender')
             body, translation_key, translation_label = presentation(self, message)
             body=animated_content(self,body) if hasattr(self,'preferences') else body
+            body_start = self.history.index('end-1c')
             if hasattr(self, 'insert_message_content'): self.insert_message_content(body)
             else: self.history.insert('end', self.text_display(body.text) + '\n', 'outgoing' if message.outgoing else '')
+            align_message(self.history, body_start, 'end-1c', getattr(body, 'text', ''))
             insert_button(self, translation_key, translation_label)
             if message.media:
                 tag = f'media_{message.id}'
@@ -1355,6 +1485,8 @@ class Desktop(DesktopFeatures):
         self.history.configure(state='disabled')
         if follow:
             self.history.see('end')
+        elif anchor is not None:
+            restore_text_anchor(self.history, anchor, position)
         else:
             self.history.yview_moveto(position)
         for item in previews: self.schedule_preview(*item)
@@ -1517,6 +1649,8 @@ class Desktop(DesktopFeatures):
             self.editor.delete('1.0', 'end')
             if hasattr(self.editor, 'edit_modified'):
                 self.editor.edit_modified(False)
+            if hasattr(self.editor, 'edit_reset'):
+                self.editor.edit_reset()
             self.attachment = None
             self.update_attachment()
         self.drafts.pop(chat_id, None)
@@ -1816,7 +1950,7 @@ def _start_instance_server(root, data_dir):
 
 
 def run_desktop(demo=False, configure=False):
-    # Linux: a stable window class, so docks group the window with tg-ascii.desktop.
+    # Linux: a stable window class, so docks group the window with telegraph.desktop.
     if sys.platform == 'win32':
         from .windows_launcher import identify_process
         identify_process()

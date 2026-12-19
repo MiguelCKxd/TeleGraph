@@ -93,13 +93,16 @@ def _modal(parent, title, size=None, kind=None):
 def _center(window, parent):
     window.update_idletasks()
     try:
+        from .monitors import window_area
         if parent is not None and parent.winfo_viewable():
             x = parent.winfo_rootx() + (parent.winfo_width() - window.winfo_reqwidth()) // 2
             y = parent.winfo_rooty() + (parent.winfo_height() - window.winfo_reqheight()) // 3
+            left, top = window_area(parent)[:2]  # Stay on the parent's monitor.
         else:
             x = (window.winfo_screenwidth() - window.winfo_reqwidth()) // 2
             y = (window.winfo_screenheight() - window.winfo_reqheight()) // 3
-        window.geometry(f'+{max(0, x)}+{max(0, y)}')
+            left = top = 0
+        window.geometry(f'+{max(left, x)}+{max(top, y)}')
     except tk.TclError:
         pass
 
@@ -152,7 +155,15 @@ def _builtin_box(icon, buttons, title=None, message=None, **options):
         widgets.append((value, button))
     cancel_value = next((value for value in ('cancel', 'no') if any(v == value for _, v in buttons)), None)
     window.bind('<Escape>', lambda _: (result.__setitem__(0, cancel_value), window.destroy()))
-    window.bind('<Return>', lambda _: (result.__setitem__(0, default), window.destroy()))
+    def chosen(event):
+        # Enter answers with the focused button (Tab moves the focus), as
+        # native message boxes do; otherwise with the default button.
+        value = next((value for value, button in widgets if button is event.widget), default)
+        result[0] = value
+        window.destroy()
+        return 'break'
+    window.bind('<Return>', chosen)
+    window.bind('<KP_Enter>', chosen)
     window.protocol('WM_DELETE_WINDOW', lambda: (result.__setitem__(0, cancel_value), window.destroy()))
     for value, button in widgets:
         if value == default:

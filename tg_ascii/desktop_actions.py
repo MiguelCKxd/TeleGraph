@@ -433,8 +433,16 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
 
     def edit_message_dialog(self, backend, account, peer, message):
         window, frame = self.dialog('Edit message', '580x460')
-        editor = tk.Text(frame,height=8,wrap='word'); editor.pack(fill='both',expand=True)
-        editor.insert('1.0', message.raw_text if message.raw_text is not None else message.text)
+        # The message keeps its bold, links and custom emoji when its text is
+        # corrected: they are edited with it and sent back.
+        from telethon import types as tl
+        from .advanced_editor import EntityField
+        original = message.raw_text if message.raw_text is not None else message.text
+        entities = [entity for entity in (getattr(message, 'entities', None) or ())
+                    if hasattr(entity, 'offset') and hasattr(entity, 'length')]
+        field = EntityField(frame, self, tl.TextWithEntities(original or '', entities), height=8)
+        field.pack(fill='both', expand=True)
+        editor = field.editor
         replacement = [None]
         info = tk.StringVar()
         ttk.Label(frame,textvariable=info,wraplength=500).pack(fill='x',pady=5)
@@ -450,7 +458,8 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
                 window.destroy()
                 if (account,peer)==(self.ui_account,self.active):
                     self.messages = [item if m.id==item.id else m for m in self.messages]; self.render_messages(False)
-            self.call(backend.edit_existing(peer,message.id,editor.get('1.0','end-1c'),replacement[0]),done,tr('Guardando...'))
+            value = field.value()
+            self.call(backend.edit_existing(peer,message.id,value.text,replacement[0],entities=list(value.entities)),done,tr('Guardando...'))
         ttk.Label(frame,text=tr('Telegram decides whether this message or attachment can be edited.'),wraplength=500).pack(pady=6)
         ttk.Button(frame,text=tr('Save'),command=save).pack(fill='x',pady=4)
 
@@ -706,7 +715,9 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
         if query.get(): find()
 
     def search_chat(self):
-        self.message_browser(False)
+        # 5.1.1: the search bar in the chat header; «Classic chat search» keeps the window of earlier versions.
+        from .desktop_chat_search import open_search
+        open_search(self)
 
     def shared_media(self):
         self.message_browser(True)

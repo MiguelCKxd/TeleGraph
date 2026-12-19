@@ -68,6 +68,34 @@ def align_text(widget):
     widget._tg_direction_tag = True
 
 
+def text_direction(text):
+    """'rtl', 'ltr' or None from the first strong character, as Telegram does."""
+    import unicodedata
+    for char in str(text or '')[:400]:
+        kind = unicodedata.bidirectional(char)
+        if kind in ('R', 'AL'):
+            return 'rtl'
+        if kind == 'L':
+            return 'ltr'
+    return None
+
+
+def align_message(widget, start, end, text):
+    """Align one message by the direction it is written in: Arabic or Hebrew
+    text on the right in any interface, Latin text on the left in an RTL one.
+    Display-only, like align_text: the text and its indices are untouched."""
+    direction = text_direction(text)
+    rtl_ui = rtl_language()
+    if direction is None or (direction == 'rtl') == rtl_ui:
+        return
+    tag = '_tg_message_rtl' if direction == 'rtl' else '_tg_message_ltr'
+    try:
+        widget.tag_configure(tag, justify='right' if direction == 'rtl' else 'left')
+        widget.tag_add(tag, start, end)
+    except tk.TclError:
+        pass
+
+
 def apply_widget(widget):
     """Apply one mapped widget once; no periodic traversal or text mutation."""
     if not hasattr(widget, 'winfo_class'):

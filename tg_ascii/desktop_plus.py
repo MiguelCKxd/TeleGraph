@@ -274,6 +274,19 @@ class DesktopPlus(DesktopModern):
             self._avatar_job=job=FrameJob(widget,self.load_avatars,32)
         job.request()
 
+    def chat_avatar_px(self):
+        """5.1.1: photo side in the chat list for «Tamaño de los chats»; a new size forgets the old photos."""
+        from .chat_list_size import metrics
+        px=metrics(self.preferences.values)['avatar']
+        previous=getattr(self,'_avatar_px',None)
+        if previous!=px:
+            if previous is not None:
+                for key in [key for key in self.avatar_images if key[-1] in ('avatar','status-composite')]:
+                    self.avatar_images.pop(key,None)
+                self._avatar_displayed.clear();self._avatar_status.clear()
+            self._avatar_px=px
+        return px
+
     def remember_avatar(self,key,photo):
         self.avatar_images[key]=photo
         self.avatar_images.move_to_end(key)
@@ -298,6 +311,7 @@ class DesktopPlus(DesktopModern):
         account,backend,widget=self.ui_account,self.service.backend,self.chat_list
         visible=visible_tree_rows(widget)
         if not visible:return
+        px=self.chat_avatar_px()
         chats=getattr(self,'_chat_by_id',None)
         if chats is None:chats={chat.id:chat for chat in self.chats}
         if not hasattr(self,'animation_player'):self.animation_player=AnimationPlayer(self.root)
@@ -326,8 +340,8 @@ class DesktopPlus(DesktopModern):
                 if not path and photo_less(entity):
                     # Telegram's initials placeholder; the peer stays photo-less.
                     from . import default_avatar
-                    path=await asyncio.to_thread(default_avatar.path,self.preview_dir,peer,name,30,peer_color(entity))
-                if path:await asyncio.to_thread(player.prepare,path,(30,30),enabled)
+                    path=await asyncio.to_thread(default_avatar.path,self.preview_dir,peer,name,max(30,px),peer_color(entity))
+                if path:await asyncio.to_thread(player.prepare,path,(px,px),enabled)
                 return path
             def completed(key=key):
                 self._avatar_pending.discard(key);self.preview_pending.discard(key)
@@ -341,7 +355,8 @@ class DesktopPlus(DesktopModern):
                 clear_failure(self,key)
                 self.preview_cache[key]=path
                 while len(self.preview_cache)>cache_entries(512):self.preview_cache.pop(next(iter(self.preview_cache)))
-                photo=self.load_photo(path,(30,30))
+                if px!=getattr(self,'_avatar_px',px):return  # The size changed meanwhile; drawn again.
+                photo=self.load_photo(path,(px,px))
                 if not photo:return
                 self.remember_avatar(key,photo)
                 if str(peer) in visible_tree_rows(widget):
@@ -838,9 +853,18 @@ class DesktopPlus(DesktopModern):
             if self.closed:return
             state = (self.preferences.values['theme'], self.preferences.values['logo_theme'], system)
             if getattr(self, '_theme_state', None) != state:
+                changed = getattr(self, '_theme_state', None) is not None
                 self._theme_state = state;self.configure_style();apply_widget(self.root)
                 if hasattr(self, 'editor') and self.editor.winfo_exists(): self.refresh_format_preview()
                 self.refresh_logo(system)
+                if changed and getattr(self, 'stage', None) == 'ready':
+                    # The system switched light/dark: bubbles and chat rows
+                    # are drawn with the palette, so draw them again.
+                    try:
+                        self.render_chats();self.render_messages(False)
+                        for window in tuple(getattr(self, '_chat_windows', ())):
+                            if hasattr(window, 'update_appearance'):window.update_appearance()
+                    except tk.TclError:pass
             self.root.after(5000,self.watch_theme)
         if needs_system:self.worker.submit(asyncio.to_thread(system_theme,True),apply,lambda _:apply(system_theme()))
         else:apply('dark')

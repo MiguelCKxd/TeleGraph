@@ -1,7 +1,7 @@
 """Native dropdowns and prompts, with compact app palettes for emoji."""
 import tkinter as tk
 from tkinter import ttk
-from .ui_work import content_scrollregion,content_width
+from .ui_work import content_scrollregion,content_width,unbind_one
 
 BG, FG = '#08100c', '#8cf5a6'
 
@@ -248,12 +248,14 @@ def menu_limits(screen_w, screen_h):
     return (max(300, min(640, int(screen_w * .34))), max(320, min(960, int(screen_h * .72))))
 
 
-def menu_position(x, y, width, height, screen_w, screen_h, anchor_top=None):
+def menu_position(x, y, width, height, screen_w, screen_h, anchor_top=None, origin=(0, 0)):
     """Keep a menu on screen. Below a control that is too close to the bottom edge,
-    it opens upwards from the control instead of covering it."""
-    if anchor_top is not None and y + height > screen_h and anchor_top - height >= 0:
+    it opens upwards from the control instead of covering it. ``origin`` is the
+    top-left corner of the monitor the menu belongs to."""
+    left, top = origin
+    if anchor_top is not None and y + height > top + screen_h and anchor_top - height >= top:
         y = anchor_top - height
-    return max(0, min(x, screen_w - width)), max(0, min(y, screen_h - height))
+    return max(left, min(x, left + screen_w - width)), max(top, min(y, top + screen_h - height))
 
 
 def rich_popup_menu(parent, entries, anchor=None, event=None, kind=None):
@@ -287,7 +289,7 @@ def rich_popup_menu(parent, entries, anchor=None, event=None, kind=None):
         if e.widget is not menu: return
         if getattr(root, '_context_menu', None) is menu: root._context_menu = None
         for target, sequence, ident in subscriptions:
-            try: target.unbind(sequence, ident)
+            try: unbind_one(target, sequence, ident)
             except tk.TclError: pass
     menu.bind('<Destroy>', cleanup)
     def close():
@@ -351,7 +353,9 @@ def rich_popup_menu(parent, entries, anchor=None, event=None, kind=None):
     if event: x,y=event.x_root,event.y_root
     elif anchor: x,y=anchor.winfo_rootx(),anchor.winfo_rooty()+anchor.winfo_height()
     else: x,y=owner.winfo_pointerxy()
-    screen_w,screen_h=menu.winfo_screenwidth(),menu.winfo_screenheight()
+    from .monitors import area
+    left,top_edge,right,bottom=area(owner,x,y)
+    screen_w,screen_h=right-left,bottom-top_edge
     limit_w,limit_h=menu_limits(screen_w,screen_h)
     width=min(int(custom.get('max_width') or limit_w),body.winfo_reqwidth()+2,screen_w-24)
     height=min(int(custom.get('max_height') or limit_h),body.winfo_reqheight()+2,screen_h-80)
@@ -361,7 +365,7 @@ def rich_popup_menu(parent, entries, anchor=None, event=None, kind=None):
         canvas.configure(yscrollcommand=bar.set)
         bar.pack(side='right',fill='y',before=canvas)
     top=anchor.winfo_rooty() if anchor and not event else None
-    x,y=menu_position(x,y,width,height,screen_w,screen_h,top)
+    x,y=menu_position(x,y,width,height,screen_w,screen_h,top,(left,top_edge))
     menu.geometry(f'{width}x{height}+{x}+{y}')
     menu.deiconify()
     menu.lift()
@@ -402,15 +406,17 @@ def popover(parent,title,anchor=None,size=(370,420)):
     from .themes import _palette,apply_widget
     top.configure(bg=_palette['line'])
     # 3.5.1: on a large screen the palette grows with it (up to half again its size).
-    grow=max(1,min(1.5,parent.winfo_screenheight()/900))
-    width=min(int(size[0]*grow),parent.winfo_screenwidth()-24)
-    height=min(int(size[1]*grow),max(240,parent.winfo_height()-40))
     x=anchor.winfo_rootx() if anchor else parent.winfo_pointerx()
     y=anchor.winfo_rooty()+anchor.winfo_height() if anchor else parent.winfo_pointery()
-    if anchor and y+height>parent.winfo_screenheight()-40 and anchor.winfo_rooty()-height>=12:
+    from .monitors import area
+    left,top_edge,right,bottom=area(parent,x,y)  # The monitor it opens on.
+    grow=max(1,min(1.5,(bottom-top_edge)/900))
+    width=min(int(size[0]*grow),right-left-24)
+    height=min(int(size[1]*grow),max(240,parent.winfo_height()-40))
+    if anchor and y+height>bottom-40 and anchor.winfo_rooty()-height>=top_edge+12:
         y=anchor.winfo_rooty()-height
-    x=max(12,min(x,parent.winfo_screenwidth()-width-12))
-    y=max(12,min(y,parent.winfo_screenheight()-height-40))
+    x=max(left+12,min(x,right-width-12))
+    y=max(top_edge+12,min(y,bottom-height-40))
     top.geometry(f'{width}x{height}+{x}+{y}')
     body=ttk.Frame(top,padding=8,style='Surface.TFrame'); body.pack(fill='both',expand=True,padx=1,pady=1)
     header=ttk.Frame(body);header.pack(fill='x')
@@ -421,7 +427,7 @@ def popover(parent,title,anchor=None,size=(370,420)):
     def cleanup(event):
         if event.widget is not top: return
         if getattr(parent,'_popover',None) is top: parent._popover=None
-        try: parent.unbind('<ButtonPress-1>',outside)
+        try: unbind_one(parent,'<ButtonPress-1>',outside)
         except tk.TclError: pass
     top.bind('<Destroy>',cleanup)
     top.bind('<Escape>',lambda _:top.destroy())

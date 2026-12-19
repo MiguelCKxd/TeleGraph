@@ -89,6 +89,7 @@ class NotificationTests(unittest.TestCase):
     def mac(self):
         native=MacCenter.__new__(MacCenter)
         native.api=Mock();native.api.UNAuthorizationOptionAlert=4;native.api.UNNotificationActionOptionAuthenticationRequired=1
+        native.api.UNNotificationActionOptionForeground = 4
         native.api.UNNotificationCategory.categoryWithIdentifier_actions_intentIdentifiers_options_.return_value='category'
         native.center=Mock();native.lock=threading.Lock();native.pending=OrderedDict();native.actions=OrderedDict();native.requesting=False
         return native

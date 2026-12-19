@@ -60,13 +60,15 @@ def purge(root, account=None):
             if account is None:
                 shutil.rmtree(folder(root), ignore_errors=True)
             else:
-                path(root, account).unlink(missing_ok=True)
+                target = path(root, account)
+                target.unlink(missing_ok=True)
+                target.with_suffix('.owner').unlink(missing_ok=True)
         except OSError:
             pass
 
 
 def _encode_chats(chats):
-    return [encode_record(chat) for chat in chats]
+    return [encode_record(chat, compact=True) for chat in chats]
 
 
 def chat_limit():
@@ -81,7 +83,7 @@ def message_limit():
 
 
 def _encode_messages(messages):
-    return [encode_record(message) for message in messages[-message_limit():] if not has_expiry(message)]
+    return [encode_record(message, compact=True) for message in messages[-message_limit():] if not has_expiry(message)]
 
 
 def write(root, account, chats, folders, histories, *, version=None):

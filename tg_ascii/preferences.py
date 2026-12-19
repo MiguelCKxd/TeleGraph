@@ -36,7 +36,11 @@ DEFAULTS = {'interface_background':'', 'custom_icon':'', 'official_icon_label':'
             'enter_send': True, 'compact': False, 'inline_media': True, 'photo_previews': True, 'local_pins': False,
             'notifications': True, 'notify_preview': True, 'notify_sound': True,
             'notify_active': False, 'theme': 'dark', 'logo_theme': 'dark',
-            'font_family': '', 'background_notifications': True, 'logo_variant': 'title-short', 'logo_color': 'default', 'bubbles': False, 'quick_reaction': '👍'}
+            'font_family': '', 'background_notifications': True, 'logo_variant': 'title-short', 'logo_color': 'default', 'bubbles': False, 'quick_reaction': '👍',
+            # 5.1.1: lines of the last message in the chat list (1–4), apart from «Tamaño de los chats».
+            'preview_lines': 2,
+            # 5.1.1: «Tamaño de los chats» in percent (chat_list_size.py); it replaces 'compact'.
+            'list_size': 100}
 DEFAULTS.update(EFFECT_DEFAULTS)
 DEFAULTS.update(CONTACT_DEFAULTS)
 DEFAULTS.update({key: bounds[2] for key, bounds in LAYOUT_RANGES.items()})
@@ -56,6 +60,8 @@ DEFAULTS['native_media_editor'] = False
 DEFAULTS['native_file_preview'] = False
 # 3.5.1: «Keep histories» (days; 0 = unlimited).
 DEFAULTS['history_retention_days'] = 90
+# 5.1.1: the search window of earlier versions instead of the search bar in the chat header.
+DEFAULTS['classic_chat_search'] = False
 # 1.4.1/1.5 choice settings: value must be one of the listed options.
 CHOICES = {
     # Composer shortcuts; '' = automatic (follows "Enter sends messages").
@@ -160,6 +166,8 @@ class Preferences:
                 self.values['font_size_chosen'] = None if 'font_size' in raw else False
             from .menu_style import migrate
             self.values.update(migrate(raw))  # 1.5.1: old "always with the system" switches
+            from .chat_list_size import migrate as migrate_list_size
+            self.values.update(migrate_list_size(raw))  # 5.1.1: a compact list becomes 85 %
         self.values = self.validated(self.values)
 
     @staticmethod
@@ -230,6 +238,12 @@ class Preferences:
             if type(values.get(key)) is bool:
                 result[key] = values[key]
         result.update(validated_font_size(values))
+        # 5.1.1: «Tamaño de los chats» replaces «Lista de chats compacta» (see chat_list_size.py).
+        from .chat_list_size import list_size
+        result['list_size'] = list_size(values)
+        from .chat_list_size import chosen_preview_lines
+        result['preview_lines'] = chosen_preview_lines(values)
+        result['compact'] = False
         custom_icon = result['custom_icon']
         if custom_icon.startswith('mobile:'):
             color = custom_icon.removeprefix('mobile:')
@@ -246,6 +260,9 @@ class Preferences:
                 values = {k: v for k, v in values.items() if k != 'font_size'}  # Keep the current size.
             elif size != self.values.get('font_size'):
                 values = {**values, 'font_size_chosen': True}  # The user picked a size.
+        from .chat_list_size import COMPACT, percent
+        if values.get('compact') is True and percent(values.get('list_size')) is None:
+            values = {**values, 'list_size': COMPACT}  # A design saved before 5.1.1 with a compact list.
         updated = self.validated({**self.values, **values})
         if updated == self.values:
             return

@@ -253,7 +253,10 @@ class BubbleView(tk.Canvas):
         force=bool(getattr(self,'_swipe_offset',0))
         self._swipe_photo=None
         if self._job is not None:self.after_cancel(self._job)
-        self._job=None;previous=self.yview()[0];self.messages=list(messages)
+        self._job=None;previous=self.yview()[0]
+        anchor=None if follow else self.reading_anchor()
+        if not isinstance(anchor,tuple):anchor=None
+        self.messages=list(messages)
         self.locations={};self._swipe_offset=0
         from .customization_sync import palette_for_chat
         c=palette_for_chat(self.app,app_palette(self.app.preferences.values))
@@ -337,7 +340,7 @@ class BubbleView(tk.Canvas):
                 # Centred date pill before the first message of each day.
                 label_item=self.create_text(width/2,y+5,text=day_header,anchor='n',font=small,fill=c['muted'],tags=(tag,'day_divider'))
                 left_edge,top_edge,right_edge,bottom_edge=self.bbox(label_item)
-                pill=self.rounded(left_edge-10,top_edge-3,right_edge-left_edge+20,bottom_edge-top_edge+6,c['panel'],tag)
+                pill=self.rounded(left_edge-10,top_edge-3,right_edge-left_edge+20,bottom_edge-top_edge+6,c['panel'],(tag,'day_divider'))
                 self.tag_raise(label_item,pill)
                 y=bottom_edge+14
             bubble_top=y
@@ -434,7 +437,25 @@ class BubbleView(tk.Canvas):
         self._bindings=[binding for node in self._nodes.values() for binding in node['bindings']]
         self.configure(scrollregion=(0,0,width,max(y,self.winfo_height())))
         self.app.draw_bubble_wallpaper(self)
-        self.yview_moveto(1 if follow else previous)
+        if follow or (anchor is not None and anchor[0] is None):self.yview_moveto(1)
+        elif anchor is not None and anchor[0] in self.locations:
+            # The message being read stays where it was, whatever was added,
+            # removed or re-measured above or below it.
+            total=max(1,max(y,self.winfo_height()))
+            self.yview_moveto(max(0,self.locations[anchor[0]]+anchor[1])/total)
+        else:self.yview_moveto(previous)
+    def reading_anchor(self):
+        """(id, offset) of the message at the top; (None, 0) at the very end."""
+        try:
+            if not self.locations:return None
+            if float(self.yview()[1])>=.999 and float(self.yview()[0])>0:return (None,0)
+            top=self.canvasy(0)
+            ident=max((ident for ident,start in self.locations.items() if start<=top+1),
+                      key=lambda ident:self.locations[ident],default=None)
+            if ident is None:return None
+            return (ident,top-self.locations[ident])
+        except (tk.TclError,ValueError):
+            return None
     def jump(self,ident):
         if ident not in self.locations: return False
         total=float(self.cget('scrollregion').split()[-1]); self.yview_moveto(max(0,self.locations[ident]-20)/max(1,total)); return True
