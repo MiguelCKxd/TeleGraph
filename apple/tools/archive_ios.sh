@@ -35,16 +35,18 @@ staging=$(mktemp -d "$archive_dir/.ios-archive.XXXXXX")
 trap 'rm -rf "$staging"' EXIT
 archive="$staging/TeleGraph.xcarchive"
 "$here/tools/build.sh" iOS prepare
+# TeleGraph.xcodeproj, scheme TeleGraph, TeleGraph.app with TeleGraphWatch.app (tools/app_names.py).
+project=$(python3 "$here/tools/app_names.py" PHONE)
 cd "$here/build/tg_ascii_mobile/ios/xcode"
-xcodebuild archive -project TG-ASCII.xcodeproj -scheme TG-ASCII -configuration Release \
+xcodebuild archive -project "$project.xcodeproj" -scheme "$project" -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$archive" \
   -derivedDataPath "$staging/DerivedData" \
   DEVELOPMENT_TEAM="${TELEGRAPH_APPLE_TEAM:?Set your Apple development team}" CODE_SIGN_STYLE=Automatic -allowProvisioningUpdates
 
-phone="$archive/Products/Applications/TG-ASCII.app"
+phone="$archive/Products/Applications/$(python3 "$here/tools/app_names.py" IOS_APP)"
 python3 "$here/tools/ios_telethon.py" "$phone/app_packages"
 python3 "$here/tools/check_mobile_resources.py" ios "$phone"
-watch="$phone/Watch/TGASCIIWatch.app"
+watch="$phone/Watch/$(python3 "$here/tools/app_names.py" WATCH_APP)"
 calls="$phone/Frameworks/TeleGraphCalls.framework"
 for file in "$phone/PlugIns/TeleGraphNotificationService.appex/TeleGraphNotificationService" "$phone/PrivacyInfo.xcprivacy" "$watch/PrivacyInfo.xcprivacy" "$watch/Frameworks/Python.framework/Python" "$watch/app.zip" \
   "$watch/app_packages.zip" "$watch/python-stdlib.zip" "$calls/TeleGraphCalls" \

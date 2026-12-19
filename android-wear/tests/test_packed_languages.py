@@ -53,7 +53,7 @@ class PackedLanguages(unittest.TestCase):
     def test_release_catalogues_match_all_source_texts_and_aliases(self):
         with tempfile.TemporaryDirectory() as temp:
             build = Path(temp)
-            app = build / 'ios/xcode/TGASCII/app'
+            app = build / 'ios/xcode/TeleGraph/app'
             mobile = stage(app)
             expected = invoke('-c', COMPARE, app)
             invoke(TOOLS / 'pack_languages.py', build, 'ios')
@@ -105,7 +105,7 @@ assert i18n.tr('Settings') != 'Settings'
     def test_old_builds_and_linked_resources(self):
         with tempfile.TemporaryDirectory() as temp:
             build = Path(temp)
-            mobile = build / 'ios/xcode/TGASCII/app/tg_ascii_mobile'
+            mobile = build / 'ios/xcode/TeleGraph/app/tg_ascii_mobile'
             mobile.mkdir(parents=True)
             CHECK(mobile)  # Previous releases had no packed loader.
             source = build / 'original'

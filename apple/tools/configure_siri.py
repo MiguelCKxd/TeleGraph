@@ -4,9 +4,11 @@ from pathlib import Path
 import plistlib
 import shutil
 
+from app_names import IOS_INFO_PLIST, IOS_SOURCES
+
 
 def configure_siri(xcode):
-    phone = xcode / 'TGASCII'
+    phone = xcode / IOS_SOURCES
     source = Path(__file__).parent / 'ios' / 'TeleGraphSiri.m'
     shutil.copyfile(source, phone / source.name)
     vocabulary = source.with_name('TeleGraphSiriVocabulary.m')
@@ -23,7 +25,7 @@ def configure_siri(xcode):
     if include not in text:
         text = f'#import <UIKit/UIKit.h>\n{include}\n' + text
     main.write_text(text)
-    plist = phone / 'TGASCII-Info.plist'
+    plist = phone / IOS_INFO_PLIST
     info = plistlib.loads(plist.read_bytes())
     actions = {'INSendMessageIntent', 'INSearchForMessagesIntent', 'INSetMessageAttributeIntent'}
     info['INIntentsSupported'] = sorted(actions | set(info.get('INIntentsSupported', ())))

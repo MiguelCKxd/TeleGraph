@@ -736,6 +736,7 @@ private fun TGChatScreenBody(store: TGStore, chats: TGChatsState, channel: TGCha
                                                     }
                                                 },
                                                 jump = { message.replyTo?.let { id -> scope.launch { store.conversation.jump(id) } } },
+                                                forward = { store.conversation.openForwardOrigin(message.id) { open(TGRoute.Chat(it)) } },
                                                 modifier = row)
                                         }
                                     }
@@ -906,6 +907,8 @@ private fun TGChatMessageView(
     anchor: TGMessageAnchor? = null,
     /** Goes to the message this one answers. */
     jump: (() -> Unit)? = null,
+    /** 5.1.1: opens the chat or channel it was forwarded from («Reenviado de X»). */
+    forward: (() -> Unit)? = null,
     /** 4.3: opens one picture of an album in the viewer, and a picture's long press (the menu, knowing which). */
     viewItem: ((TGMessage) -> Unit)? = null,
     holdItem: ((TGMessage) -> Unit)? = null,
@@ -971,7 +974,8 @@ private fun TGChatMessageView(
             // 5.1: who it came from, when Telegram says («» reenviado · Python News»).
             message.forwarded?.let {
                 Text("» " + store.t("reenviado") + (message.forwardFrom?.let { from -> " · $from" } ?: ""),
-                    style = theme.small(0.8f, ink ?: theme.muted), maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
+                    style = theme.small(0.8f, ink ?: theme.muted), maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.tgForwardHeader(store, forward, menu))
             }
             if (message.replyTo != null) {
                 TGReplyPreview(store, chat, replied, message, modern = false, fallback = ink ?: theme.strong,

@@ -677,13 +677,16 @@ struct TGComposerField: View {
     @FocusState private var plainFocus: Bool
     let store: TGStore
     let emoji: [TGDraftEmoji]
+    /// 5.1.1: what Return does on a Mac (send, as Telegram for macOS); ⇧↩ and ⌥↩ add a line there. Elsewhere Return
+    /// adds a line as before, and ⌘↩ sends everywhere (the send button's `TGSendKey`).
+    var send: (() -> Void)?
     @Environment(\.tgTheme) private var theme
     @State private var pictures: [String: UIImage] = [:]
 
     var body: some View {
         if !emoji.isEmpty && !store.asciiText {
             TGEmojiField(text: $text, choice: $choice, caret: $caret, focus: focus, theme: theme,
-                         emoji: emoji, pictures: pictures)
+                         emoji: emoji, pictures: pictures, send: TGMac.running ? send : nil)
                 .tgEmojiImages(store, emoji, $pictures)
         } else {
             // SwiftUI owns focus only for its own text fields. UIKit manages the decorated field.
@@ -694,9 +697,40 @@ struct TGComposerField: View {
                     TextField("", text: $text, prompt: prompt, axis: .vertical).focused($plainFocus)
                 }
             }
+            .modifier(TGReturnSends(send: TGMac.running ? send : nil))
             .onChange(of: focus.wrappedValue, initial: true) { _, value in plainFocus = value }
             .onChange(of: plainFocus) { _, value in focus.wrappedValue = value }
         }
+    }
+}
+
+/// 5.1.1: Return sends from a Mac's keyboard (TGComposerField's `send`). With a modifier (⇧, ⌥, ⌃) it adds a line, ⌘↩ is
+/// left to the send button, and a word still being composed (Japanese, Chinese, accents) takes Return as its own.
+@available(iOS 17.0, *)
+struct TGReturnSends: ViewModifier {
+    let send: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let send {
+            content.onKeyPress(.return, phases: .down) { press in
+                guard TGReturnKey.sends(press.modifiers), !TGFirstResponder.composing() else { return .ignored }
+                send()
+                return .handled
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// 5.1.1: which Return sends on a Mac: the bare key (Caps Lock and the keypad's Enter count as bare).
+enum TGReturnKey {
+    static func sends(_ modifiers: EventModifiers) -> Bool {
+        modifiers.subtracting([.capsLock, .numericPad, .function]).isEmpty
+    }
+
+    static func sends(_ flags: UIKeyModifierFlags) -> Bool {
+        flags.subtracting([.alphaShift, .numericPad]).isEmpty
     }
 }
 

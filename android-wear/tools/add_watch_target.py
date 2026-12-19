@@ -1,5 +1,5 @@
 """Add the Apple Watch app (watch/TGASCIIWatch, SwiftUI) to the Xcode project
-Briefcase generates, embedded in the iOS app (TG-ASCII.app/Watch), so it is the
+Briefcase generates, embedded in the iOS app (TeleGraph.app/Watch), so it is the
 iOS app's companion (org.tgas.ios.watchkitapp) on TestFlight.
 
 Two ways to get chats, both in the watch app:
@@ -20,13 +20,15 @@ import os
 import shutil
 import sys
 
+from app_names import IOS_PROJECT, IOS_SOURCES, WATCH_APP, WATCH_PRODUCT
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'watch' / 'TGASCIIWatch'
 PYTHON_SOURCE = ROOT / 'watch' / 'python'
 DEFAULT_SUPPORT = ROOT.parent / 'watch-python' / 'support' / 'Python.xcframework'
 SUPPORT = Path(os.environ.get('TELEGRAPH_WATCH_PYTHON_FRAMEWORK', DEFAULT_SUPPORT)).expanduser()
 XCODE = ROOT / 'build' / 'tg_ascii_mobile' / 'ios' / 'xcode'
-PROJECT = XCODE / 'TG-ASCII.xcodeproj' / 'project.pbxproj'
+PROJECT = XCODE / IOS_PROJECT / 'project.pbxproj'
 IOS_TARGET = '60796EE119190F4100A9926B'
 MARK = 'TGASCIIWatch'
 SWIFT = ('TGASCIIWatchApp.swift', 'Phone.swift', 'Views.swift', 'Engine.swift', 'SettingsView.swift', 'LogoView.swift', 'LogoVariants.swift', 'WatchNewsView.swift', 'WatchStoriesView.swift', 'WatchStrings.swift')
@@ -98,12 +100,12 @@ def copy_python():
         shutil.copy2(ROOT / 'src' / 'tg_ascii' / module, target / 'app' / 'tgwatch' / module)
     copy_forum_core(ROOT / 'src' / 'tg_ascii', target / 'app' / 'tg_ascii')
     # patch_ids.py has already selected the Apple client's identity for this build.
-    iphone_app = XCODE / 'TGASCII' / 'app'
+    iphone_app = XCODE / IOS_SOURCES / 'app'
     shutil.copy2(iphone_app / 'tg_ascii' / '_app_credentials.py', target / 'app' / '_app_credentials.py')
     # The App Store build's marker (patch_ids.py, TELEGRAPH_STORE=appstore): the watch's own client filters too.
     if (iphone_app / 'tg_ascii_mobile' / '_store.py').is_file():
         shutil.copy2(iphone_app / 'tg_ascii_mobile' / '_store.py', target / 'app' / 'tgwatch' / '_store.py')
-    packages = XCODE / 'TGASCII' / 'app_packages.iphoneos'
+    packages = XCODE / IOS_SOURCES / 'app_packages.iphoneos'
     for name in PACKAGES:
         shutil.copytree(packages / name, target / 'app_packages' / name, ignore=ignore_bytecode)
     # Package metadata too: rubicon reads its own version at import.
@@ -196,14 +198,14 @@ def main(version, build, team=os.environ.get('TELEGRAPH_APPLE_TEAM', ''), bundle
     files += (f'\t\t{ids["header"]} /* PythonBridge.h */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = PythonBridge.h; sourceTree = "<group>"; }};\n'
               f'\t\t{ids["privacy"]} /* PrivacyInfo.xcprivacy */ = {{isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; }};\n'
               f'\t\t{ids["assets"]} /* Assets.xcassets */ = {{isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; }};\n'
-              f'\t\t{ids["product"]} /* TGASCIIWatch.app */ = {{isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TGASCIIWatch.app; sourceTree = BUILT_PRODUCTS_DIR; }};\n'
+              f'\t\t{ids["product"]} /* {WATCH_APP} */ = {{isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = {WATCH_APP}; sourceTree = BUILT_PRODUCTS_DIR; }};\n'
               f'\t\t{ids["python_ref"]} /* Python.xcframework */ = {{isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = WatchSupport/Python.xcframework; sourceTree = "<group>"; }};\n')
     text = add_to_section(text, 'PBXFileReference', files)
     builds = ''.join(f'\t\t{ids["build:" + name]} /* {name} in Sources */ = {{isa = PBXBuildFile; fileRef = {ids["file:" + name]} /* {name} */; }};\n'
                      for name in sources)
     builds += (f'\t\t{ids["assets_build"]} /* Assets.xcassets in Resources */ = {{isa = PBXBuildFile; fileRef = {ids["assets"]} /* Assets.xcassets */; }};\n'
                f'\t\t{ids["privacy_build"]} /* PrivacyInfo.xcprivacy in Resources */ = {{isa = PBXBuildFile; fileRef = {ids["privacy"]} /* PrivacyInfo.xcprivacy */; }};\n'
-               f'\t\t{ids["embed_file"]} /* TGASCIIWatch.app in Embed Watch Content */ = {{isa = PBXBuildFile; fileRef = {ids["product"]} /* TGASCIIWatch.app */; settings = {{ATTRIBUTES = (RemoveHeadersOnCopy, ); }}; }};\n'
+               f'\t\t{ids["embed_file"]} /* {WATCH_APP} in Embed Watch Content */ = {{isa = PBXBuildFile; fileRef = {ids["product"]} /* {WATCH_APP} */; settings = {{ATTRIBUTES = (RemoveHeadersOnCopy, ); }}; }};\n'
                f'\t\t{ids["python_link"]} /* Python.xcframework in Frameworks */ = {{isa = PBXBuildFile; fileRef = {ids["python_ref"]} /* Python.xcframework */; }};\n'
                f'\t\t{ids["python_embed"]} /* Python.xcframework in Embed Frameworks */ = {{isa = PBXBuildFile; fileRef = {ids["python_ref"]} /* Python.xcframework */; settings = {{ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }}; }};\n')
     text = add_to_section(text, 'PBXBuildFile', builds)
@@ -214,7 +216,7 @@ def main(version, build, team=os.environ.get('TELEGRAPH_APPLE_TEAM', ''), bundle
     products = text.split('productRefGroup = ', 1)[1].split(' ', 1)[0].strip()
     text = add_to_list(text, main_group, 'children', f'{ids["group"]} /* {MARK} */')
     text = add_to_list(text, main_group, 'children', f'{ids["python_ref"]} /* Python.xcframework */')
-    text = add_to_list(text, products, 'children', f'{ids["product"]} /* TGASCIIWatch.app */')
+    text = add_to_list(text, products, 'children', f'{ids["product"]} /* {WATCH_APP} */')
     phase = lambda key, isa, name, entries: (
         f'\t\t{ids[key]} /* {name} */ = {{\n\t\t\tisa = {isa};\n\t\t\tbuildActionMask = 2147483647;\n\t\t\tfiles = (\n{entries}\t\t\t);\n'
         f'\t\t\trunOnlyForDeploymentPostprocessing = 0;\n\t\t}};\n')
@@ -230,7 +232,7 @@ def main(version, build, team=os.environ.get('TELEGRAPH_APPLE_TEAM', ''), bundle
         f'\t\t\tname = "{name}";\n\t\t\trunOnlyForDeploymentPostprocessing = 0;\n\t\t}};\n')
     text = add_to_section(text, 'PBXCopyFilesBuildPhase',
                           copy_phase('embed_phase', 'Embed Watch Content', '$(CONTENTS_FOLDER_PATH)/Watch', 16,
-                                     f'{ids["embed_file"]} /* TGASCIIWatch.app in Embed Watch Content */')
+                                     f'{ids["embed_file"]} /* {WATCH_APP} in Embed Watch Content */')
                           + copy_phase('python_embed_phase', 'Embed Frameworks', '', 10,
                                        f'{ids["python_embed"]} /* Python.xcframework in Embed Frameworks */' if PYTHON else ''))
     # WATCH_PYTHON=1 enables the same runtime for testing and archives.
@@ -238,7 +240,7 @@ def main(version, build, team=os.environ.get('TELEGRAPH_APPLE_TEAM', ''), bundle
     script = 'echo \\"Watch Python not embedded (WATCH_PYTHON=1 to embed)\\"\\n' if not PYTHON else ('set -e\\n'
               'rsync -a --delete \\"$PROJECT_DIR/WatchPython/app/\\" \\"$CODESIGNING_FOLDER_PATH/app\\"\\n'
               'rsync -a --delete \\"$PROJECT_DIR/WatchPython/app_packages/\\" \\"$CODESIGNING_FOLDER_PATH/app_packages\\"\\n'
-              '/bin/bash \\"$PROJECT_DIR/TGASCIIWatch/package_python.sh\\"\\n')
+              f'/bin/bash \\"$PROJECT_DIR/{MARK}/package_python.sh\\"\\n')
 
     text = add_to_section(text, 'PBXShellScriptBuildPhase',
                           f'\t\t{ids["python_script"]} /* Process Python libraries */ = {{\n\t\t\tisa = PBXShellScriptBuildPhase;\n'
@@ -258,7 +260,7 @@ def main(version, build, team=os.environ.get('TELEGRAPH_APPLE_TEAM', ''), bundle
                           f'\t\t\tbuildPhases = (\n\t\t\t\t{ids["sources"]} /* Sources */,\n\t\t\t\t{ids["frameworks"]} /* Frameworks */,\n'
                           f'\t\t\t\t{ids["resources"]} /* Resources */,\n\t\t\t\t{ids["python_script"]} /* Process Python libraries */,\n'
                           f'\t\t\t\t{ids["python_embed_phase"]} /* Embed Frameworks */,\n\t\t\t);\n\t\t\tbuildRules = (\n\t\t\t);\n\t\t\tdependencies = (\n\t\t\t);\n'
-                          f'\t\t\tname = {MARK};\n\t\t\tproductName = {MARK};\n\t\t\tproductReference = {ids["product"]} /* TGASCIIWatch.app */;\n'
+                          f'\t\t\tname = {MARK};\n\t\t\tproductName = {WATCH_PRODUCT};\n\t\t\tproductReference = {ids["product"]} /* {WATCH_APP} */;\n'
                           f'\t\t\tproductType = "com.apple.product-type.application";\n\t\t}};\n')
     settings = lambda optimize: (
         '\t\t\tbuildSettings = { /* watch */\n'
@@ -284,7 +286,7 @@ def main(version, build, team=os.environ.get('TELEGRAPH_APPLE_TEAM', ''), bundle
         '\t\t\t\tLD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");\n'
         f'\t\t\t\tMARKETING_VERSION = {version};\n'
         f'\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = {bundle}.watchkitapp;\n'
-        '\t\t\t\tPRODUCT_NAME = TGASCIIWatch;\n'
+        f'\t\t\t\tPRODUCT_NAME = {WATCH_PRODUCT};\n'
         '\t\t\t\tSDKROOT = watchos;\n'
         '\t\t\t\tSKIP_INSTALL = YES;\n'
         '\t\t\t\tSUPPORTED_PLATFORMS = "watchos watchsimulator";\n'

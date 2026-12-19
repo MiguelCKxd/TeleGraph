@@ -28,6 +28,7 @@ from tg_ascii.media_cache import has_expiry
 
 from .siri_vocabulary import SiriVocabulary, suspend_vocabulary
 from .gallery import ProfileGallery
+from .forward_origin import ForwardOrigins
 from .download_manager import MobileDownloads
 from .chat_export import MobileChatExports
 from . import native_dialogs
@@ -216,7 +217,7 @@ from .native_ui import NativeInterface, legacy_navigation, native_options, qr_ma
 from .peer_style import PeerStyles
 
 
-class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, MobileChatExports, MobileStories, ChatWallpapers, ProfileGallery, MobileForums, AccountEditor, FolderEditor, QrCards, StickerEditor, MiniApps, AIWriter):
+class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, MobileChatExports, MobileStories, ChatWallpapers, ProfileGallery, ForwardOrigins, MobileForums, AccountEditor, FolderEditor, QrCards, StickerEditor, MiniApps, AIWriter):
     def __init__(self, data_dir, system, locale=''):
         self.root = Path(data_dir)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -5430,6 +5431,12 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             if isinstance(values.get('presentation'), dict):
                 from .presentation import validated as validated_presentation
                 current['presentation'] = validated_presentation(values['presentation'])
+            if isinstance(values.get('presentation_changes'), dict):
+                # 5.1.1 (2): a few options changed from the screens themselves (the archive's row hidden from the
+                # chat list), over the presentation as it is now rather than a copy of it the app had.
+                from .presentation import validated as validated_presentation
+                current['presentation'] = validated_presentation({**(current.get('presentation') or {}),
+                                                                  **values['presentation_changes']})
             if 'background_sync' in values:
                 current['background_sync'] = bool(values['background_sync'])
             if 'side_width' in values:

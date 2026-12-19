@@ -30,6 +30,7 @@ if not (STORE == '' or (STORE == 'appstore' and platform == 'ios' and APP == 'tg
 # Briefcase writes the version only when it creates a project; keep it in
 # step with pyproject.toml on every build.
 import tomllib
+from app_names import IOS_SOURCES, PHONE as IOS_TARGET_NAME, android_formal_name
 CONFIG = tomllib.loads((Path(__file__).resolve().parents[1] / 'pyproject.toml').read_text())['tool']['briefcase']
 VERSION = CONFIG['version']
 major, minor, patch = (int(part) for part in VERSION.split('.')[:3])
@@ -267,7 +268,7 @@ def ios_phone_privacy(project, text):
 
     xcode = project.parent.parent
     reasons = plistlib.loads(PRIVACY_MANIFEST.encode())['NSPrivacyAccessedAPITypes']
-    (xcode / 'TGASCII' / 'PrivacyInfo.xcprivacy').write_bytes(
+    (xcode / IOS_SOURCES / 'PrivacyInfo.xcprivacy').write_bytes(
         plistlib.dumps({'NSPrivacyAccessedAPITypes': reasons}))
     ref = '50A500000000000000000001'
     resource = '50A500000000000000000002'
@@ -310,7 +311,7 @@ def ios_siri_vocabulary(project, text):
     """Add en.lproj/AppIntentVocabulary.plist with the Siri example phrases to the phone's bundle."""
     import plistlib
 
-    folder = project.parent.parent / 'TGASCII' / 'en.lproj'
+    folder = project.parent.parent / IOS_SOURCES / 'en.lproj'
     folder.mkdir(parents=True, exist_ok=True)
     phrases = [{'IntentName': name, 'IntentExamples': examples} for name, examples in SIRI_PHRASES.items()]
     (folder / 'AppIntentVocabulary.plist').write_bytes(plistlib.dumps({'IntentPhrases': phrases}))
@@ -624,6 +625,11 @@ if platform == 'android':
     strings = res / 'values' / 'strings.xml'
     strings.write_text(re.sub(r'(<string name="formal_name">).*?(</string>)',
                               lambda match: match[1] + formal_name + match[2], strings.read_text()))
+    # 5.1.1: Gradle projects created before the rename keep Briefcase's old root name (TG-ASCII).
+    settings = build / 'android' / 'gradle' / 'settings.gradle'
+    if settings.is_file():
+        settings.write_text(re.sub(r"^rootProject\.name\s*=.*$", lambda _: f"rootProject.name='{android_formal_name(APP)}'",
+                                   settings.read_text(), flags=re.M))
     icons = ICONS_DIR.parent
     for density, size, splash_size in (
         ('mdpi', 48, 320), ('hdpi', 72, 480), ('xhdpi', 96, 640),
@@ -702,7 +708,7 @@ elif platform == 'ios':
     import plistlib
     from ios_telethon import telethon_package
 
-    phone = build / 'ios' / 'xcode' / 'TGASCII'
+    phone = build / 'ios' / 'xcode' / IOS_SOURCES
     for sdk in ('iphoneos', 'iphonesimulator'):
         telethon_package(phone / ('app_packages.' + sdk), repair=True)
 
@@ -711,7 +717,7 @@ elif platform == 'ios':
     import json
     import shutil
 
-    credentials = build / 'ios' / 'xcode' / 'TGASCII' / 'app' / 'tg_ascii' / '_app_credentials.py'
+    credentials = phone / 'app' / 'tg_ascii' / '_app_credentials.py'
     override = os.environ.get('TELEGRAPH_IOS_API_CONFIG')
     local = Path(override).expanduser() if override else Path.home() / '.tg-ascii-lite' / 'api-ios.json'
     if override or local.is_file():
@@ -726,7 +732,7 @@ elif platform == 'ios':
     # The App Store review build honours Telegram's iOS restrictions (store_restrictions.py);
     # add_watch_target.py gives the watch's own client the same marker. The project is
     # reused between builds, so any other build removes it.
-    marker = build / 'ios' / 'xcode' / 'TGASCII' / 'app' / 'tg_ascii_mobile' / '_store.py'
+    marker = phone / 'app' / 'tg_ascii_mobile' / '_store.py'
     if STORE == 'appstore':
         marker.write_text("STORE = 'appstore'\n")
     else:
@@ -758,7 +764,7 @@ elif platform == 'ios':
         )
         # Automatic signing reads capabilities from the native iPhone target.
         if 'com.apple.Push = ' not in text:
-            target = re.search(r'^\s*([A-F0-9]+) /\* TG-ASCII \*/ = \{\s*isa = PBXNativeTarget;', text, re.M)
+            target = re.search(rf'^\s*([A-F0-9]+) /\* {re.escape(IOS_TARGET_NAME)} \*/ = \{{\s*isa = PBXNativeTarget;', text, re.M)
             if target:
                 capabilities = (
                     '\n\t\t\t\tTargetAttributes = {'
@@ -773,7 +779,7 @@ elif platform == 'ios':
         text = re.sub(r'(\n(\s*)ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;)',
                       lambda m: m.group(1) + f'\n{m.group(2)}ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "{names}";'
                                              f'\n{m.group(2)}ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;', text)
-        launch = project.parent.parent / 'TGASCII' / 'Launch Screen.storyboard'
+        launch = project.parent.parent / IOS_SOURCES / 'Launch Screen.storyboard'
         if launch.is_file():
             launch.replace(launch.with_name(f'{IOS_LAUNCH_STORYBOARD}.storyboard'))
         text = text.replace('Launch Screen.storyboard', f'{IOS_LAUNCH_STORYBOARD}.storyboard')
@@ -860,7 +866,7 @@ elif platform == 'ios':
             data['UIBackgroundModes'] = sorted(modes)
         with info.open('wb') as stream:
             plistlib.dump(data, stream)
-    # Apple Watch companion (watch/TGASCIIWatch), same version and build.
+    # Apple Watch companion (watch/TGASCIIWatch, built as TeleGraphWatch.app), same version and build.
     import subprocess
     subprocess.run([sys.executable, str(Path(__file__).with_name('add_watch_target.py')), VERSION, IOS_BUILD], check=True)
     main = phone / 'main.m'

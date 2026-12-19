@@ -1,12 +1,18 @@
 """Release packaging removes only CPython regression data in its staging tree."""
 from pathlib import Path
 import importlib.util
+import sys
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-spec = importlib.util.spec_from_file_location('prune_ios_support', Path(__file__).resolve().parents[1] / 'tools/prune_ios_support.py')
+TOOLS = Path(__file__).resolve().parents[1] / 'tools'
+spec = importlib.util.spec_from_file_location('prune_ios_support', TOOLS / 'prune_ios_support.py')
 module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
+sys.path.insert(0, str(TOOLS))  # app_names
+try:
+    spec.loader.exec_module(module)
+finally:
+    sys.path.remove(str(TOOLS))
 
 
 class IOSSupportPackagingTests(TestCase):
@@ -20,14 +26,14 @@ class IOSSupportPackagingTests(TestCase):
             (lib / 'unittest/__init__.py').write_bytes(b'keep unittest')
             (lib / 'asyncio').mkdir()
             (lib / 'asyncio/__init__.py').write_bytes(b'keep asyncio')
-            (project / 'TGASCII/app/test').mkdir(parents=True)
-            (project / 'TGASCII/app/test/needed.json').write_bytes(b'app data')
+            (project / 'TeleGraph/app/test').mkdir(parents=True)
+            (project / 'TeleGraph/app/test/needed.json').write_bytes(b'app data')
             result = module.prune_ios_support(project)
             self.assertEqual(result, {'removed_files': 1, 'removed_bytes': 5})
             self.assertFalse((lib / 'test').exists())
             self.assertEqual((lib / 'unittest/__init__.py').read_bytes(), b'keep unittest')
             self.assertEqual((lib / 'asyncio/__init__.py').read_bytes(), b'keep asyncio')
-            self.assertEqual((project / 'TGASCII/app/test/needed.json').read_bytes(), b'app data')
+            self.assertEqual((project / 'TeleGraph/app/test/needed.json').read_bytes(), b'app data')
             self.assertEqual(module.prune_ios_support(project)['removed_files'], 0)
 
     def test_tools_and_qr_fixtures_are_excluded_but_runtime_and_licenses_survive(self):
@@ -39,7 +45,7 @@ class IOSSupportPackagingTests(TestCase):
                 path.mkdir(parents=True)
                 (path / '__init__.py').touch()
             for sdk in ('iphoneos', 'iphonesimulator'):
-                qr = project / 'TGASCII' / ('app_packages.' + sdk) / 'qrcode'
+                qr = project / 'TeleGraph' / ('app_packages.' + sdk) / 'qrcode'
                 (qr / 'tests').mkdir(parents=True)
                 (qr / 'tests/test_example.py').touch()
                 (qr / '__init__.py').touch()
@@ -75,7 +81,7 @@ class IOSSupportPackagingTests(TestCase):
             project = Path(directory)
             (project / 'Support/Python.xcframework/lib/python3.12').mkdir(parents=True)
             for platform in ('iphoneos', 'iphonesimulator'):
-                packages = project / 'TGASCII' / ('app_packages.' + platform)
+                packages = project / 'TeleGraph' / ('app_packages.' + platform)
                 (packages / 'bin').mkdir(parents=True)
                 for name in module.CONSOLE_SCRIPTS:
                     (packages / 'bin' / name).write_bytes(b'#!/bin/sh\n# host launcher\n')
@@ -85,7 +91,7 @@ class IOSSupportPackagingTests(TestCase):
                     (packages / name / '__init__.py').write_bytes(b'# imported runtime\n')
             result = module.prune_ios_support(project)
             self.assertEqual(result['removed_files'], 22)
-            for packages in (project / 'TGASCII').iterdir():
+            for packages in (project / 'TeleGraph').iterdir():
                 self.assertEqual([p.name for p in (packages / 'bin').iterdir()], ['unknown-runtime-tool'])
                 for name in ('qrcode', 'rsa', 'fontTools'):
                     self.assertEqual((packages / name / '__init__.py').read_bytes(), b'# imported runtime\n')
@@ -95,7 +101,7 @@ class IOSSupportPackagingTests(TestCase):
         with TemporaryDirectory() as directory, TemporaryDirectory() as external:
             project, host = Path(directory), Path(external)
             (project / 'Support/Python.xcframework/lib/python3.12').mkdir(parents=True)
-            packages = project / 'TGASCII/app_packages.iphoneos'
+            packages = project / 'TeleGraph/app_packages.iphoneos'
             packages.mkdir(parents=True)
             (host / 'qr').write_bytes(b'#!/bin/sh\n# original host tool\n')
             (packages / 'bin').symlink_to(host, target_is_directory=True)
@@ -107,7 +113,7 @@ class IOSSupportPackagingTests(TestCase):
         with TemporaryDirectory() as directory:
             project = Path(directory)
             (project / 'Support/Python.xcframework/lib/python3.12').mkdir(parents=True)
-            folder = project / 'TGASCII/app_packages.iphoneos/bin'
+            folder = project / 'TeleGraph/app_packages.iphoneos/bin'
             folder.mkdir(parents=True)
             (folder / 'fonttools').write_bytes(b'#!/bin/sh\n# standard launcher\n')
             (folder / 'qr').write_bytes(b'Unexpected binary runtime')

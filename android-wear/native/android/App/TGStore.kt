@@ -749,6 +749,23 @@ class TGStore(
     /** Phase 3n: the native look again, after Settings saved the appearance (api_appearance sends no event). */
     suspend fun refreshLook() = loadLook()
 
+    /** 5.1.1 (2): the «Archivados» row over the chat list hidden (from its menu) or shown again (from the list's), as
+     *  in Telegram; kept with the rest of «Lista de chats» (presentation «archive_row»). */
+    fun showArchiveRow(shown: Boolean) {
+        val shell = state.value
+        val owner = shell.account ?: return
+        if (shell.locked) return
+        launch {
+            try {
+                client.forAccount(owner).api.appearance(JSONObject().put("presentation_changes", JSONObject().put("archive_row", shown)), owner)
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                if (state.value.account == owner) showToast((error as? TGClientError.Core)?.message ?: t("Error"))
+            }
+            if (state.value.account == owner) loadLook()
+        }
+    }
+
     /** Phase 3p: the other native design, chosen in Settings, opens [reopen]'s screen again (if it comes soon). */
     var reopen: TGReopen? = null
 
@@ -1163,6 +1180,10 @@ class TGStore(
             // 5.1.1: Telegram's search in the chat and the option that keeps the old one.
             "Classic in-chat search", "{current} of {total}", "No results", "Previous result", "Next result",
             "Show results as a list", "Show results in the chat", "Jump to date",
+            // 5.1.1: what TalkBack says a forwarded message's «Reenviado de» header does.
+            "Open the original message",
+            // 5.1.1 (2): «Tamaño de las fotos» and the «Archivados» row that can be hidden.
+            "Photo size (%)", "Archived chats in the chat list", "Hide archived chats", "Show archived chats",
         )
     }
 }

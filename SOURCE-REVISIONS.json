@@ -3,26 +3,26 @@
   "public_core_source": "b5838f042c16a9359cd3de6a05c8e5fae00b6396",
   "core_tree": "d3a9dff65a3b9d65ff5645d0cf016af7fe24ed2f",
   "tvos_sources": {
-    "branch": "apple-v5.1.1-build1",
-    "commit": "b98e602b0aa655740550fd5fc39be83f7d11be29",
+    "branch": "apple-v5.1.1-build2",
+    "commit": "820a993f884552c968f4c9d045960b36e011483c",
     "directory": "tv",
-    "tree": "dc9b6f9e71737edeee1989b7f02236a3ce2a2f30"
+    "tree": "8f77de80592a3d2fb2443b3996fc0e4c5d1b3f0e"
   },
   "sources": {
     "desktop": "d44dee01613d8a1d3d1b29e1dec02ad5caa5edef",
     "linux": "772d496a1ba326f6fd23209c35e6d487b3a0cc1f",
-    "android-wear": "f28edda68f78ef4ca6552b1d4143a8c07f36d5cc",
-    "apple": "b98e602b0aa655740550fd5fc39be83f7d11be29"
+    "android-wear": "9c2324f80c54859a52fe003d4b647119f0c13374",
+    "apple": "820a993f884552c968f4c9d045960b36e011483c"
   },
   "source_branches": {
     "desktop": "escritorio-v5.1.1-build1",
     "linux": "linux-v5.1.1-build1",
-    "android-wear": "movil-v5.1.1-build1",
-    "apple": "apple-v5.1.1-build1"
+    "android-wear": "movil-v5.1.1-build2",
+    "apple": "apple-v5.1.1-build2"
   },
   "platform_builds": {
-    "ios_ipados_watchos_notification_extension": 1,
-    "android_wearos": 1
+    "ios_ipados_watchos_notification_extension": 2,
+    "android_wearos": 2
   },
   "public_core_branch": "nucleo-movil-v5.0.1",
   "desktop_and_linux": {
@@ -31,6 +31,6 @@
   },
   "tvos": {
     "version": "5.1.1",
-    "build": 1
+    "build": 2
   }
 }

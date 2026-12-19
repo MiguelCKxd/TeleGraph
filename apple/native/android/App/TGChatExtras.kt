@@ -3,8 +3,10 @@
 // in «Clásico» and «Moderno». TGConversation.kt and TGChats.kt do the work.
 package org.tgas.nativeui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -166,3 +168,14 @@ internal fun TGEndingQuestion(store: TGStore, ending: TGEnding, modern: Boolean,
             dismissButton = { TextButton(onDismiss) { Text(store.t("Cancelar"), color = theme.muted) } })
     }
 }
+
+// MARK: «Reenviado de X»
+
+/**
+ * 5.1.1: a forwarded message's header opens where it came from ([TGConversation.openForwardOrigin]), as in Telegram;
+ * TalkBack says it opens the original message. A long press still opens the message's menu.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+internal fun Modifier.tgForwardHeader(store: TGStore, open: (() -> Unit)?, menu: (() -> Unit)?): Modifier =
+    if (open == null) this else combinedClickable(role = Role.Button, onClickLabel = store.t("Open the original message"),
+        onClick = open, onLongClick = menu)

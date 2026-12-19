@@ -22,7 +22,7 @@
    "emitted_in": [
     "tg_ascii_mobile/core.py"
    ],
-   "handled_by_web": false,
+   "handled_by_web": true,
    "type": "archived_unread"
   },
   {
@@ -2628,6 +2628,28 @@
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.forward_origin.ForwardOrigins",
+   "name": "forward_origin",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "Where a forwarded message's «Reenviado de» header leads: ``{'chat': …, 'message': id or None}`` to open, or ``{'notice': text, 'reason': 'hidden' | 'private' | 'unavailable'}`` to show instead.",
    "while_locked": false
   },
   {

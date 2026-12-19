@@ -170,7 +170,8 @@ private struct TGEmojiPictures: ViewModifier {
 
     func body(content: Content) -> some View {
         // 5.1: still in Low Power Mode too, and moving in an iPad window that is shown but not active, as stickers.
-        let key = Key(request: request, play: enabled && moves && !theme.reduceMotion && phase != .background
+        // 5.1.1: on a Mac, in the window being used only (TGMac.plays).
+        let key = Key(request: request, play: enabled && moves && !theme.reduceMotion && TGMac.plays(in: phase)
                       && !TGPowerSaving.shared.on)
         return Group {
             if #available(iOS 18.0, *), inText {
@@ -258,9 +259,39 @@ struct TGEmojiField: UIViewRepresentable {
     let theme: TGTheme
     let emoji: [TGDraftEmoji]
     let pictures: [String: UIImage]
+    /// 5.1.1: on a Mac, what Return sends (TGComposerField); nil elsewhere, where Return adds a line.
+    var send: (() -> Void)?
 
     final class Editor: UITextView {
         var images: [(range: NSRange, icon: UIImageView, id: String)] = []
+        var send: (() -> Void)?
+        private var sent: UIPress?
+
+        /// 5.1.1: Return sends from a Mac's keyboard (⇧↩ and ⌥↩ add a line; a word being composed takes it first).
+        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            if let send, markedTextRange == nil, presses.count == 1, let press = presses.first, let key = press.key,
+               key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter, TGReturnKey.sends(key.modifierFlags) {
+                sent = press
+                send()
+                return
+            }
+            super.pressesBegan(presses, with: event)
+        }
+
+        override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            if let sent, presses.contains(sent) {
+                self.sent = nil
+                if presses.count == 1 { return }
+                super.pressesEnded(presses.subtracting([sent]), with: event)
+                return
+            }
+            super.pressesEnded(presses, with: event)
+        }
+
+        override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            if let sent, presses.contains(sent) { self.sent = nil }
+            super.pressesCancelled(presses, with: event)
+        }
         var decoratedText: String?
         var decoratedEmoji: [TGDraftEmoji] = []
         var decoratedIDs: Set<String> = []
@@ -310,6 +341,7 @@ struct TGEmojiField: UIViewRepresentable {
     func updateUIView(_ view: Editor, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
+        view.send = send
         guard view.markedTextRange == nil else { return }
         coordinator.updating = true
         defer { coordinator.updating = false }

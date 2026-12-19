@@ -700,6 +700,8 @@ public final class TGConversation: ObservableObject {
     /// The open chat; nil when none is.
     @Published public private(set) var peer: Int64?
     @Published public private(set) var account: String?
+    /// 5.1.1: a tap on «Reenviado de X» is being answered (a second tap waits for it).
+    private var forwardOpening = false
     /// The forum topic whose messages these are; nil in an ordinary chat.
     @Published public private(set) var topic: TGForumTopic?
     /// The topic is gone (deleted while it was open): nothing can be written to it.
@@ -2953,6 +2955,48 @@ public final class TGConversation: ObservableObject {
             store.toast = store.failureText(error) ?? store.toast
             TGHaptics.error()
             return nil
+        }
+    }
+
+    /// 5.1.1: «Reenviado de X», as in Telegram: the chat or channel `message` (in `peer`) was forwarded from and the
+    /// message to show there (nil: the chat alone). Nil, with Telegram's notice («The account was hidden by the user.»,
+    /// «This channel is private.»), when it cannot be opened.
+    public func forwardOrigin(peer: Int64, message: Int64) async -> (chat: TGChat, message: Int64?)? {
+        do {
+            let answer = try await api.forwardOrigin(peer: Self.number(peer), id: Self.number(message),
+                                                     account: account.map(JSONValue.string))
+            if let notice = answer["notice"]?.string, !notice.isEmpty {
+                store.toast = notice
+                return nil
+            }
+            guard let chat = TGChat(answer["chat"]) else { return nil }
+            return (store.peerPalette.apply(chat), answer["message"]?.int)
+        } catch {
+            store.toast = store.failureText(error) ?? store.toast
+            TGHaptics.error()
+            return nil
+        }
+    }
+
+    /// 5.1.1: a tap on «Reenviado de X» (Clásico and Moderno): the original chat at the original message, as a tap on a
+    /// t.me/canal/123 link opens it; a public channel this account has not joined opens as a preview with «Join». In
+    /// this very chat it only brings the message into view; Telegram's notice when the origin cannot be opened.
+    func openForwardOrigin(_ message: Int64, navigate: @escaping (TGRoute) -> Void) {
+        guard let peer, selection == nil, !forwardOpening else { return }
+        forwardOpening = true
+        Task {
+            defer { forwardOpening = false }
+            guard let found = await forwardOrigin(peer: peer, message: message), self.peer == peer else { return }
+            if found.chat.id == peer {
+                if let id = found.message, id != message {
+                    returnTo.append(message)
+                    await jump(id)
+                }
+                return
+            }
+            TGHaptics.tap()
+            navigate(.chat(found.chat))
+            if let id = found.message { await jumpWhenOpen(found.chat.id, id) }
         }
     }
 

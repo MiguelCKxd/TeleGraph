@@ -555,7 +555,7 @@ public final class TGSettings: ObservableObject {
         func number(_ key: String, _ label: String, _ min: Int, _ max: Int, _ nonzeroMin: Int) -> TGSettingRow {
             // 5.1.1: a size of the first 5.1.1 builds, stored by name, is shown as its percentage until it is moved.
             let named = ["smallest": 70, "smaller": 85, "default": 100, "larger": 120, "largest": 140][shown(key).string ?? ""]
-            let unset = key == "list_size" ? named ?? 100 : 0
+            let unset = key == "list_size" ? named ?? 100 : key == "list_avatar_size" ? 100 : 0
             return .number(key: "p:" + key, label: t(label), value: shown(key).int.map { Int($0) } ?? unset, min: min, max: max, nonzeroMin: nonzeroMin)
         }
         func toggle(_ key: String, _ label: String) -> TGSettingRow { .toggle(key: "p:" + key, label: t(label), on: shown(key).bool != false) }
@@ -589,16 +589,19 @@ public final class TGSettings: ObservableObject {
                                                         ("both", "Top and bottom")]),
             ]),
             TGSettingSection(title: t("Lista de chats"), rows: [
-                number("row_height", "Altura mínima de chats (px)", 0, 160, 0),
-                number("avatar_size", "Tamaño de fotos en la lista (px)", 0, 96, 0),
+                // 5.1.1 (2): the three that shape a row, together and first: chat size and photo size in percent of
+                // Telegram's (100 % is Telegram's), and the lines under the name; the text adapts to fit them.
+                number("list_size", "Chat size (%)", 70, 150, 70),
+                number("list_avatar_size", "Photo size (%)", 70, 150, 70),
                 number("preview_lines", "Líneas de previsualización", 1, 4, 1),
+                number("row_height", "Altura mínima de chats (px)", 0, 160, 0),
                 choose("separators", "Separadores de chats", [("dashed", "Discontinuos"), ("solid", "Continuos"), ("none", "Ninguno")]),
                 number("separator_inset", "Margen de separadores (px)", 0, 160, 0),
                 toggle("list_avatars", "Fotos en la lista de chats"),
                 toggle("list_times", "Horas en la lista de chats"),
                 toggle("list_badges", "Contadores en la lista de chats"),
-                // 5.1.1: «Tamaño de los chats» replaces «Lista de chats compacta»; «Normal» is Telegram's size.
-                number("list_size", "Chat size (%)", 70, 150, 70),
+                // 5.1.1 (2): the «Archivados» row over the list (it can also be hidden from its own menu).
+                toggle("archive_row", "Archived chats in the chat list"),
             ]),
             TGSettingSection(title: t("Mensajes y burbujas"), rows: [
                 choose("bubble_alignment", "Alineación de burbujas", [("direction", "Según remitente"), ("start", "Todas al inicio"),

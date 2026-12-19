@@ -2277,6 +2277,58 @@ class TGConversation(
         null
     }
 
+    /** 5.1.1: a tap on «Reenviado de X» is being answered (a second tap waits for it). */
+    @Volatile private var forwardOpening = false
+
+    /**
+     * 5.1.1: «Reenviado de X», as in Telegram: the chat or channel [message] was forwarded from and the message to
+     * show there (null: the chat alone). Null, with Telegram's notice («The account was hidden by the user.», «This
+     * channel is private.»), when it cannot be opened.
+     */
+    suspend fun forwardOrigin(peer: Long, message: Long): Pair<TGChat, Long?>? = try {
+        val answer = api.forwardOrigin(peer = peer, id = message, account = mutable.value.account) as? JSONObject
+        val notice = answer?.optString("notice").orEmpty()
+        if (notice.isNotEmpty()) {
+            store.showToast(notice)
+            null
+        } else {
+            TGChat.from(answer?.optJSONObject("chat"))?.let { chat ->
+                store.peerPalette.apply(chat) to answer?.optLong("message")?.takeIf { it > 0 }
+            }
+        }
+    } catch (error: Throwable) {
+        if (error is kotlinx.coroutines.CancellationException) throw error
+        store.showToast((error as? TGClientError.Core)?.message ?: store.t("Error"))
+        store.play(TGHaptic.ERROR)
+        null
+    }
+
+    /**
+     * 5.1.1: a tap on «Reenviado de X» (Clásico and Moderno): the original chat at the original message, as a tap on
+     * a t.me/canal/123 link opens it; a public channel this account has not joined opens as a preview with «Join». In
+     * this very chat it only brings the message into view; Telegram's notice when the origin cannot be opened.
+     */
+    fun openForwardOrigin(message: Long, openChat: (TGChat) -> Unit) {
+        val old = mutable.value
+        val peer = old.peer ?: return
+        if (old.selection != null || forwardOpening) return
+        forwardOpening = true
+        store.launch {
+            try {
+                val (chat, id) = forwardOrigin(peer, message) ?: return@launch
+                if (mutable.value.peer != peer) return@launch
+                if (chat.id == peer) {
+                    if (id != null && id != message) jump(id)
+                    return@launch
+                }
+                openChat(chat)
+                if (id != null) jumpWhenOpen(chat.id, id)
+            } finally {
+                forwardOpening = false
+            }
+        }
+    }
+
     /**
      * «Buscar en el chat» (app.js searchInChat): this chat's (or topic's) messages with [query], on [day] (that
      * day here) when there is one; with only a day, its first message. Fails with the core's reason.

@@ -15,6 +15,10 @@ DEFAULTS = {
     'list_avatars': True, 'list_times': True, 'list_badges': True, 'compact_list': False,
     # 5.1.1: «Tamaño de los chats» (default: Telegram's own size) and the optional margin bands.
     'list_size': 100, 'margin_bands': 'none',
+    # 5.1.1 (2): «Tamaño de las fotos», a percentage of Telegram's photo at the chosen chat size.
+    'list_avatar_size': 100,
+    # 5.1.1 (2): the «Archivados» row over the chat list; hidden from its menu, as in Telegram, and back from the list's.
+    'archive_row': True,
     # 5.1.1: the in-chat search the app had until 5.1 (a sheet) instead of Telegram's, in the chat itself.
     'classic_chat_search': False,
     'incoming_text_color': '', 'outgoing_text_color': '',
@@ -28,7 +32,7 @@ CHOICES = {'controls': ('brackets', 'plain', 'icons'), 'navigation': ('menu', 't
 RANGES = {'separator_inset': (0, 160), 'row_height': (0, 160), 'avatar_size': (0, 96),
           'title_weight': (400, 800), 'bubble_width': (50, 100),
           'message_gap': (0, 48), 'message_padding_x': (0, 40), 'message_padding_y': (0, 32),
-          'button_height': (44, 80), 'preview_lines': (1, 4)}
+          'button_height': (44, 80), 'preview_lines': (1, 4), 'list_avatar_size': (70, 150)}
 # Zero inherits the existing size; nonzero values remain readable and bounded.
 OPTIONAL_RANGES = {'message_font_size': (8, 72), 'header_font_size': (8, 72),
                    'name_font_size': (8, 64), 'preview_font_size': (8, 48),

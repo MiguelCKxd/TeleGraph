@@ -158,6 +158,10 @@ NATIVE_LIST_KEYS = (
     # 5.1.1: Telegram's search in the chat (the bar under the messages) and the option that keeps the old one.
     "Classic in-chat search", "{current} of {total}", "No results", "Previous result", "Next result",
     "Show results as a list", "Show results in the chat", "Jump to date",
+    # 5.1.1: what VoiceOver and TalkBack say a forwarded message's «Reenviado de» header does.
+    "Open the original message",
+    # 5.1.1 (2): «Tamaño de las fotos» and the «Archivados» row over the list, hidden or shown as in Telegram.
+    "Photo size (%)", "Archived chats in the chat list", "Hide archived chats", "Show archived chats",
 )
 
 MOBILE = {
@@ -633,4 +637,10 @@ def install():
     # 5.1.1: Telegram's search in the chat and «Búsqueda clásica en el chat».
     from . import translations_mobile_511_search
     translations_mobile_511_search.install(CATALOGUES)
+    # 5.1.1: «Reenviado de X» opens the original chat or channel, and Telegram's notices when it cannot.
+    from . import translations_mobile_511_forward
+    translations_mobile_511_forward.install(CATALOGUES)
+    # 5.1.1 (2): «Tamaño de las fotos» and the «Archivados» row that can be hidden.
+    from . import translations_mobile_5112
+    translations_mobile_5112.install(CATALOGUES)
     _installed = True

@@ -627,7 +627,8 @@ struct TGModernChatListView: View {
     private var query: String { archive ? archiveQuery : chats.query }
     /// 5.1: the archive with news, as a row over «Todos los chats» (as in Telegram), while nothing is searched or chosen.
     private var showsArchiveRow: Bool {
-        !archive && chats.folder == nil && chats.archiveSummary.shown && chats.selection.isEmpty && !searching
+        !archive && chats.folder == nil && chats.archiveSummary.shown && theme.presentation.archiveRow && chats.selection.isEmpty
+            && !searching
     }
     private func search(_ text: String) {
         if archive { archiveQuery = text } else { chats.search(text) }
@@ -675,9 +676,17 @@ struct TGModernChatListView: View {
                 }
                 if showsArchiveRow {
                     Button { push(.archive) } label: { TGArchiveRow(store: store, summary: chats.archiveSummary, modern: true).environment(\.tgTheme, theme.listRowTheme) }
-                        .buttonStyle(TGModernRowButtonStyle(bleed: EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14)))
+                        .buttonStyle(TGModernRowButtonStyle(bleed: EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 14)))
+                        // 5.1.1 (2): as in Telegram, swiped or held, the row hides itself; the list's menu shows it again.
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button { store.showArchiveRow(false) } label: { Label(store.t("Hide archived chats"), systemImage: "eye.slash") }
+                                .tint(theme.muted)
+                        }
+                        .contextMenu {
+                            Button { store.showArchiveRow(false) } label: { Label(store.t("Hide archived chats"), systemImage: "eye.slash") }
+                        }
                         .listRowBackground(rowFill)
-                        .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
+                        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 14))
                 }
                 let first = rows.first?.id
                 ForEach(rows) { chat in
@@ -862,7 +871,7 @@ struct TGModernChatListView: View {
         let trailing = rtl ? theme.swipeRight : theme.swipeLeft
         // 5.1.1: «Tamaño de los chats»; the normal size is Telegram's: a low row with the name and two lines.
         let room = theme.listPadding(modern: true)
-        let insets = EdgeInsets(top: room, leading: 14, bottom: room, trailing: 14)
+        let insets = EdgeInsets(top: room, leading: 16, bottom: room, trailing: 14)
         return Button {
             if !chats.selection.isEmpty { chats.toggleSelection(chat.id) }
             else if path.isEmpty || archive && path.count == 1 { remember(); opened = chat.id; path.append(.chat(chat)) }
@@ -1219,6 +1228,10 @@ struct TGModernChatListView: View {
                         Label(store.t("New channel"), systemImage: "megaphone")
                     }
                     Button { path.append(.archive) } label: { Label(store.t("Archivados"), systemImage: "archivebox") }
+                    // 5.1.1 (2): the archive's row, hidden from its own menu, comes back from here (as in Telegram).
+                    if !theme.presentation.archiveRow {
+                        Button { store.showArchiveRow(true) } label: { Label(store.t("Show archived chats"), systemImage: "eye") }
+                    }
                     // 4.2: with every tab hidden the bar is gone, so they come back from here (only when one is hidden).
                     if theme.tabBar && !store.hiddenTabs.isEmpty {
                         Button { store.hiddenTabs = [] } label: { Label(store.t("Show hidden tabs"), systemImage: "eye") }
@@ -1357,7 +1370,7 @@ struct TGModernChatRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: (TGTheme.telegramAvatarGap * look.listScale).rounded()) {
             if look.listAvatars {
                 TGModernChatAvatar(store: store, chat: chat, size: compact && look.avatarSize == 0 ? min(40, theme.listAvatar(modern: true)) : theme.listAvatar(modern: true),
                                    online: theme.listActivity && chat.online, ring: ring)
@@ -1400,7 +1413,7 @@ struct TGModernChatRow: View {
                     HStack(alignment: .top, spacing: 6) {
                         // 5.1: every row keeps room for its preview lines and for the counter, so one short message (or
                         // a counter taller than the line) no longer makes a row of another height.
-                        preview.modifier(TGPreviewLines(lines: typeSize.isAccessibilitySize ? nil : look.listPreviewLines))
+                        preview.modifier(TGPreviewLines(lines: typeSize.isAccessibilitySize ? nil : look.listPreviewLines(tags: !tags.isEmpty)))
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if look.listBadges { badges }
                     }
@@ -1412,7 +1425,8 @@ struct TGModernChatRow: View {
             }
         }
         .padding(.vertical, 2)
-        .frame(minHeight: look.rowHeight)
+        // 5.1.1 (2): Telegram's row height at 100 % (the list adds listPadding above and below it).
+        .frame(minHeight: compact ? look.rowHeight : max(look.rowHeight, theme.listRowHeight(modern: true) - 2 * theme.listPadding(modern: true)))
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }

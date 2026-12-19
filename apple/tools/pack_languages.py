@@ -20,8 +20,17 @@ def differences(current, previous):
     return {key: text for key, text in current.items() if previous.get(key) != text}
 
 
+def ios_sources():
+    """app_names.IOS_SOURCES, loaded by path: this script runs isolated (-I), without tools/ on sys.path."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('telegraph_app_names', Path(__file__).with_name('app_names.py'))
+    names = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(names)
+    return names.IOS_SOURCES
+
+
 def pack(build, platform):
-    subdir = {'ios': 'ios/xcode/TGASCII/app', 'android': 'android/gradle/app/src/main/python'}
+    subdir = {'ios': f'ios/xcode/{ios_sources()}/app', 'android': 'android/gradle/app/src/main/python'}
     build = Path(build).resolve()
     app = build / subdir[platform]
     directory = app / 'tg_ascii_mobile/locales'

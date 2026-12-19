@@ -455,7 +455,8 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, channel:
                                                             viewer = tgChatViewer(store, bubbleChat, message)
                                                         }
                                                     },
-                                                    jump = { message.replyTo?.let { id -> scope.launch { store.conversation.jump(id) } } })
+                                                    jump = { message.replyTo?.let { id -> scope.launch { store.conversation.jump(id) } } },
+                                                    forward = { store.conversation.openForwardOrigin(message.id) { open(TGModernRoute.Chat(it)) } })
                                             }
                                         }
                                     }
@@ -647,6 +648,8 @@ private fun TGModernMessageView(
     anchor: TGMessageAnchor? = null,
     /** Goes to the message this one answers. */
     jump: (() -> Unit)? = null,
+    /** 5.1.1: opens the chat or channel it was forwarded from («Reenviado de X»). */
+    forward: (() -> Unit)? = null,
     /** 4.3: opens one picture of an album in the viewer, and a picture's long press (the menu, knowing which). */
     viewItem: ((TGMessage) -> Unit)? = null,
     holdItem: ((TGMessage) -> Unit)? = null,
@@ -716,7 +719,7 @@ private fun TGModernMessageView(
                     color = author.nameColor(theme.dark) ?: accent ?: theme.strong), maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
             }
             message.forwarded?.let {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.tgForwardHeader(store, forward, menu), verticalAlignment = Alignment.CenterVertically) {
                     Icon(TGModernIcons.Forwarded, null, tint = quiet, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
                     // 5.1: who it came from, when Telegram says («reenviado · Python News»).

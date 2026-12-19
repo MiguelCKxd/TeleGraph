@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 import shutil
 
+from app_names import IOS_SOURCES
+
 
 # pip's console launchers point to the Mac build interpreter. The app imports
 # these libraries directly; none of these shell entry points runs on iOS.
@@ -66,7 +68,7 @@ def clean_incremental_frameworks(project_text):
 def prune_console_scripts(project):
     removed = []
     for platform in ('iphoneos', 'iphonesimulator'):
-        folder = project / 'TGASCII' / ('app_packages.' + platform) / 'bin'
+        folder = project / IOS_SOURCES / ('app_packages.' + platform) / 'bin'
         if not folder.exists():
             continue
         if folder.is_symlink() or not folder.resolve().is_relative_to(project):
@@ -110,7 +112,7 @@ def prune_ios_support(project):
             count += files
             size += size_bytes
     for platform in ('iphoneos', 'iphonesimulator'):
-        fixtures = project / 'TGASCII' / ('app_packages.' + platform) / 'qrcode' / 'tests'
+        fixtures = project / IOS_SOURCES / ('app_packages.' + platform) / 'qrcode' / 'tests'
         files, size_bytes = prune_staged_directory(project, fixtures)
         count += files
         size += size_bytes

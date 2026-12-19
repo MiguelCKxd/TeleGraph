@@ -44,18 +44,28 @@ class ListSize(unittest.TestCase):
         ios = read('native/ios/App/TGTheme.swift')
         android = read('native/android/App/TGTheme.kt')
         web = read('src/tg_ascii_mobile/web/presentation.js')
-        # Telegram's own row at 100 %: a 54-point photo beside the name and two lines of the last message.
-        self.assertIn('if modern { return (54 * scale).rounded() }', ios)
-        self.assertIn('54.dp * presentation.listScale', read('native/android/App/TGModernChatList.kt'))
-        self.assertIn('private val RowHeight = 76.dp', read('native/android/App/TGModernChatList.kt'))
+        modern = read('native/android/App/TGModernChatList.kt')
+        # 5.1.1 (2): Telegram's own row at 100 %: on iPhone 56 pt with a 49 pt photo and the text 11 pt after it (Miguel's
+        # iPhone 17 Pro); on Android a 54 dp photo in Moderno's 76 dp row; both grow with «Tamaño de los chats» and
+        # «Tamaño de las fotos».
+        self.assertIn('static let telegramRow: CGFloat = 56, telegramAvatar: CGFloat = 49, telegramAvatarGap: CGFloat = 11', ios)
+        self.assertIn('let side = (Self.telegramAvatar * look.listScale * look.avatarScale).rounded()', ios)
+        self.assertIn('private val TelegramAvatar = 54.dp', modern)
+        self.assertIn('TelegramAvatar * presentation.listScale * presentation.avatarScale', modern)
+        self.assertIn('private val RowHeight = 76.dp', modern)
         self.assertEqual(DEFAULTS['preview_lines'], 2)
-        # The lines are «Líneas de previsualización» at every size; the text scales between 0.6 and 1.6 to fit them.
+        # The lines are «Líneas de previsualización» at every size; with folder tags these take the last of them.
         self.assertIn('public var listPreviewLines: Int { previewLines }', ios)
+        self.assertIn('public func listPreviewLines(tags: Bool) -> Int { tags ? max(1, previewLines - 1) : previewLines }', ios)
         self.assertIn('val listPreviewLines: Int get() = previewLines', android)
-        self.assertIn('1.15 + CGFloat(look.listPreviewLines) + (folderTags ? 0.9 : 0)', ios)
-        self.assertIn('min(max(look.listScale * 3.15 / needed, 0.6), 1.6)', ios)
-        self.assertIn('(presentation.listScale * 3.15f / needed).coerceIn(0.6f, 1.6f)', android)
-        self.assertIn('Math.min(Math.max(scale * 3.15 / (1.15 + lines), 0.6), 1.6)', web)
+        self.assertIn('fun listPreviewLines(tags: Boolean): Int = if (tags) maxOf(1, previewLines - 1) else previewLines', android)
+        # The text scales between 0.5 and 1.6 to fit them: iOS calibrated to Telegram's text at 100 %, Android and the
+        # Web to their own text at 100 % with two lines.
+        self.assertIn('1.15 + CGFloat(look.listPreviewLines(tags: folderTags)) + (folderTags ? 0.9 : 0)', ios)
+        self.assertIn('min(max(look.listScale * 2.39 / needed, 0.5), 1.6)', ios)
+        self.assertIn('1.15f + presentation.listPreviewLines(folderTags) + (if (folderTags) 0.9f else 0f)', android)
+        self.assertIn('(presentation.listScale * 3.15f / needed).coerceIn(0.5f, 1.6f)', android)
+        self.assertIn('Math.min(Math.max(scale * 3.15 / (1.15 + lines), 0.5), 1.6)', web)
         # Folder tags follow their own setting whatever the size; no size hides anything any more.
         for path in ('native/ios/App/TGChatListView.swift', 'native/ios/App/TGModern.swift',
                      'native/android/App/TGChatList.kt', 'native/android/App/TGModernChatList.kt'):
@@ -63,7 +73,7 @@ class ListSize(unittest.TestCase):
         # Every row reserves its lines, so all rows of a list are equally tall.
         self.assertIn('lineLimit(lines, reservesSpace: true)', read('native/ios/App/TGChatListView.swift'))
         for path in ('native/android/App/TGChatList.kt', 'native/android/App/TGModernChatList.kt'):
-            self.assertIn('minLines = if (largeText) 1 else look.listPreviewLines', read(path), path)
+            self.assertIn('minLines = if (largeText) 1 else look.listPreviewLines(tags.isNotEmpty())', read(path), path)
 
     def test_older_settings_get_two_lines_unless_the_list_was_compact(self):
         self.assertEqual(validated({'preview_lines': 1})['preview_lines'], 2)

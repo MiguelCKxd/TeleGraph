@@ -63,7 +63,8 @@ def check_apple(phone):
     excluded = ('test', 'idlelib', 'ensurepip')
     if any((stdlib / name).exists() for name in DEVELOPMENT_PACKAGES) or (phone / 'app_packages/qrcode/tests').exists():
         raise ValueError('Development resources in the phone runtime')
-    watch = phone / 'Watch/TGASCIIWatch.app'
+    from app_names import WATCH_APP
+    watch = phone / 'Watch' / WATCH_APP
     with ZipFile(watch / 'python-stdlib.zip') as std, ZipFile(watch / 'app_packages.zip') as packages:
         if any(n.partition('/')[0] in excluded for n in std.namelist()) or any(
                 n.startswith('qrcode/tests/') for n in packages.namelist()):

@@ -56,9 +56,9 @@ class NativeGlassProjectTests(unittest.TestCase):
         for old_phase in (False, True):
             with self.subTest(old_phase=old_phase), TemporaryDirectory() as folder:
                 xcode = Path(folder)
-                (xcode / 'TGASCII').mkdir()
-                (xcode / 'TG-ASCII.xcodeproj').mkdir()
-                project = xcode / 'TG-ASCII.xcodeproj/project.pbxproj'
+                (xcode / 'TeleGraph').mkdir()
+                (xcode / 'TeleGraph.xcodeproj').mkdir()
+                project = xcode / 'TeleGraph.xcodeproj/project.pbxproj'
                 project.write_text(fixture(old_phase))
                 glass.configure_glass(xcode)
                 first = project.read_text()
@@ -71,16 +71,16 @@ class NativeGlassProjectTests(unittest.TestCase):
                 self.assertNotIn('34A61A550000000000000003', first)
                 for name, build in [('TGNativeGlass.swift', 2), ('TGNativeGeometry.swift', 5),
                                     ('TGNativeViewport.swift', 7), ('TGNativeDialogs.swift', 9)]:
-                    self.assertEqual((xcode / 'TGASCII' / name).read_bytes(), (TOOLS / 'ios' / name).read_bytes())
+                    self.assertEqual((xcode / 'TeleGraph' / name).read_bytes(), (TOOLS / 'ios' / name).read_bytes())
                     self.assertEqual(sources.count(f'34A61A55{build:016X}'), 1)
-                    self.assertEqual(first.count('path = TGASCII/' + name), 1)
+                    self.assertEqual(first.count('path = TeleGraph/' + name), 1)
 
     def test_missing_sources_fails_before_writing_project(self):
         with TemporaryDirectory() as folder:
             xcode = Path(folder)
-            (xcode / 'TGASCII').mkdir()
-            (xcode / 'TG-ASCII.xcodeproj').mkdir()
-            project = xcode / 'TG-ASCII.xcodeproj/project.pbxproj'
+            (xcode / 'TeleGraph').mkdir()
+            (xcode / 'TeleGraph.xcodeproj').mkdir()
+            project = xcode / 'TeleGraph.xcodeproj/project.pbxproj'
             original = fixture().replace('isa = PBXSourcesBuildPhase;', 'isa = PBXResourcesBuildPhase;')
             project.write_text(original)
             with self.assertRaisesRegex(ValueError, 'one Sources'):

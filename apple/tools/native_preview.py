@@ -1287,6 +1287,8 @@ class PreviewCore:
             look['native'] = native_options({**look.get('native', {}), **values['native']})
         if isinstance(values.get('presentation'), dict):
             look['presentation'] = validated(values['presentation'])
+        if isinstance(values.get('presentation_changes'), dict):  # 5.1.1 (2): the archive's row hidden or shown
+            look['presentation'] = validated({**look['presentation'], **values['presentation_changes']})
         return self.appearance_record()
 
     def reset_settings(self, scope):
@@ -2847,6 +2849,9 @@ class PreviewCore:
             return copy.deepcopy(self.chats)
         if name == 'archived':
             return copy.deepcopy(self.archived)
+        if name == 'archived_unread':  # 5.1: the «Archivados» row over the list (Core.archived_unread)
+            unread = [chat for chat in self.archived if chat['unread'] or chat['unread_mark']]
+            return {'chats': len(unread), 'unmuted': any(not chat['muted'] for chat in unread), 'total': len(self.archived)}
         if name == 'folders':
             return copy.deepcopy(self.folders)
         if name in FOLDER_EDITOR_CALLS:
@@ -4620,6 +4625,18 @@ class PreviewCore:
             self.emit('appearance', self.appearance_record())
         elif word in ('look', 'look0'):
             self.custom_look = word == 'look'
+            self.emit('appearance', self.appearance_record())
+        elif word.startswith('present '):
+            # 5.1.1 (2): «present list_size=150 preview_lines=4 …» sets «Composición de la interfaz» as Settings does.
+            from tg_ascii_mobile.presentation import validated
+            changes = {}
+            for pair in word.split()[1:]:
+                key, _, value = pair.partition('=')
+                try:
+                    changes[key] = json.loads(value)
+                except ValueError:
+                    changes[key] = value
+            self.look_values['presentation'] = validated({**self.presentation_values(), **changes})
             self.emit('appearance', self.appearance_record())
         elif word == 'typing' or word.startswith('typing '):
             # 4.0.1: «typing voice» (photo, round, file…) says what Ana is doing, as chat_activity.py's codes.
