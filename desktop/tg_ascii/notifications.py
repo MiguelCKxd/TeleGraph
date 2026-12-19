@@ -261,7 +261,7 @@ class MacCenter:
         # Calling UNUserNotificationCenter from an unbundled Python process can
         # terminate the process. Only a real, identified .app may use this API.
         if Foundation.NSBundle.mainBundle().bundleIdentifier() != APP_ID:
-            raise RuntimeError('Native notifications require the compiled TG-ASCII.app.')
+            raise RuntimeError('Native notifications require the compiled TeleGraph.app.')
         import UserNotifications as un
         import objc
         global _mac_delegate_class

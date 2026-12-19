@@ -122,9 +122,15 @@ class Composer(tk.Text):
     def paste(self,_=None):
         if self.cget('state')=='disabled':return 'break'
         try:text=self.clipboard_get()
-        except tk.TclError:return 'break'
+        except tk.TclError:
+            # No text: a copied picture or file is attached where the window
+            # supports it, as if it had been dropped on the chat.
+            handler=getattr(self,'paste_without_text',None)
+            if handler is not None:handler()
+            return 'break'
         ranges=self.tag_ranges('sel')
         if len(ranges)==2:self.delete(*ranges)
+        if self.tk.getboolean(self.cget('undo')):self.edit_separator()  # A paste is undone on its own.
         offset=len(self.get('1.0','insert'));self.insert('insert',text)
         saved=getattr(self._root(),'_composer_clipboard',None)
         if saved and saved[0]==text:

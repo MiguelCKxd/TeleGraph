@@ -38,8 +38,14 @@ class DesktopTools:
         more.configure(command=lambda:popup_menu(self.root,self.composer_tool_actions(),anchor=more))
         more.pack(side='left')
         self.buttons.extend([emoji,more])
+        # Tk's own Control-B/I/U (move the cursor, …) must not run after the
+        # format; Command-B/I/U is the usual shortcut on macOS; Caps Lock on
+        # sends the upper-case key.
+        modifiers = ('Control', 'Command') if sys.platform == 'darwin' else ('Control',)
         for key, style in [('b', 'bold'), ('i', 'italic'), ('u', 'underline')]:
-            self.editor.bind('<Control-' + key + '>', lambda e, s=style: self.apply_format(s))
+            for modifier in modifiers:
+                for letter in (key, key.upper()):
+                    self.editor.bind(f'<{modifier}-{letter}>', lambda e, s=style: (self.apply_format(s), 'break')[1])
         self.format_tags = {}
 
     def composer_tool_actions(self):
@@ -284,6 +290,8 @@ class DesktopTools:
             state = self.account_states.get(self.ui_account, {})
             self.active, self.messages = state.get('active'), state.get('messages', [])
             self.chats, self.drafts = state.get('chats', []), state.get('drafts', {})
+            self.folder_records = state.get('folders', [])
+            self.archive_view = state.get('archive_view', False)
             if manager is not None:
                 manager.restore_account()
             self.attachment = None
@@ -326,6 +334,8 @@ class DesktopTools:
         self.audio_jobs = [job for job in self.audio_jobs if not job.done.is_set()]
         account, peer, backend = self.ui_account, self.active, self.service.backend
         window, frame = self.dialog('Audio', '520x360')
+        if recording:
+            window._replaceable_dialog = None  # Playing a voice message must not stop this recording.
         if media_lease is not None:
             media_lease.attach(window)
             media_lease.on_expire=window.destroy
@@ -366,8 +376,11 @@ class DesktopTools:
                     status.set(tr('Ready'))
                     if sending: send.configure(state='normal')
         def transmit():
-            if self.busy or self.ui_account != account or self.active != peer or sent[0]: return
-            if not chat_capabilities(self).allows(permission):
+            # The recording belongs to the chat it was made in: it is sent
+            # there even if another chat was opened meanwhile (it used to do
+            # nothing at all).
+            if self.busy or self.ui_account != account or backend is not self.service.backend or sent[0]: return
+            if not chat_capabilities(self, peer).allows(permission):
                 send.pack_forget()
                 return
             if job[0] and not job[0].done.is_set(): stop(); return
@@ -427,6 +440,7 @@ class DesktopTools:
             # The player takes ownership before the loading window closes.
             # Its title differs so dialog uniqueness cannot destroy that owner early.
             window.title(tr('Descargando...'))
+            window._replaceable_dialog = None
             self.audio_dialog(Path(path),sending=False,filename=message.filename,media_lease=lease)
             if window.winfo_exists():window.destroy()
         def failed(error):

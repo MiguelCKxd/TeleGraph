@@ -922,5 +922,8 @@ class CallWindow:
         if gpu is not None:
             gpu.close()
             self.gpu = None
-        if getattr(self.owner, '_call_windows', {}).get(self.account) is self:
-            self.owner._call_windows.pop(self.account, None)
+        for attribute in ('_call_windows', '_group_call_windows'):
+            # Group calls are kept apart: release their closed window too.
+            windows = getattr(self.owner, attribute, {})
+            if windows.get(self.account) is self:
+                windows.pop(self.account, None)

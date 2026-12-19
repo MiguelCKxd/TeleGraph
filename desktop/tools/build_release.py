@@ -23,11 +23,11 @@ SOURCE_MODULES = ['windows_launcher.py','recovery.py','ui_work.py','sticker_sear
                   'telegram_features.py', 'desktop_features.py', 'media_viewer.py', 'demo_features.py', 'windows_drop.py', 'app_dialogs.py', 'desktop_plus.py',
                   'telegram_extras.py', 'translations.py', 'local_state.py', 'updater.py', 'themes.py', 'message_tools.py', 'desktop_tools.py', 'audio_engine.py', 'background.py', 'instance.py', 'scrolling.py', 'logos.py', 'desktop_actions.py', 'telegram_actions.py', 'links.py', 'video_metadata.py', 'translations_extra.py', 'messaging_features.py', 'desktop_modern.py', 'bubbles.py', 'image_tools.py', 'native_emoji.py', 'translations_v08.py', 'translations_v09.py']
 sys.path.insert(0, str(ROOT))
-# 3.2 (Claude): grouped authors, placeholder avatars, account photos, launchers and recents.
+# 3.2: grouped authors, placeholder avatars, account photos, launchers and recents.
 SOURCE_MODULES += ['default_avatar.py', 'sender_runs.py', 'account_photos.py', 'number_input.py',
                    'startup_look.py', 'launcher_names.py', 'recent_search_ui.py', 'recent_searches.py',
                    'settings_search.py', 'back_gesture.py']
-# 3.3 (Claude): forum topics and discussions UI, short transitions.
+# 3.3: forum topics and discussions UI, short transitions.
 SOURCE_MODULES += ['desktop_forums.py', 'transitions.py']
 SOURCE_MODULES += ['account_profile.py', 'customization_sync.py', 'desktop_customization.py',
                    'contact_appearance.py', 'contact_profile.py', 'contact_settings.py',
@@ -43,7 +43,7 @@ SOURCE_MODULES += ['advanced_editor.py','advanced_features.py','advanced_messagi
 SOURCE_MODULES += ['calls.py', 'calls_native.py', 'calls_crypto.py', 'calls_process.py', 'calls_worker.py', 'desktop_calls.py',
                    'notification_delivery.py', 'push_windows.py', 'push_notifications.py',
                    'translations_v12.py']
-from tg_ascii import APP_NAME, __version__, __edition__
+from tg_ascii import APP_NAME, EXECUTABLE_NAME, __version__, __edition__
 from tg_ascii.logos import LEGACY_VARIANTS, filename, png_bytes
 ASSETS = ['tg-as-dark.png', 'tg-as-light.png'] + [filename(v,t) for v in LEGACY_VARIANTS for t in ('dark','light')] + [f'mobile-{n}.png' for n in ('default', 'light', 'orange', 'blue', 'red', 'pink')]
 from tg_ascii.auth import validate_credentials
@@ -67,13 +67,19 @@ SOURCE_MODULES += ['day_separators.py', 'gift_preview.py', 'native_open.py', 'de
                    'desktop_contacts.py', 'app_lifecycle.py', 'attachment_preview.py', 'chat_menus.py', 'chat_activity.py',
                    'contact_tools.py', 'contact_list_view.py', 'article_carousel.py', 'translations_v14.py',
                    'translations_v14_world.py', 'contact_search.py']
-# 3.5 (Claude): chat export window and its shared engine (Codex descargas), Linux D-Bus notification replies.
+# 3.5: chat export window and its shared engine, Linux D-Bus notification replies.
 SOURCE_MODULES += ['desktop_export.py', 'chat_export.py', 'linux_notifications.py', 'translations_v35_desktop.py', 'notification_targets.py', 'windows_activation.py']
 # 3.5 (11): stories with every Telegram action (shared engine and desktop tab).
 SOURCE_MODULES += ['story_actions.py', 'desktop_stories.py', 'translations_v351.py']
+# 5.1.1: «Tamaño de los chats» and the search bar of a chat.
+SOURCE_MODULES += ['chat_list_size.py', 'chat_search.py', 'desktop_chat_search.py', 'translations_v511.py']
 # 1.4.1 / 1.5. A test checks that every tg_ascii module is listed.
 SOURCE_MODULES += ['outbox.py', 'read_visibility.py', 'composer_keys.py', 'message_window.py', 'line_breaking.py',
                    'translations_v15.py', 'resources.py', 'preload.py', 'tree_fit.py', 'row_emoji.py', 'pane_memory.py', 'menu_style.py', 'app_menus.py', 'translations_v151.py', 'custom_menus.py', 'tl_codec.py', 'offline_store.py', 'pending_actions.py', 'app_data.py', 'translations_v153.py', 'autostart.py', 'saved_windows.py', 'window_settings.py', 'translations_v154.py', 'spanish_latam.py', 'linux_runtime.py', 'decode_pool.py', 'translations_v155.py', 'gpu_video.py', 'translations_v155_gpu.py', 'translations_v155_archive.py', 'translations_v156.py', 'devices.py', 'desktop_devices.py', 'emoji_usage.py', 'service_messages.py', 'translations_v30.py', 'secret_tl.py', 'secret_chats.py', 'translations_v3002.py']
+# 4.0: contact relationship and dates on the profile card.
+SOURCE_MODULES += ['contact_facts.py', 'takeout_slot.py', 'translations_contact_facts.py']
+# 5.1: menus and windows stay on their own monitor.
+SOURCE_MODULES += ['monitors.py']
 
 
 def build_architecture():
@@ -86,10 +92,14 @@ def build_architecture():
 
 def runtime_tls_data():
     # Some redistributable Python runtimes load an adjacent public CA policy
-    # file from ssl.py. Preserve that resource rather than changing TLS checks.
+    # file (named after the runtime, ending in -rejected-cas.pem) from ssl.py.
+    # Preserve that resource rather than changing TLS checks.
     import ssl
-    policy = Path(ssl.__file__).with_name('codex-rejected-cas.pem')
-    return ['--add-data', str(policy) + os.pathsep + '.'] if policy.is_file() else []
+    data = []
+    for policy in sorted(Path(ssl.__file__).parent.glob('*-rejected-cas.pem')):
+        if policy.is_file():
+            data += ['--add-data', str(policy) + os.pathsep + '.']
+    return data
 
 
 def stage_source(destination, credentials):
@@ -203,6 +213,16 @@ def prepare_mac_calls_extension(path):
     return True
 
 
+def built_app(dist, system):
+    """PyInstaller's output: TeleGraph.app on macOS, a TeleGraph folder elsewhere."""
+    return dist / (EXECUTABLE_NAME + '.app' if system == 'darwin' else EXECUTABLE_NAME)
+
+
+def app_executable(app, system):
+    return app / ('Contents/MacOS/' + EXECUTABLE_NAME if system == 'darwin' else
+                  EXECUTABLE_NAME + '.exe' if system == 'windows' else EXECUTABLE_NAME)
+
+
 def build_mac_dock_plugin(app, identifier):
     """The Dock loads this signed plug-in when the main app is closed."""
     bundle = app / 'Contents/PlugIns/TeleGraph.docktileplugin'
@@ -214,7 +234,7 @@ def build_mac_dock_plugin(app, identifier):
         'CFBundleIdentifier': identifier + '.dockicon', 'CFBundleVersion': __version__,
         'NSPrincipalClass': 'TeleGraphDockIcon',
     }))
-    binary = app / 'Contents/MacOS/TG-ASCII'
+    binary = app_executable(app, 'darwin')
     architectures = subprocess.check_output(['xcrun', 'lipo', '-archs', str(binary)], text=True).split()
     flags = [flag for arch in architectures for flag in ('-arch', arch)]
     subprocess.run(['xcrun', 'clang', '-bundle', '-fobjc-arc', '-Os', '-mmacosx-version-min=11.0',
@@ -430,7 +450,7 @@ def windows_version_resource(work):
     parts = [int(part) for part in __version__.split('.')]
     numeric = tuple(parts + [0] * (4 - len(parts)))
     strings = {'ProductName': APP_NAME, 'FileDescription': APP_NAME,
-               'InternalName': APP_NAME, 'OriginalFilename': 'TG-ASCII.exe',
+               'InternalName': APP_NAME, 'OriginalFilename': EXECUTABLE_NAME + '.exe',
                'FileVersion': __version__, 'ProductVersion': __version__}
     entries = ',\n'.join(f'        StringStruct({key!r}, {value!r})' for key, value in strings.items())
     path = work / 'version-info.txt'
@@ -479,7 +499,7 @@ def build(output, credentials=None, demo_only=False, keep_app=False, mac_push_pr
             (source / 'run.py').write_text("import sys\nfrom tg_ascii.__main__ import main\nif __name__ == '__main__':\n    import multiprocessing\n    multiprocessing.freeze_support()\n    if '--demo' not in sys.argv:\n        sys.argv.append('--demo')\n    main()\n", encoding='utf-8')
         # These packages expose data/licenses or use dynamic imports.
         command = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean',
-                   '--onedir', '--windowed', '--name', 'TG-ASCII',
+                   '--onedir', '--windowed', '--name', EXECUTABLE_NAME,
                    '--distpath', str(work / 'dist'), '--workpath', str(work / 'build'),
                    '--specpath', str(work / 'spec'), '--paths', str(source),
                    '--collect-all', 'telethon', '--hidden-import', 'tkinter',
@@ -553,9 +573,8 @@ def build(output, credentials=None, demo_only=False, keep_app=False, mac_push_pr
             if credentials:
                 details = details.replace(credentials[1], '[REDACTED]')
             raise RuntimeError('La compilacion fallo:\n' + details[-7000:])
-        app = work / 'dist' / ('TG-ASCII.app' if system == 'darwin' else 'TG-ASCII')
-        frozen_executable = app / ('Contents/MacOS/TG-ASCII' if system == 'darwin' else
-                                   'TG-ASCII.exe' if system == 'windows' else 'TG-ASCII')
+        app = built_app(work / 'dist', system)
+        frozen_executable = app_executable(app, system)
         verify_trims(frozen_executable)
         files, saved = slim_python_sources(app, frozen_executable, system)
         print(f'Fuentes duplicadas y stubs retirados: {files} archivos, {saved / 1e6:.1f} MB.', flush=True)
@@ -571,8 +590,7 @@ def build(output, credentials=None, demo_only=False, keep_app=False, mac_push_pr
                     shutil.rmtree(host_assets)
             saved = slim_linux_bundle(app)
             print(f'Paquete Linux aligerado en {saved / 1e6:.0f} MB.', flush=True)
-        executable = app / ('Contents/MacOS/TG-ASCII' if system == 'darwin' else
-                            'TG-ASCII.exe' if system == 'windows' else 'TG-ASCII')
+        executable = app_executable(app, system)
         report = work / 'gui-self-test.json'
         smoke = subprocess.run([str(executable), '--self-test', str(report)], capture_output=True, text=True, timeout=60)
         if smoke.returncode or not report.exists():
@@ -589,7 +607,7 @@ def build(output, credentials=None, demo_only=False, keep_app=False, mac_push_pr
             raise RuntimeError('El ejecutable no reconoce el motor de llamadas instalado.')
         if not result.get('drag_drop'):
             print('Aviso: arrastrar archivos no disponible en este runtime; el boton Adjuntar sigue activo.')
-        manifest = {'app': 'TG-ASCII', 'version': __version__, 'target': system + '-' + architecture}
+        manifest = {'app': EXECUTABLE_NAME, 'version': __version__, 'target': system + '-' + architecture}
         (app / 'release.json' if system != 'darwin' else work / 'dist' / 'release.json').write_text(json.dumps(manifest), encoding='utf-8')
         readme = app / 'READ-ME.txt' if system != 'darwin' else work / 'dist' / 'READ-ME.txt'
         shutil.copyfile(ROOT / 'FOR-FRIENDS.txt', readme)
@@ -620,7 +638,7 @@ def build(output, credentials=None, demo_only=False, keep_app=False, mac_push_pr
 def launch_built_app(archive, system=None):
     system=system or platform.system().lower()
     folder=archive.with_suffix('').resolve()
-    executable=folder / ('TG-ASCII.app' if system=='darwin' else 'TG-ASCII.exe' if system=='windows' else 'TG-ASCII')
+    executable=built_app(folder, system) if system=='darwin' else app_executable(folder, system)
     if not executable.exists(): raise FileNotFoundError(executable)
     if system=='darwin': subprocess.run(['/usr/bin/open',str(executable)],check=True)
     else:

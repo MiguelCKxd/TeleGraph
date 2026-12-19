@@ -138,7 +138,8 @@ class ImageTests(TestCase):
                 patch('tg_ascii.media_viewer.tk.Canvas',return_value=canvas),\
                 patch('tg_ascii.media_viewer.ttk.Frame'),patch('tg_ascii.media_viewer.ttk.Label'),\
                 patch('tg_ascii.media_viewer.ttk.Button'),patch('tg_ascii.media_viewer.tk.Button'),patch('PIL.ImageTk.PhotoImage'),\
-                patch('tg_ascii.image_gestures.ImageGestures'),patch('tg_ascii.themes.apply_widget'):
+                patch('tg_ascii.image_gestures.ImageGestures'),patch('tg_ascii.themes.apply_widget'),\
+                patch('tg_ascii.scrolling.FlowFrame'):  # a real ttk.Frame cannot take a Mock window as parent
             self.assertIs(show_image(Mock(),'ignored.gif'),window)
             window.after.call_args.args[1]()  # Initial coalesced paint.
             renderer.request.assert_called_once_with(0,(200,150),1.,[0,0])

@@ -324,7 +324,11 @@ class DownloadCenter:
                                        retention=lambda: retention_seconds(getattr(preferences, 'values', {})))
         self.queue = DownloadQueue(app.worker, self.schedule, self.history)
         self.indicator = None
-        app.root.bind('<Destroy>', lambda event: self.close() if event.widget is app.root else None, add='+')
+        self._root_binding = app.root.bind('<Destroy>', lambda event: self._root_destroyed() if event.widget is app.root else None, add='+')
+
+    def _root_destroyed(self):
+        self._root_binding = None  # Never remove the handler that is running.
+        self.close()
 
     def has_indicator(self):
         """Views with a status bar (the main window) show progress there."""
@@ -509,6 +513,12 @@ class DownloadCenter:
 
     def close(self):
         self.queue.close()
+        binding, self._root_binding = getattr(self, '_root_binding', None), None
+        if binding:
+            # Each account switch makes a new centre: do not pile up handlers.
+            from .ui_work import unbind_one
+            try:unbind_one(self.app.root, '<Destroy>', binding)
+            except tk.TclError:pass
         if self.timer is not None:
             try:
                 self.app.root.after_cancel(self.timer)

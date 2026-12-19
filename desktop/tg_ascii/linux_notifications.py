@@ -34,7 +34,7 @@ BUS = 'org.freedesktop.Notifications'
 PATH = '/org/freedesktop/Notifications'
 INTERFACE = 'org.freedesktop.Notifications'
 SIGNALS = ('ActionInvoked', 'NotificationReplied', 'NotificationClosed')
-DESKTOP_ENTRY = 'tg-ascii'
+DESKTOP_ENTRY = 'telegraph'  # telegraph.desktop (tg-ascii.desktop up to 5.1)
 LIMIT = 64
 
 

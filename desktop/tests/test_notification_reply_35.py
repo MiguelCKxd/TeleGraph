@@ -65,7 +65,7 @@ class ServerKindsTests(TestCase):
         shown = adapter.transport.shown[-1]
         self.assertEqual(shown.actions, ['default', tr('Open'), 'inline-reply', tr('Reply')])
         self.assertIn('x-kde-reply-placeholder-text', shown.hints)
-        self.assertEqual(shown.hints['desktop-entry'], ('s', 'tg-ascii'))
+        self.assertEqual(shown.hints['desktop-entry'], ('s', 'telegraph'))
         adapter.signal('NotificationReplied', (shown.id, 'respuesta sintética'))
         adapter.signal('NotificationReplied', (shown.id, 'duplicada'))           # server repeats itself
         adapter.signal('ActionInvoked', (shown.id, 'inline-reply'))
@@ -484,7 +484,7 @@ def mac_process():
 
 
 class ColdStartTests(TestCase):
-    """A card still on screen after TeleGraph quit, answered from the system (Codex, 19:2x)."""
+    """A card still on screen after TeleGraph quit, answered from the system."""
 
     def setUp(self):
         from tg_ascii import notifications
@@ -890,8 +890,8 @@ class WindowsActivatorTests(TestCase):
 
     def test_registration_names_this_executable_per_user(self):
         from tg_ascii.windows_activation import CLSID, registry_values
-        values = registry_values('C:\\Users\\qa\\TeleGraph\\TG-ASCII.exe', 'org.tgas.desktop')
-        self.assertIn((f'Software\\Classes\\CLSID\\{CLSID}\\LocalServer32', None, '"C:\\Users\\qa\\TeleGraph\\TG-ASCII.exe"'), values)
+        values = registry_values('C:\\Users\\qa\\TeleGraph\\TeleGraph.exe', 'org.tgas.desktop')
+        self.assertIn((f'Software\\Classes\\CLSID\\{CLSID}\\LocalServer32', None, '"C:\\Users\\qa\\TeleGraph\\TeleGraph.exe"'), values)
         self.assertIn(('Software\\Classes\\AppUserModelId\\org.tgas.desktop', 'CustomActivator', CLSID), values)
 
     def test_source_runs_neither_serve_nor_register(self):

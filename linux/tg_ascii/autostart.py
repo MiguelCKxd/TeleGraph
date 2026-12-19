@@ -1,4 +1,4 @@
-"""Open TG-ASCII when you log in to the computer (1.5.4, off by default).
+"""Open TeleGraph when you log in to the computer (1.5.4, off by default).
 
 - macOS: a LaunchAgent in ~/Library/LaunchAgents that runs ``open`` on this
   app bundle (the same as double-clicking it).
@@ -15,7 +15,10 @@ import plistlib
 import sys
 
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
+# A registry value, not a file: kept so Task Manager's on/off choice for it stays.
 VALUE_NAME = 'TG-ASCII'
+DESKTOP_FILE = 'telegraph.desktop'
+LEGACY_DESKTOP_FILE = 'tg-ascii.desktop'  # Up to 5.1; replaced the next time the entry is written.
 
 
 def bundle_path():
@@ -52,9 +55,9 @@ def _agent_path(home=None):
     return Path(home or Path.home()) / 'Library' / 'LaunchAgents' / f'{bundle_identifier()}.login.plist'
 
 
-def _desktop_path(home=None):
+def _desktop_path(home=None, name=DESKTOP_FILE):
     base = os.environ.get('XDG_CONFIG_HOME') or str(Path(home or Path.home()) / '.config')
-    return Path(base) / 'autostart' / 'tg-ascii.desktop'
+    return Path(base) / 'autostart' / name
 
 
 def _windows_value():
@@ -70,7 +73,7 @@ def is_enabled(home=None):
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
                 winreg.QueryValueEx(key, VALUE_NAME)
             return True
-        return _desktop_path(home).is_file()
+        return _desktop_path(home).is_file() or _desktop_path(home, LEGACY_DESKTOP_FILE).is_file()
     except OSError:
         return False
 
@@ -104,6 +107,7 @@ def set_enabled(enabled, home=None):
                     pass
         return
     path = _desktop_path(home)
+    _desktop_path(home, LEGACY_DESKTOP_FILE).unlink(missing_ok=True)
     if not enabled:
         path.unlink(missing_ok=True)
         return

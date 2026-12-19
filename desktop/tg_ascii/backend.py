@@ -59,8 +59,13 @@ class Chat:
     has_link: bool = False
 
 
-@dataclass
-class Message:
+class _MessageExtras:
+    # Expiring attachments can carry extra runtime metadata.
+    __slots__ = ('__dict__', '__weakref__')
+
+
+@dataclass(slots=True)
+class Message(_MessageExtras):
     id: int
     sender: str
     text: str
@@ -111,12 +116,25 @@ class DemoBackend(DemoFeatures):
 
     async def chats(self):
         kinds = getattr(self, 'demo_chat_kinds', {})
+        # 5.1.1: the last message under each name in the chat list.
+        from .chat_list_size import message_preview
+        self.chat_previews = {key: message_preview(items[-1], group=kinds.get(key) == 'group', you=tr('Tu'))
+                              for key, items in self.messages.items() if items}
         return [Chat(key, name, pinned=key in self.demo_pins, kind=kinds.get(key, 'user'))
                 for key in dict.fromkeys([*self.demo_pins, *self.demo_chat_names])
                 for name in [self.demo_chat_names[key]]]
 
     async def history(self, chat_id):
         return list(self.messages[chat_id])
+
+    async def search_chat(self, peer, query, offset=0, limit=50):
+        """5.1.1: the demo's own messages, searched as Telegram does (newest first)."""
+        needle = ' '.join(str(query or '').split()).casefold()
+        if not needle:
+            return {'messages': [], 'total': 0, 'more': False}
+        found = [m for m in reversed(self.messages.get(peer, ())) if needle in (m.text or '').casefold()]
+        older = [m for m in found if not offset or m.id < offset]
+        return {'messages': older[:limit], 'total': len(found), 'more': len(older) > limit}
 
     async def send(self, chat_id, text):
         msg = Message(max(m.id for v in self.messages.values() for m in v) + 1,
@@ -336,7 +354,14 @@ class TelegramBackend(ForumTopics, CommunityManagement, AdvancedMessagingMixin, 
     async def chats(self):
         chats = self.secret_chats.chats() if hasattr(self, 'secret_chats') else []
         from .capability_cache import remember
+        from .chat_list_size import raw_preview
+        previews, you = {}, tr('Tu')
         async for d in self.client.iter_dialogs(limit=None):
+            try:
+                # 5.1.1: the last message under each name in the chat list (Telegram's own copy, not converted).
+                previews[d.id] = raw_preview(d.message, group=bool(d.is_group), you=you)
+            except Exception:
+                previews[d.id] = ''
             remember(self, d.entity, notify=False)
             if not hasattr(self, 'read_max'): self.read_max = {}
             self.read_max[d.id] = getattr(d.dialog, 'read_outbox_max_id', 0)
@@ -350,6 +375,7 @@ class TelegramBackend(ForumTopics, CommunityManagement, AdvancedMessagingMixin, 
                               member=not bool(getattr(d.entity,'left',False) or getattr(d.entity,'kicked',False)) if kind in ('group','channel') else None,
                               entity=d.entity, forum=bool(getattr(d.entity, 'forum', False)),
                               has_link=bool(getattr(d.entity, 'has_link', False))))
+        self.chat_previews = {**getattr(self, 'chat_previews', {}), **previews}
         return chats
 
     async def history(self, chat_id):

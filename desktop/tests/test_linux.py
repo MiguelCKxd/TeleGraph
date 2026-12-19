@@ -135,7 +135,9 @@ class LinuxLauncherTests(unittest.TestCase):
         from tg_ascii.linux_runtime import DESKTOP_ENTRY, DESKTOP_ID, ICON_NAME, sync_launcher_icon
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'XDG_DATA_HOME': folder}), \
                 patch('tg_ascii.linux_runtime.SYSTEM_DESKTOP', Path(folder) / 'system.desktop'), \
-                patch.object(sys, 'executable', '/opt/tg-ascii/TG-ASCII'), patch.object(sys, 'frozen', True, create=True):
+                patch('tg_ascii.linux_runtime.carry_gnome_pin') as pin, \
+                patch('tg_ascii.linux_runtime._pin_checked', False), \
+                patch.object(sys, 'executable', '/opt/telegraph/TeleGraph'), patch.object(sys, 'frozen', True, create=True):
             base = Path(folder)
             first, second = base / 'first.png', base / 'second.png'
             first.write_bytes(b'first')
@@ -160,7 +162,7 @@ class LinuxLauncherTests(unittest.TestCase):
                 sync_launcher_icon(second)
             self.assertEqual(len(list((base / 'telegraph' / 'launcher-icons').glob('*.png'))), 1)
             launcher.unlink()
-            (base / 'system.desktop').write_text(DESKTOP_ENTRY.format(command='/opt/tg-ascii/TG-ASCII', icon=ICON_NAME), encoding='utf-8')
+            (base / 'system.desktop').write_text(DESKTOP_ENTRY.format(command='/opt/telegraph/TeleGraph', icon=ICON_NAME), encoding='utf-8')
             sync_launcher_icon(first)
             self.assertFalse(launcher.exists())
             self.assertEqual(themed.read_bytes(), b'first')
@@ -175,13 +177,14 @@ class LinuxLauncherTests(unittest.TestCase):
             self.assertTrue(launcher.is_symlink())
             self.assertEqual(first.read_bytes(), b'first')
             launcher.unlink()
-            launcher.write_text(DESKTOP_ENTRY.format(command='/opt/tg-ascii/TG-ASCII',icon='old') + 'X-Extra=keep\n', encoding='utf-8')
+            launcher.write_text(DESKTOP_ENTRY.format(command='/opt/telegraph/TeleGraph',icon='old') + 'X-Extra=keep\n', encoding='utf-8')
             sync_launcher_icon(second)
             self.assertIn('X-Extra=keep', launcher.read_text(encoding='utf-8'))
             self.assertIn('Icon=' + selected, launcher.read_text(encoding='utf-8'))
             launcher.write_text('[Desktop Entry]\nExec=/bin/true\nName=Other\n', encoding='utf-8')
             sync_launcher_icon(second)
             self.assertEqual(launcher.read_text(encoding='utf-8'), '[Desktop Entry]\nExec=/bin/true\nName=Other\n')
+            pin.assert_called_once_with()
 
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'dpkg-deb runs on Linux')
@@ -195,19 +198,22 @@ class DebPackageTests(unittest.TestCase):
                 with self.subTest(machine=machine):
                     archive = Path(folder) / f'TeleGraph-9.9.9-linux-{machine}.zip'
                     with zipfile.ZipFile(archive, 'w') as bundle:
-                        info = zipfile.ZipInfo(f'{archive.stem}/TG-ASCII')
+                        info = zipfile.ZipInfo(f'{archive.stem}/TeleGraph')
                         info.external_attr = 0o755 << 16
                         bundle.writestr(info, '#!/bin/sh\n')
                     deb = package(archive)
                     self.assertEqual(deb.name, f'TeleGraph-9.9.9-linux-{architecture}.deb')
                     listing = subprocess.run(['dpkg-deb', '-c', str(deb)], capture_output=True, text=True, check=True).stdout
-                    for path in ('./opt/tg-ascii/TG-ASCII', './usr/bin/tg-ascii', './usr/share/applications/tg-ascii.desktop',
-                                 './usr/share/icons/hicolor/512x512/apps/tg-ascii.png'):
+                    for path in ('./opt/telegraph/TeleGraph', './usr/bin/telegraph', './usr/share/applications/telegraph.desktop',
+                                 './usr/share/icons/hicolor/512x512/apps/telegraph.png'):
                         self.assertIn(path, listing)
-                    fields = subprocess.run(['dpkg-deb', '-f', str(deb), 'Package', 'Version', 'Architecture'],
+                    self.assertNotIn('tg-ascii', listing.lower())
+                    fields = subprocess.run(['dpkg-deb', '-f', str(deb), 'Package', 'Version', 'Architecture',
+                                             'Provides', 'Conflicts', 'Replaces'],
                                             capture_output=True, text=True, check=True).stdout
                     self.assertEqual(dict(line.split(': ', 1) for line in fields.splitlines()),
-                                     {'Package': 'tg-ascii', 'Version': '9.9.9', 'Architecture': architecture})
+                                     {'Package': 'telegraph', 'Version': '9.9.9', 'Architecture': architecture,
+                                      'Provides': 'tg-ascii', 'Conflicts': 'tg-ascii', 'Replaces': 'tg-ascii'})
 
     def test_deb_keeps_shared_library_links(self):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
@@ -216,7 +222,7 @@ class DebPackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             archive = Path(folder) / 'TeleGraph-9.9.9-linux-x86_64.zip'
             with zipfile.ZipFile(archive, 'w') as bundle:
-                info = zipfile.ZipInfo(f'{archive.stem}/TG-ASCII')
+                info = zipfile.ZipInfo(f'{archive.stem}/TeleGraph')
                 info.external_attr = 0o755 << 16
                 bundle.writestr(info, '#!/bin/sh\n')
                 bundle.writestr(f'{archive.stem}/_internal/av.libs/libx.so', 'library')
@@ -224,7 +230,7 @@ class DebPackageTests(unittest.TestCase):
                 link.external_attr = 0o120777 << 16
                 bundle.writestr(link, 'av.libs/libx.so')
             listing = subprocess.run(['dpkg-deb', '-c', str(package(archive))], capture_output=True, text=True, check=True).stdout
-            self.assertIn('./opt/tg-ascii/_internal/libx.so -> av.libs/libx.so', listing)
+            self.assertIn('./opt/telegraph/_internal/libx.so -> av.libs/libx.so', listing)
 
 
 if __name__ == '__main__':

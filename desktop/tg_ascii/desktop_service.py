@@ -32,10 +32,14 @@ class DesktopService:
         self.code_hash = None
         self.credentials = None
         self.remember = False
+        self.on_saved_session = None
+        self.offline_start = False
         self.on_message = None
         self.on_change = None
         self.config_warning = False
         self.session_path = Path(session_path) if session_path else self.root / 'account'
+        self._reauth = self.session_path.with_suffix('.reauth')
+        self._rejected = self._reauth.exists()
 
     async def connect(self, credentials=None, remember=False, configure=False):
         if self.demo:
@@ -68,20 +72,36 @@ class DesktopService:
             device_model=f'{APP_NAME} Desktop', app_version=__version__,
             connection_retries=2, request_retries=1, flood_sleep_threshold=0)
         self.offline_start = False
+        saved = False
         try:
             # Include authorization in the deadline: a connected socket does
             # not imply that Telegram is answering requests.
-            async with asyncio.timeout(OFFLINE_START_TIMEOUT if self.saved_session() else CONNECT_TIMEOUT):
+            saved = not self._rejected and self.saved_session()
+            if saved and self.on_saved_session is not None:
+                # A local presentation error must never be treated as a network outage.
+                try:
+                    self.on_saved_session()
+                except Exception as error:
+                    from .recovery import record_failure
+                    record_failure(self.root, 'saved_session_preview', error)
+            async with asyncio.timeout(OFFLINE_START_TIMEOUT if saved else CONNECT_TIMEOUT):
                 await self.client.connect()
                 authorized = await self.client.is_user_authorized()
             if authorized:
                 return self.ready()
+            # Telethon may retain a transport key even when Telegram requires a new sign-in.
+            self._rejected = True
+            try:
+                self._reauth.touch(mode=0o600, exist_ok=True)
+            except OSError as error:
+                from .recovery import record_failure
+                record_failure(self.root, 'reauth_marker', error)
             return 'phone'
         except (OSError, ConnectionError, TimeoutError, asyncio.TimeoutError) as error:
             # 1.5.3: no network, but this device is already signed in. Open
             # the app with its local copy; Recovery connects in the background
             # and everything done meanwhile waits in the pending queues.
-            if self.saved_session():
+            if saved and not self._rejected and self.saved_session():
                 from .recovery import record_failure
                 record_failure(self.root, 'offline_start', error)
                 self.offline_start = True
@@ -110,6 +130,13 @@ class DesktopService:
         return isinstance(key, (bytes, bytearray)) and len(key) == 256
 
     def ready(self, user=None):
+        if self._rejected and not self.offline_start:
+            self._rejected = False
+            try:
+                self._reauth.unlink(missing_ok=True)
+            except OSError as error:
+                from .recovery import record_failure
+                record_failure(self.root, 'reauth_marker', error)
         if self.backend is not None:
             if user is not None:
                 self.backend.account_profile.remember(user)

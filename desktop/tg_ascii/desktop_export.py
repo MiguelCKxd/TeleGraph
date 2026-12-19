@@ -2,7 +2,7 @@
 
 The chat menu (list and in-chat ⋯) opens one window per app. The user picks
 HTML or JSON, whether to include media and a per-file size limit, and the ZIP
-to write. The shared engine ``tg_ascii.chat_export`` (Codex descargas) reads
+to write. The shared engine ``tg_ascii.chat_export`` reads
 the history through Telegram's Takeout API and writes the archive on the
 worker:
 

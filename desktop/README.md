@@ -1,14 +1,16 @@
 # TeleGraph para escritorio
 
-TeleGraph 3.5 incorpora Noticias, la gestión de comunidades con temas y un gestor de descargas por cuenta y exportación de chats a HTML o JSON. La versión de la aplicación figura en `pyproject.toml`.
+TeleGraph 5.1.1 lleva a Windows, macOS y Linux el tamaño de los chats a tu gusto y la búsqueda en el chat como en Telegram, junto a Noticias, las comunidades con temas, el gestor de descargas por cuenta y la exportación de chats a HTML o JSON. Desde esta versión los archivos que se instalan se llaman TeleGraph: `TeleGraph.app`, `TeleGraph.exe` y el paquete `telegraph` de Linux. La versión de la aplicación figura en `pyproject.toml`.
 
 ## Primer inicio en las descargas de escritorio de GitHub
 
 Abre TeleGraph, introduce tu número con prefijo internacional y el código que te envíe Telegram. Si activaste la verificación en dos pasos, introduce también tu contraseña. Cada instalación guarda su propia sesión.
 
-En Debian o Ubuntu, instala el archivo de tu arquitectura con `sudo apt install ./TeleGraph-3.5.1-linux-amd64.deb` para un PC Intel/AMD o `sudo apt install ./TeleGraph-3.5.1-linux-arm64.deb` para ARM64. APT conserva las actualizaciones de instalaciones existentes.
+En Debian o Ubuntu, instala el archivo de tu arquitectura con `sudo apt install ./TeleGraph-5.1.1-linux-amd64.deb` para un PC Intel/AMD o `sudo apt install ./TeleGraph-5.1.1-linux-arm64.deb` para ARM64. El paquete se llama `telegraph` y sustituye en el mismo paso al antiguo `tg-ascii`; tus cuentas y datos se conservan.
 
-## Compilar la versión 3.5.1
+Si tienes la versión 3.5.1 o anterior, actualiza con el instalador, el `.deb` o el ZIP: el actualizador interno de esas versiones no reconoce los archivos con el nombre nuevo. En el Mac, borra el `TG-ASCII.app` antiguo después de copiar `TeleGraph.app`.
+
+## Compilar la versión 5.1.1
 
 Para crear tu distribución, registra tu aplicación en Telegram, prepara el entorno Python y ejecuta `python tools/build_release.py --output releases`. El empaquetador incorpora la identidad que le proporciones al compilar. Las personas que instalen tu distribución accederán con su cuenta. [Registrar una aplicación](https://core.telegram.org/api/obtaining_api_id).
 

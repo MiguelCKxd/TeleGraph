@@ -82,6 +82,9 @@ class ReplyTargets:
                     db.execute('DELETE FROM reply_target WHERE expires <= ?', (self.clock(),))
                     db.execute('DELETE FROM reply_target WHERE token IN (SELECT token FROM reply_target '
                                'ORDER BY expires DESC LIMIT -1 OFFSET ?)', (self.LIMIT,))
+                # Other processes can now claim this token. A stale memory copy
+                # must never authorize a second send if the database goes away.
+                self._memory.pop(token, None)
             except sqlite3.Error:
                 self._degrade()
 
@@ -106,7 +109,10 @@ class ReplyTargets:
                     if claim:
                         self._memory.pop(token, None)
                     return row[0], int(row[1]), int(row[2])
-                except sqlite3.Error:
+                except sqlite3.Error as error:
+                    code = (getattr(error, 'sqlite_errorcode', None) or 0) & 0xff
+                    if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                        return None
                     self._degrade()
             row = self._memory.get(token)
             if row is None or row[3] <= now:

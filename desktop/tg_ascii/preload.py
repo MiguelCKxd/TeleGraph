@@ -134,7 +134,8 @@ class Preloader:
                 else:
                     result = path
                 if result and player is not None and self.valid():
-                    await asyncio.to_thread(player.prepare, result, (30, 30), enabled)
+                    px = getattr(app, '_avatar_px', None) or 30
+                    await asyncio.to_thread(player.prepare, result, (px, px), enabled)
                 if result:
                     app.worker.events.put((lambda value, key=key: self.cache_avatar(key, value), result))
             except errors.FloodWaitError:

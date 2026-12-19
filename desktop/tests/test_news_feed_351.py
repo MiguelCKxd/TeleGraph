@@ -85,3 +85,24 @@ class NewsFeedResilienceTests(IsolatedAsyncioTestCase):
         with patch.object(news_feed, 'ATTEMPT_TIMEOUT', .05):
             page = await news_feed.news_page(client, 'added')
         self.assertEqual(page['status'], 'ok')
+
+    async def test_a_long_wait_on_another_method_does_not_turn_the_feed_away(self):
+        # 5.0.1: Telegram limits each method on its own; a minute's wait on sponsored posts used to fail the feed.
+        client = Client({'GetSponsoredMessagesRequest': [_flood(60), Empty()], 'GetFeedRequest': [Empty()]})
+        from telethon import functions
+        self.assertEqual(await news_feed._sponsored(client, functions.feed, 'added'), ([], {}))
+        page = await news_feed.news_page(client, 'added', first=False)
+        self.assertEqual(page['status'], 'ok')
+        self.assertIn('GetFeedRequest', client.calls)
+
+    async def test_the_caller_can_keep_the_messages_with_pictures(self):
+        from types import SimpleNamespace
+        from telethon import types
+        photo = SimpleNamespace(id=5, media=types.MessageMediaPhoto(), peer_id=types.PeerChannel(1))
+        text = SimpleNamespace(id=6, media=None, peer_id=types.PeerChannel(1))
+        result = SimpleNamespace(messages=[photo, text], chats=(), min_position=None)
+        client = Client({'GetFeedRequest': [result]})
+        kept = []
+        with patch.object(news_feed, '_posts', return_value=[]):
+            await news_feed.news_page(client, 'added', first=False, keep=kept)
+        self.assertEqual(kept, [photo])

@@ -17,8 +17,12 @@ class EntityField(ttk.Frame):
         self.editor.pack(fill='both', expand=True)
         self.editor.bind('<Button-3>', self.menu)
         self.editor.bind('<Control-Button-1>', self.menu)
+        import sys
+        modifiers = ('Control', 'Command') if sys.platform == 'darwin' else ('Control',)
         for key, kind in (('b', t.MessageEntityBold), ('i', t.MessageEntityItalic), ('u', t.MessageEntityUnderline)):
-            self.editor.bind('<Control-' + key + '>', lambda _, kind=kind: self.apply(kind))
+            for modifier in modifiers:
+                for letter in (key, key.upper()):
+                    self.editor.bind(f'<{modifier}-{letter}>', lambda _, kind=kind: (self.apply(kind), 'break')[1])
         self.set(value)
 
     def _index(self, offset):

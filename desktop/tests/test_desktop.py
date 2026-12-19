@@ -201,7 +201,8 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
         ui.service = SimpleNamespace(backend=SimpleNamespace(history=AsyncMock()))
         ui.pending = []
         def call(operation, done, status, failed, **kwargs):
-            ui.busy = True
+            if kwargs.get('blocking', True):
+                ui.busy = True
             ui.pending.append((operation, done, failed))
         ui.call = call
         return ui
@@ -221,19 +222,45 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m.id for m in ui.messages], [10])
         ui.show_error.assert_called_once()
 
-    async def test_live_event_during_history_load_is_kept_once_and_navigation_blocked(self):
+    async def test_live_event_during_history_load_is_kept_once(self):
         ui = self.make_ui()
         ui.service.backend.history.return_value = [SimpleNamespace(id=20), SimpleNamespace(id=21)]
         ui.choose_chat()
+        self.assertFalse(ui.busy)  # Opening a chat leaves the composer usable.
         ui.messages = [SimpleNamespace(id=21), SimpleNamespace(id=22)]
-        ui.chat_list.selection.return_value = ('3',)
-        ui.choose_chat()
-        self.assertEqual(ui.active, 2)
-        ui.chat_list.selection_set.assert_called_with('2')
-        self.assertEqual(len(ui.pending), 1)
         operation, done, failed = ui.pending[0]
         done(await operation)
         self.assertEqual([m.id for m in ui.messages], [20, 21, 22])
+
+    async def test_another_chat_can_be_chosen_while_one_is_loading(self):
+        ui = self.make_ui()
+        ui.service.backend.history.return_value = [SimpleNamespace(id=20)]
+        ui.choose_chat()
+        ui.chat_list.selection.return_value = ('3',)
+        ui.choose_chat()
+        self.assertEqual(ui.active, 3)
+        self.assertEqual(len(ui.pending), 2)
+        late, late_done, _ = ui.pending[0]
+        ui.messages = [SimpleNamespace(id=30)]
+        late_done(await late)  # The answer for chat 2 arrives after chat 3 was chosen.
+        self.assertEqual([m.id for m in ui.messages], [30])
+        ui.pending[1][0].close()
+
+    async def test_failure_after_quick_switch_stays_and_keeps_typed_text(self):
+        ui = self.make_ui()
+        ui.messages = []
+        ui.active = None
+        ui.choose_chat()  # Chat 2: never loaded.
+        ui.pending[0][0].close()
+        ui.chat_list.selection.return_value = ('3',)
+        ui.choose_chat()
+        operation, done, failed = ui.pending[1]
+        operation.close()
+        ui.editor.get.return_value = 'typed while loading'
+        failed(ConnectionError('offline'))
+        self.assertEqual(ui.active, 3)
+        self.assertEqual(ui.drafts[3][0], 'typed while loading')
+        ui.show_error.assert_called_once()
 
     async def test_old_failure_does_not_clear_new_chat_reconciliation(self):
         ui = self.make_ui()

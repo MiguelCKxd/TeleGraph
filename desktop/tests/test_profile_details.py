@@ -36,6 +36,13 @@ class ProfileFieldsTests(unittest.TestCase):
         self.assertEqual(profile_fields(group,NS())['members_count'],2)
         self.assertTrue(profile_fields(group,NS())['can_view_members'])
 
+    def test_registration_month_comes_from_a_person_peer_settings_only(self):
+        settings=t.PeerSettings(registration_month='03.2015',phone_country='ES')
+        self.assertEqual(profile_fields(t.User(9,first_name='Alice'),NS(settings=settings))['registration_month'],'03.2015')
+        self.assertIsNone(profile_fields(t.User(9,first_name='Alice'),NS(settings=t.PeerSettings()))['registration_month'])
+        self.assertIsNone(profile_fields(t.User(9,first_name='Alice'),NS())['registration_month'])
+        self.assertIsNone(profile_fields(channel(broadcast=True),NS(settings=settings))['registration_month'])
+
 
 class ProfileRequestTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -43,9 +50,27 @@ class ProfileRequestTests(unittest.IsolatedAsyncioTestCase):
         self.client.get_input_entity.return_value=t.InputPeerChannel(123,456)
         self.client.get_entity.return_value=channel(megagroup=True)
 
+    async def test_contact_reciprocity_uses_the_fresh_user_and_preserves_unknown(self):
+        self.client.get_entity.return_value = t.User(9, contact=True, mutual_contact=True)
+        for flags, expected in (
+            ({'contact': True, 'mutual_contact': True}, True),
+            ({'contact': True}, False),
+            ({}, None),
+            ({'mutual_contact': True}, None),
+            ({'contact': True, 'is_self': True}, None),
+            ({'contact': True, 'bot': True}, None),
+            ({'contact': True, 'deleted': True}, None),
+            ({'contact': True, 'min': True}, None),
+        ):
+            with self.subTest(flags=flags):
+                self.client.return_value = NS(full_user=NS(about=''), users=[t.User(9, **flags)])
+                profile = await self.backend.profile(9)
+                self.assertIs(profile['mutual_contact'], expected)
+
     async def test_full_channel_profile_keeps_full_data(self):
         self.client.return_value=NS(full_chat=NS(about='Description',participants_count=25,notify_settings=t.PeerNotifySettings(show_previews=False),ttl_period=86400))
         result=await self.backend.profile(-1000000000123)
+        self.assertIsNone(result['mutual_contact'])
         self.assertEqual(result['about'],'Description');self.assertEqual(result['members_count'],25)
         self.assertFalse(result['notify_settings'].show_previews);self.assertEqual(result['ttl_period'],86400)
 

@@ -392,13 +392,16 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
 
     def dialog(self, title, size='520x500'):
         for previous in getattr(self, 'popups', ()):
-            if previous.winfo_exists() and previous.title() == tr(title):
+            # Same rule as the main window: viewers and recordings stay open.
+            if (previous.winfo_exists() and previous.title() == tr(title)
+                    and getattr(previous, '_replaceable_dialog', None) == tr(title)):
                 previous.destroy()
         if not hasattr(self, 'popups'):
             self.popups = []
         self.popups = [w for w in self.popups if w.winfo_exists()]
         window = tk.Toplevel(self.root)
         window.title(tr(title))
+        window._replaceable_dialog = tr(title)
         from .appearance import app_palette
         colors = app_palette(getattr(getattr(self, 'preferences', None), 'values', {}))
         window.configure(bg=colors.get('bg', '#08100c'))

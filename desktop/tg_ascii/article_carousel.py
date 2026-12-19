@@ -97,7 +97,8 @@ class PhotoCarousel(ttk.Frame):
         if image is not None:
             self.canvas.create_image(width / 2, HEIGHT / 2, image=image, anchor='center')
         else:
-            label = '▶ ' + tr('Video') if kind == 'video' else tr('Loading...') if photo is not None else '◇'
+            loading = photo is not None and self.index not in getattr(self, 'failed', ())
+            label = '▶ ' + tr('Video') if kind == 'video' else tr('Loading...') if loading else '◇'
             self.canvas.create_text(width / 2, HEIGHT / 2, text=label, fill='#80a98c')
 
     def load(self, index):
@@ -105,10 +106,15 @@ class PhotoCarousel(ttk.Frame):
         if photo is None or index in self.paths or getattr(self.app, 'demo', False):
             return
         self.paths[index] = None
+        self.failed = getattr(self, 'failed', set())
+        self.failed.discard(index)
         target = self.app.preview_dir / f'{self.account}-article-{photo.id}-carousel.jpg'
 
         def loaded(path):
-            if not path or not self.alive():
+            if not self.alive():
+                return
+            if not path:
+                failed(None)
                 return
             self.paths[index] = path
 
@@ -118,8 +124,16 @@ class PhotoCarousel(ttk.Frame):
                     if index == self.index:
                         self.paint()
             self.app.request_photo(path, (900, HEIGHT), painted, owner=self.canvas, valid=self.alive)
+        def failed(_):
+            # Not "Loading..." forever: the slide shows its placeholder and is
+            # requested again when it is shown next time.
+            if self.alive() and self.paths.get(index, '') is None:
+                self.paths.pop(index, None)
+                self.failed.add(index)
+                if index == self.index:
+                    self.paint()
         self.app.worker.submit(self.backend.download_media(t.MessageMediaPhoto(photo=photo), target, thumbnail=True),
-                               loaded, lambda _: None)
+                               loaded, failed)
 
     def press(self, event):
         self.drag = event.x
@@ -137,12 +151,14 @@ class PhotoCarousel(ttk.Frame):
 
     def open_current(self):
         photo, text, kind = self.items[self.index]
-        if photo is None:
-            return
+        if photo is None or getattr(self, '_opening', False):
+            return  # A double click opens one viewer, not two.
+        self._opening = True
         full = self.app.preview_dir / f'{self.account}-article-{photo.id}-full'
         items = self.items
 
         def loaded(path):
+            self._opening = False
             if not path or not self.alive():
                 return
             from .media_viewer import show_image
@@ -150,16 +166,25 @@ class PhotoCarousel(ttk.Frame):
 
             def navigate(direction):
                 target = state['index'] + direction
-                if not 0 <= target < len(items) or items[target][0] is None:
+                # Videos have no photo here: step over them.
+                while 0 <= target < len(items) and items[target][0] is None:
+                    target += direction
+                if not 0 <= target < len(items):
                     return
                 state['index'] = target
                 image = items[target][0]
                 destination = self.app.preview_dir / f'{self.account}-article-{image.id}-full'
+
+                def shown(result):
+                    # Quick ‹ › presses: only the photo still selected is drawn.
+                    if viewer.winfo_exists() and state['index'] == target:
+                        viewer._set_media(result, items[target][1])
                 self.app.worker.submit(self.backend.download_media(t.MessageMediaPhoto(photo=image), destination),
-                                       lambda result: viewer._set_media(result, items[target][1]) if viewer.winfo_exists() else None,
-                                       lambda _: None)
+                                       shown, lambda _: None)
             viewer = show_image(self.app.root, path, text, navigate=navigate if len(items) > 1 else None)
             if hasattr(self.app, 'popups'):
                 self.app.popups.append(viewer)
-        self.app.worker.submit(self.backend.download_media(t.MessageMediaPhoto(photo=photo), full), loaded,
-                               lambda error: self.app.show_error(error))
+        def failed(error):
+            self._opening = False
+            self.app.show_error(error)
+        self.app.worker.submit(self.backend.download_media(t.MessageMediaPhoto(photo=photo), full), loaded, failed)

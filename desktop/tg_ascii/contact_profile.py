@@ -218,6 +218,18 @@ class ContactProfile:
             if profile.get('is_user') and profile.get('id') is not None:
                 copyable_field(information,'Telegram ID',str(profile['id']),app,self.valid)
             copyable_field(information,'Telefono internacional','+'+profile['phone'].lstrip('+') if profile['phone'] else '',app,self.valid)
+            from .contact_facts import contact_facts, display_rows
+            for label, text in display_rows(profile):
+                copyable_field(information, label, text, app, self.valid)
+            if (profile.get('is_user') and not app.demo and hasattr(self.backend.client, 'get_entity')
+                    and not (profile.get('bot') or profile.get('is_self') or profile.get('deleted'))):
+                date_fields = ttk.Frame(information)
+                date_fields.pack(fill='x')
+                def show_dates(facts):
+                    for label, text in display_rows({key: facts.get(key) for key in ('saved_contact_at', 'first_message_at')}):
+                        copyable_field(date_fields, label, text, app, self.valid)
+                self.requests.submit('contact-dates', contact_facts(self.backend.client, profile['id'],
+                                     getattr(self.backend, 'secret_chats', None), user=profile.get('entity')), show_dates)
             copyable_field(information,'Biografia' if profile['is_user'] else 'Description',profile['about'],app,self.valid)
             birthday=profile.get('birthday')
             if birthday:

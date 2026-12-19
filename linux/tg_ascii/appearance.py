@@ -265,7 +265,9 @@ def shape_widget(widget):
         if manager is not None:manager.configure(radius,_palette['bg'])
         return
     binding=getattr(widget,'_corner_binding',None)
-    if binding:widget.unbind('<Configure>',binding);widget._corner_binding=None
+    if binding:
+        from .ui_work import unbind_one
+        unbind_one(widget,'<Configure>',binding);widget._corner_binding=None
     if not radius:
         for child in getattr(widget,'_corner_labels',[]):child.destroy()
         widget._corner_labels=[];widget._corner_signature=None

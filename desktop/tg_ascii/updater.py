@@ -13,7 +13,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler
-from . import __version__
+from . import EXECUTABLE_NAME, LEGACY_EXECUTABLE_NAME, __version__
 from .i18n import tr
 
 MAX_ZIP = 512 * 1024 * 1024
@@ -25,10 +25,22 @@ def target_id():
     return platform.system().lower() + '-' + arch
 
 
-def release_executable(system):
+# release.json 'app' -> the name of the executable (and of the macOS bundle).
+# 5.1.1 packages say TeleGraph; up to 5.1 they said TG-ASCII. Those older
+# apps only accept TG-ASCII, so they cannot install a 5.1.1 ZIP from their
+# own update dialog: they move over with the installer, the .deb or the ZIP.
+RELEASE_NAMES = (EXECUTABLE_NAME, LEGACY_EXECUTABLE_NAME)
+
+
+def release_executable(system, name=EXECUTABLE_NAME):
     if system == 'darwin':
-        return 'Contents/MacOS/TG-ASCII'
-    return 'TG-ASCII.exe' if system in ('windows', 'win32') else 'TG-ASCII'
+        return f'Contents/MacOS/{name}'
+    return f'{name}.exe' if system in ('windows', 'win32') else name
+
+
+def release_app(root, system, name=EXECUTABLE_NAME):
+    """The folder that is replaced on update: the .app bundle on macOS."""
+    return root / f'{name}.app' if system == 'darwin' else root
 
 
 def version_tuple(value):
@@ -127,13 +139,12 @@ def validate_archive(archive, target=None):
         manifests = [i for i in infos if i.filename.endswith('/release.json') and len(PurePosixPath(i.filename).parts) == 2]
         if len(manifests) != 1 or manifests[0].file_size > 16384: raise ValueError(tr('Invalid update manifest.'))
         manifest = json.loads(bundle.read(manifests[0]))
-        if manifest.get('app') != 'TG-ASCII' or manifest.get('target') != (target or target_id()): raise ValueError(tr('This release is for a different system or architecture.'))
+        if manifest.get('app') not in RELEASE_NAMES or manifest.get('target') != (target or target_id()): raise ValueError(tr('This release is for a different system or architecture.'))
         if version_tuple(manifest['version']) <= version_tuple(__version__): raise ValueError(tr('This release is not newer than the installed version.'))
         root = PurePosixPath(manifests[0].filename).parent
         if any(PurePosixPath(i.filename).parts[0] != str(root) for i in infos): raise ValueError(tr('Unsafe update archive.'))
         system = manifest['target'].split('-', 1)[0]
-        app = root / 'TG-ASCII.app' if system == 'darwin' else root
-        executable = app / release_executable(system)
+        executable = release_app(root, system, manifest['app']) / release_executable(system, manifest['app'])
         if str(executable).casefold() not in names: raise ValueError(tr('Invalid update manifest.'))
         return manifest, str(root), links
 
@@ -174,8 +185,9 @@ def prepare_install(archive):
     staging = Path(tempfile.mkdtemp(prefix='.tg-ascii-update-', dir=current.parent))
     try:
         extracted = extract_archive(archive, staging / 'payload')
-        incoming = extracted / 'TG-ASCII.app' if sys.platform == 'darwin' else extracted
-        candidate = incoming / release_executable(sys.platform)
+        incoming = release_app(extracted, sys.platform, manifest['app'])
+        launcher = release_executable(sys.platform, manifest['app'])
+        candidate = incoming / launcher
         report = staging / 'startup-check.json'
         check = subprocess.run([str(candidate), '--self-test', str(report)], capture_output=True, timeout=60)
         if check.returncode or not report.exists() or json.loads(report.read_text(encoding='utf-8')).get('version') != manifest['version']:
@@ -183,10 +195,11 @@ def prepare_install(archive):
         helper = staging / current.name
         shutil.copytree(current, helper, symlinks=True)
         plan = {'current': str(current), 'incoming': str(incoming), 'backup': str(staging / 'previous'),
-                'pid': os.getpid(), 'staging': str(staging)}
+                'pid': os.getpid(), 'staging': str(staging), 'executable': launcher}
         plan_path = staging / 'update-plan.json'
         plan_path.write_text(json.dumps(plan), encoding='utf-8')
-        executable = helper / release_executable(sys.platform)
+        # The running copy's own executable, whatever its release called it.
+        executable = helper / Path(sys.executable).resolve().relative_to(current)
         subprocess.Popen([str(executable), '--apply-update', str(plan_path)], cwd=staging,
                          creationflags=0x08000000 if sys.platform == 'win32' else 0)
         return staging
@@ -201,6 +214,9 @@ def apply_update(plan_path):
     staging, current, incoming, backup = [Path(plan[k]).resolve() for k in ('staging', 'current', 'incoming', 'backup')]
     if plan_path.parent != staging or not staging.name.startswith('.tg-ascii-update-') or current.parent != staging.parent or not incoming.is_relative_to(staging) or not backup.is_relative_to(staging):
         raise ValueError('Invalid local update plan')
+    launcher = PurePosixPath(plan.get('executable') or release_executable(sys.platform))
+    if launcher.is_absolute() or '..' in launcher.parts or not launcher.parts:
+        raise ValueError('Invalid local update plan')
     # Wait for the old instance to close (and for Windows DLL handles to release).
     for _ in range(120):
         if not process_alive(plan['pid']): break
@@ -211,7 +227,7 @@ def apply_update(plan_path):
         current.rename(backup)
         moved = True
         incoming.rename(current)
-        executable = current / release_executable(sys.platform)
+        executable = current / launcher
         subprocess.Popen([str(executable)], cwd=current)
     except Exception:
         if moved:

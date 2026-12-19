@@ -16,6 +16,7 @@ class LockedNotificationsTests(unittest.TestCase):
         adapter.api = Mock()
         adapter.api.UNAuthorizationOptionAlert = 4
         adapter.api.UNNotificationActionOptionAuthenticationRequired = 1
+        adapter.api.UNNotificationActionOptionForeground = 4
         adapter.center = Mock()
         adapter.lock = threading.RLock()
         adapter.pending, adapter.actions = OrderedDict(), OrderedDict()

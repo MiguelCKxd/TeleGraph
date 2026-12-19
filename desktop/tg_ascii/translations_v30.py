@@ -1,4 +1,4 @@
-"""3.0 labels: service messages (service_messages.py). Written by Claude."""
+"""3.0 labels: service messages (service_messages.py)."""
 KEYS = [
     '{name} created the group',
     'Channel created',

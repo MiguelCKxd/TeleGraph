@@ -294,7 +294,7 @@ class InterfaceEditor:
             self.activate(path)
 
     def export_profile(self):
-        path = filedialog.asksaveasfilename(parent=self.window, defaultextension='.json', initialfile='tg-ascii-layout.json')
+        path = filedialog.asksaveasfilename(parent=self.window, defaultextension='.json', initialfile='telegraph-layout.json')
         if path:
             document = deepcopy(self.store.document)
             document['appearance'] = appearance(self.app.preferences.values)

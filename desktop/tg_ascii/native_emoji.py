@@ -27,7 +27,7 @@ def open_for(entry,on_error):
     if not entry.winfo_exists():return
     entry.focus_set()
     from .menu_style import choice
-    if choice('emoji_picker')=='app':  # 1.5.1 Settings › Menus
+    if choice('emoji_picker')=='app' or sys.platform not in ('darwin','win32'):  # 1.5.1 Settings › Menus
         from .app_menus import open_emoji_picker
         entry.after_idle(lambda:open_emoji_picker(entry) if entry.winfo_exists() else None)
         return

@@ -136,6 +136,23 @@ class MessagingFeatures:
         result=await self.client(f.messages.GetScheduledHistoryRequest(await self.client.get_input_entity(peer),hash=0))
         return sorted(result.messages,key=lambda m:m.date)
 
+    async def edit_scheduled(self,peer,ident,when,text=None,entities=None,file=None):
+        """4.3: a message for later gets new words, a new time, a new photo, video or file (``file``) or all
+        of them (``text`` None keeps its words). Telegram tells it from a sent message with the same number only
+        by ``schedule_date``, so the time always goes: the current one when only the words change."""
+        items=await self.scheduled_history(peer)
+        original=next((m for m in items if m.id==ident),None)
+        if original is None: raise ValueError(tr('This message is no longer available in this chat.'))
+        if text is not None and entities is None:
+            entities=original.entities if text==original.message else []
+        if file is not None:
+            # Telethon uploads the file and sends the same request with its media and the time.
+            return await self.client.edit_message(peer,ident,text if text is not None else original.message,
+                file=file,parse_mode=None,
+                formatting_entities=entities if text is not None else original.entities,schedule=when)
+        return await self.client(f.messages.EditMessageRequest(await self.client.get_input_entity(peer),ident,
+            message=text,entities=entities if text is not None else None,schedule_date=when))
+
     async def change_scheduled(self,peer,ident,send_now=False):
         items=await self.scheduled_history(peer)
         if not any(m.id==ident for m in items): raise ValueError(tr('This message is no longer available in this chat.'))

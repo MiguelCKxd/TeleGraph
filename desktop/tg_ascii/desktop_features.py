@@ -47,7 +47,8 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
             self.drafts[self.active] = (self.editor.get('1.0', 'end-1c'), self.attachment)
         self.account_states[self.ui_account] = {
             'active': self.active, 'messages': self.messages, 'drafts': self.drafts,
-            'chats': self.chats}
+            'chats': self.chats, 'folders': list(getattr(self, 'folder_records', None) or []),
+            'archive_view': bool(getattr(self, 'archive_view', False))}
 
     def account_event(self, event):
         owner = getattr(self, '_linked_owner', None)
@@ -86,7 +87,7 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
 
     def account_selected(self, event=None):
         index = self.account_picker.current()
-        if self.busy or index < 0:
+        if self.busy or index < 0 or getattr(self, '_switching_account', False):
             self.update_account_picker()
             return
         key = self.account_keys[index]
@@ -96,7 +97,10 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
     def switch_account(self, key=None):
         if getattr(self, '_chat_only', False):
             return
-        if self.busy:
+        if self.busy or getattr(self, '_switching_account', False):
+            # One switch at a time, also once the busy grace has unlocked the
+            # window: an older switch finishing late would otherwise point the
+            # account service at a different account than the one on screen.
             return
         if key is None and getattr(self, '_linked_owner', None) is not None:
             self._linked_owner.root.deiconify()
@@ -120,24 +124,33 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
             if popup.winfo_exists():
                 popup.destroy()
         self.popups = []
+        self._switching_account = True
         def switched(stage):
+            self._switching_account = False
             self.ui_account = self.service.current
             state = self.account_states.get(self.ui_account, {})
             self.active = state.get('active')
             self.messages = state.get('messages', [])
             self.chats = state.get('chats', [])
             self.drafts = state.get('drafts', {})
+            # Folders belong to one account: never show (or save into this
+            # account's offline copy) the folders of the previous one.
+            self.folder_records = state.get('folders', [])
+            self.archive_view = state.get('archive_view', False)
             if hasattr(self, 'draft_manager'):
                 self.draft_manager.restore_account()
             self.attachment = None
             self.account_unread[self.ui_account] = 0
             self.login_stage(stage)
         def failed(exc):
+            self._switching_account = False
             self.service.current = old
             self.show_error(exc)
             self.update_account_picker()
         operation = self.service.add() if key is None else self.service.select(key)
-        self.call(operation, switched, tr('Conectando a Telegram...'), failed)
+        # A new account is the current one before it connects (it has no
+        # client yet): keep the window locked until it answers.
+        self.call(operation, switched, tr('Conectando a Telegram...'), failed, grace=key is not None)
 
     def add_language_picker(self, parent):
         codes = list(LANGUAGES)
@@ -170,12 +183,24 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
             selection = (getattr(self, 'selection_kind', None), getattr(self, 'selection_scope', None),
                          set(getattr(self, 'selected_messages', ())), set(getattr(self, 'selected_chats', ())))
             self.stash_account()
+            # A new look (language, theme, design) keeps what the user was
+            # doing: the search, the folder, the open tab and the place read.
+            view = self.read_view_state()
             self.build_chats()
             self.selection_kind, self.selection_scope, self.selected_messages, self.selected_chats = selection
             if self.selection_valid(): self.refresh_selection()
             self.restore_draft()
+            self.restore_view_state(view)
             self.render_chats()
-            self.render_messages()
+            self.render_messages(view['follow'])
+            if not view['follow']:
+                def place():
+                    target = self.bubble_view if getattr(self, '_canvas_chat_view', False) and hasattr(self, 'bubble_view') else self.history
+                    try:
+                        if target.winfo_exists(): target.yview_moveto(view['fraction'])
+                    except tk.TclError:
+                        pass
+                self.root.after_idle(place)
             for window in tuple(getattr(self, '_chat_windows', ())):
                 if hasattr(window, 'update_appearance'):
                     window.update_appearance()
@@ -183,6 +208,37 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
             self.begin_startup()
         else:
             self.login_stage(self.stage)
+
+    def read_view_state(self):
+        state = {'search': '', 'folder': 0, 'tab': None, 'follow': True, 'fraction': 1.0}
+        try:
+            if getattr(self, 'search', None) is not None:
+                state['search'] = self.search.get()
+            if hasattr(self, 'folder_picker'):
+                state['folder'] = max(0, int(self.folder_picker.current()))
+            notebook = getattr(self, 'notebook', None)
+            if notebook is not None and notebook.winfo_exists():
+                state['tab'] = notebook.index('current')
+            from .scrolling import near_bottom
+            view = self.bubble_view if getattr(self, '_canvas_chat_view', False) and hasattr(self, 'bubble_view') else getattr(self, 'history', None)
+            if view is not None and view.winfo_exists():
+                state['follow'] = near_bottom(view)
+                state['fraction'] = float(view.yview()[0])
+        except (tk.TclError, ValueError, TypeError, AttributeError):
+            pass
+        return state
+
+    def restore_view_state(self, state):
+        try:
+            if state['search'] and getattr(self, 'search', None) is not None:
+                self.search.set(state['search'])
+            if state['folder'] and hasattr(self, 'folder_picker') and state['folder'] <= len(self.folder_records):
+                self.folder_picker.current(state['folder'])
+            notebook = getattr(self, 'notebook', None)
+            if state['tab'] is not None and notebook is not None and state['tab'] < notebook.index('end'):
+                notebook.select(state['tab'])
+        except (tk.TclError, ValueError, TypeError, AttributeError):
+            pass
 
     def build_account_bar(self, parent):
         bar = FlowFrame(parent)
@@ -241,11 +297,16 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
             self.folder_picker.set_records(self.folder_records)
 
     def dialog(self, title, size='520x500', unique=True):
+        # Only a window opened here with the same title is replaced. Photo and
+        # video viewers share the file viewer's title, and a voice recording
+        # in progress opts out: opening something else must not close them.
         for previous in self.popups:
-            if unique and previous.winfo_exists() and previous.title() == tr(title): previous.destroy()
+            if (unique and previous.winfo_exists() and previous.title() == tr(title)
+                    and getattr(previous, '_replaceable_dialog', None) == tr(title)): previous.destroy()
         self.popups = [w for w in self.popups if w.winfo_exists()]
         window = tk.Toplevel(self.root)
         window.title(tr(title))
+        window._replaceable_dialog = tr(title)
         window.configure(bg='#08100c')
         width,height=map(int,size.split('x'))
         window.geometry(f'{min(width,window.winfo_screenwidth()-48)}x{min(height,window.winfo_screenheight()-80)}')

@@ -260,7 +260,7 @@ class InstanceTests(unittest.TestCase):
         from test_release import release
         import plistlib
         with tempfile.TemporaryDirectory() as folder:
-            app = Path(folder) / 'TG-ASCII.app'
+            app = Path(folder) / 'TeleGraph.app'
             (app / 'Contents').mkdir(parents=True)
             path = app / 'Contents' / 'Info.plist'
             with path.open('wb') as stream: plistlib.dump({'CFBundleName': 'TG-ASCII'}, stream)
