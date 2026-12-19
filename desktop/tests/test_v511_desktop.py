@@ -9,23 +9,24 @@ from unittest.mock import AsyncMock, patch
 
 
 class ChatListSizeTests(unittest.TestCase):
-    def test_100_percent_is_the_telegram_row(self):
+    def test_100_percent_is_the_telegram_desktop_row(self):
         from tg_ascii.chat_list_size import DEFAULT, metrics, row_height
         from tg_ascii.preferences import DEFAULTS
-        self.assertEqual((DEFAULTS['list_size'], DEFAULT, DEFAULTS['preview_lines']), (100, 100, 2))
+        self.assertEqual((DEFAULTS['list_size'], DEFAULT, DEFAULTS['preview_lines'], DEFAULTS['list_avatar_size']),
+                         (100, 100, 2, 100))
         size = metrics({})
-        self.assertEqual(size, {'size': 100, 'avatar': 46, 'padding': 4, 'lines': 2, 'folder_tags': False,
-                                'text_lines': 3, 'scale': 1.0})
-        # The 46 px photo with 4 px above and below; three 15 px text lines fit in it.
-        self.assertEqual(row_height({}, 15), 54)
-        self.assertEqual(row_height({}, 17), 59)  # a large theme font: the row grows, nothing overlaps
+        self.assertEqual(size, {'size': 100, 'photo': 100, 'avatar': 46, 'padding': 8, 'lines': 2,
+                                'folder_tags': False, 'text_lines': 3, 'scale': 1.0})
+        # Telegram Desktop: a 62 px row, the 46 px photo with 8 px above and below; three 15 px lines fit.
+        self.assertEqual(row_height({}, 15), 62)
+        self.assertEqual(row_height({}, 17), 67)  # a large theme font: the row grows, nothing overlaps
 
     def test_photo_and_space_follow_the_percentage_only(self):
         from tg_ascii.chat_list_size import metrics
         self.assertEqual({k: metrics({'list_size': 70})[k] for k in ('avatar', 'padding', 'lines')},
-                         {'avatar': 32, 'padding': 3, 'lines': 2})
+                         {'avatar': 32, 'padding': 6, 'lines': 2})
         self.assertEqual({k: metrics({'list_size': 150, 'preview_lines': 4})[k] for k in ('avatar', 'padding', 'lines')},
-                         {'avatar': 69, 'padding': 6, 'lines': 4})
+                         {'avatar': 69, 'padding': 12, 'lines': 4})
         photos = [metrics({'list_size': size})['avatar'] for size in range(70, 155, 5)]
         self.assertEqual(photos, sorted(photos))
         self.assertEqual(len(set(photos)), len(photos))
@@ -36,25 +37,32 @@ class ChatListSizeTests(unittest.TestCase):
         self.assertEqual(text_scale(70, 3), 0.6)          # 0.53 → its lower limit
         self.assertEqual(text_scale(115, 1), 1.6)         # 1.68 → its upper limit
         self.assertAlmostEqual(text_scale(150, 4), 1.5 * 3.15 / 5.15)
-        self.assertAlmostEqual(text_scale(100, 2, True), 3.15 / 4.05)
+        # 5.1.1 (2): with folder tags, two lines under the name are one of message and the tags.
+        self.assertAlmostEqual(text_scale(100, 2, True), 3.15 / 3.05)
+        self.assertAlmostEqual(text_scale(100, 1, True), 3.15 / 3.05)
         for size in range(70, 155, 5):
             for lines in range(1, 5):
                 for tags in (False, True):
                     self.assertTrue(0.6 <= text_scale(size, lines, tags) <= 1.6)
 
-    def test_folder_tags_add_a_reserved_line_at_every_size(self):
+    def test_folder_tags_take_the_last_line_under_the_name(self):
         from tg_ascii.chat_list_size import metrics
         for size in (70, 100, 150):
-            self.assertEqual(metrics({'list_size': size}, True)['text_lines'], 4)
-            self.assertTrue(metrics({'list_size': size}, True)['folder_tags'])
+            tagged = metrics({'list_size': size}, True)
+            self.assertEqual((tagged['lines'], tagged['text_lines'], tagged['folder_tags']), (1, 3, True))
             self.assertFalse(metrics({'list_size': size}, False)['folder_tags'])
+        # One line of message always stays, also with one chosen line.
+        self.assertEqual({k: metrics({'preview_lines': 1}, True)[k] for k in ('lines', 'text_lines')},
+                         {'lines': 1, 'text_lines': 3})
+        self.assertEqual({k: metrics({'preview_lines': 4}, True)[k] for k in ('lines', 'text_lines')},
+                         {'lines': 3, 'text_lines': 5})
 
     def test_the_row_grows_when_the_text_cannot_shrink_more(self):
         from tg_ascii.chat_list_size import row_height
-        # 70 % with three lines: k stops at 0.6, so four 9 px lines need 36 + 6 > 32 + 6.
-        self.assertEqual(row_height({'list_size': 70, 'preview_lines': 3}, 9), 4 * 9 + 6)
-        self.assertEqual(row_height({'list_size': 70, 'preview_lines': 1}, 9), 32 + 6)
-        self.assertEqual(row_height({'list_size': 70, 'chat_row_height': 90}, 9), 90)
+        # 70 % with three lines: k stops at 0.6, so four 12 px lines need 48 + 12 > 32 + 12.
+        self.assertEqual(row_height({'list_size': 70, 'preview_lines': 3}, 12), 4 * 12 + 12)
+        self.assertEqual(row_height({'list_size': 70, 'preview_lines': 1}, 12), 32 + 12)
+        self.assertEqual(row_height({'list_size': 70, 'chat_row_height': 90}, 12), 90)
 
     def test_scaled_font_size(self):
         from tg_ascii.chat_list_size import scaled_font_size

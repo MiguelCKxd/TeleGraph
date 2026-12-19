@@ -965,6 +965,15 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
             from .timestamps import message_time
             time_str = message_time(message, getattr(self, 'preferences', None) and self.preferences.values)
             self.history.insert('end', f'{message.sender} · {time_str}' + (' ✓✓' if message.read else ' ✓' if message.outgoing else '') + '\n', (tag, 'sender'))
+            if getattr(raw_msg, 'forward_from', ''):
+                # 5.1.1 (2): «Forwarded from X»; a click opens the original (forward_origin.py).
+                forward_tag = f'msg_forward_{message.id}'
+                self.history.tag_configure(forward_tag, foreground=colors['muted'], underline=True)
+                from . import forward_origin
+                bind_text_action(self.history, forward_tag, '<Button-1>',
+                                 lambda _, item=raw_msg: forward_origin.open_origin(self, item))
+                label = tr('Forwarded from {name}').format(name=self.text_display(raw_msg.forward_from, True))
+                self.history.insert('end', label + '\n', (tag, forward_tag))
             if message.reply_to_id:
                 self.history.insert('end', f'↪ #{message.reply_to_id}\n', tag)
             if tr_key and tr_label:

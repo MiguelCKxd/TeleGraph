@@ -1581,5 +1581,11 @@
   "Classic chat search": "क्लासिक चैट खोज",
   "{current} of {total}": "{total} में से {current}",
   "Voice message": "वॉइस संदेश",
-  "Preview lines": "पूर्वावलोकन की पंक्तियाँ"
+  "Preview lines": "पूर्वावलोकन की पंक्तियाँ",
+  "Photo size": "फ़ोटो का आकार",
+  "Forwarded from {name}": "{name} से फ़ॉरवर्ड किया गया",
+  "The account was hidden by the user.": "उपयोगकर्ता ने अपना खाता छिपा रखा है।",
+  "This channel is private.": "यह चैनल निजी है।",
+  "This group is private.": "यह समूह निजी है।",
+  "The original message is not available.": "मूल संदेश उपलब्ध नहीं है।"
 }

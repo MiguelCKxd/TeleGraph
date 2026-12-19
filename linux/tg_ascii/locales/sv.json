@@ -1581,5 +1581,11 @@
   "Classic chat search": "Klassisk sökning i chatten",
   "{current} of {total}": "{current} av {total}",
   "Voice message": "Röstmeddelande",
-  "Preview lines": "Förhandsvisningsrader"
+  "Preview lines": "Förhandsvisningsrader",
+  "Photo size": "Bildstorlek",
+  "Forwarded from {name}": "Vidarebefordrat från {name}",
+  "The account was hidden by the user.": "Användaren har dolt sitt konto.",
+  "This channel is private.": "Den här kanalen är privat.",
+  "This group is private.": "Den här gruppen är privat.",
+  "The original message is not available.": "Det ursprungliga meddelandet är inte tillgängligt."
 }

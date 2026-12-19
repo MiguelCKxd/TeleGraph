@@ -40,7 +40,9 @@ DEFAULTS = {'interface_background':'', 'custom_icon':'', 'official_icon_label':'
             # 5.1.1: lines of the last message in the chat list (1–4), apart from «Tamaño de los chats».
             'preview_lines': 2,
             # 5.1.1: «Tamaño de los chats» in percent (chat_list_size.py); it replaces 'compact'.
-            'list_size': 100}
+            'list_size': 100,
+            # 5.1.1 (2): «Tamaño de las fotos», the photo of a chat list row in percent of Telegram's.
+            'list_avatar_size': 100}
 DEFAULTS.update(EFFECT_DEFAULTS)
 DEFAULTS.update(CONTACT_DEFAULTS)
 DEFAULTS.update({key: bounds[2] for key, bounds in LAYOUT_RANGES.items()})
@@ -243,6 +245,8 @@ class Preferences:
         result['list_size'] = list_size(values)
         from .chat_list_size import chosen_preview_lines
         result['preview_lines'] = chosen_preview_lines(values)
+        from .chat_list_size import photo_size
+        result['list_avatar_size'] = photo_size(values)
         result['compact'] = False
         custom_icon = result['custom_icon']
         if custom_icon.startswith('mobile:'):

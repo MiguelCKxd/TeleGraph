@@ -1581,5 +1581,11 @@
   "Classic chat search": "การค้นหาในแชทแบบเดิม",
   "{current} of {total}": "{current} จาก {total}",
   "Voice message": "ข้อความเสียง",
-  "Preview lines": "จำนวนบรรทัดตัวอย่าง"
+  "Preview lines": "จำนวนบรรทัดตัวอย่าง",
+  "Photo size": "ขนาดรูปภาพ",
+  "Forwarded from {name}": "ส่งต่อจาก {name}",
+  "The account was hidden by the user.": "ผู้ใช้ซ่อนบัญชีของตนไว้",
+  "This channel is private.": "ช่องนี้เป็นแบบส่วนตัว",
+  "This group is private.": "กลุ่มนี้เป็นแบบส่วนตัว",
+  "The original message is not available.": "ข้อความต้นฉบับไม่พร้อมใช้งาน"
 }

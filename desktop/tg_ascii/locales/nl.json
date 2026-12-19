@@ -1581,5 +1581,11 @@
   "Classic chat search": "Klassiek zoeken in chat",
   "{current} of {total}": "{current} van {total}",
   "Voice message": "Spraakbericht",
-  "Preview lines": "Regels in voorvertoning"
+  "Preview lines": "Regels in voorvertoning",
+  "Photo size": "Fotogrootte",
+  "Forwarded from {name}": "Doorgestuurd van {name}",
+  "The account was hidden by the user.": "De gebruiker heeft het account verborgen.",
+  "This channel is private.": "Dit kanaal is privé.",
+  "This group is private.": "Deze groep is privé.",
+  "The original message is not available.": "Het oorspronkelijke bericht is niet beschikbaar."
 }

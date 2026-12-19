@@ -263,23 +263,32 @@ class DesktopSettings:
             option_values[key]=(box,values)
             return box
         # 5.1.1: «Tamaño de los chats», a percentage (100: Telegram's row); it replaces «Lista de chats compacta».
-        from .chat_list_size import MINIMUM as SIZE_MIN, MAXIMUM as SIZE_MAX, STEP as SIZE_STEP, DEFAULT as SIZE_DEFAULT, list_size
-        list_size_value=tk.IntVar(value=list_size(self.preferences.values))
-        size_row=ttk.Frame(chats);size_row.pack(fill='x',pady=4)
-        ttk.Label(size_row,text=tr('Chat size')).pack(side='left')
-        size_text=tk.StringVar()
-        def show_size(value=None):
-            snapped=int(SIZE_STEP*round(float(list_size_value.get() if value is None else value)/SIZE_STEP))
-            snapped=min(SIZE_MAX,max(SIZE_MIN,snapped))
-            if list_size_value.get()!=snapped:list_size_value.set(snapped)
-            size_text.set(f'{snapped} %')
-        ttk.Button(size_row,text=tr('Normal'),command=lambda:(list_size_value.set(SIZE_DEFAULT),show_size())).pack(side='right')
-        ttk.Label(size_row,textvariable=size_text,width=6,anchor='e').pack(side='right',padx=(6,6))
-        ttk.Scale(size_row,from_=SIZE_MIN,to=SIZE_MAX,orient='horizontal',variable=list_size_value,command=show_size).pack(side='right',fill='x',expand=True,padx=(10,0))
-        show_size()
+        # 5.1.1 (2): with «Tamaño de las fotos» and «Líneas de previsualización», together and first in Chats,
+        # where they are easy to find; 100 % and 100 % is Telegram Desktop's row.
+        from .chat_list_size import MINIMUM as SIZE_MIN, MAXIMUM as SIZE_MAX, STEP as SIZE_STEP, DEFAULT as SIZE_DEFAULT, list_size, photo_size
+        list_rows=ttk.Frame(chats)
+        first=chats.winfo_children()[0] if chats.winfo_children() else None
+        list_rows.pack(fill='x',pady=(0,6),**({'before':first} if first is not None else {}))
+        def percent_row(label,initial):
+            value=tk.IntVar(value=initial)
+            row=ttk.Frame(list_rows);row.pack(fill='x',pady=4)
+            ttk.Label(row,text=tr(label)).pack(side='left')
+            text=tk.StringVar()
+            def show(new=None):
+                snapped=int(SIZE_STEP*round(float(value.get() if new is None else new)/SIZE_STEP))
+                snapped=min(SIZE_MAX,max(SIZE_MIN,snapped))
+                if value.get()!=snapped:value.set(snapped)
+                text.set(f'{snapped} %')
+            ttk.Button(row,text=tr('Normal'),command=lambda:(value.set(SIZE_DEFAULT),show())).pack(side='right')
+            ttk.Label(row,textvariable=text,width=6,anchor='e').pack(side='right',padx=(6,6))
+            ttk.Scale(row,from_=SIZE_MIN,to=SIZE_MAX,orient='horizontal',variable=value,command=show).pack(side='right',fill='x',expand=True,padx=(10,0))
+            show()
+            return value
+        list_size_value=percent_row('Chat size',list_size(self.preferences.values))
+        photo_size_value=percent_row('Photo size',photo_size(self.preferences.values))
         # 5.1.1: lines of the last message in the chat list, apart from the size (the text adapts).
         from .chat_list_size import PREVIEW_LINES, chosen_preview_lines
-        lines_row=ttk.Frame(chats);lines_row.pack(fill='x',pady=4)
+        lines_row=ttk.Frame(list_rows);lines_row.pack(fill='x',pady=4)
         ttk.Label(lines_row,text=tr('Preview lines')).pack(side='left')
         preview_lines_box=ttk.Combobox(lines_row,state='readonly',width=4,values=[str(n) for n in range(PREVIEW_LINES[0],PREVIEW_LINES[1]+1)])
         preview_lines_box.set(str(chosen_preview_lines(self.preferences.values)))
@@ -404,6 +413,7 @@ class DesktopSettings:
                 values['app_display_name'] = name
                 values['interface_background']=background.get()
                 values['list_size']=list_size_value.get()
+                values['list_avatar_size']=photo_size_value.get()
                 values['preview_lines']=int(preview_lines_box.get())
                 for key,(box,options) in option_values.items():
                     if box.winfo_exists() and box.current()>=0:values[key]=options[box.current()]

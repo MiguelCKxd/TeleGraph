@@ -1581,5 +1581,11 @@
   "Classic chat search": "Căutare clasică în conversație",
   "{current} of {total}": "{current} din {total}",
   "Voice message": "Mesaj vocal",
-  "Preview lines": "Rânduri de previzualizare"
+  "Preview lines": "Rânduri de previzualizare",
+  "Photo size": "Dimensiunea fotografiilor",
+  "Forwarded from {name}": "Redirecționat de la {name}",
+  "The account was hidden by the user.": "Utilizatorul și-a ascuns contul.",
+  "This channel is private.": "Acest canal este privat.",
+  "This group is private.": "Acest grup este privat.",
+  "The original message is not available.": "Mesajul original nu este disponibil."
 }

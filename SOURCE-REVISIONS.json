@@ -9,14 +9,14 @@
     "tree": "8f77de80592a3d2fb2443b3996fc0e4c5d1b3f0e"
   },
   "sources": {
-    "desktop": "d44dee01613d8a1d3d1b29e1dec02ad5caa5edef",
-    "linux": "772d496a1ba326f6fd23209c35e6d487b3a0cc1f",
+    "desktop": "35d9e7b831bf62ac51a6dc950d0a7255e6f28f05",
+    "linux": "b36132ac70667121060397e13dfa7b58cc7686bf",
     "android-wear": "9c2324f80c54859a52fe003d4b647119f0c13374",
     "apple": "820a993f884552c968f4c9d045960b36e011483c"
   },
   "source_branches": {
-    "desktop": "escritorio-v5.1.1-build1",
-    "linux": "linux-v5.1.1-build1",
+    "desktop": "escritorio-v5.1.1.2-build1",
+    "linux": "linux-v5.1.1.2-build1",
     "android-wear": "movil-v5.1.1-build2",
     "apple": "apple-v5.1.1-build2"
   },
@@ -26,7 +26,7 @@
   },
   "public_core_branch": "nucleo-movil-v5.0.1",
   "desktop_and_linux": {
-    "version": "5.1.1",
+    "version": "5.1.1.2",
     "build": 1
   },
   "tvos": {

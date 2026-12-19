@@ -1581,5 +1581,11 @@
   "Classic chat search": "Recherche classique dans la discussion",
   "{current} of {total}": "{current} sur {total}",
   "Voice message": "Message vocal",
-  "Preview lines": "Lignes d’aperçu"
+  "Preview lines": "Lignes d’aperçu",
+  "Photo size": "Taille des photos",
+  "Forwarded from {name}": "Transféré de {name}",
+  "The account was hidden by the user.": "Le compte a été masqué par l’utilisateur.",
+  "This channel is private.": "Cette chaîne est privée.",
+  "This group is private.": "Ce groupe est privé.",
+  "The original message is not available.": "Le message d’origine n’est pas disponible."
 }

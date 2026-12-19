@@ -16,7 +16,7 @@ MAX_UNDO_STEPS = 100
 KINDS = ('button', 'menu', 'label', 'image', 'panel')
 APPEARANCE_KEYS = {
     'theme', 'font_size', 'font_family', 'text_color', 'background_color', 'accent_color',
-    'button_radius', 'menu_radius', 'bubble_radius', 'bubbles', 'compact', 'list_size', 'preview_lines',
+    'button_radius', 'menu_radius', 'bubble_radius', 'bubbles', 'compact', 'list_size', 'preview_lines', 'list_avatar_size',
     'interface_background', 'animated_emoji', 'inline_media', 'photo_previews',
 }
 APPEARANCE_KEYS.update(CONTACT_DEFAULTS)
