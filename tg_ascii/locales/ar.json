@@ -1581,5 +1581,11 @@
   "Classic chat search": "البحث الكلاسيكي في الدردشة",
   "{current} of {total}": "{current} من {total}",
   "Voice message": "رسالة صوتية",
-  "Preview lines": "أسطر المعاينة"
+  "Preview lines": "أسطر المعاينة",
+  "Photo size": "حجم الصور",
+  "Forwarded from {name}": "تمت إعادة توجيهه من {name}",
+  "The account was hidden by the user.": "أخفى المستخدم حسابه.",
+  "This channel is private.": "هذه القناة خاصة.",
+  "This group is private.": "هذه المجموعة خاصة.",
+  "The original message is not available.": "الرسالة الأصلية غير متاحة."
 }

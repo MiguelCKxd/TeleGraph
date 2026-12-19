@@ -99,6 +99,8 @@ class Message(_MessageExtras):
     grouped_id: int | None = None
     topic_id: int | None = None
     ttl_period: int = 0
+    # 5.1.1 (2): «Forwarded from <name>»; '' when the message is not forwarded (forward_origin.py).
+    forward_from: str = ''
 
 
 class DemoBackend(DemoFeatures):
@@ -316,6 +318,7 @@ class TelegramBackend(ForumTopics, CommunityManagement, AdvancedMessagingMixin, 
             from .rich_articles import rich_article_text
             kind='article';media=rich
             text=rich_article_text(rich) or text or tr('Artículo')
+        from .forward_origin import forward_name
         from .profile_customization import overlay_sender
         sender_style = overlay_sender(self, sender_id, (
             getattr(getattr(getattr(msg,'sender',None),'color',None),'color',None),
@@ -334,6 +337,7 @@ class TelegramBackend(ForumTopics, CommunityManagement, AdvancedMessagingMixin, 
                        date=msg.date, edited_at=self.visible_edit_date(msg), protected=bool(getattr(msg,'noforwards',False)),
                        via_bot_id=getattr(msg,'via_bot_id',None), service=getattr(msg,'action',None) is not None,
                        forwarded=getattr(msg,'fwd_from',None) is not None,
+                       forward_from=forward_name(msg,self.names),
                        comments_count=getattr(msg.replies, 'replies', 0) if getattr(getattr(msg, 'replies', None), 'comments', False) else None,
                        discussion_peer_id=utils.get_peer_id(types.PeerChannel(msg.replies.channel_id))
                            if getattr(getattr(msg, 'replies', None), 'comments', False) and getattr(msg.replies, 'channel_id', None) else None,

@@ -970,8 +970,9 @@ class Desktop(DesktopFeatures):
         pins={utils.get_peer_id(p):i for i,p in enumerate(folder.pinned_peers)} if folder else {}
         local_rank = {peer: i for i, peer in enumerate(self.local_pins.values.get(self.ui_account, ())) if peer in local_pins}
         tails, emoji_rows, previews, tag_lines = {}, {}, {}, {}
-        # 5.1.1: «Tamaño de los chats»: photo and space by percentage, the lines of the last message
-        # apart, and a text size that makes the name, the folder tags and those lines fit the row.
+        # 5.1.1: «Tamaño de los chats» and (5.1.1 (2)) «Tamaño de las fotos»: photo and space by
+        # percentage, the lines under the name apart, and a text size that makes the name, the
+        # message lines and the folder tags fit the row.
         backend = getattr(getattr(self, 'service', None), 'backend', None)
         tags_on = bool(getattr(backend, 'folder_tags_enabled', False))
         from .chat_list_size import metrics as list_metrics, known_previews as previews_of
@@ -989,7 +990,7 @@ class Desktop(DesktopFeatures):
             from .chat_activity import mark as activity_mark
             tail = activity_mark(self, chat) + badge
             if tags_on:
-                # Folder tags have their own line under the last message, as in Telegram.
+                # Folder tags take the last line under the name, as in Telegram (metrics: lines).
                 tag_lines[str(chat.id)] = self.folder_tags_text(chat).strip()
                 if hasattr(self, 'folder_tag_docs'):
                     emoji_rows[str(chat.id)] = self.folder_tag_docs(chat)
@@ -1289,7 +1290,8 @@ class Desktop(DesktopFeatures):
         plain_entities=(types.MessageEntityUrl,types.MessageEntityTextUrl,types.MessageEntityMention,
                         types.MessageEntityMentionName,types.MessageEntityHashtag,types.MessageEntityCashtag)
         for message in self.messages:
-            if message.media or message.reply_to_id or message.reply_markup:return False
+            # 5.1.1 (2): a forwarded message has its «Forwarded from» line, drawn by render_messages.
+            if message.media or message.reply_to_id or message.reply_markup or getattr(message,'forward_from',''):return False
             if any(not isinstance(entity,plain_entities) for entity in message.entities):return False
             content,key,_=presentation(self,message)
             if key or any(isinstance(entity,types.MessageEntityCustomEmoji)
@@ -1453,6 +1455,13 @@ class Desktop(DesktopFeatures):
             self.history.insert('end', marker+f'[{message_time(message,self.preferences.values)}] ', 'sender')
             self.history.insert('end', self.text_display(message.sender, True), ('sender',f'sender_profile_{message.id}'))
             self.history.insert('end', (' ✓✓' if message.read else ' ✓' if message.outgoing else '') + (' ↪ #' + str(message.reply_to_id) if message.reply_to_id else '') + '\n', 'sender')
+            if getattr(message,'forward_from',''):
+                # 5.1.1 (2): «Forwarded from X»; a click opens the original chat at the message (forward_origin.py).
+                tag=f'quote_forward_{message.id}'
+                self.history.tag_configure(tag,foreground=MUTED,underline=True)
+                from . import forward_origin
+                bind_text_action(self.history,tag,'<Button-1>',lambda e,item=message:forward_origin.open_origin(self,item))
+                self.history.insert('end',tr('Forwarded from {name}').format(name=self.text_display(message.forward_from,True))+'\n',tag)
             body, translation_key, translation_label = presentation(self, message)
             body=animated_content(self,body) if hasattr(self,'preferences') else body
             body_start = self.history.index('end-1c')

@@ -578,6 +578,8 @@ from .translations_v351 import extend as extend_v351
 extend_v351(CATALOGUES)
 from .translations_v511 import extend as extend_v511
 extend_v511(CATALOGUES)
+from .translations_v5112 import extend as extend_v5112
+extend_v5112(CATALOGUES)
 for _code, _message in {
     'es': 'La llamada continúa en segundo plano.', 'ca': 'La trucada continua en segon pla.',
     'ca-valencia': 'La telefonada continua en segon pla.', 'ru': 'Звонок продолжается в фоновом режиме.',

@@ -1581,5 +1581,11 @@
   "Classic chat search": "Tìm kiếm cổ điển trong cuộc trò chuyện",
   "{current} of {total}": "{current} / {total}",
   "Voice message": "Tin nhắn thoại",
-  "Preview lines": "Số dòng xem trước"
+  "Preview lines": "Số dòng xem trước",
+  "Photo size": "Kích thước ảnh",
+  "Forwarded from {name}": "Chuyển tiếp từ {name}",
+  "The account was hidden by the user.": "Người dùng đã ẩn tài khoản của mình.",
+  "This channel is private.": "Kênh này là riêng tư.",
+  "This group is private.": "Nhóm này là riêng tư.",
+  "The original message is not available.": "Tin nhắn gốc không khả dụng."
 }

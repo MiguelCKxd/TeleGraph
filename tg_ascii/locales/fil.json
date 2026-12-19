@@ -1581,5 +1581,11 @@
   "Classic chat search": "Klasikong paghahanap sa chat",
   "{current} of {total}": "{current} sa {total}",
   "Voice message": "Mensaheng boses",
-  "Preview lines": "Mga linya ng preview"
+  "Preview lines": "Mga linya ng preview",
+  "Photo size": "Laki ng mga larawan",
+  "Forwarded from {name}": "Ipinasa mula sa {name}",
+  "The account was hidden by the user.": "Itinago ng user ang kanyang account.",
+  "This channel is private.": "Pribado ang channel na ito.",
+  "This group is private.": "Pribado ang grupong ito.",
+  "The original message is not available.": "Hindi available ang orihinal na mensahe."
 }

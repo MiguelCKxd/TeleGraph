@@ -1581,5 +1581,11 @@
   "Classic chat search": "Класічны пошук у чаце",
   "{current} of {total}": "{current} з {total}",
   "Voice message": "Галасавое паведамленне",
-  "Preview lines": "Радкі папярэдняга прагляду"
+  "Preview lines": "Радкі папярэдняга прагляду",
+  "Photo size": "Памер фота",
+  "Forwarded from {name}": "Пераслана ад {name}",
+  "The account was hidden by the user.": "Карыстальнік схаваў свой акаўнт.",
+  "This channel is private.": "Гэта прыватны канал.",
+  "This group is private.": "Гэта прыватная група.",
+  "The original message is not available.": "Зыходнае паведамленне недаступнае."
 }

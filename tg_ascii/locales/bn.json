@@ -1581,5 +1581,11 @@
   "Classic chat search": "ক্লাসিক চ্যাট অনুসন্ধান",
   "{current} of {total}": "{total}টির মধ্যে {current}",
   "Voice message": "ভয়েস বার্তা",
-  "Preview lines": "প্রিভিউয়ের লাইন"
+  "Preview lines": "প্রিভিউয়ের লাইন",
+  "Photo size": "ছবির আকার",
+  "Forwarded from {name}": "{name} থেকে ফরোয়ার্ড করা",
+  "The account was hidden by the user.": "ব্যবহারকারী তাঁর অ্যাকাউন্ট লুকিয়ে রেখেছেন।",
+  "This channel is private.": "এই চ্যানেলটি ব্যক্তিগত।",
+  "This group is private.": "এই গ্রুপটি ব্যক্তিগত।",
+  "The original message is not available.": "মূল বার্তাটি উপলব্ধ নেই।"
 }

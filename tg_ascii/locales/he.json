@@ -1581,5 +1581,11 @@
   "Classic chat search": "חיפוש קלאסי בצ׳אט",
   "{current} of {total}": "{current} מתוך {total}",
   "Voice message": "הודעה קולית",
-  "Preview lines": "שורות בתצוגה מקדימה"
+  "Preview lines": "שורות בתצוגה מקדימה",
+  "Photo size": "גודל התמונות",
+  "Forwarded from {name}": "הועבר מ־{name}",
+  "The account was hidden by the user.": "המשתמש הסתיר את החשבון שלו.",
+  "This channel is private.": "הערוץ הזה פרטי.",
+  "This group is private.": "הקבוצה הזו פרטית.",
+  "The original message is not available.": "ההודעה המקורית אינה זמינה."
 }
