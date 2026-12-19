@@ -53,6 +53,11 @@ class TGForums(private val store: TGStore, private val scope: CoroutineScope) {
     /** Later pages were added: a refresh keeps them after the first one. */
     @Volatile private var paged = false
     @Volatile private var revision = 0
+    /** 5.1: the refreshes' own count, and the search the latest load asked for. A refresh used to bump [revision]:
+     *  a search or «Cargar más» on its way then returned without clearing `busy` (a spinner for ever and a dead
+     *  «Cargar más»), and the refresh could bring the previous search's topics. */
+    @Volatile private var refreshes = 0
+    @Volatile private var asking = ""
 
     private fun message(error: Exception): String = (error as? TGClientError.Core)?.message ?: store.t("Error")
 
@@ -79,6 +84,7 @@ class TGForums(private val store: TGStore, private val scope: CoroutineScope) {
     private fun clear() {
         cursor = null
         paged = false
+        asking = ""
         revision += 1
         mutable.update { TGForumsState(known = it.known) }
     }
@@ -102,6 +108,7 @@ class TGForums(private val store: TGStore, private val scope: CoroutineScope) {
         val peer = mutable.value.peer ?: return
         revision += 1
         val token = revision
+        asking = query
         mutable.update { it.copy(busy = true) }
         try {
             val page = api.forumTopics(peer = peer, query = query.trim(), account = account ?: Unset,
@@ -117,6 +124,10 @@ class TGForums(private val store: TGStore, private val scope: CoroutineScope) {
             if (error is CancellationException) throw error
             if (!current(peer, token)) return
             mutable.update { it.copy(failed = message(error), topics = it.topics ?: emptyList(), busy = false) }
+        } finally {
+            // 5.1: an answer that came too late (the lock, another account) still ends its own wait; a newer
+            // request, if there is one, owns `busy`.
+            if (token == revision) mutable.update { if (it.busy) it.copy(busy = false) else it }
         }
     }
 
@@ -144,6 +155,8 @@ class TGForums(private val store: TGStore, private val scope: CoroutineScope) {
             if (!current(peer, token)) return
             mutable.update { it.copy(busy = false) }
             store.showToast(message(error))
+        } finally {
+            if (token == revision) mutable.update { if (it.busy) it.copy(busy = false) else it }
         }
     }
 
@@ -153,15 +166,18 @@ class TGForums(private val store: TGStore, private val scope: CoroutineScope) {
         val now = mutable.value
         val peer = now.peer ?: return
         if (now.topics == null) return
-        revision += 1
+        // A search or a page asked for since then wins over this refresh; a newer refresh replaces it.
         val token = revision
+        refreshes += 1
+        val mine = refreshes
+        val query = asking
         val page = try {
-            api.forumTopics(peer = peer, query = now.query.trim(), account = account ?: Unset) as? JSONObject
+            api.forumTopics(peer = peer, query = query.trim(), account = account ?: Unset) as? JSONObject
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             null
         } ?: return
-        if (!current(peer, token)) return
+        if (!current(peer, token) || mine != refreshes) return
         val fresh = TGForumTopic.list(page.optJSONArray("topics"))
         val ids = fresh.map { it.id }.toSet()
         val following = next(page)
@@ -171,7 +187,7 @@ class TGForums(private val store: TGStore, private val scope: CoroutineScope) {
             paged = false
         }
         mutable.update { old ->
-            old.copy(topics = fresh + older, more = if (older.isEmpty()) following != null else old.more,
+            old.copy(topics = fresh + older, more = if (older.isEmpty()) following != null else old.more, query = query,
                 canCreate = if (page.has("can_create")) page.optBoolean("can_create") else old.canCreate)
         }
     }

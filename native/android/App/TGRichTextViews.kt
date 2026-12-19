@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -136,13 +137,15 @@ internal fun TGTextLinksProvider(store: TGStore, openChat: (TGChat) -> Unit, con
     val scope = rememberCoroutineScope()
     val opening by rememberUpdatedState(openChat)
     val opener by rememberUpdatedState(handler)
+    // 5.1.1: a #hashtag searches the chat as «Buscar en el chat» does (the old sheet with «Classic in-chat search»).
+    val classicSearch by rememberUpdatedState(LocalTGTheme.current.presentation.classicChatSearch)
     val spoiler = store.t("Spoiler")
     val links = remember(shell.asciiText, "links" in shell.featuresOff, spoiler) {
         TGTextLinks(formats = !shell.asciiText, links = "links" !in shell.featuresOff, spoiler = spoiler) { link ->
             if (store.conversation.state.value.selection == null) when (link.kind) {
                 TGTextLink.Kind.WEB, TGTextLink.Kind.MAIL -> runCatching { opener.openUri(link.target) }
                 TGTextLink.Kind.MENTION -> scope.launch { store.conversation.chatNamed(link.target)?.let { opening(it) } }
-                TGTextLink.Kind.HASHTAG -> store.conversation.showTool(TGMessageTool.Search(link.target))
+                TGTextLink.Kind.HASHTAG -> store.conversation.findInChat(link.target, classic = classicSearch)
             }
         }
     }
@@ -162,10 +165,11 @@ internal fun TGRichText(theme: TGTheme, text: String, formats: List<TGFormat>, s
     val shown = if (context.formats) formats else emptyList()
     val custom = if (context.formats && client != null && store != null) emoji else emptyList()
     if (store != null && context.formats && shown.isEmpty() && custom.isEmpty() && text.isSingleEmoji()) {
-        val frame by standardFrame(store, text, 128, client ?: store.client)
+        // 5.1: the frames are read while drawing only (each one composed the whole message again).
+        val frame = standardFrame(store, text, 128, client ?: store.client)
         Box(modifier.size(48.dp), contentAlignment = Alignment.Center) {
-            frame?.let { Image(it, text, Modifier.matchParentSize()) }
-                ?: Text(text, fontSize = 36.sp, maxLines = 1)
+            if (rememberHasFrame(frame)) Box(Modifier.matchParentSize().semantics { contentDescription = text }.tgStickerFrame(frame))
+            else Text(text, fontSize = 36.sp, maxLines = 1)
         }
         return
     }
@@ -232,7 +236,10 @@ private fun tgAnnotated(theme: TGTheme, text: String, block: TGTextBlock, ink: C
     fun AnnotatedString.Builder.appendRun(run: TGTextRun) {
         var offset = run.start
         for (item in emoji) {
-            if (item.at < offset || item.at + item.alt.length > run.end) continue
+            // 5.1: an emoji without its words (appendInlineContent throws on an empty alternative) or whose words
+            // are no longer there (an edited message with stale offsets) stays as text.
+            if (item.alt.isEmpty() || item.at < offset || item.at + item.alt.length > run.end ||
+                !text.startsWith(item.alt, item.at)) continue
             append(theme.messageText(text.substring(offset, item.at)))
             appendInlineContent(item.id, item.alt)
             offset = item.at + item.alt.length
@@ -640,7 +647,7 @@ internal fun TGLinkPreviewCard(
     val context = LocalTGTextLinks.current
     val custom = !author.isEmpty
     val textColor = if (custom) theme.text else ink
-    val action = if (!context.links || context.follow == null) Modifier else Modifier.combinedClickable(
+    val action = if (!context.links || context.follow == null) Modifier else Modifier.combinedClickable(role = Role.Button,
         onClick = { context.follow.invoke(TGTextLink(TGTextLink.Kind.WEB, page.url)) }, onLongClick = menu)
     TGPeerBlock(store, author, if (custom) theme.strong else fallback, modern, panel = custom, modifier = action) { accent ->
         val heading = if (modern) theme.style(TGTextStyle.FOOTNOTE, bold = true, color = textColor)
@@ -656,11 +663,18 @@ internal fun TGLinkPreviewCard(
                 key(url) {
                     // 5.0.1: through the media cache, as the message's own pictures: scrolling back downloaded and
                     // decoded the photo again, and the card grew when it arrived.
+                    // 5.1: its box is reserved before the photo comes (the card grew under the reader when it did),
+                    // and it is decoded at the size it is drawn. Only a photo that cannot come gives its room back.
+                    val decodeSide = tgPreviewSide(268.dp)
+                    var missing by remember { mutableStateOf(false) }
                     val photo by produceState(mediaCache.get(url)) {
-                        if (value == null) value = fetchImage(url)?.also { mediaCache.put(url, it) }
+                        if (value == null) value = fetchImage(url, decodeSide, fit = true)?.also { mediaCache.keep(url, it) }
+                        if (value == null) missing = true
                     }
-                    photo?.let { Image(it, null, modifier = Modifier.widthIn(max = 268.dp).heightIn(max = 160.dp)
-                        .clip(RoundedCornerShape(4.dp)), contentScale = ContentScale.Fit) }
+                    if (!missing) Box(Modifier.widthIn(max = 268.dp).fillMaxWidth().aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
+                        photo?.let { Image(it, null, modifier = Modifier.matchParentSize(), contentScale = ContentScale.Fit) }
+                    }
                 }
             }
         }

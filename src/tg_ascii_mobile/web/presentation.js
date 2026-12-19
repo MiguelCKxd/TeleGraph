@@ -66,9 +66,18 @@
     html.toggleAttribute('data-hide-list-avatars', p.list_avatars === false);
     html.toggleAttribute('data-hide-list-times', p.list_times === false);
     html.toggleAttribute('data-hide-list-badges', p.list_badges === false);
-    html.toggleAttribute('data-compact-list', p.compact_list === true);
+    // 5.1.1: «Tamaño de los chats», a percentage of Telegram's row (presentation.list_size), sets the row, the photo
+    // and the room around it; the preview lines are chosen apart and the row's text grows or shrinks so they fit
+    // (between 0.6 and 1.6 times; past that the row grows instead of anything spilling out of it).
+    const named = {smallest:70, smaller:85, default:100, larger:120, largest:140}[p.list_size];
+    const percent = Number.isFinite(p.list_size) ? p.list_size : named || (p.compact_list === true ? 85 : 100);
+    const scale = Math.min(Math.max(percent, 70), 150) / 100;
+    const lines = Math.min(Math.max(Number(p.preview_lines) || 2, 1), 4);
+    const text = Math.min(Math.max(scale * 3.15 / (1.15 + lines), 0.6), 1.6);
+    style.setProperty('--list-text', text.toFixed(3));
+    style.setProperty('--list-avatar', `${(2.3 * scale / text).toFixed(3)}em`);
+    style.setProperty('--list-pad', `${(Math.max(0.05, 0.3 + scale - 1) / text).toFixed(3)}em`);
     html.toggleAttribute('data-message-gap', !!p.message_gap);
-    html.toggleAttribute('data-preview-lines', Number(p.preview_lines || 1) > 1);
     html.dataset.bubbleAlignment = p.bubble_alignment || 'direction';
     for (const [key, variable] of [['title_color','--ui-title'], ['secondary_color','--ui-secondary'],
       ['panel_color','--ui-panel'], ['separator_color','--ui-line'], ['badge_color','--ui-badge'], ['control_color','--ui-control']]) {
@@ -93,7 +102,7 @@
     if (p.message_line_height) style.setProperty('--ui-message-line-height', p.message_line_height / 100);
     else style.removeProperty('--ui-message-line-height');
     style.setProperty('--ui-button-height', (p.button_height || 44) + 'px');
-    style.setProperty('--ui-preview-lines', p.preview_lines || 1);
+    style.setProperty('--ui-preview-lines', lines);
     style.setProperty('--ui-title-weight', p.title_weight || 700);
     style.setProperty('--ui-bubble-width', (p.bubble_width || 88) + '%');
   }
@@ -251,11 +260,11 @@
         toggle('show_online','Mostrar estado en línea de la conexión'), toggle('text_decoration','Decoración de títulos y menús')),
       group('list','Lista de chats',
         number('row_height','Altura mínima de chats (px)',0,0,160), number('avatar_size','Tamaño de fotos en la lista (px)',0,0,96),
-        number('preview_lines','Líneas de previsualización',1,1,4),
+        number('preview_lines','Líneas de previsualización',2,1,4),
         choose('separators','Separadores de chats',[['dashed','Discontinuos'],['solid','Continuos'],['none','Ninguno']], 'dashed'),
         number('separator_inset','Margen de separadores (px)',0,0,160),
         toggle('list_avatars','Fotos en la lista de chats'), toggle('list_times','Horas en la lista de chats'),
-        toggle('list_badges','Contadores en la lista de chats'), toggle('compact_list','Compact chat list')),
+        toggle('list_badges','Contadores en la lista de chats'), number('list_size','Chat size (%)',100,70,150)),
       group('messages','Mensajes y burbujas',
         choose('bubble_alignment','Alineación de burbujas', [['direction','Según remitente'], ['start','Todas al inicio'],
           ['end','Todas al final'], ['center','Centradas']], 'direction'),
@@ -263,7 +272,8 @@
         number('message_gap','Separación entre mensajes (px)',0,0,48),
         number('message_padding_x','Relleno horizontal de mensajes (px)',0,0,40),
         number('message_padding_y','Relleno vertical de mensajes (px)',0,0,32),
-        toggle('private_sender_names','Nombres de remitentes en chats privados'), toggle('bubble_border','Bordes de burbujas')),
+        toggle('private_sender_names','Nombres de remitentes en chats privados'), toggle('bubble_border','Bordes de burbujas'),
+        toggle('classic_chat_search','Classic in-chat search')),
       group('colors','Colores de interfaz y mensajes',
         color('title_color','Color de títulos','--strong'), color('secondary_color','Color secundario','--muted'),
         color('panel_color','Color de paneles','--panel'), color('separator_color','Color de separadores','--line'),

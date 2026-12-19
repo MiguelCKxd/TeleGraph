@@ -6,8 +6,12 @@
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 # PYTHON and CORE override the Briefcase venv and the core checkout that sit next to this one.
-python=${PYTHON:-$here/../beeware-venv/bin/python}
-core=${CORE:-$here/../../nucleo-3.6}
+# A separate git worktree looks next to its main checkout instead.
+main=$here
+common=$(git -C "$here" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+if [ ! -e "$here/../beeware-venv" ] && [ -n "$common" ]; then main=$(dirname "$common"); fi
+python=${PYTHON:-$main/../beeware-venv/bin/python}
+core=${CORE:-$main/../../nucleo-3.6}
 packages="$here/build/test-packages"
 pinned=$(sed -n 's/^requires = \["\(Telethon @ [^"]*\)".*/\1/p' "$here/pyproject.toml" | head -1)
 profiles=$(sed -n 's/^requires = .*"\(langdetect @ [^"]*\)".*/\1/p' "$here/pyproject.toml" | head -1)

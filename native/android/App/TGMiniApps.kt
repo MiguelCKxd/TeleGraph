@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 internal val LocalTGMiniApps = staticCompositionLocalOf<TGMiniApps?> { null }
@@ -36,6 +37,16 @@ internal class TGMiniApps(val store: TGStore, val account: String?, private val 
         private set
     var page by mutableStateOf<TGMiniPage?>(null)
         private set
+    /** 5.1: the launch failed. The request stays, so «Retry» starts it again instead of a toast and nothing. */
+    var failed by mutableStateOf(false)
+        private set
+    /** 5.1: the last answer per chat, shown at once on the next visit instead of appearing late every time. */
+    private val menus = mutableMapOf<Long, TGMiniMenu?>()
+
+    fun knownMenu(chat: Long): TGMiniMenu? = menus[chat]
+
+    /** Whether Telegram answered for [chat] (with or without an app), not only a lost request. */
+    fun knowsMenu(chat: Long): Boolean = menus.containsKey(chat)
 
     private fun current(): Boolean {
         val state = store.state.value
@@ -48,13 +59,24 @@ internal class TGMiniApps(val store: TGStore, val account: String?, private val 
     suspend fun menu(chat: TGChat): TGMiniMenu? {
         if (chat.kind != "bot" || !current()) return null
         val info = runCatching { api?.miniAppMenu(peer = chat.id, account = account) as? JSONObject }.getOrNull()
-            ?: return null
-        if (!current() || !info.has("bot")) return null
-        return TGMiniMenu(info.optString("text"), info.optString("bot").ifBlank { chat.name })
+            ?: return menus[chat.id]
+        if (!current()) return null
+        val menu = if (info.has("bot")) TGMiniMenu(info.optString("text"), info.optString("bot").ifBlank { chat.name }) else null
+        menus[chat.id] = menu
+        return menu
     }
 
     fun ask(item: TGMiniRequest) {
-        if (request == null && current()) request = item
+        if (request == null && current()) {
+            failed = false
+            request = item
+        }
+    }
+
+    fun retry(theme: TGTheme) {
+        if (request == null || !failed) return
+        failed = false
+        confirm(theme)
     }
 
     fun openLink(raw: String, peer: Long? = null): Boolean {
@@ -76,12 +98,18 @@ internal class TGMiniApps(val store: TGStore, val account: String?, private val 
         opening = true
         // Outlive dismissal long enough to close any session created in the meantime.
         store.launch {
-            val result = runCatching {
+            suspend fun launch() = runCatching {
                 client.miniAppOpen(account = account, platform = "android", theme = theme.miniColors(),
                     peer = item.peer ?: Unset, link = item.link ?: Unset, id = item.message ?: Unset,
                     row = item.key?.row ?: Unset, column = item.key?.column ?: Unset,
                     signature = item.key?.signature ?: Unset) as? JSONObject
             }.getOrNull()
+            var result = launch()
+            // 5.1: one quiet second try. A dropped connection used to need closing and opening the app again.
+            if (result == null && request === item && current()) {
+                delay(800L)
+                if (request === item && current()) result = launch()
+            }
             val session = (result?.opt("session") as? String)?.takeIf { it.isNotBlank() }
             val url = result?.opt("url") as? String
             val bridge = result?.opt("bridge") as? String
@@ -105,7 +133,8 @@ internal class TGMiniApps(val store: TGStore, val account: String?, private val 
             api?.miniAppSession(account = account, session = item.session, action = "prolong") as? JSONObject
         }.getOrNull()
         if (!active(item) || item.sending) return
-        if (response == null) fail() else if (!response.optBoolean("active")) close()
+        // 5.1: a lost answer (a moment without connection) no longer ends a working app: the next one decides.
+        if (response != null && !response.optBoolean("active")) close()
     }
 
     fun send(item: TGMiniPage, data: String) {
@@ -125,14 +154,19 @@ internal class TGMiniApps(val store: TGStore, val account: String?, private val 
     }
 
     fun fail() {
-        if (current()) store.showToast(store.t("Mini app unavailable."))
-        close()
+        if (!current() || request == null) { close(); return }
+        val previous = page
+        page = null
+        opening = false
+        failed = true
+        previous?.let { end(it.session) }
     }
 
     fun close() {
         val previous = page
         page = null
         opening = false
+        failed = false
         request = null
         previous?.let { end(it.session) }
     }

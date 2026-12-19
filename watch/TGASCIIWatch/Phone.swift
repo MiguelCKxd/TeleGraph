@@ -89,12 +89,21 @@ struct WatchReadDetails: Decodable {
 struct SenderPortrait: Decodable { let image: Data? }
 
 enum PhoneError: LocalizedError {
-    case unreachable, failed(String), locked(String)
+    case unreachable, failed(String), locked(String), accountChanged
+    /// The core's answer (iPhone and watch alike) when a request belongs to an account that is no longer active.
+    static let accountChangedMessage = "The active account changed."
+
     var errorDescription: String? {
         switch self {
         case .unreachable: return L("Abre TeleGraph en el iPhone.", "Open TeleGraph on your iPhone.")
+        case .accountChanged: return L("La cuenta activa ha cambiado.", "The active account changed.")
         case .failed(let text), .locked(let text): return text
         }
+    }
+
+    /// A request given up because its screen went away: nothing to show.
+    static func isCancellation(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
     }
 
     /// The phone app's messages are locked: nothing of them may stay on the watch.
@@ -214,7 +223,9 @@ final class Phone: NSObject, ObservableObject, WCSessionDelegate {
         }
     }
 
-    func request<T: Decodable>(_ body: [String: Any], as type: T.Type) async throws -> T {
+    /// 5.1: an answer the iPhone never sends (its app suspended mid-request, the link lost after sending) no
+    /// longer leaves a spinner for ever: the request fails after `timeout`, and a screen that goes away stops waiting.
+    func request<T: Decodable>(_ body: [String: Any], as type: T.Type, timeout: TimeInterval = 40) async throws -> T {
         let session = WCSession.default
         // 3.6: right after launch the session is still activating or finding the iPhone; wait a
         // moment (the cached screens are already showing) instead of failing at once.
@@ -223,11 +234,21 @@ final class Phone: NSObject, ObservableObject, WCSessionDelegate {
             try? await Task.sleep(nanoseconds: 200_000_000)
             waited += 1
         }
+        try Task.checkCancellation()
         guard session.activationState == .activated, session.isReachable else { throw PhoneError.unreachable }
         let payload = String(data: try JSONSerialization.data(withJSONObject: body), encoding: .utf8) ?? "{}"
-        let reply: [String: Any] = try await withCheckedThrowingContinuation { continuation in
-            session.sendMessage(["json": payload], replyHandler: { continuation.resume(returning: $0) },
-                                errorHandler: { continuation.resume(throwing: $0) })
+        let waiter = OnceContinuation<[String: Any]>()
+        let reply: [String: Any] = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                waiter.start(continuation)
+                session.sendMessage(["json": payload], replyHandler: { waiter.resume(.success($0)) },
+                                    errorHandler: { waiter.resume(.failure($0)) })
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+                    waiter.resume(.failure(PhoneError.unreachable))
+                }
+            }
+        } onCancel: {
+            waiter.resume(.failure(CancellationError()))
         }
         guard let text = reply["json"] as? String, let data = text.data(using: .utf8) else { throw PhoneError.failed("?") }
         if let failure = try? JSONDecoder().decode([String: String].self, from: data), let message = failure["error"] {
@@ -240,31 +261,36 @@ final class Phone: NSObject, ObservableObject, WCSessionDelegate {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    private var transfers: [URL: CheckedContinuation<Void, Error>] = [:]
+    private var transfers: [String: OnceContinuation<Bool>] = [:]
     private let transferLock = NSLock()
 
     /// 3.6: a file for the iPhone app (a voice message), answered when the iPhone has it.
-    /// The file is removed once delivered or failed.
-    func transfer(_ url: URL, request: [String: Any]) async throws {
+    /// The file is removed once delivered or failed. 5.1: true when delivered; false when the
+    /// iPhone has not taken it within `patience` (WatchConnectivity keeps it queued and delivers
+    /// it later), so the screen does not wait for ever. Matched by an identifier of its own, not
+    /// by its path, which the system may give back in another form.
+    func transfer(_ url: URL, request: [String: Any], patience: TimeInterval = 20) async throws -> Bool {
         let session = WCSession.default
         guard session.activationState == .activated, session.isReachable else { throw PhoneError.unreachable }
         let payload = String(data: try JSONSerialization.data(withJSONObject: request), encoding: .utf8) ?? "{}"
-        let key = url.standardizedFileURL
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            transferLock.lock()
-            transfers[key] = continuation
-            transferLock.unlock()
-            session.transferFile(url, metadata: ["json": payload])
+        let key = UUID().uuidString
+        let waiter = OnceContinuation<Bool>()
+        transferLock.withLock { transfers[key] = waiter }
+        defer { _ = transferLock.withLock { transfers.removeValue(forKey: key) } }
+        return try await withCheckedThrowingContinuation { continuation in
+            waiter.start(continuation)
+            session.transferFile(url, metadata: ["json": payload, "transfer": key])
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + patience) {
+                waiter.resume(.success(false))
+            }
         }
     }
 
     func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
-        let url = fileTransfer.file.fileURL
-        try? FileManager.default.removeItem(at: url)
-        transferLock.lock()
-        let continuation = transfers.removeValue(forKey: url.standardizedFileURL)
-        transferLock.unlock()
-        if let error { continuation?.resume(throwing: error) } else { continuation?.resume() }
+        try? FileManager.default.removeItem(at: fileTransfer.file.fileURL)
+        guard let key = fileTransfer.file.metadata?["transfer"] as? String else { return }
+        let waiter = transferLock.withLock { transfers[key] }
+        if let error { waiter?.resume(.failure(error)) } else { waiter?.resume(.success(true)) }
     }
 
     func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
@@ -281,5 +307,38 @@ final class Phone: NSObject, ObservableObject, WCSessionDelegate {
 
     func sessionReachabilityDidChange(_ session: WCSession) {
         DispatchQueue.main.async { self.reachable = session.isReachable }
+    }
+}
+
+/// A continuation resumed once, by whichever comes first: the answer, a timeout or a cancellation.
+final class OnceContinuation<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, Error>?
+    private var early: Result<Value, Error>?
+    private var finished = false
+
+    func start(_ continuation: CheckedContinuation<Value, Error>) {
+        lock.lock()
+        if let early {
+            lock.unlock()
+            continuation.resume(with: early)
+            return
+        }
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func resume(_ result: Result<Value, Error>) {
+        lock.lock()
+        guard !finished else { lock.unlock(); return }
+        finished = true
+        guard let continuation else {
+            early = result  // cancelled before the request went out
+            lock.unlock()
+            return
+        }
+        self.continuation = nil
+        lock.unlock()
+        continuation.resume(with: result)
     }
 }

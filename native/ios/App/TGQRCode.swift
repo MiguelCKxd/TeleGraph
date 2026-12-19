@@ -93,6 +93,8 @@ final class TGQRModel: ObservableObject {
     let peer: Int64?
     private let owner: String?
     @Published private(set) var loaded = false
+    /// 5.1: why the code could not be loaded. Before, a failure left the spinner turning for good.
+    @Published private(set) var failed: String?
     @Published private(set) var link = ""
     @Published private(set) var label = ""
     @Published private(set) var matrix: [[Bool]] = []
@@ -103,6 +105,9 @@ final class TGQRModel: ObservableObject {
     @Published private(set) var patterns: [String: UIImage] = [:]
     @Published private(set) var gifts: [JSONValue]?
     @Published private(set) var busy = false
+    /// 5.1: the style being saved. Quick taps started saves that could arrive out of order, so Telegram kept a
+    /// different style from the one on screen; each save now waits for the one before it.
+    private var saving: Task<Void, Never>?
 
     init(store: TGStore, peer: Int64?) {
         self.store = store
@@ -129,6 +134,7 @@ final class TGQRModel: ObservableObject {
     }
 
     func load() async {
+        failed = nil
         do {
             let value = try await api.qrCode(peer: peer.map { .number(Double($0)) }, account: account)
             guard current else { return }
@@ -141,7 +147,8 @@ final class TGQRModel: ObservableObject {
             loaded = true
             await loadPattern()
         } catch {
-            store.toast = store.failureText(error) ?? store.t("Error")
+            guard current, !Task.isCancelled, !(error is CancellationError) else { return }
+            failed = store.failureText(error) ?? store.t("Error")
             TGHaptics.error()
         }
     }
@@ -149,10 +156,15 @@ final class TGQRModel: ObservableObject {
     func choose(_ next: TGQRStyle?) {
         style = next
         TGHaptics.select()
-        Task {
-            await loadPattern()
+        Task { await loadPattern() }
+        let previous = saving
+        saving = Task {
+            await previous?.value
+            // A newer choice is already on screen: that one is saved after this.
+            guard style == next else { return }
             do { _ = try await api.setQrStyle(style: next?.json ?? .null, account: account) }
-            catch { if current { store.toast = store.failureText(error) ?? store.t("Error") } }
+            // 5.1: a cancelled request (the screen closed) said «Error»: failureText leaves it out on purpose.
+            catch { if current, let message = store.failureText(error) { store.toast = message } }
         }
     }
 
@@ -214,7 +226,9 @@ final class TGQRModel: ObservableObject {
                 TGHaptics.success()
             }
         } catch {
-            store.toast = store.failureText(error) ?? store.t("Error")
+            // 5.1: nothing for a cancelled request (the screen closed): it said «Error» with an error haptic.
+            guard let message = store.failureText(error) else { return }
+            store.toast = message
             TGHaptics.error()
         }
     }
@@ -231,7 +245,8 @@ private extension Array {
 func tgScanQR(_ store: TGStore, ask: (TGSettingQuestion) -> Void, open: @escaping @MainActor (TGChat) -> Void) async {
     let result: JSONValue
     do { result = try await store.client.scanQr() } catch {
-        store.toast = store.failureText(error) ?? store.t("Error")
+        // 5.1: nothing for a cancelled request (failureText leaves it out on purpose).
+        if let message = store.failureText(error) { store.toast = message }
         return
     }
     guard result.object != nil, let text = result["text"]?.string, !text.isEmpty else { return }
@@ -249,7 +264,8 @@ func tgScanQR(_ store: TGStore, ask: (TGSettingQuestion) -> Void, open: @escapin
             store.toast = store.t("This QR code does not belong to a Telegram account.")
         }
     } catch {
-        store.toast = store.failureText(error) ?? store.t("Error")
+        guard let message = store.failureText(error) else { return }
+        store.toast = message
         TGHaptics.error()
     }
 }
@@ -427,6 +443,18 @@ struct TGQRScreen: View {
                         TGQRCard(matrix: model.matrix, label: model.label)
                             .frame(width: min(geometry.size.width * 0.75, panel == nil ? 340 : 240))
                             .animation(.snappy, value: panel)
+                    } else if let failed = model.failed {
+                        // 5.1: a failed load showed the spinner for good; now why, and «Retry».
+                        VStack(spacing: 14) {
+                            Text(failed).font(.body).foregroundStyle(.white).multilineTextAlignment(.center)
+                            Button { Task { await model.load() } } label: {
+                                Text(t("Retry")).font(.body.weight(.semibold)).foregroundStyle(.white)
+                                    .frame(minWidth: 140, minHeight: 44)
+                                    .background(.white.opacity(0.18), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 24)
                     } else {
                         ProgressView().tint(.white)
                     }
@@ -436,9 +464,7 @@ struct TGQRScreen: View {
                     bottom
                 }
                 .padding(.horizontal, 16)
-                // The app's notices («Image saved to Photos.») would stay under this full screen.
-                if modern { VStack { TGModernToast(store: store); Spacer() } }
-                else { VStack { Spacer(); TGToast(store: store) } }
+                // 5.1: the app's notices («Image saved to Photos.») show above this full screen from their own window.
             }
             .environment(\.colorScheme, .dark)
         }

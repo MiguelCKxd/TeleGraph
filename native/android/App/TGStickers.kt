@@ -184,6 +184,8 @@ data class TGStickerPickerState(
     /** «More»: the search has another page. */
     val more: Boolean = false,
     val query: String = "",
+    /** 5.1: the last request failed: the sheet offers to try again. */
+    val failed: Boolean = false,
 ) {
     val choice: TGStickerChoice? get() = choices.getOrNull(chosen)
 }
@@ -197,6 +199,7 @@ class TGStickerPicker(private val store: TGStore, custom: Boolean, private val s
     private var packs: List<TGStickerPack> = emptyList()
     private var results: List<TGStickerDoc> = emptyList()
     private var next: Int? = null
+    private var packsLoaded = false
     /** Each request's number: an answer that is not the latest one changes nothing. */
     private val version = AtomicInteger()
     private var timer: Job? = null
@@ -207,17 +210,19 @@ class TGStickerPicker(private val store: TGStore, custom: Boolean, private val s
     suspend fun start() {
         val mine = version.incrementAndGet()
         val custom = mutable.value.custom
-        mutable.update { it.copy(status = store.t("Cargando...")) }
+        packsLoaded = false
+        mutable.update { it.copy(status = store.t("Cargando..."), failed = false) }
         if (reactions != null) {
             options(emptyList(), searching = false)
             display(reactions)
         }
         val list = runCatching { api.stickerPacks(custom = custom) }.getOrElse {
             if (it is kotlinx.coroutines.CancellationException) throw it
-            if (mine == version.get()) mutable.update { s -> s.copy(status = store.t("Search failed.")) }
+            if (mine == version.get()) mutable.update { s -> s.copy(status = store.t("Search failed."), failed = true) }
             return
         }
         if (mine != version.get()) return
+        packsLoaded = true
         packs = TGStickerPack.list(list)
         options(packs, searching = false)
         change()
@@ -247,7 +252,17 @@ class TGStickerPicker(private val store: TGStore, custom: Boolean, private val s
     private fun display(docs: List<TGStickerDoc>, more: Boolean = false) = mutable.update {
         val values = if (reactions == null) docs else docs.filter { !it.standard || it in reactions }
         val key = if (reactions != null) "Reactions" else if (it.custom) "Custom emoji" else "Stickers"
-        it.copy(documents = values, more = more, status = values.size.toString() + " · " + store.t(key))
+        it.copy(documents = values, more = more, status = values.size.toString() + " · " + store.t(key), failed = false)
+    }
+
+    /** 5.1: what failed, asked for again: the tab's packs, the search or what is chosen. */
+    suspend fun retry() {
+        val now = mutable.value
+        when {
+            !packsLoaded -> start()
+            now.choice == TGStickerChoice.Results && now.query.isNotBlank() -> runSearch(page = false)
+            else -> change()
+        }
     }
 
     suspend fun choose(index: Int) {
@@ -265,10 +280,10 @@ class TGStickerPicker(private val store: TGStore, custom: Boolean, private val s
         }
         if (choice == TGStickerChoice.Results && now.query.isNotBlank()) return display(results, more = next != null)
         val mine = version.incrementAndGet()
-        mutable.update { it.copy(status = store.t("Cargando..."), more = false) }
+        mutable.update { it.copy(status = store.t("Cargando..."), more = false, failed = false) }
         val answer = runCatching { api.stickerDocuments(pack = choice.request) }.getOrElse {
             if (it is kotlinx.coroutines.CancellationException) throw it
-            if (mine == version.get()) mutable.update { s -> s.copy(status = store.t("Search failed.")) }
+            if (mine == version.get()) mutable.update { s -> s.copy(status = store.t("Search failed."), failed = true) }
             return
         }
         if (mine != version.get()) return
@@ -302,7 +317,7 @@ class TGStickerPicker(private val store: TGStore, custom: Boolean, private val s
             return change()
         }
         val mine = version.incrementAndGet()
-        mutable.update { it.copy(status = store.t("Cargando...")) }
+        mutable.update { it.copy(status = store.t("Cargando..."), failed = false) }
         val found = runCatching {
             api.stickerSearch(query = value, custom = mutable.value.custom, offset = if (page) next ?: 0 else 0) as? JSONObject
         }.getOrElse {
@@ -310,7 +325,7 @@ class TGStickerPicker(private val store: TGStore, custom: Boolean, private val s
             null
         }
         if (mine != version.get()) return
-        if (found == null) return mutable.update { it.copy(status = store.t("Search failed.")) }
+        if (found == null) return mutable.update { it.copy(status = store.t("Search failed."), failed = true) }
         val docs = TGStickerDoc.list(found.opt("documents"))
         results = if (page) results + docs else docs
         next = if (found.isNull("next") || !found.has("next")) null else found.optInt("next")

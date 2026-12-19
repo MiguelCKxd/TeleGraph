@@ -88,10 +88,15 @@ internal fun TGSettingPaletteSheet(store: TGStore, settings: TGSettings, palette
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // 5.1: one choice, even with a second tap while the sheet went down (two colours were sent to Telegram).
+    var done by remember { mutableStateOf(false) }
     val choose: (Boolean, Int?) -> Unit = { chosen, id ->
-        scope.launch { sheet.hide() }.invokeOnCompletion {
-            onGone()
-            if (chosen) store.launch { settings.setColor(palette.field, id) }
+        if (!done) {
+            done = true
+            scope.launch { sheet.hide() }.invokeOnCompletion {
+                onGone()
+                if (chosen) store.launch { settings.setColor(palette.field, id) }
+            }
         }
     }
     val swatch: @Composable (List<String>, Int?, String) -> Unit = { colors, id, label ->

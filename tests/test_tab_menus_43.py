@@ -81,7 +81,8 @@ precondition(TGFolder(chats: [1]).unreadChats(in: []) == 0)
         for gone in ('primaryAction', 'Menu {', 'tabButton'):
             self.assertNotIn(gone, bar)
         # 5.0: a tab held down in Clásico opens Clásico's own sheet with the same actions.
-        self.assertIn('.sheet(item: $held)', bar)
+        # 5.1: the chosen action runs once the sheet has gone.
+        self.assertIn('.sheet(item: $held, onDismiss:', bar)
         self.assertIn('.highPriorityGesture(slide(width))', bar)
         self.assertIn('.simultaneousGesture(hold(width))', bar)
         self.assertIn('TGTabBar(store: store, tabs: tabs, chosen: router.tab, unread: unread, modern: modern,', swift)
@@ -96,7 +97,8 @@ precondition(TGFolder(chats: [1]).unreadChats(in: []) == 0)
             self.assertIn('TGFolderCount(remember(folder, chats.chats)', view)
         self.assertIn('snapshotFlow { pager.settledPage to pager.isScrollInProgress }', (ANDROID / 'TGChatList.kt').read_text('utf-8'))
         for file in ('TGChatListView.swift', 'TGModern.swift'):
-            self.assertIn('TGFolderCount(unread: folder.unreadChats(in: chats.chats)', (IOS / file).read_text('utf-8'))
+            # 5.1: counted once per change of the list (TGChatList.unread(in:)), not at every redraw.
+            self.assertIn('TGFolderCount(unread: chats.unread(in: folder)', (IOS / file).read_text('utf-8'))
 
     def test_any_tab_can_be_hidden_and_brought_back(self):
         swift = (IOS / 'TGWide.swift').read_text('utf-8')
@@ -104,7 +106,8 @@ precondition(TGFolder(chats: [1]).unreadChats(in: []) == 0)
         self.assertIn('.filter { !store.hiddenTabs.contains($0.rawValue) }', swift)
         self.assertIn('.filter { it.name !in TGHiddenTabs.names }', android)
         # A single tab left has no bar; the list's menu brings the others back.
-        self.assertIn('tabs.count > 1 && router.atRoot', swift)
+        self.assertIn('return tabs.count > 1 && !barHidden && !keyboard', swift)
+        self.assertIn('router.atRoot && barWanted', swift)
         self.assertIn('if (tabs.size == 1 && Chats !in tabs) emptyList() else tabs', android)
         # Hiding the open tab moves to another one still on the bar, never to a hidden Chats.
         self.assertIn('router.choose(tabs.first { $0 != tab } ?? .chats)', swift)

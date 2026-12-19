@@ -227,6 +227,12 @@ final class TGProfileModel: ObservableObject {
             if let previous, previous.personalChannel == profile?.personalChannel, previous.personalPost == profile?.personalPost {
                 profile?.channelPreview = previous.channelPreview
             }
+            // 5.1: the contact facts stay until fresh ones arrive. They vanished and came back on every reload.
+            if let previous, previous.id == profile?.id {
+                profile?.mutualContact = previous.mutualContact
+                profile?.savedContactAt = previous.savedContactAt
+                profile?.firstMessageAt = previous.firstMessageAt
+            }
             failed = profile == nil ? store.t("Error") : nil
             if let account, let card = profile, card.kind == "user" || card.secret, !card.isSelf, !card.bot, !card.deleted,
                let facts = try? await api.contactFacts(account: .string(account), peer: number),
@@ -307,6 +313,8 @@ final class TGSharedModel: ObservableObject {
     @Published private(set) var items: [TGMessage]?
     @Published private(set) var done = false
     @Published private(set) var loading = false
+    /// 5.1: the first page did not arrive; the screen offers to ask again instead of a spinner for good.
+    @Published private(set) var failed = false
     private var generation = 0
 
     init(store: TGStore, peer: Int64, kind: String) {
@@ -327,10 +335,15 @@ final class TGSharedModel: ObservableObject {
         loading = false
         generation += 1
         let mine = generation
+        failed = false
         let found = await page(before: nil)
         guard mine == generation else { return }
-        items = found ?? []
-        done = (found?.count ?? 0) < 50
+        if found == nil, !Task.isCancelled { failed = true }
+        // 5.1: a first page that failed or was cancelled leaves the list unloaded, so the next appearance
+        // asks again. It used to become an empty list for good («no media»).
+        guard let found else { return }
+        items = found
+        done = found.count < 50
     }
 
     /// The viewer from a picture of the grid; it pages through the same list (and loads more of it).
@@ -997,6 +1010,12 @@ struct TGSharedScreen: View {
                     }
                     if model.loading { TGSpinner(color: theme.muted).padding(theme.emLength(0.6)) }
                 }
+            }
+        } else if model.failed {
+            VStack(spacing: theme.emLength(0.6)) {
+                TGEmpty(text: store.t("Error"))
+                Button(store.t("Retry")) { Task { await model.select(model.kind) } }
+                    .font(theme.ems(1, bold: true)).foregroundStyle(theme.strong)
             }
         } else {
             TGEmpty(text: store.t("Cargando..."), busy: true)

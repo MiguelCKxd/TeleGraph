@@ -130,11 +130,13 @@ public final class TGDownloads: ObservableObject {
     /// Another account, the lock or signing out: nothing of the previous one stays.
     func follow() {
         guard owner != store.account || ownerRevision != store.revision || !context else { return }
+        // 5.1: the panel stays open while the same account goes on (from its saved chats to ready).
+        let sameAccount = owner != nil && owner == store.account && context
         items = []
         pending = [:]
         revision = -1
         notice = nil
-        showing = false
+        if !sameAccount { showing = false }
         owner = store.account
         ownerRevision = store.revision
     }
@@ -305,7 +307,7 @@ struct TGDownloadsSheet: View {
                 ScrollView {
                     VStack(spacing: 0) { ForEach(downloads.items) { row($0) } }
                 }
-                .frame(maxHeight: UIScreen.main.bounds.height * 0.55)
+                .frame(maxHeight: tgWindowHeight() * 0.55)
             }
             Text(store.t("Puedes cerrar este panel. Las descargas continuarán mientras la app esté activa."))
                 .font(theme.ems(0.85)).foregroundStyle(theme.muted)
@@ -433,10 +435,29 @@ struct TGDownloadIndicator: View {
     var modern = false
     @Environment(\.tgTheme) private var theme
     @AppStorage("tg.native.download-corner") private var corner = 1
-    @GestureState private var drag: CGSize = .zero
+    /// 5.1: kept in @State and set back to zero inside the corner's own animation. A @GestureState went back to
+    /// zero in an empty transaction when the finger lifted, so the indicator snapped to its old corner first.
+    @State private var drag: CGSize = .zero
+    /// Only tells a cancelled drag (no onEnded) apart, so the indicator still goes back to its corner.
+    @GestureState private var dragging = false
     @State private var buttonSize: CGSize = .zero
 
     var body: some View {
+        // A real container (not Group, which hands its modifiers to a child that may not be there).
+        ZStack { content }
+            // 5.1: the size measured for the last download was kept, so the next one drew one frame placed for the
+            // previous size and then jumped; it is measured again (and hidden meanwhile) once the last one has gone.
+            .onChange(of: downloads.latest == nil) { _, gone in if gone { buttonSize = .zero } }
+            .onChange(of: dragging) { _, now in
+                guard !now else { return }
+                DispatchQueue.main.async {
+                    guard drag != .zero else { return }
+                    withAnimation(theme.reduceMotion ? nil : theme.spring) { drag = .zero }
+                }
+            }
+    }
+
+    @ViewBuilder private var content: some View {
         if let item = downloads.latest {
             GeometryReader { proxy in
                 let area = proxy.size
@@ -449,12 +470,16 @@ struct TGDownloadIndicator: View {
                     // Before the button's tap, so letting go after a drag does not open the panel too.
                     .highPriorityGesture(
                         DragGesture(minimumDistance: 8, coordinateSpace: .global)
-                            .updating($drag) { value, state, _ in state = value.translation }
+                            .updating($dragging) { _, state, _ in state = true }
+                            .onChanged { value in drag = value.translation }
                             .onEnded { value in
                                 let x = anchor.x + value.translation.width
                                 let y = anchor.y + value.translation.height
                                 let next = (x < area.width / 2 ? 0 : 1) + (y < area.height / 2 ? 0 : 2)
-                                withAnimation(theme.reduceMotion ? nil : theme.spring) { corner = next }
+                                withAnimation(theme.reduceMotion ? nil : theme.spring) {
+                                    corner = next
+                                    drag = .zero
+                                }
                                 TGHaptics.tap()
                             }
                     )

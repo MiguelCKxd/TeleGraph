@@ -50,11 +50,31 @@ import SwiftUI
         return ready
     }
 
+    /// 5.1: each size of each emoji is drawn once. It was redrawn on every call, on the main thread.
+    private static let scaled: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 8 << 20
+        return cache
+    }()
+
     static func image(_ url: URL, side: CGFloat) async -> UIImage? {
+        let key = "\(url.absoluteString)#\(Int(side * 10))" as NSString
+        if let done = scaled.object(forKey: key) { return done }
         guard let source = await source(url) else { return nil }
         let size = CGSize(width: side, height: side)
-        return UIGraphicsImageRenderer(size: size).image { _ in source.draw(in: CGRect(origin: .zero, size: size)) }
+        let drawn = UIGraphicsImageRenderer(size: size).image { _ in source.draw(in: CGRect(origin: .zero, size: size)) }
+        let bytes = drawn.cgImage.map { $0.height * $0.bytesPerRow } ?? Int(side * side * 4)
+        scaled.setObject(drawn, forKey: key, cost: bytes)
+        return drawn
     }
+}
+
+/// The loops of one text's emoji, filled in as each one is decoded.
+@available(iOS 17.0, *)
+@MainActor
+private final class TGEmojiLoops {
+    var loops: [String: TGStickerMotion.Loop] = [:]
+    var done = false
 }
 
 private struct TGEmojiRequest: Equatable {
@@ -66,7 +86,8 @@ private struct TGEmojiRequest: Equatable {
 @available(iOS 17.0, *)
 extension View {
     @MainActor func tgEmojiImages(_ store: TGStore, _ emoji: [TGDraftEmoji], _ pictures: Binding<[String: UIImage]>,
-                                  account: String? = nil, standard: [String: String] = [:], loadStills: Bool = true) -> some View {
+                                  account: String? = nil, standard: [String: String] = [:], loadStills: Bool = true,
+                                  inText: Bool = false) -> some View {
         let client = (account ?? store.account).map { store.client.bound(to: $0) } ?? store.client
         let side = store.theme.em * 1.12
         var urls: [String: URL] = [:]
@@ -77,28 +98,88 @@ extension View {
         for (key, value) in standard where urls[key] == nil { urls[key] = client.resource("/sticker", ["emoji": value]) }
         return modifier(TGEmojiPictures(request: TGEmojiRequest(urls: urls, stillIDs: stillIDs, side: side),
                                         enabled: store.settings["animated_emoji"]?.bool != false && !store.locked,
-                                        pictures: pictures))
+                                        inText: inText, pictures: pictures))
     }
 }
 
 /// A single clock for all the glyphs in this label. Keep the UTF-16 text and
 /// selections untouched and let the view's task stop when it leaves the screen.
+/// 5.1: an inline emoji in a `Text`, tagged so the renderer below can find where it was laid out.
+@available(iOS 18.0, *)
+struct TGEmojiSlot: TextAttribute {
+    let id: String
+}
+
+/// 5.1: draws the text as laid out, and each tagged emoji with its current frame. The text keeps the emoji's
+/// still picture, so it is laid out once; a new frame only repaints. Before, every frame (up to 30 a second)
+/// rebuilt and laid out the whole message, which made scrolling stutter and the animations themselves lag.
+@available(iOS 18.0, *)
+struct TGEmojiRenderer: TextRenderer {
+    let frames: [String: UIImage]
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        for line in layout {
+            for run in line {
+                if let slot = run[TGEmojiSlot.self], let frame = frames[slot.id] {
+                    context.draw(Image(uiImage: frame), in: run.typographicBounds.rect)
+                } else {
+                    context.draw(run)
+                }
+            }
+        }
+    }
+}
+
+enum TGEmojiGlyph {
+    /// An emoji picture inside a `Text`, findable by `TGEmojiRenderer` on iOS 18 and later.
+    @MainActor static func text(_ image: UIImage, id: String, alt: String, em: CGFloat) -> Text {
+        let glyph = Text(Image(uiImage: image)).accessibilityLabel(Text(alt)).baselineOffset(-em * 0.18)
+        if #available(iOS 18.0, *) { return glyph.customAttribute(TGEmojiSlot(id: id)) }
+        return glyph
+    }
+}
+
 @available(iOS 17.0, *)
 private struct TGEmojiPictures: ViewModifier {
     let request: TGEmojiRequest
     let enabled: Bool
+    /// The pictures sit in `Text` (tagged with `TGEmojiGlyph`): from iOS 18 the frames are only repainted.
+    let inText: Bool
     @Binding var pictures: [String: UIImage]
     @Environment(\.tgTheme) private var theme
     @Environment(\.scenePhase) private var phase
+    @State private var frames: [String: UIImage] = [:]
+
+    private var repaints: Bool {
+        if #available(iOS 18.0, *) { return inText }
+        return false
+    }
 
     private struct Key: Equatable {
         let request: TGEmojiRequest
         let play: Bool
     }
 
+    /// 5.1: on iOS 17 a text's emoji stay still. There each frame had to rebuild and lay out the whole text (every
+    /// message with an animated emoji, about 30 times a second, which made the chat stutter); from iOS 18 frames are
+    /// only repainted. Pictures drawn outside a text (a caption being edited, the QR code) still move.
+    private var moves: Bool {
+        if #available(iOS 18.0, *) { return true }
+        return !inText
+    }
+
     func body(content: Content) -> some View {
-        let key = Key(request: request, play: enabled && !theme.reduceMotion && phase == .active)
-        return content.task(id: key) {
+        // 5.1: still in Low Power Mode too, and moving in an iPad window that is shown but not active, as stickers.
+        let key = Key(request: request, play: enabled && moves && !theme.reduceMotion && phase != .background
+                      && !TGPowerSaving.shared.on)
+        return Group {
+            if #available(iOS 18.0, *), inText {
+                content.textRenderer(TGEmojiRenderer(frames: frames))
+            } else {
+                content
+            }
+        }
+        .task(id: key) {
             if request.urls.isEmpty && pictures.isEmpty { return }
             var ready: [String: UIImage] = [:]
             for (id, url) in request.urls where request.stillIDs.contains(id) {
@@ -109,16 +190,37 @@ private struct TGEmojiPictures: ViewModifier {
             guard key.play else { return }
             // 5.0.1: every glyph's loop is asked for at once (one after another, a label with five emoji took
             // five decodes to start moving), and the clock follows the loops' own pace instead of 60 ms.
-            var loops: [String: TGStickerMotion.Loop] = [:]
-            let waiting = request.urls.mapValues { url in Task { await TGStickerMotion.load(url, size: 64) } }
-            await withTaskCancellationHandler {
-                for (id, task) in waiting { loops[id] = await task.value }
-            } onCancel: {
-                for task in waiting.values { task.cancel() }
+            // 5.1: the glyphs start moving as each loop comes, and a loop that did not come is asked for again a
+            // few times. While a chat scrolls the decoder is at its busiest: a decode that timed out (or was dropped
+            // with its page) left the emoji of every message that appeared meanwhile still for good.
+            let found = TGEmojiLoops()
+            let refill = Task { @MainActor in
+                for attempt in 0..<5 {
+                    let wanted = request.urls.filter { found.loops[$0.key] == nil && !TGStickerMotion.isStill($0.value) }
+                    guard !wanted.isEmpty, !Task.isCancelled else { break }
+                    if attempt > 0 { do { try await Task.sleep(for: .seconds(1.5 * Double(attempt))) } catch { break } }
+                    let waiting = wanted.map { id, url in
+                        Task { @MainActor in
+                            if let loop = await TGStickerMotion.load(url, size: 64) { found.loops[id] = loop }
+                        }
+                    }
+                    await withTaskCancellationHandler {
+                        for task in waiting { await task.value }
+                    } onCancel: {
+                        for task in waiting { task.cancel() }
+                    }
+                }
+                found.done = true
             }
-            guard !Task.isCancelled else { return }
-            let step = max(0.033, loops.values.map { $0.duration / Double($0.images.count) }.min() ?? 0.06)
-            while !loops.isEmpty && !Task.isCancelled {
+            defer { refill.cancel() }
+            while !Task.isCancelled {
+                let loops = found.loops
+                if loops.isEmpty {
+                    if found.done { return }
+                    do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                    continue
+                }
+                let step = max(0.033, loops.values.map { $0.duration / Double($0.images.count) }.min() ?? 0.06)
                 let now = Date.timeIntervalSinceReferenceDate
                 var changed = false
                 for (id, loop) in loops {
@@ -126,7 +228,19 @@ private struct TGEmojiPictures: ViewModifier {
                     changed = true
                     ready[id] = UIImage(cgImage: image, scale: CGFloat(image.width) / max(1, request.side), orientation: .up)
                 }
-                if changed { pictures = ready }
+                if changed {
+                    if repaints {
+                        // The laid-out text needs each picture once (its still); after that only frames change.
+                        if pictures.keys.count < ready.keys.count || ready.keys.contains(where: { pictures[$0] == nil }) {
+                            var stills = pictures
+                            for (id, image) in ready where stills[id] == nil { stills[id] = image }
+                            pictures = stills
+                        }
+                        frames = ready
+                    } else {
+                        pictures = ready
+                    }
+                }
                 do { try await Task.sleep(for: .seconds(step)) } catch { return }
             }
         }
@@ -266,7 +380,8 @@ struct TGEmojiField: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: Editor, context: Context) -> CGSize? {
         guard let width = proposal.width, width > 0 else { return nil }
         let height = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        return CGSize(width: width, height: min(height, ceil(UIFont.systemFont(ofSize: theme.em).lineHeight * 6)))
+        let lines = tgComposerLines(context.environment.verticalSizeClass, context.environment.dynamicTypeSize)
+        return CGSize(width: width, height: min(height, ceil(UIFont.systemFont(ofSize: theme.em).lineHeight * CGFloat(lines))))
     }
 }
 
@@ -301,7 +416,7 @@ struct TGInlineLabel: View {
             .task(id: status) { await expire() }
         } else {
             label(badge)
-                .tgEmojiImages(store, items, $pictures, account: account)
+                .tgEmojiImages(store, items, $pictures, account: account, inText: true)
                 .task(id: status) { await expire() }
         }
     }
@@ -336,7 +451,7 @@ struct TGInlineLabel: View {
 
     private func glyph(_ id: String, _ alt: String) -> Text {
         guard let image = pictures[id] else { return Text(alt) }
-        return Text(Image(uiImage: image)).accessibilityLabel(Text(alt)).baselineOffset(-theme.em * 0.18)
+        return TGEmojiGlyph.text(image, id: id, alt: alt, em: theme.em)
     }
 }
 
@@ -365,5 +480,22 @@ private struct TGStatusBadge: View {
         .task(id: "\(id)|\(account ?? "")") {
             still = await TGEmojiArt.image(client.resource("/sticker", ["id": id]), side: side)
         }
+    }
+}
+
+/// 5.1 (C3-K14): how many lines the composer's field grows to: six, but three at the largest text sizes and two in a
+/// landscape phone, where six lines with the keyboard up pushed the chat (and the header in Clásico) off the screen.
+func tgComposerLines(_ height: UserInterfaceSizeClass?, _ size: DynamicTypeSize) -> Int {
+    height == .compact ? 2 : size.isAccessibilitySize ? 3 : 6
+}
+
+/// The same limit on the system's field.
+@available(iOS 17.0, *)
+struct TGComposerLineLimit: ViewModifier {
+    @Environment(\.verticalSizeClass) private var height
+    @Environment(\.dynamicTypeSize) private var size
+
+    func body(content: Content) -> some View {
+        content.lineLimit(1...tgComposerLines(height, size))
     }
 }

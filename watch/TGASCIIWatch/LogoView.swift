@@ -16,7 +16,8 @@ struct LogoMark: View {
     var body: some View {
         Canvas { context, size in
             let mark = LogoVariants.options.first { $0.id == choice.variant } ?? LogoVariants.options[0]
-            let palette = LogoVariants.palettes["\(choice.color)-\(choice.theme)"] ?? LogoVariants.palettes["default-dark"]!
+            let palette = LogoVariants.palettes["\(choice.color)-\(choice.theme)"] ?? LogoVariants.palettes["default-dark"]
+                ?? (background: "#08100c", foreground: "#8cf5a6")
             let extent = size.width * (824.0 / 1024)
             let inset = (size.width - extent) / 2
             let badge = RoundedRectangle(cornerRadius: extent / 4, style: .continuous)
@@ -25,13 +26,14 @@ struct LogoMark: View {
             let unit = extent / 1024
             let coords = mark.ink.split(separator: " ").compactMap { Int($0) }
             var pixels = Path()
-            for i in stride(from: 0, to: coords.count, by: 4) {
+            for i in stride(from: 0, to: coords.count - 3, by: 4) {
                 pixels.addRect(CGRect(x: inset + CGFloat(coords[i]) * unit, y: inset + CGFloat(coords[i+1]) * unit,
                                       width: CGFloat(coords[i+2]-coords[i]) * unit,
                                       height: CGFloat(coords[i+3]-coords[i+1]) * unit))
             }
             context.fill(pixels, with: .color(Color(hex: palette.foreground)))
         }
+        .environment(\.layoutDirection, .leftToRight)  // the wordmark reads the same in every language
     }
 }
 

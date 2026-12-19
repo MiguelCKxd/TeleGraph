@@ -160,7 +160,9 @@ fun TGSystemChatWindow(store: TGStore, peer: Long, account: String, modern: Bool
     val finish = { store.launch { if (store.windows.close(peer)) close() }; Unit }
     BackHandler { if (ready && item?.topic != null) store.launch { store.windows.topics(peer) } else finish() }
     if (ready && item != null) {
-        TGWindowPane(store, item, modern, false, false, 1, 1, Modifier.fillMaxSize().imePadding(), {}, closeSystem = finish)
+        // 5.1: ChatWindowActivity already keeps this view clear of the bars and the keyboard (reserveInsets); padding
+        // for the keyboard again here left the composer a whole keyboard's height above it.
+        TGWindowPane(store, item, modern, false, false, 1, 1, Modifier.fillMaxSize(), {}, closeSystem = finish)
     } else Column(Modifier.fillMaxSize().padding(16.dp)) {
         WindowTool(store, "×", "Close chat", modern, close)
         Text(store.t(if (shell.started && !ready) "Bloqueado" else "Cargando..."), style = LocalTGTheme.current.style(TGTextStyle.BODY))
@@ -287,10 +289,13 @@ private fun TGWindowPane(store: TGStore, item: TGWindow, modern: Boolean, wide: 
                 Row(Modifier.fillMaxWidth().background(theme.panel).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     val enabled = !item.sending && !item.busy && item.topic?.canSend != false
                     val prompt = store.t("Escribe un mensaje")
-                    BasicTextField(item.draft.text, { model.edit(peer, it) }, enabled = enabled, maxLines = 4,
+                    // 5.1: the field keeps its own text and caret (as TGInput); the window's draft comes back a frame
+                    // later and, typed into quickly, could drop letters or move the caret to the end.
+                    val (draft, typed) = tgEchoField(item.draft.text) { model.edit(peer, it) }
+                    BasicTextField(draft, typed, enabled = enabled, maxLines = 4,
                         textStyle = theme.style(TGTextStyle.BODY), cursorBrush = SolidColor(theme.strong),
                         modifier = Modifier.weight(1f).padding(6.dp).semantics { contentDescription = prompt },
-                        decorationBox = { inside -> Box { if (item.draft.text.isEmpty()) Text(prompt, style = theme.small(0.9f, theme.muted)); inside() } })
+                        decorationBox = { inside -> Box { if (draft.text.isEmpty()) Text(prompt, style = theme.small(0.9f, theme.muted)); inside() } })
                     if (modern) TextButton({ store.launch { model.send(peer) } }, enabled = enabled) {
                         Text(store.t("Enviar"), color = if (enabled) theme.controlStrong else theme.secondary)
                     }

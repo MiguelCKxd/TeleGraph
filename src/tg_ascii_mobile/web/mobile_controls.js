@@ -112,11 +112,12 @@ function installEdgeBack() {
     const point = event.touches[0], target = event.target;
     // A comfortable leading area, including message text, rather than a 28 px
     // edge. Vertical scrolling, selection, horizontal widgets and row actions
-    // retain their own gestures. In RTL, a rightward message swipe means Reply.
-    if (event.touches.length !== 1 || !available() || point.clientX > Math.min(140, innerWidth * .36) ||
-        target.closest(excluded) || (state.rtl && target.closest('.msg')) ||
-        state.selection?.size || !window.getSelection()?.isCollapsed) return;
-    gesture = {id: point.identifier, x: point.clientX, y: point.clientY,
+    // retain their own gestures. Right to left, back starts at the right edge and goes left, as in iOS
+    // (a message swiped the other way still means Reply).
+    const side = state.rtl ? -1 : 1, fromEdge = state.rtl ? innerWidth - point.clientX : point.clientX;
+    if (event.touches.length !== 1 || !available() || fromEdge > Math.min(140, innerWidth * .36) ||
+        target.closest(excluded) || state.selection?.size || !window.getSelection()?.isCollapsed) return;
+    gesture = {id: point.identifier, x: point.clientX, y: point.clientY, side,
       at: performance.now(), context: context(), claimed: false};
   }, {passive: true});
   document.addEventListener('touchmove', event => {
@@ -125,7 +126,7 @@ function installEdgeBack() {
     if (!point || event.touches.length !== 1 || gesture.context !== context() || !available()) {
       gesture = null; return;
     }
-    const dx = point.clientX - gesture.x, dy = Math.abs(point.clientY - gesture.y);
+    const dx = (point.clientX - gesture.x) * gesture.side, dy = Math.abs(point.clientY - gesture.y);
     if (!gesture.claimed && (dx < -8 || (dy > 10 && dy > Math.abs(dx) * .75))) {
       gesture = null; return;
     }
@@ -139,7 +140,7 @@ function installEdgeBack() {
     if (!origin || event.touches.length || !available() || origin.context !== context()) return;
     const point = [...event.changedTouches].find(touch => touch.identifier === origin.id);
     if (!point) return;
-    const dx = point.clientX - origin.x, dy = Math.abs(point.clientY - origin.y);
+    const dx = (point.clientX - origin.x) * origin.side, dy = Math.abs(point.clientY - origin.y);
     const velocity = dx / Math.max(1, performance.now() - origin.at);
     if (!origin.claimed || dx < 36 || dx <= dy * 1.4 || (dx < 64 && velocity < .35)) return;
     blockClickUntil = performance.now() + 450;

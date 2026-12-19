@@ -49,6 +49,9 @@ function presentGallery({layer, title, items, selected, source, olderStep, hasMo
     info.textContent = [current.time, list.length > 1 ? (index + 1) + ' / ' + list.length : ''].filter(Boolean).join(' · ');
     const previews = state.settings?.photo_previews !== false;
     strip.hidden = !previews || list.length < 2;
+    // A class, not :has() (unavailable before iOS 15.4): the bottom control keeps clear of the home indicator.
+    layer.classList.toggle('without-strip', strip.hidden);
+    layer.classList.toggle('with-strip', !strip.hidden);
     if (strip.hidden) { tiles.clear(); strip.replaceChildren(); return; }
     // Keep a useful neighbourhood without retaining thousands of thumbnail
     // elements after paging through a long history. Arrows still span it all.

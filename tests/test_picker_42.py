@@ -82,7 +82,9 @@ for language in ["es_ES", "en_US"] {
         self.assertIn('.onChange(of: configuration.isPressed)', cell)
         self.assertIn('waiting?.cancel()', cell)
         self.assertIn('if !held { use() }', cell)
-        self.assertIn('Button(store.t("View pack"), action: hold)', cell)
+        # 5.1: the hold may show a preview; VoiceOver keeps «View pack».
+        self.assertIn('Button(store.t("View pack"), action: action)', cell)
+        self.assertIn('packAction ?? hold', cell)
         self.assertNotIn('.tgTapHold(', cell)
         self.assertEqual(source.count('.presentationContentInteraction(.scrolls)'), 2)
         self.assertEqual(source.count('TGStickerCell(store:'), 2)

@@ -12,6 +12,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -55,6 +58,52 @@ internal object TGAlbumLayout {
         }
         return rows
     }
+
+    /** 5.1: where each picture goes in an album [width] wide, from their shapes (height ÷ width, when known): two
+     *  portraits make a tall pair, two wide ones go one above the other, a portrait first picture of three or four
+     *  takes the left with the others stacked beside it, and a pair is as tall as its pictures. Everything was cut
+     *  to the same 0.85 pair or an almost square top, so heads were cropped. */
+    fun frames(count: Int, shapes: List<Float?>, width: Float): List<androidx.compose.ui.geometry.Rect> {
+        val gap = this.gap.value
+        fun shape(i: Int) = shapes.getOrNull(i) ?: 1f
+        val out = mutableListOf<androidx.compose.ui.geometry.Rect>()
+        if (count == 2 && shape(0) < 0.8f && shape(1) < 0.8f) {
+            var top = 0f
+            for (i in 0 until 2) {
+                val h = width * shape(i).coerceIn(0.4f, 0.8f)
+                out += androidx.compose.ui.geometry.Rect(0f, top, width, top + h)
+                top += h + gap
+            }
+            return out
+        }
+        val first = shapes.firstOrNull()
+        if ((count == 3 || count == 4) && first != null && first > 1.1f) {
+            val others = count - 1
+            val left = (width - gap) * if (count == 3) 0.6f else 0.62f
+            val h = (left * first).coerceIn(left * 1.05f, left * 1.6f)
+            val cell = (h - gap * (others - 1)) / others
+            out += androidx.compose.ui.geometry.Rect(0f, 0f, left, h)
+            for (i in 0 until others) {
+                val y = i * (cell + gap)
+                out += androidx.compose.ui.geometry.Rect(left + gap, y, width, y + cell)
+            }
+            return out
+        }
+        var top = 0f
+        for (row in rows(count)) {
+            val n = row.last - row.first + 1
+            val tile = maxOf(0f, (width - gap * (n - 1)) / n)
+            val h = when {
+                n == 1 && first != null -> (width * first).coerceIn(width * TOP_MIN, width * TOP_MAX)
+                n == 1 -> width * 0.75f
+                n == 2 -> tile * (row.map(::shape).average().toFloat()).coerceIn(0.6f, 1.35f)
+                else -> tile
+            }
+            for (c in 0 until n) out += androidx.compose.ui.geometry.Rect(c * (tile + gap), top, c * (tile + gap) + tile, top + h)
+            top += h + gap
+        }
+        return out
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -70,41 +119,36 @@ internal fun TGAlbumGrid(
     pick: ((Long) -> Unit)? = null,
 ) {
     val haptic = LocalHapticFeedback.current
-    Column(Modifier.width(side).clip(shape).then(if (border != null) Modifier.border(1.dp, border, shape) else Modifier),
-        verticalArrangement = Arrangement.spacedBy(TGAlbumLayout.gap)) {
-        TGAlbumLayout.rows(items.size).forEach { row ->
-            val count = row.last - row.first + 1
-            val width = (side - TGAlbumLayout.gap * (count - 1)) / count
-            val first = items.first()
-            val height = when {
-                count == 1 && first.width > 0 && first.height > 0 ->
-                    (side * (first.height.toFloat() / first.width)).coerceIn(side * TGAlbumLayout.TOP_MIN, side * TGAlbumLayout.TOP_MAX)
-                count == 2 -> width * 0.85f
-                else -> width
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(TGAlbumLayout.gap)) {
-                row.forEach { index ->
-                    val item = items[index]
-                    val chosen = picked?.contains(item.id)
-                    val touch = if (chosen != null && pick != null) Modifier
-                        .semantics { selected = chosen }
-                        .clickable(role = Role.Checkbox) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            pick(item.id)
-                        }
-                    else Modifier.combinedClickable(
-                        onClick = { if (item.viewable) open(item) },
-                        onLongClick = hold?.let { { haptic.performHapticFeedback(HapticFeedbackType.LongPress); it(item) } },
-                        onClickLabel = store.t("Open"),
-                    )
-                    Box {
-                        TGMediaPreview(store, peer, item, side, fill = fill, ink = ink, modern = modern,
-                            tile = DpSize(width, height),
-                            modifier = touch.semantics {
-                                contentDescription = store.t(item.mediaLabel ?: "Foto") + " ${index + 1}/${items.size}"
-                            })
-                        if (chosen != null) TGPickCircle(chosen, Modifier.align(Alignment.TopEnd).padding(6.dp))
+    // 5.1: laid out for the width the bubble offers (`side` at most): a fixed width ran past the bubble and off small
+    // screens. The tiles follow the pictures' shapes (TGAlbumLayout.frames), as Telegram's mosaic.
+    BoxWithConstraints(Modifier.widthIn(max = side)) {
+        val width = minOf(side, maxWidth)
+        val shapes = items.map { if (it.width > 0 && it.height > 0) it.height.toFloat() / it.width else null }
+        val frames = TGAlbumLayout.frames(items.size, shapes, width.value)
+        val height = (frames.maxOfOrNull { it.bottom } ?: 0f).dp
+        Box(Modifier.size(width, height).clip(shape).then(if (border != null) Modifier.border(1.dp, border, shape) else Modifier)) {
+            items.forEachIndexed { index, item ->
+                val place = frames.getOrNull(index) ?: return@forEachIndexed
+                val chosen = picked?.contains(item.id)
+                val touch = if (chosen != null && pick != null) Modifier
+                    .semantics { selected = chosen }
+                    .clickable(role = Role.Checkbox) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        pick(item.id)
                     }
+                else Modifier.combinedClickable(
+                    onClick = { if (item.viewable) open(item) },
+                    onLongClick = hold?.let { { haptic.performHapticFeedback(HapticFeedbackType.LongPress); it(item) } },
+                    onClickLabel = store.t("Open"),
+                )
+                Box(Modifier.offset(place.left.dp, place.top.dp)) {
+                    TGMediaPreview(store, peer, item, side, fill = fill, ink = ink, modern = modern,
+                        tile = DpSize(place.width.dp, place.height.dp),
+                        modifier = touch.semantics {
+                            contentDescription = store.t(if (item.kind == "gif") "GIF" else item.mediaLabel ?: "Foto") +
+                                " ${index + 1}/${items.size}"
+                        })
+                    if (chosen != null) TGPickCircle(chosen, Modifier.align(Alignment.TopEnd).padding(6.dp))
                 }
             }
         }

@@ -195,13 +195,15 @@ class NoBounce(unittest.TestCase):
     def test_the_sent_copy_replaces_its_outbox_line(self):
         ios = read(IOS / 'TGConversation.swift')
         self.assertIn('adoptOutbox(TGPending.list(data, thread: threadRoot))', ios)
-        self.assertIn('let key = lingering.removeFirst()', ios)
+        # 5.1: the lingering line whose words match (or, without words, one with files), not the oldest one.
+        self.assertIn('if message.out, !lingering.isEmpty, let key = lingeringMatch(message)', ios)
         android = read(ANDROID / 'TGConversation.kt')
         self.assertRegex(android, r'"outbox" -> if \(mine\) \{\s+receivedOutbox = true\s+'
                                   r'adoptOutbox\(TGPending.list\(data, state.threadRoot\)\)\s+\}')
         self.assertIn('if (receivedOutbox) this else copy(pending =', android)
         self.assertIn('if !receivedOutbox { pending = TGPending.list(', ios)
-        self.assertIn('lingering.removeFirstOrNull()', android)
+        # 5.1: only the lingering line this message is (its words, and files if it had them), not the oldest one.
+        self.assertIn('line.full.trim() == message.body.trim() && (!line.files || message.kind != null)', android)
 
 
 class TabMenus(unittest.TestCase):

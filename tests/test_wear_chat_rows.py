@@ -10,17 +10,20 @@ class WearChatRowsTests(TestCase):
         self.opened = []
         self.rows = []
         self.pages = 0
+        self.keys = []
 
-        def page(*children):
+        def page(*children, key=None):
             self.rows = list(children[6:])  # logo, name, News, Stories, logos, accents
             self.pages += 1
+            self.keys.append(key)
+            self.view._page_reused = len(self.keys) > 1 and self.keys[-2] == key
 
         self.view = SimpleNamespace(core=SimpleNamespace(connection='online'), screen=None, active_account='a', stage='ready',
                                     display_name='TeleGraph', chats=[], open_news=None, open_stories=None, show_logos=None,
                                     show_accents=None, logo_row=lambda: 'logo', colour=lambda c: c,
                                     label=Mock(), button=lambda title, action, **style: (title, action, style),
                                     page=page, open_chat=self.opened.append)
-        for method in ('show_chats', 'open_list_chat', 'update_chat_list', 'chat_list_context'):
+        for method in ('show_chats', 'open_list_chat', 'update_chat_list', 'chat_list_context', 'saved_position'):
             setattr(self.view, method, getattr(TgAsciiWatch, method).__get__(self.view))
         self.chats = [{'id': i, 'name': f'Chat {i}'} for i in range(45)]
         self.view.chats = self.chats
@@ -63,3 +66,16 @@ class WearChatRowsTests(TestCase):
         TgAsciiWatch.on_event(self.view, {'type': 'chat', 'data': dict(updated, archived=True)})
         self.assertEqual(self.pages, 2)
         self.assertEqual(self.rows[0][0], 'Chat 1')
+
+    def test_patched_row_keeps_its_place_and_its_scroll_view(self):
+        # 5.1: the core patches a row in place (opened here, read on the phone): the counter goes,
+        # the row does not move and the list is drawn again in the same scroll view.
+        unread = [dict(self.chats[0]), dict(self.chats[1], unread=3), *self.chats[2:]]
+        self.update(unread)
+        self.assertEqual(self.rows[1][0], 'Chat 1  [3]')
+        TgAsciiWatch.on_event(self.view, {'type': 'chat_patch', 'account': 'a', 'data': dict(self.chats[1], unread=0)})
+        self.assertEqual([row[0] for row in self.rows[:3]], ['Chat 0', 'Chat 1', 'Chat 2'])
+        self.assertEqual(self.keys[-1], ('chats', 'a'))
+        self.assertTrue(self.view._page_reused)
+        TgAsciiWatch.on_event(self.view, {'type': 'chat_patch', 'account': 'a', 'data': {'id': 999, 'name': 'Archived'}})
+        self.assertNotIn(999, [chat['id'] for chat in self.view.chats])

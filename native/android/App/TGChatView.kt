@@ -9,6 +9,10 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -44,9 +48,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +78,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -101,6 +108,9 @@ import kotlin.math.roundToInt
 /** Whether this chat screen is the newest on the stack: only that one holds the conversation. */
 internal val LocalTGChatActive = compositionLocalOf { true }
 
+/** 5.1.1: whether another screen (a profile, the shared media) has opened over this one and covers it. */
+internal val LocalTGChatCovered = compositionLocalOf { false }
+
 /**
  * The conversation of [peer] while this screen shows it: opened here, closed when the screen goes
  * (its text stays as the draft). A chat opened over another one (from a profile, a group in common)
@@ -125,8 +135,23 @@ internal fun rememberConversation(store: TGStore, peer: Long, topic: TGForumTopi
     }
     val mine = state.takeIf { it.peer == peer && it.topic?.id == thread && it.discussion == null }
     val shown = remember(peer, thread) { mutableStateOf<TGConversationState?>(null) }
-    SideEffect { if (mine != null) shown.value = mine }
-    return mine ?: shown.value.takeIf { !active }
+    return tgResumed(mine, shown, active)
+}
+
+/** 5.1: what a chat screen shows. Opening the chat again (coming back to it from a chat opened over it) starts
+ *  empty and loading, and the screen flashed «Cargando...» over its messages: until the conversation has some
+ *  again, the screen keeps the ones it last showed (without the sheet, selection or article that were open). */
+@Composable
+private fun tgResumed(mine: TGConversationState?, shown: MutableState<TGConversationState?>, active: Boolean): TGConversationState? {
+    val blank = mine == null || (mine.loading && mine.messages.isEmpty())
+    SideEffect { if (mine != null && !blank) shown.value = mine }
+    val kept = shown.value
+    val resumed = remember(kept) { kept?.copy(tool = null, reading = null, selection = null) }
+    return when {
+        !blank -> mine
+        !active -> kept ?: mine
+        else -> resumed ?: mine
+    }
 }
 
 /** Phase 3j: the same for the comments of the channel [source]'s [post] (its discussion group's messages). */
@@ -143,8 +168,7 @@ internal fun rememberComments(store: TGStore, source: Long, post: Long, channel:
     }
     val mine = state.takeIf { it.ours() }
     val shown = remember(source, post) { mutableStateOf<TGConversationState?>(null) }
-    SideEffect { if (mine != null) shown.value = mine }
-    return mine ?: shown.value.takeIf { !active }
+    return tgResumed(mine, shown, active)
 }
 
 /** One line of the conversation, newest first (the list is drawn upside down, from the composer up). */
@@ -155,7 +179,11 @@ internal sealed interface TGChatLine {
 
 /** A snapshot of the two immutable buffers. Compose can read keys without allocating rows for the
  * entire history on each redraw. Keep pending rows and messages in separate reuse pools. */
-internal class TGChatLines(private val messages: List<TGMessage>, private val pending: List<TGPending>) {
+internal class TGChatLines(
+    private val messages: List<TGMessage>, private val pending: List<TGPending>,
+    /** 5.1: the album rows already made, by their first message, shared by the lines of one chat (see [get]). */
+    private val albums: MutableMap<Long, TGMessage> = HashMap(),
+) {
     /** 4.3: the messages that get a row, in order. An album is one row, its first message's, as Telegram draws it. */
     private val shown: IntArray = run {
         val rows = IntArray(messages.size)
@@ -189,7 +217,13 @@ internal class TGChatLines(private val messages: List<TGMessage>, private val pe
         val at = messageAt(index)
         val count = run(at)
         val message = messages[at]
-        return TGChatLine.Message(if (count > 1) message.copy(albumItems = messages.subList(at, at + count).toList()) else message)
+        if (count == 1) return TGChatLine.Message(message)
+        // 5.1: an album's row was a new copy on every call, so its bubble was composed again on any change of the
+        // chat. The same photos (the very same objects) give back the same row.
+        val made = albums[message.id]
+        val same = made != null && made.albumItems.size == count && (0 until count).all { made.albumItems[it] === messages[at + it] }
+        return TGChatLine.Message(if (same) made!! else message.copy(albumItems = messages.subList(at, at + count).toList())
+            .also { albums[message.id] = it })
     }
 
     /** The row a message is drawn in: a photo of an album is in its album's row. */
@@ -211,10 +245,41 @@ internal class TGChatLines(private val messages: List<TGMessage>, private val pe
 }
 
 @Composable
-internal fun rememberChatLines(conversation: TGConversationState?): TGChatLines =
-    remember(conversation?.messages, conversation?.pending) {
-        TGChatLines(conversation?.messages.orEmpty(), conversation?.pending.orEmpty())
+internal fun rememberChatLines(conversation: TGConversationState?): TGChatLines {
+    val albums = remember(conversation?.peer, conversation?.threadRoot) { HashMap<Long, TGMessage>() }
+    return remember(conversation?.messages, conversation?.pending, albums) {
+        TGChatLines(conversation?.messages.orEmpty(), conversation?.pending.orEmpty(), albums)
     }
+}
+
+/** 5.1: the chat a message's bubble is given: the row of the list without what changes with every new message
+ *  (unread count, last message, draft, online). The whole row made every bubble on screen compose again. */
+@Composable
+internal fun rememberBubbleChat(chat: TGChat): TGChat {
+    val trimmed = chat.copy(unread = 0, unreadMark = false, preview = "", previewEmoji = emptyList(), out = false, date = null,
+        status = "", draft = "", draftEmoji = emptyList(), pinned = false, pinFolder = null, online = false)
+    return remember(trimmed) { trimmed }
+}
+
+/** 5.1: «Cargando...» only when opening takes a while; most chats open within a few frames, and the word flashed
+ *  over the chat's background before the messages came. */
+@Composable
+internal fun androidx.compose.foundation.layout.BoxScope.TGChatLoading(store: TGStore) {
+    var late by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(350)
+        late = true
+    }
+    if (late) TGEmpty(store.t("Cargando..."), busy = true)
+}
+
+/** 5.1: the top of the loaded messages: the page before on its way, or «Retry» when it failed. It spun for ever. */
+@Composable
+internal fun TGOlderEdge(store: TGStore, conversation: TGConversationState) {
+    if (conversation.olderFailed > 0 && !conversation.loadingOlder) {
+        TGHistoryEdge(store.t("Retry"), busy = false) { store.launch { store.conversation.older() } }
+    } else TGHistoryEdge(store.t("Loading earlier messages…"), busy = true)
+}
 
 /** Ask once when crossing the threshold, and again if a new page still doesn't fill the screen.
  * An arriving message must not cancel an in-flight request and leave loadingOlder set. */
@@ -276,6 +341,100 @@ internal fun rememberLitMessage(list: LazyListState, conversation: TGConversatio
     return lit
 }
 
+/** 5.1: when a row was written (a pending one's, when it was sent from here), in seconds since 1970. */
+private fun TGChatLines.writtenAt(index: Int): Long? = when (val line = this[index]) {
+    is TGChatLine.Message -> line.message.date
+    is TGChatLine.Pending -> line.pending.created
+}
+
+/** 5.1: the day of a moment in the phone's time zone. */
+private fun tgLocalDay(seconds: Long): Long {
+    val ms = seconds * 1000
+    return (ms + java.util.TimeZone.getDefault().getOffset(ms)).floorDiv(86_400_000L)
+}
+
+/** 5.1: when a row is the first of its day, that moment: «Hoy», «Ayer» or the date goes above it (Telegram, the
+ *  web and iOS). The oldest row loaded only once the chat's beginning is, so a page landing above it does not
+ *  take its date away. */
+internal fun TGChatLines.dayStart(index: Int, fromStart: Boolean): Long? {
+    val at = writtenAt(index) ?: return null
+    if (index >= size - 1) return at.takeIf { fromStart }
+    val before = writtenAt(index + 1) ?: return null
+    return if (tgLocalDay(before) == tgLocalDay(at)) null else at
+}
+
+/** 5.1: the day above its first message: «Hoy», «Ayer», «14 de marzo» this year, «14 de marzo de 2025» before
+ *  (iOS TGClock.day). The formats are made once per language, not for each row. */
+internal class TGDayLabels(private val store: TGStore, language: String) {
+    private val locale = tgLocale(language)
+    private val thisYear = java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(locale, "dMMMM"), locale)
+    private val otherYear = java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(locale, "dMMMMy"), locale)
+
+    fun label(seconds: Long): String {
+        val now = java.util.Calendar.getInstance()
+        val then = java.util.Calendar.getInstance().apply { timeInMillis = seconds * 1000 }
+        val sameYear = now.get(java.util.Calendar.YEAR) == then.get(java.util.Calendar.YEAR)
+        if (sameYear && now.get(java.util.Calendar.DAY_OF_YEAR) == then.get(java.util.Calendar.DAY_OF_YEAR)) return store.t("Hoy")
+        val yesterday = (now.clone() as java.util.Calendar).apply { add(java.util.Calendar.DAY_OF_YEAR, -1) }
+        if (yesterday.get(java.util.Calendar.YEAR) == then.get(java.util.Calendar.YEAR) &&
+            yesterday.get(java.util.Calendar.DAY_OF_YEAR) == then.get(java.util.Calendar.DAY_OF_YEAR)) return store.t("Ayer")
+        return (if (sameYear) thisYear else otherYear).format(then.time)
+    }
+}
+
+@Composable
+internal fun rememberDayLabels(store: TGStore, language: String): TGDayLabels = remember(store, language) { TGDayLabels(store, language) }
+
+/** 5.1: a chat with unread messages opens at the first of them, under «Unread messages», as Telegram does (it opened
+ *  at the newest, and the reader had to look for where they stopped). Once per opening; not over a jump asked for
+ *  meanwhile, nor once the reader has moved the list: the line still shows where reading stopped. */
+@Composable
+internal fun TGPlaceUnread(store: TGStore, list: LazyListState, conversation: TGConversationState, lines: TGChatLines) {
+    val target = conversation.firstUnread.takeIf { !conversation.unreadPlaced }
+    val rows by rememberUpdatedState(lines)
+    val found = target != null && lines.messageIndex(target) >= 0
+    LaunchedEffect(list, conversation.peer, target, found) {
+        if (target == null || !found) return@LaunchedEffect
+        val viewport = snapshotFlow { list.layoutInfo.viewportSize.height }.first { it > 0 }
+        val now = store.conversation.state.value
+        if (now.unreadPlaced || now.firstUnread != target) return@LaunchedEffect
+        store.conversation.placedUnread()
+        if (now.focusRevision != 0 || list.isScrollInProgress || list.firstVisibleItemIndex != 0 ||
+            list.firstVisibleItemScrollOffset != 0) return@LaunchedEffect
+        val index = rows.messageIndex(target)
+        if (index <= 0) return@LaunchedEffect
+        list.scrollToItem(index)
+        // Its top (and the line over it) at the top of the list: the messages after it fill the screen below.
+        val info = list.layoutInfo
+        val size = info.visibleItemsInfo.firstOrNull { it.index == index }?.size ?: return@LaunchedEffect
+        val room = viewport - info.beforeContentPadding - info.afterContentPadding
+        list.scrollToItem(index, size - room)
+    }
+}
+
+/** 5.1: «Bajar» once the reader has left the newest messages (a few rows up), as Telegram's arrow, and after going to
+ *  an old message. It was only there after going to one. */
+@Composable
+internal fun rememberShowsDown(list: LazyListState, detached: Boolean): Boolean {
+    val away by remember(list) { derivedStateOf { list.firstVisibleItemIndex > 2 } }
+    return detached || away
+}
+
+/** 5.1: back to the newest messages: asked for again after going to an old one, else a short glide (a jump first from
+ *  far up, so it does not scroll through the whole history). */
+internal suspend fun tgGoDown(store: TGStore, list: LazyListState, reduced: Boolean) {
+    if (store.conversation.state.value.detached) {
+        store.conversation.latest()
+        return
+    }
+    if (reduced) {
+        list.scrollToItem(0)
+        return
+    }
+    if (list.firstVisibleItemIndex > 12) list.scrollToItem(6)
+    list.animateScrollToItem(0)
+}
+
 /** Opens a link of a message in what the system has for it; nothing when nothing can. */
 @Composable
 internal fun rememberLinkOpener(): (String) -> Unit {
@@ -298,22 +457,34 @@ internal fun Modifier.tgSwipeToReply(enabled: Boolean, rtl: Boolean, onReply: ()
         .pointerInput(rtl, theme.motion, theme.reduceMotion) {
             val limit = 90.dp.toPx()
             val enough = 60.dp.toPx()
+            val flick = 600.dp.toPx()
             coroutineScope {
                 var returning: Job? = null
-                fun reset() {
+                // 5.1: the finger's speed decides too (a quick flick of half the distance answers, as Telegram), and the
+                // bubble goes back from the speed it was released at instead of starting from rest.
+                val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                var travel = 0f
+                fun release(speed: Float) {
                     if (shift == 0f || theme.reduceMotion) shift = 0f
                     else returning = launch {
-                        animate(shift, 0f, animationSpec = theme.spring()) { value, _ -> shift = value }
+                        animate(shift, 0f, initialVelocity = speed, animationSpec = theme.spring()) { value, _ -> shift = value }
                     }
                 }
                 detectHorizontalDragGestures(
-                    onDragStart = { returning?.cancel() },
-                    onDragEnd = {
-                        if (shift > enough) currentReply()
-                        reset()
+                    onDragStart = {
+                        returning?.cancel()
+                        tracker.resetTracking()
+                        travel = 0f
                     },
-                    onDragCancel = { reset() },
+                    onDragEnd = {
+                        val speed = tracker.calculateVelocity().x * direction
+                        if (shift > enough || (shift > enough / 2 && speed > flick)) currentReply()
+                        release(speed.coerceIn(-flick * 4, flick * 4))
+                    },
+                    onDragCancel = { release(0f) },
                 ) { change, amount ->
+                    travel += amount
+                    tracker.addPosition(change.uptimeMillis, Offset(travel, 0f))
                     val next = (shift + amount * direction).coerceIn(0f, limit)
                     if (next > 0f || shift > 0f) change.consume()
                     if (next > enough && shift <= enough) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -396,36 +567,45 @@ private fun TGChatScreenBody(store: TGStore, chats: TGChatsState, channel: TGCha
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
+    // 5.1.1: Telegram's search in the chat; back ends it first.
+    val finder = store.conversation.finder
+    val searching = rememberChatSearching(store, conversation)
+    TGChatSearchBack(finder, searching)
     // Phase 3l: the chat's own background (or the interface's picture).
     Box(Modifier.fillMaxSize()) { TGChatBackdropView(store, chat.id) }
     Column(Modifier.fillMaxSize().imePadding()) {
-        TGBar {
-            TGSymbolButton("<", store.t("Volver"), close)
-            if (comments != null) {
-                // A post's comments: «Comments» over the channel's name (app.js drawHeaderStatus).
-                TGBarTitle(store.t("Comments"), sub = channel.name,
-                    modifier = Modifier.clickable(role = Role.Button, onClickLabel = store.t("Profile")) { open(TGRoute.Profile(channel, fromChat = true)) },
-                    leading = { TGChatAvatar(store, channel, theme.emDp(2.1f)) })
-            } else if (shownTopic != null) {
-                TGBarTitle(shownTopic.title, sub = chat.name,
+        // 5.1.1: while searching, the field and «Cancelar» take the place of the chat's name and buttons.
+        TGChatSearchSwap(searching, "header", search = { TGClassicChatSearchHeader(store, finder) }) {
+            TGBar {
+                TGSymbolButton("<", store.t("Volver"), close)
+                if (comments != null) {
+                    // A post's comments: «Comments» over the channel's name (app.js drawHeaderStatus).
+                    TGBarTitle(store.t("Comments"), sub = channel.name,
+                        modifier = Modifier.clickable(role = Role.Button, onClickLabel = store.t("Profile")) { open(TGRoute.Profile(channel, fromChat = true)) },
+                        leading = { TGChatAvatar(store, channel, theme.emDp(2.1f)) })
+                } else if (shownTopic != null) {
+                    TGBarTitle(shownTopic.title, sub = chat.name,
+                        modifier = Modifier.clickable(role = Role.Button, onClickLabel = store.t("Profile")) { open(TGRoute.Profile(chat, fromChat = true)) },
+                        leading = { TGTopicIcon(store, shownTopic, theme.emDp(2.1f), square = true) })
+                } else TGBarTitle(if (chat.isSelf) store.t("Saved Messages") else chat.name, sub = when {
+                    typing -> store.t("Typing…")
+                    !conversation?.status.isNullOrEmpty() -> conversation!!.status
+                    chat.online -> store.t("Online")
+                    // 5.1: the line is kept until the core's header says there is none (the bar grew when it came).
+                    conversation?.headed != true && !chat.isSelf -> "\u00A0"
+                    else -> null
+                }, subColor = if (typing) theme.strong else null,
                     modifier = Modifier.clickable(role = Role.Button, onClickLabel = store.t("Profile")) { open(TGRoute.Profile(chat, fromChat = true)) },
-                    leading = { TGTopicIcon(store, shownTopic, theme.emDp(2.1f), square = true) })
-            } else TGBarTitle(if (chat.isSelf) store.t("Saved Messages") else chat.name, sub = when {
-                typing -> store.t("Typing…")
-                !conversation?.status.isNullOrEmpty() -> conversation!!.status
-                chat.online -> store.t("Online")
-                else -> null
-            }, subColor = if (typing) theme.strong else null,
-                modifier = Modifier.clickable(role = Role.Button, onClickLabel = store.t("Profile")) { open(TGRoute.Profile(chat, fromChat = true)) },
-                labelStore = store, chat = chat, titleColor = if (chat.isSelf) null else chat.peerStyle.nameColor(theme.dark),
-                leading = { TGChatAvatar(store, chat, theme.emDp(2.1f)) })
-            if (comments == null && shownTopic == null) TGWindowHeaderButton(store, chat, modern = false)
-            // Phase 3k: a secret chat's key and timer (app.js chatView's 🔒).
-            if (chat.kind == "secret" && comments == null) {
-                TGSymbolButton("🔒", store.t("Clave de cifrado y autodestrucción"), { scope.launch { store.secrets.show(chat) } })
+                    labelStore = store, chat = chat, titleColor = if (chat.isSelf) null else chat.peerStyle.nameColor(theme.dark),
+                    leading = { TGChatAvatar(store, chat, theme.emDp(2.1f)) })
+                if (comments == null && shownTopic == null) TGWindowHeaderButton(store, chat, modern = false)
+                // Phase 3k: a secret chat's key and timer (app.js chatView's 🔒).
+                if (chat.kind == "secret" && comments == null) {
+                    TGSymbolButton("🔒", store.t("Clave de cifrado y autodestrucción"), { scope.launch { store.secrets.show(chat) } })
+                }
+                // Phase 3i: the chat's menu (app.js conversationMenu): «Buscar en el chat» and what this screen has.
+                TGSymbolButton("⋯", store.t("More options"), { chatMenu = true })
             }
-            // Phase 3i: the chat's menu (app.js conversationMenu): «Buscar en el chat» and what this screen has.
-            TGSymbolButton("⋯", store.t("More options"), { chatMenu = true })
         }
         // `.pinned`: «📌 Pinned messages (2): the latest one»; a tap goes to it, or lists them when there are several.
         TGVideoBar(store, chat)
@@ -434,8 +614,15 @@ private fun TGChatScreenBody(store: TGStore, chats: TGChatsState, channel: TGCha
                 .padding(horizontal = theme.emDp(0.7f), vertical = theme.emDp(0.45f)), theme.small(0.9f, theme.muted),
                 theme.small(0.9f, theme.strong))
         }
-        conversation?.pinned?.firstOrNull()?.let { latest ->
-            val count = conversation.pinned.size
+        // 5.1: the pinned bar slides in and out instead of pushing the chat down in one frame.
+        val pinnedNow = conversation?.pinned.orEmpty()
+        val pinnedKept = remember(channel.id, topic?.id, comments) { arrayOf(pinnedNow) }
+        if (pinnedNow.isNotEmpty()) pinnedKept[0] = pinnedNow
+        AnimatedVisibility(pinnedNow.isNotEmpty(), enter = expandVertically(theme.spring()) + fadeIn(theme.spring()),
+            exit = shrinkVertically(theme.spring()) + fadeOut(theme.spring())) {
+            val pinnedShown = pinnedKept[0]
+            val latest = pinnedShown.firstOrNull() ?: return@AnimatedVisibility
+            val count = pinnedShown.size
             TGInlineLabel(store, buildAnnotatedString {
                 withStyle(SpanStyle(color = theme.muted)) {
                     append("📌 " + store.t("Pinned messages") + (if (count > 1) " ($count)" else "") + ": ")
@@ -463,13 +650,26 @@ private fun TGChatScreenBody(store: TGStore, chats: TGChatsState, channel: TGCha
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val lines = rememberChatLines(conversation)
             val lit = rememberLitMessage(list, conversation, lines)
+            val days = rememberDayLabels(store, shell.language)
+            // 5.1: the rows' actions read the conversation when they run. Capturing it made new lambdas on every
+            // change of the chat, and every bubble on screen was composed again; so did the chat row (see
+            // rememberBubbleChat).
+            val shownConversation by rememberUpdatedState(conversation)
+            val bubbleChat = rememberBubbleChat(chat)
             when {
-                conversation == null || (conversation.loading && conversation.messages.isEmpty()) ->
-                    TGEmpty(store.t("Cargando..."), busy = true)
+                conversation == null || (conversation.loading && conversation.messages.isEmpty()) -> TGChatLoading(store)
+                // 5.1: opening failed with nothing to show: «Retry», not «No messages» for ever.
+                conversation.openFailed && lines.size == 0 -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    TGHistoryEdge(store.t("Retry"), busy = false) { store.conversation.retryOpen() }
+                }
                 lines.size == 0 -> TGEmpty(store.t("No hay mensajes en este chat."))
                 else -> {
                     TGLoadOlder(store, list, lines.size)
                     val fadeNewest = TGFollowNewest(list, lines.key(0), conversation.focusRevision)
+                    TGPlaceUnread(store, list, conversation, lines)
+                    val unreadRow = conversation.firstUnread?.let { lines.rowMessage(it) }
+                    // 5.1: no swipe to answer where there is no composer to answer in (not a member, a closed topic).
+                    val answers = conversation.composes
                     LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true,
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(theme.emDp(0.5f)),
                         verticalArrangement = Arrangement.spacedBy(theme.emDp(0.45f))) {
@@ -485,79 +685,95 @@ private fun TGChatScreenBody(store: TGStore, chats: TGChatsState, channel: TGCha
                                     else Modifier
                                     // 4.3: an album is chosen when all its photos are.
                                     val whole = chosen != null && message.albumIds.all { it in chosen }
-                                    val row = if (lit == message.id || whole) arrival.background(theme.selected) else arrival
-                                    if (chosen != null) {
-                                        // While choosing: «☐ » / «☑ » before each message, and a tap chooses it. An album's
-                                        // photos have a mark each: a tap on one chooses that photo alone.
-                                        val picked = whole
-                                        val toggle = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            store.conversation.toggleSelected(message.albumIds)
-                                        }
-                                        Box(if (message.visualAlbum) row.semantics { selected = picked }.clickable(role = Role.Checkbox, onClick = toggle) else row) {
-                                            Row {
-                                                if (!message.service) {
-                                                    Text(if (picked) "☑ " else "☐ ",
-                                                        style = theme.small(1.1f, if (picked) theme.strong else theme.muted))
-                                                }
-                                                TGChatMessageView(store, chat, message, conversation.message(message.replyTo), shell.rtl,
-                                                    menu = {}, reply = {}, quickReact = {}, react = {}, view = {},
-                                                    picked = chosen, pick = { id -> store.conversation.toggleSelected(listOf(id)) })
+                                    val row = if (lit == message.id || whole) Modifier.background(theme.selected) else Modifier
+                                    // 5.1: the day over its first message and «Unread messages» over the first unread one,
+                                    // in the row itself (the item's root, where its fade belongs).
+                                    Column(arrival) {
+                                        lines.dayStart(index, conversation.reachedStart)?.let { TGChatDivider(days.label(it)) }
+                                        if (message.id == unreadRow) TGChatDivider(store.t("Unread messages"))
+                                        if (chosen != null) {
+                                            // While choosing: «☐ » / «☑ » before each message, and a tap chooses it. An album's
+                                            // photos have a mark each: a tap on one chooses that photo alone.
+                                            val picked = whole
+                                            val toggle = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                store.conversation.toggleSelected(message.albumIds)
                                             }
-                                            if (!message.visualAlbum) Box(Modifier.matchParentSize().semantics { selected = picked }
-                                                .clickable(role = Role.Checkbox, onClick = toggle))
-                                        }
-                                    } else {
-                                        val anchor = remember(menu, message.id) { TGMessageAnchor(menu) }
-                                        val reactor = message.albumReactor.id
-                                        TGChatMessageView(store, chat, message, conversation.message(message.replyTo), shell.rtl,
-                                            anchor = anchor, menu = { anchor.show(chat, message, conversation) },
-                                            reply = { store.conversation.reply(message.id) },
-                                            quickReact = { store.conversation.state.value.doubleTapReaction.let { value ->
-                                                scope.launch { store.conversation.react(reactor, value) } } },
-                                            react = { value -> scope.launch { store.conversation.react(reactor, value) } },
-                                            viewItem = { item ->
-                                                audio.stop()
-                                                video.stopPlayback()
-                                                viewer = tgChatViewer(store, chat, item)
-                                            },
-                                            holdItem = { item -> anchor.show(chat, message, conversation, item.id) },
-                                            view = {
-                                                val pack = message.packTool()
-                                                if (pack != null) store.conversation.showTool(pack) else {
+                                            Box(if (message.visualAlbum) row.semantics { selected = picked }.clickable(role = Role.Checkbox, onClick = toggle) else row) {
+                                                Row {
+                                                    if (!message.service) {
+                                                        Text(if (picked) "☑ " else "☐ ",
+                                                            style = theme.small(1.1f, if (picked) theme.strong else theme.muted))
+                                                    }
+                                                    TGChatMessageView(store, bubbleChat, message, conversation.message(message.replyTo), shell.rtl,
+                                                        menu = {}, reply = {}, quickReact = {}, react = {}, view = {}, swipe = false,
+                                                        picked = chosen, pick = { id -> store.conversation.toggleSelected(listOf(id)) })
+                                                }
+                                                if (!message.visualAlbum) Box(Modifier.matchParentSize().semantics { selected = picked }
+                                                    .clickable(role = Role.Checkbox, onClick = toggle))
+                                            }
+                                        } else {
+                                            val anchor = remember(menu, message.id) { TGMessageAnchor(menu) }
+                                            val reactor = message.albumReactor.id
+                                            TGChatMessageView(store, bubbleChat, message, conversation.message(message.replyTo), shell.rtl,
+                                                anchor = anchor, menu = { shownConversation?.let { anchor.show(bubbleChat, message, it) } },
+                                                reply = { store.conversation.reply(message.id) }, swipe = answers,
+                                                quickReact = { store.conversation.state.value.doubleTapReaction.let { value ->
+                                                    scope.launch { store.conversation.react(reactor, value) } } },
+                                                react = { value -> scope.launch { store.conversation.react(reactor, value) } },
+                                                viewItem = { item ->
                                                     audio.stop()
                                                     video.stopPlayback()
-                                                    viewer = tgChatViewer(store, chat, message)
-                                                }
-                                            },
-                                            jump = { message.replyTo?.let { id -> scope.launch { store.conversation.jump(id) } } },
-                                            modifier = row)
+                                                    viewer = tgChatViewer(store, bubbleChat, item)
+                                                },
+                                                holdItem = { item -> shownConversation?.let { anchor.show(bubbleChat, message, it, item.id) } },
+                                                view = {
+                                                    val pack = message.packTool()
+                                                    if (pack != null) store.conversation.showTool(pack) else {
+                                                        audio.stop()
+                                                        video.stopPlayback()
+                                                        viewer = tgChatViewer(store, bubbleChat, message)
+                                                    }
+                                                },
+                                                jump = { message.replyTo?.let { id -> scope.launch { store.conversation.jump(id) } } },
+                                                modifier = row)
+                                        }
                                     }
                                 }
-                                is TGChatLine.Pending -> TGPendingView(store, line.pending, { work -> scope.launch { work() } },
-                                    if (theme.reduceMotion) Modifier else Modifier.animateItem(fadeInSpec = theme.spring(), placementSpec = null, fadeOutSpec = null))
+                                is TGChatLine.Pending -> Column(if (theme.reduceMotion) Modifier
+                                        else Modifier.animateItem(fadeInSpec = theme.spring(), placementSpec = null, fadeOutSpec = null)) {
+                                    lines.dayStart(index, conversation.reachedStart)?.let { TGChatDivider(days.label(it)) }
+                                    TGPendingView(store, line.pending, { work -> scope.launch { work() } })
+                                }
                             }
                         }
                         // 5.0.1.1: the top of what is loaded says what lies above it, before the reader gets there:
                         // shown only once the request began, the row came a second before the page did.
                         if (conversation.messages.isNotEmpty() && !conversation.reachedStart) item(key = "older") {
-                            TGHistoryEdge(store.t("Loading earlier messages…"), busy = true)
+                            TGOlderEdge(store, conversation)
                         } else if (conversation.reachedStart && !conversation.detached && conversation.messages.isNotEmpty()) {
                             item(key = "start") { TGHistoryEdge(store.t("Beginning of the conversation"), busy = false) }
                         }
                     }
-                    // After going to an old message: back to the newest ones (`.down`).
-                    if (conversation.detached) {
+                    // Back to the newest ones (`.down`): 5.1: also once the reader scrolled up, not only after going to an
+                    // old message.
+                    if (rememberShowsDown(list, conversation.detached)) {
                         Box(Modifier.align(Alignment.BottomEnd).padding(theme.emDp(0.6f)).background(theme.bar)) {
-                            TGButton("v", { scope.launch { store.conversation.latest() } }, label = store.t("Bajar"))
+                            TGButton("v", { scope.launch { tgGoDown(store, list, theme.reduceMotion) } }, label = store.t("Bajar"))
                         }
                     }
                 }
             }
+            // 5.1.1: the results as a list, over the messages.
+            if (searching && finder.listing) TGChatSearchResults(store, finder, modern = false, Modifier.matchParentSize())
             TGFloatingVideo(store, Modifier.matchParentSize())
         }
-        if (conversation != null) {
+        // 5.1.1: while searching, the bar of results takes the place of the composer (or «Join», or why one cannot write).
+        if (conversation != null) TGChatSearchSwap(searching, "composer", search = { TGChatSearchBar(store, finder, modern = false) }) {
+            val readOnly = conversation.readOnly
             if (conversation.canJoin && conversation.topic == null) TGJoinBar(store, conversation, modern = false)
+            // 5.1: a chat one cannot write in says why (a channel one reads offers to mute it) instead of a composer.
+            else if (readOnly != null) TGReadOnlyBar(store, chat, readOnly, modern = false)
             else if (conversation.canWrite) TGChatComposer(store, chat, conversation, menu)
             else Text(store.t(if (conversation.topicGone) "This topic is no longer available." else "No puedes enviar mensajes a este tema"),
                 style = theme.small(0.9f, theme.muted),
@@ -604,7 +820,7 @@ private fun TGChatScreenBody(store: TGStore, chats: TGChatsState, channel: TGCha
         // The chat itself (not a topic nor a post's comments) can also be cleared, left or deleted.
         val whole = comments == null && shownTopic == null
         TGChoices(title, { chatMenu = false }, listOfNotNull(
-            TGChoice(store.t("Buscar en el chat")) { store.conversation.showTool(TGMessageTool.Search()) },
+            TGChoice(store.t("Buscar en el chat")) { store.conversation.findInChat(classic = theme.presentation.classicChatSearch) },
             TGChoice(store.t("Profile")) { open(TGRoute.Profile(channel, fromChat = true)) },
             TGChoice(store.t("Pinned messages")) { pinnedList = true }.takeIf { !conversation?.pinned.isNullOrEmpty() },
             // 4.3: «Scheduled messages» left «Enviar»'s choices for the chat's own menu.
@@ -696,6 +912,8 @@ private fun TGChatMessageView(
     /** 4.3: while choosing messages, the chosen ones; an album's pictures can then be chosen one by one. */
     picked: Set<Long>? = null,
     pick: ((Long) -> Unit)? = null,
+    /** 5.1: whether a swipe answers it: not while choosing messages, nor where there is no composer. */
+    swipe: Boolean = true,
 ) {
     val theme = LocalTGTheme.current
     val haptic = LocalHapticFeedback.current
@@ -719,7 +937,7 @@ private fun TGChatMessageView(
         Column(
             Modifier
                 .then(if (theme.bubbles) Modifier.fillMaxWidth(0.88f) else Modifier.fillMaxWidth())
-                .tgSwipeToReply(true, rtl, reply)
+                .tgSwipeToReply(swipe, rtl, reply)
                 .tgMessageSource(anchor)
                 .then(if (theme.bubbles && !round) Modifier.clip(bubble)
                     .tgChatBubble(theme, message.out, (if (message.out) theme.bubbleOut else theme.bubbleIn)
@@ -750,7 +968,11 @@ private fun TGChatMessageView(
                 // With «Burbujas» the time goes to the footer (app.css: .bubbles .header-clock).
                 if (!theme.bubbles) Text(message.time, style = theme.small(0.82f, ink ?: theme.muted))
             }
-            message.forwarded?.let { Text("» " + store.t("reenviado"), style = theme.small(0.8f, ink ?: theme.muted)) }
+            // 5.1: who it came from, when Telegram says («» reenviado · Python News»).
+            message.forwarded?.let {
+                Text("» " + store.t("reenviado") + (message.forwardFrom?.let { from -> " · $from" } ?: ""),
+                    style = theme.small(0.8f, ink ?: theme.muted), maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
+            }
             if (message.replyTo != null) {
                 TGReplyPreview(store, chat, replied, message, modern = false, fallback = ink ?: theme.strong,
                     quiet = ink ?: theme.muted, jump = jump, menu = menu)
@@ -947,9 +1169,7 @@ private fun TGChatComposer(store: TGStore, chat: TGChat, conversation: TGConvers
     val target = conversation.scheduledEditing ?: conversation.message(conversation.editing ?: conversation.replyTo)
     val focus = remember { FocusRequester() }
     // Answering or editing a message brings the keyboard, as the web's field takes the focus.
-    LaunchedEffect(conversation.editing, conversation.replyTo) {
-        if (conversation.editing != null || conversation.replyTo != null) runCatching { focus.requestFocus() }
-    }
+    TGComposerTargetFocus(conversation, focus)
     TGComposerFocus(conversation, focus)
     // Phase 3d: «Adjuntar»'s sheet and the voice message's; phase 3f: the sheets that make a poll, a card,
     // an article or a checklist, and holding «Enviar».
@@ -1024,6 +1244,23 @@ internal fun TGConversationState.composerField(): TextFieldValue {
     return TextFieldValue(composerText, TextRange(at))
 }
 
+/** 5.1: answering or editing a message brings the keyboard, but only when that is chosen here: a chat whose draft
+ *  answers a message used to raise the keyboard as soon as it opened (or as soon as its draft came). The answer
+ *  the saved draft already has, and what the screen showed first, do not. */
+@Composable
+internal fun TGComposerTargetFocus(conversation: TGConversationState, focus: FocusRequester) {
+    val seen = remember(conversation.peer, conversation.threadRoot) { arrayOf<Any?>(conversation.editing, conversation.replyTo) }
+    LaunchedEffect(conversation.editing, conversation.replyTo) {
+        val editing = conversation.editing
+        val reply = conversation.replyTo
+        val editStarted = editing != null && editing != seen[0]
+        val replyChosen = reply != null && reply != seen[1] && reply != conversation.draftReply
+        seen[0] = editing
+        seen[1] = reply
+        if (editStarted || replyChosen) runCatching { focus.requestFocus() }
+    }
+}
+
 /** Phase 3h: the composer takes the focus (and the keyboard) when an emoji went in; not when it only comes back. */
 @Composable
 internal fun TGComposerFocus(conversation: TGConversationState, focus: FocusRequester) {
@@ -1086,19 +1323,27 @@ internal fun TGPreviewStrip(store: TGStore, modifier: Modifier, text: TextStyle,
     }
 }
 
+/** 5.1: a day or «Unread messages» over a message, drawn as [TGHistoryEdge]: a heading TalkBack can jump between. */
+@Composable
+internal fun TGChatDivider(text: String) {
+    Box(Modifier.semantics(mergeDescendants = true) { heading() }) { TGHistoryEdge(text, busy = false) }
+}
+
 /** 5.0.1: the label at the top of a chat: older messages on their way, or the beginning of the conversation. */
 @Composable
-internal fun TGHistoryEdge(text: String, busy: Boolean) {
+internal fun TGHistoryEdge(text: String, busy: Boolean, retry: (() -> Unit)? = null) {
     val theme = LocalTGTheme.current
     val shape = if (theme.modern) androidx.compose.foundation.shape.CircleShape else androidx.compose.ui.graphics.RectangleShape
     Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
         Row(Modifier.clip(shape).background(theme.bar.copy(alpha = 0.92f))
                 .then(if (theme.modern) Modifier else Modifier.border(1.dp, theme.line))
+                .then(if (retry == null) Modifier else Modifier.clickable(role = Role.Button, onClick = retry))
                 .padding(horizontal = 12.dp, vertical = 6.dp)
                 .semantics(mergeDescendants = true) {},
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (busy) TGSpinner(color = theme.muted)
-            Text(text, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.muted), textAlign = TextAlign.Center, maxLines = 2)
+            Text(text, style = theme.style(TGTextStyle.FOOTNOTE, color = if (retry != null) theme.strong else theme.muted),
+                textAlign = TextAlign.Center, maxLines = 2)
         }
     }
 }

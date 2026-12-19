@@ -45,7 +45,8 @@ private val TG_HEX = Regex("#[0-9a-fA-F]{6}")
 
 /** #rrggbb for a hue (0 to 360), a saturation and a brightness (0 to 1). */
 internal fun tgHsvHex(hue: Float, saturation: Float, brightness: Float): String =
-    String.format("#%06x", android.graphics.Color.HSVToColor(floatArrayOf(hue, saturation, brightness)) and 0xffffff)
+    // 5.1: Locale.ROOT, so the digits are always 0-9 whatever the phone's language (the hex is saved and parsed).
+    String.format(java.util.Locale.ROOT, "#%06x", android.graphics.Color.HSVToColor(floatArrayOf(hue, saturation, brightness)) and 0xffffff)
 
 /** The hue, saturation and brightness of a colour. */
 private fun tgHsv(colour: Int): FloatArray = FloatArray(3).also { android.graphics.Color.colorToHSV(colour, it) }

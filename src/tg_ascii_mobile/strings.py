@@ -142,6 +142,22 @@ NATIVE_LIST_KEYS = (
     "Loading earlier messages…", "Beginning of the conversation",
     # 5.0.1.1: smaller rows in the chat list.
     "Compact chat list",
+    # 5.1: the mini app menu and its retry.
+    "Reload", "Retry",
+    # 5.1: what the chat list says aloud: a secret chat, the unread counter and the @ and ♥ badges.
+    "Secret chat", "1 unread message", "%d unread messages", "Unread mentions", "Unread reactions",
+    # 5.1: why a chat has no composer (send_rules.py), and where a chat opens when it has unread messages.
+    "Only admins can post in this channel.", "Sending messages is not allowed in this group.",
+    "The admins of this group restricted you from writing here.", "You cannot send messages to this chat.",
+    "Unread messages",
+    # 5.1: a bot's reply keyboard under the composer.
+    "Bot keyboard",
+    # 5.1.1: «Tamaño de los chats» (it replaces the compact list) and the optional margin bands.
+    "Chat size (%)",
+    "Margin bands", "No bands", "Top", "Bottom", "Top and bottom",
+    # 5.1.1: Telegram's search in the chat (the bar under the messages) and the option that keeps the old one.
+    "Classic in-chat search", "{current} of {total}", "No results", "Previous result", "Next result",
+    "Show results as a list", "Show results in the chat", "Jump to date",
 )
 
 MOBILE = {
@@ -602,4 +618,19 @@ def install():
     translations_mobile_501.install(CATALOGUES)
     from . import translations_mobile_5011
     translations_mobile_5011.install(CATALOGUES)
+    # 5.1: «Recargar» in the mini app menu and «Reintentar» after a failed launch.
+    from . import translations_mobile_51
+    translations_mobile_51.install(CATALOGUES)
+    # 5.1: why a chat has no composer (send_rules.py).
+    from . import translations_mobile_51_send
+    translations_mobile_51_send.install(CATALOGUES)
+    # 5.1: the chat list's spoken labels (secret chat, unread counter, @ and ♥ badges).
+    from . import translations_mobile_51_list
+    translations_mobile_51_list.install(CATALOGUES)
+    # 5.1.1: the size of the chat list's rows and the margin bands.
+    from . import translations_mobile_511
+    translations_mobile_511.install(CATALOGUES)
+    # 5.1.1: Telegram's search in the chat and «Búsqueda clásica en el chat».
+    from . import translations_mobile_511_search
+    translations_mobile_511_search.install(CATALOGUES)
     _installed = True

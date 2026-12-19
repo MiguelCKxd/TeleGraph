@@ -51,6 +51,7 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -479,8 +480,11 @@ private fun TGChannelRow(store: TGStore, model: TGAccountEditModel, modern: Bool
 
 private fun birthdayText(store: TGStore, model: TGAccountEditModel): String {
     val date = model.birthday ?: return store.t("Add")
-    return if (model.birthdayHasYear) date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
-    else date.format(DateTimeFormatter.ofPattern("d MMM"))
+    // 5.1: in the app's language, and the day and month in that language's order (not always «d MMM»).
+    val locale = tgLocale(store.state.value.language)
+    return if (model.birthdayHasYear) date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale))
+    else date.format(runCatching { DateTimeFormatter.ofPattern(android.text.format.DateFormat.getBestDateTimePattern(locale, "dMMM"), locale) }
+        .getOrElse { DateTimeFormatter.ofPattern("d MMM", locale) })
 }
 
 /** «Birthday»: the date, with or without the year, or «Remove birthday». */
@@ -489,7 +493,11 @@ private fun birthdayText(store: TGStore, model: TGAccountEditModel): String {
 private fun TGBirthdayPicker(store: TGStore, model: TGAccountEditModel, onGone: () -> Unit) {
     val scope = rememberCoroutineScope()
     val start = model.birthday ?: LocalDate.now().minusYears(20)
-    val state = rememberDatePickerState(start.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
+    // 5.1: a birthday cannot be in the future (Telegram refuses it after the picker has closed).
+    val state = rememberDatePickerState(start.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+        selectableDates = object : SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= System.currentTimeMillis()
+        })
     var year by remember { mutableStateOf(model.birthday == null || model.birthdayHasYear) }
     DatePickerDialog(onGone, confirmButton = {
         TextButton({
@@ -581,6 +589,8 @@ private fun TGEmojiPhotoBuilder(store: TGStore, model: TGAccountEditModel, moder
     var stickersTab by remember { mutableStateOf(false) }
     var stickers by remember { mutableStateOf<List<TGStickerDoc>>(emptyList()) }
     var stickersLoaded by remember { mutableStateOf(false) }
+    // 5.1: a failed load of the custom emoji left the spinner under the grid turning for ever.
+    var emojiLoaded by remember { mutableStateOf(false) }
     // What is chosen is a sticker (it goes with its pack), not a custom emoji.
     var chosenSticker by remember { mutableStateOf(false) }
     LaunchedEffect(stickersTab) {
@@ -599,9 +609,11 @@ private fun TGEmojiPhotoBuilder(store: TGStore, model: TGAccountEditModel, moder
             emoji = TGStickerDoc.list(list).filter { it.docId != null }
             if (chosen == null) chosen = emoji.firstOrNull()?.docId
         }
+        emojiLoaded = true
     }
+    // 5.1: a background of a single colour crashed the builder (a gradient needs two); it is used twice.
     val gradient = { colours: List<String> ->
-        Brush.linearGradient(colours.ifEmpty { listOf("#5a7fff", "#2ca0f2") }.map { TGTheme.hex(it) })
+        Brush.linearGradient(colours.ifEmpty { listOf("#5a7fff", "#2ca0f2") }.let { if (it.size == 1) it + it else it }.map { TGTheme.hex(it) })
     }
     Dialog(onGone, DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(theme.background)) {
@@ -609,12 +621,15 @@ private fun TGEmojiPhotoBuilder(store: TGStore, model: TGAccountEditModel, moder
                 TextButton(onGone) { Text(store.t("Cancelar"), color = theme.controlStrong) }
                 Text(store.t("Use an emoji"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong),
                     textAlign = TextAlign.Center, modifier = Modifier.weight(1f).tgHeading())
+                // 5.1: without the backgrounds (their load failed) «Set» looked ready and did nothing.
                 TextButton({
                     val id = chosen ?: return@TextButton
                     val colours = backgrounds.getOrNull(background) ?: return@TextButton
                     val sticker = chosenSticker
                     scope.launch { if (model.setEmojiPhoto(id, colours, sticker)) onGone() }
-                }, enabled = chosen != null && !model.busy) { Text(store.t("Set"), color = theme.controlStrong) }
+                }, enabled = chosen != null && !model.busy && backgrounds.getOrNull(background) != null) {
+                    Text(store.t("Set"), color = theme.controlStrong)
+                }
             }
             val side = if (stickersTab) 64.dp else 52.dp
             val shown = (if (stickersTab) stickers else emoji).filter { it.docId != null }
@@ -669,7 +684,7 @@ private fun TGEmojiPhotoBuilder(store: TGStore, model: TGAccountEditModel, moder
                         TextButton({ more = true }) {
                             Text(store.t(if (stickersTab) "More" else "More emoji"), color = theme.controlStrong)
                         }
-                        if (if (stickersTab) !stickersLoaded else emoji.isEmpty()) CircularProgressIndicator(color = theme.strong)
+                        if (if (stickersTab) !stickersLoaded else !emojiLoaded) CircularProgressIndicator(color = theme.strong)
                         Spacer(Modifier.size(24.dp))
                     }
                 }

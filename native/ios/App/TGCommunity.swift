@@ -673,15 +673,17 @@ final class TGMembers: ObservableObject {
     func select(_ mode: String) {
         guard mode != self.mode else { return }
         self.mode = mode
-        reload(wait: 0)
+        reload(wait: 0, clear: true)
     }
 
     /// The first page again, a moment later (app.js: 220 ms after the last change).
-    func reload(wait: UInt64 = 220) {
+    /// 5.1: the rows on screen stay until the new page replaces them, unless the tab changed (`clear`). Emptied on
+    /// every letter typed, the whole list turned into a spinner and came back scrolled to the top.
+    func reload(wait: UInt64 = 220, clear: Bool = false) {
         waiting?.cancel()
         generation += 1
         let mine = generation
-        items = nil
+        if clear { items = nil }
         more = false
         next = 0
         failed = nil

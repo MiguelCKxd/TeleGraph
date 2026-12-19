@@ -16,6 +16,7 @@ class ChatStyles(unittest.TestCase):
         core = SimpleNamespace(text=lambda text: text)
         self.assertEqual(Core.webpage_json(core, page), {
             'url': page.url, 'site': 'Example', 'title': 'Story', 'description': 'A' * 600, 'photo': True,
+            'w': 0, 'h': 0,  # 5.1: the photo's size, unknown here (its sizes do not say)
         })
         page.url = ''
         self.assertIsNone(Core.webpage_json(core, page))

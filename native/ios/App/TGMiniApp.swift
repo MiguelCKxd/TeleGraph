@@ -131,6 +131,8 @@ struct TGMiniAppMenu: View {
     @Environment(\.tgTheme) private var theme
     @State private var menu: JSONValue?
     @State private var loaded: Int64?
+    /// 5.1: the last answer per account and chat. Before, the button vanished and came back on every visit.
+    private static var known: [String: JSONValue] = [:]
 
     var body: some View {
         ZStack {
@@ -149,13 +151,15 @@ struct TGMiniAppMenu: View {
             }
         }
         .task(id: "\(chat.id)-\(store.revision)") {
-            menu = nil
-            guard chat.kind == "bot", let account = store.account, !store.locked else { return }
+            guard chat.kind == "bot", let account = store.account, !store.locked else { menu = nil; return }
+            let key = "\(account)/\(chat.id)"
+            if let cached = Self.known[key] { menu = cached; loaded = chat.id } else if loaded != chat.id { menu = nil }
             let client = store.client.bound(to: account)
-            let value = try? await client.miniAppMenu(peer: .number(Double(chat.id)), account: .string(account))
-            guard !Task.isCancelled, store.account == account, !store.locked else { return }
+            guard let value = try? await client.miniAppMenu(peer: .number(Double(chat.id)), account: .string(account)),
+                  !Task.isCancelled, store.account == account, !store.locked else { return }
+            Self.known[key] = value
             loaded = chat.id
-            menu = value
+            if menu != value { menu = value }
         }
     }
 }
@@ -239,6 +243,8 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
     private var simple = false
     private var stopped = false
     private var requested = false
+    /// 5.1: a crashed page process is reloaded once before the app is given up.
+    private var reloaded = false
     private var lastTouch: TimeInterval = 0
     private var size = CGSize.zero
     private(set) weak var browser: WKWebView?
@@ -248,6 +254,8 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
     @Published private(set) var failed = false
     @Published private(set) var loading = true
     @Published private(set) var sending = false
+    /// 5.1: each «Retry» starts the launch again.
+    @Published private(set) var attempt = 0
     @Published var opened = false
     /// 5.0.1: its sheet reached the screen. One that never did (another sheet was open) must not block the next.
     var presented = false
@@ -264,6 +272,17 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
     @Published var external: URL?
     @Published var popup: JSONValue?
     @Published var active = true
+    /// 5.1: the page's own `alert`, `confirm` and `prompt`. Without an answer to them a page waiting on one froze
+    /// (or the call returned at once, and «Are you sure?» went ahead unasked).
+    struct Dialog: Identifiable {
+        enum Kind { case alert, confirm, prompt }
+        let id = UUID()
+        let kind: Kind
+        let text: String
+        var field: String
+    }
+    @Published var dialog: Dialog?
+    private var answer: CheckedContinuation<(Bool, String?), Never>?
 
     init(store: TGStore, account: String, name: String, peer: Int64?, link: URL?, message: Int64?, key: TGBotKey?) {
         self.store = store
@@ -301,18 +320,34 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
         }
     }
 
+    private func launch(_ colors: [String: JSONValue]) async throws -> JSONValue {
+        try await client.miniAppOpen(
+            account: .string(account), platform: "ios", theme: .object(colors),
+            peer: peer.map { .number(Double($0)) }, link: link.map { .string($0.absoluteString) },
+            id: message.map { .number(Double($0)) }, row: key.map { .number(Double($0.row)) },
+            column: key.map { .number(Double($0.column)) }, signature: key.map { .string($0.signature) })
+    }
+
     func run() async {
         guard current, opened, !requested, let store else { return }
         requested = true
+        // 5.1: a launch cancelled before its page arrived (the sheet redrawn, the app sent to the background)
+        // left the spinner forever, as the next appearance found it already requested.
+        defer { if page == nil && !failed { requested = false } }
         do {
             let rules = try await Self.makeRules()
             guard current, !Task.isCancelled else { return }
             let colors = store.theme.miniColors.mapValues(JSONValue.string)
-            let result = try await client.miniAppOpen(
-                account: .string(account), platform: "ios", theme: .object(colors),
-                peer: peer.map { .number(Double($0)) }, link: link.map { .string($0.absoluteString) },
-                id: message.map { .number(Double($0)) }, row: key.map { .number(Double($0.row)) },
-                column: key.map { .number(Double($0.column)) }, signature: key.map { .string($0.signature) })
+            let result: JSONValue
+            do {
+                result = try await launch(colors)
+            } catch {
+                // 5.1: one quiet second try. A dropped connection used to need closing and opening the app again.
+                guard current, !Task.isCancelled else { throw error }
+                try await Task.sleep(for: .milliseconds(800))
+                guard current, !Task.isCancelled else { return }
+                result = try await launch(colors)
+            }
             guard let token = result["session"]?.string, !token.isEmpty else { failed = true; return }
             session = token
             guard current, !Task.isCancelled else { stop(); return }
@@ -323,11 +358,21 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
             bot = result["bot"]?.string ?? ""
             if result["fullsize"]?.bool == true || result["fullscreen"]?.bool == true { detent = .large }
             page = Page(url: url, script: script, rules: rules)
+            // 5.1: a page that never finishes loading left the spinner for good; after 30 s it offers «Retry».
+            let watched = attempt
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(30))
+                guard let self, self.current, self.attempt == watched, self.loading, !self.failed else { return }
+                self.failed = true
+                self.stop()
+            }
             while current {
                 try await Task.sleep(for: .seconds(50))
                 guard current, !Task.isCancelled else { return }
                 if sending { continue }
-                let result = try await client.miniAppSession(account: .string(account), session: .string(token), action: "prolong")
+                // 5.1: a lost answer (a moment without connection) no longer ends a working app: the next one decides.
+                guard let result = try? await client.miniAppSession(account: .string(account), session: .string(token),
+                                                                    action: "prolong") else { continue }
                 if result["active"]?.bool == false { close(); return }
             }
         } catch {
@@ -340,8 +385,49 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
         stop()
     }
 
+    /// 5.1: start the launch again in the same sheet, with a new session.
+    func retry() {
+        guard let store, store.miniApp === self, !store.locked, store.stage == .ready,
+              store.account == account, store.revision == revision else { close(); return }
+        stop()
+        stopped = false
+        requested = false
+        reloaded = false
+        failed = false
+        loading = true
+        landing = nil
+        page = nil
+        main = nil; secondary = nil; back = false; settings = false
+        header = nil; background = nil; bottom = nil; popup = nil; external = nil
+        attempt += 1
+    }
+
+    /// 5.1: the «Reload» of the menu, as in Telegram.
+    func reload() {
+        guard current, let browser else { return }
+        loading = true
+        if browser.url != nil { browser.reload() } else if let home { browser.load(URLRequest(url: home)) }
+    }
+
+    /// The answer to the page's dialog on show (or, when the app goes, a refusal: the page never waits forever).
+    func answerDialog(_ accepted: Bool, _ text: String? = nil) {
+        dialog = nil
+        let waiting = answer
+        answer = nil
+        waiting?.resume(returning: (accepted, accepted ? text : nil))
+    }
+
+    fileprivate func ask(_ kind: Dialog.Kind, _ text: String, field: String = "") async -> (Bool, String?) {
+        guard current, active, answer == nil, popup == nil, external == nil else { return (false, nil) }
+        return await withCheckedContinuation { continuation in
+            answer = continuation
+            dialog = Dialog(kind: kind, text: String(text.prefix(1024)), field: String(field.prefix(1024)))
+        }
+    }
+
     func stop() {
         stopped = true
+        answerDialog(false)
         if let browser { detach(browser) }
         guard let token = session else { return }
         session = nil
@@ -417,6 +503,7 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
         switch event.type {
         case "web_app_ready":
             loading = false
+            reloaded = false
             themeChanged()
             viewport()
         case "web_app_request_theme": themeChanged()
@@ -451,8 +538,10 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
             if let path = value["path_full"]?.string, path.hasPrefix("/"), !path.hasPrefix("//"),
                let url = URL(string: "https://t.me" + path), url.host == "t.me" { offer(url) }
         case "web_app_open_popup":
-            if active, popup == nil, external == nil, let text = value["message"]?.string,
+            if active, popup == nil, external == nil, dialog == nil, let text = value["message"]?.string,
                !text.isEmpty, text.count <= 256, (1...3).contains(value["buttons"]?.array?.count ?? 0) { popup = value }
+            // 5.1: a popup that cannot show is answered as closed, so the page's own promise does not wait forever.
+            else { emit("popup_closed", [:]) }
         case "web_app_trigger_haptic_feedback":
             guard active else { return }
             if value["type"]?.string == "selection_change" { TGHaptics.select() }
@@ -464,6 +553,41 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
         case "web_app_read_text_from_clipboard":
             if let id = value["req_id"]?.string { emit("clipboard_text_received", ["req_id": id]) }
         case "web_app_open_invoice": emit("invoice_closed", ["slug": value["slug"]?.string ?? "", "status": "cancelled"])
+        default: unsupported(event.type, value)
+        }
+    }
+
+    /// 5.1: what TeleGraph does not offer is answered as Telegram answers it when it is unavailable. Unanswered,
+    /// pages awaiting the reply (storage, biometrics, location, a custom method…) stayed on their spinner for good.
+    private func unsupported(_ type: String, _ value: JSONValue) {
+        let request = value["req_id"]?.string
+        let failure: [String: Any] = ["error": "UNSUPPORTED"]
+        func withRequest(_ data: [String: Any]) -> [String: Any] {
+            guard let request else { return data }
+            return data.merging(["req_id": request]) { first, _ in first }
+        }
+        switch type {
+        case "web_app_invoke_custom_method": emit("custom_method_invoked", withRequest(["error": "UNSUPPORTED"]))
+        case "web_app_biometry_get_info", "web_app_biometry_request_access":
+            emit("biometry_info_received", ["available": false])
+        case "web_app_biometry_request_auth": emit("biometry_auth_requested", ["status": "failed"])
+        case "web_app_device_storage_save_key", "web_app_device_storage_get_key", "web_app_device_storage_clear":
+            emit("device_storage_failed", withRequest(failure))
+        case "web_app_secure_storage_save_key", "web_app_secure_storage_get_key", "web_app_secure_storage_restore_key",
+             "web_app_secure_storage_clear":
+            emit("secure_storage_failed", withRequest(failure))
+        case "web_app_check_home_screen": emit("home_screen_checked", ["status": "unsupported"])
+        case "web_app_add_to_home_screen": emit("home_screen_failed", failure)
+        case "web_app_check_location": emit("location_checked", ["available": false])
+        case "web_app_request_location": emit("location_requested", ["available": false])
+        case "web_app_open_scan_qr_popup": emit("scan_qr_popup_closed")
+        case "web_app_start_accelerometer": emit("accelerometer_failed", failure)
+        case "web_app_start_gyroscope": emit("gyroscope_failed", failure)
+        case "web_app_start_device_orientation": emit("device_orientation_failed", failure)
+        case "web_app_request_emoji_status_access": emit("emoji_status_access_requested", ["status": "cancelled"])
+        case "web_app_set_emoji_status": emit("emoji_status_failed", failure)
+        case "web_app_send_prepared_message": emit("prepared_message_failed", failure)
+        case "web_app_request_file_download": emit("file_download_requested", ["status": "cancelled"])
         default: break
         }
     }
@@ -518,6 +642,7 @@ extension TGMiniApp: WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler,
         if action.targetFrame != nil, sameOrigin(url) { return .allow }
         if loading, action.targetFrame?.isMainFrame == true, action.navigationType == .other {
             // A redirect while the app first loads: it lands there.
+            if let from = home { rebridge(webView, from: from, to: url) }
             landing = url
             return .allow
         }
@@ -540,19 +665,69 @@ extension TGMiniApp: WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler,
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         loading = false
+        // 5.1: a page that loaded again after a crash may be reloaded once more if it crashes later.
+        reloaded = false
         themeChanged()
         viewport()
     }
 
+    /// The bridge only speaks from the origin it was written for. 5.1: after a redirect at launch the page
+    /// lived on another origin, never got `TelegramWebviewProxy`, and its buttons and «ready» never arrived.
+    private func rebridge(_ web: WKWebView, from: URL, to: URL) {
+        func origin(_ url: URL) -> String {
+            let port = url.port.flatMap { $0 == 443 ? nil : $0 }
+            return "\"https://" + (url.host ?? "").lowercased() + (port.map { ":\($0)" } ?? "") + "\""
+        }
+        guard let page, origin(from) != origin(to), page.script.contains(origin(from)) else { return }
+        let script = page.script.replacingOccurrences(of: origin(from), with: origin(to))
+        let controller = web.configuration.userContentController
+        controller.removeAllUserScripts()
+        controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
+
+    /// 5.1: only a failure of the first load means the app is unavailable. Turning a navigation away (an outside
+    /// link, offered instead) ends it with «Frame load interrupted», which used to replace a working app with
+    /// the error, and a later failed navigation leaves the page that was already there.
+    private func navigationFailed(_ error: Error) {
+        let error = error as NSError
+        if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
+        if error.domain == "WebKitErrorDomain" && error.code == 102 { return }
+        if loading { failed = true }
+    }
+
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        if (error as? URLError)?.code != .cancelled { failed = true }
+        navigationFailed(error)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if (error as? URLError)?.code != .cancelled { failed = true }
+        navigationFailed(error)
     }
 
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { failed = true }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        // iOS ends the page's process under memory pressure: load it again once before giving up.
+        guard current, !reloaded else { failed = true; return }
+        reloaded = true
+        loading = true
+        if webView.url != nil { webView.reload() } else if let home { webView.load(URLRequest(url: home)) }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo) async {
+        guard frame.isMainFrame, webView === browser else { return }
+        _ = await ask(.alert, message)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo) async -> Bool {
+        guard frame.isMainFrame, webView === browser else { return false }
+        return await ask(.confirm, message).0
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
+                 initiatedByFrame frame: WKFrameInfo) async -> String? {
+        guard frame.isMainFrame, webView === browser else { return nil }
+        return await ask(.prompt, prompt, field: defaultText ?? "").1
+    }
 
     func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
                  initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision { .deny }
@@ -605,6 +780,8 @@ private struct TGMiniAppSheet: View {
     @ObservedObject var app: TGMiniApp
     @Environment(\.scenePhase) private var phase
     @State private var closing = false
+    /// 5.1: the room either side of the title grows with the text size («Close» was cut to «Cl…» with larger text).
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 96
     private var theme: TGTheme { store.theme }
     private var heading: String? {
         if let color = TGMiniEvent.color(app.header?["color"]) { return color }
@@ -619,33 +796,57 @@ private struct TGMiniAppSheet: View {
         if app.confirmExit && !app.failed { closing = true } else { app.close() }
     }
 
-    private func control(_ symbol: String, _ key: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).frame(width: 44, height: 44).contentShape(Rectangle())
-        }.accessibilityLabel(store.t(key))
-    }
-
+    /// 5.1: as in Telegram, «Close» (or «Back» when the app asks for it) in words on the left and every other
+    /// action, named, in the menu on the right. The bare symbols did not say what they did.
     private var header: some View {
-        HStack(spacing: 0) {
-            control("xmark", "Close", action: close)
-            if app.back { control("chevron.backward", "Back") { app.pressed("back_button_pressed") } }
-            VStack(spacing: 1) {
-                Text(app.title).font(theme.modern ? .headline : theme.ems(1, bold: true))
-                if !app.bot.isEmpty {
-                    Text(app.bot.hasPrefix("@") ? app.bot : "@" + app.bot).font(.caption).opacity(0.82)
+        let ink = heading.map { TGTheme.gradientInk([$0]) } ?? theme.text
+        let label = theme.modern ? Font.body : theme.ems(1)
+        return HStack(spacing: 0) {
+                Button {
+                    if app.back { app.pressed("back_button_pressed") } else { close() }
+                } label: {
+                    Group {
+                        if app.back { Label(store.t("Back"), systemImage: "chevron.backward") }
+                        else { Text(store.t("Close")) }
+                    }
+                    .font(label).lineLimit(1).minimumScaleFactor(0.7)
+                    .frame(minHeight: 44, alignment: .leading)
+                    .padding(.horizontal, 10).contentShape(Rectangle())
                 }
-            }
-            .frame(maxWidth: .infinity).lineLimit(1)
-            if app.settings { control("gearshape", "Settings") { app.pressed("settings_button_pressed") } }
-            if app.detent == .large && app.swipe {
-                control("arrow.down.right.and.arrow.up.left", "Minimize") { app.detent = .medium }
-            } else if app.detent != .large {
-                control("arrow.up.left.and.arrow.down.right", "Expand") { app.detent = .large }
-            }
+                .frame(width: side, alignment: .leading)
+                VStack(spacing: 1) {
+                    Text(app.title).font(theme.modern ? .headline : theme.ems(1, bold: true))
+                        .accessibilityAddTraits(.isHeader)
+                    if !app.bot.isEmpty {
+                        Text(app.bot.hasPrefix("@") ? app.bot : "@" + app.bot).font(.caption).opacity(0.82)
+                    }
+                }
+                .lineLimit(1).frame(maxWidth: .infinity)
+                .accessibilityElement(children: .combine)
+                Menu {
+                    if app.settings {
+                        Button(store.t("Settings"), systemImage: "gearshape") { app.pressed("settings_button_pressed") }
+                    }
+                    Button(store.t("Reload"), systemImage: "arrow.clockwise") { app.reload() }
+                        .disabled(app.page == nil || app.failed)
+                    if app.detent != .large {
+                        Button(store.t("Expand"), systemImage: "arrow.up.left.and.arrow.down.right") { app.detent = .large }
+                    } else if app.swipe {
+                        Button(store.t("Minimize"), systemImage: "arrow.down.right.and.arrow.up.left") { app.detent = .medium }
+                    }
+                    Divider()
+                    Button(store.t("Close"), systemImage: "xmark") { close() }
+                } label: {
+                    Image(systemName: "ellipsis.circle").font(.title3)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel(store.t("More options"))
+                .padding(.trailing, 4)
+                .frame(width: side, alignment: .trailing)
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 6).padding(.vertical, 4)
-        .foregroundStyle(heading.map { TGTheme.gradientInk([$0]) } ?? theme.text)
+        .padding(.vertical, 4)
+        .foregroundStyle(ink)
         .background(heading.map(Color.init(hex:)) ?? theme.bar)
     }
 
@@ -653,6 +854,7 @@ private struct TGMiniAppSheet: View {
         ScrollView {
             VStack(spacing: 16) {
                 Image(systemName: "square.grid.2x2.fill").font(.largeTitle).foregroundStyle(theme.controlStrong)
+                    .accessibilityHidden(true)
                 Text(store.t("Open mini app?")).font(theme.modern ? .title3.bold() : theme.ems(1.1, bold: true))
                 Text(app.title).font(theme.modern ? .headline : theme.ems(1)).textSelection(.enabled)
                 if let link = app.link {
@@ -707,19 +909,29 @@ private struct TGMiniAppSheet: View {
     @ViewBuilder private var content: some View {
         if app.failed {
             VStack(spacing: 16) {
-                Image(systemName: "exclamationmark.triangle").font(.title)
-                Text(store.t("Mini app unavailable."))
-                Button(store.t("Close")) { app.close() }
-            }.foregroundStyle(theme.text).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Image(systemName: "exclamationmark.triangle").font(.title).accessibilityHidden(true)
+                Text(store.t("Mini app unavailable.")).multilineTextAlignment(.center)
+                Button { app.retry() } label: {
+                    Text(store.t("Retry")).bold().frame(minWidth: 160, minHeight: 44)
+                        .foregroundStyle(TGTheme.gradientInk([theme.miniColors["button_color"] ?? "#2481CC"]))
+                        .background(theme.controlStrong, in: RoundedRectangle(cornerRadius: theme.modern ? 22 : theme.buttonRadius))
+                }.buttonStyle(.plain)
+                Button(store.t("Close")) { app.close() }.frame(minHeight: 44)
+            }.padding(24).foregroundStyle(theme.text).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let page = app.page {
             GeometryReader { proxy in
                 TGMiniBrowser(app: app, page: page, color: canvas)
                     .onChange(of: proxy.size, initial: true) { _, size in app.viewport(size) }
-                    .overlay { if app.loading || app.sending { ProgressView().tint(theme.controlStrong) } }
+                    .overlay {
+                        if app.loading || app.sending {
+                            ProgressView().tint(theme.controlStrong).accessibilityLabel(store.t("Cargando..."))
+                        }
+                    }
             }
             buttons
         } else {
             ProgressView().tint(theme.controlStrong).frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityLabel(store.t("Cargando..."))
         }
     }
 
@@ -749,7 +961,7 @@ private struct TGMiniAppSheet: View {
         .presentationDragIndicator(app.swipe ? .visible : .hidden)
         .presentationContentInteraction(.resizes)
         .interactiveDismissDisabled(app.confirmExit || !app.swipe || app.sending)
-        .task(id: app.opened) { if app.opened { await app.run() } }
+        .task(id: "\(app.opened)-\(app.attempt)") { if app.opened { await app.run() } }
         .onChange(of: theme) { app.themeChanged() }
         .onChange(of: app.detent) { app.viewport() }
         .onChange(of: phase, initial: true) { _, value in
@@ -773,6 +985,22 @@ private struct TGMiniAppSheet: View {
             popupButtons(popup)
         } message: { value in
             Text([value["title"]?.string, value["message"]?.string].compactMap { $0 }.joined(separator: "\n"))
+        }
+        .alert(app.title, isPresented: Binding(get: { app.dialog != nil }, set: { if !$0, app.dialog != nil { app.answerDialog(false) } }),
+               presenting: app.dialog) { dialog in
+            switch dialog.kind {
+            case .alert:
+                Button(store.t("Close")) { app.answerDialog(true) }
+            case .confirm:
+                Button(store.t("Cancelar"), role: .cancel) { app.answerDialog(false) }
+                Button(store.t("Confirm")) { app.answerDialog(true) }
+            case .prompt:
+                TextField("", text: Binding(get: { app.dialog?.field ?? "" }, set: { app.dialog?.field = $0 }))
+                Button(store.t("Cancelar"), role: .cancel) { app.answerDialog(false) }
+                Button(store.t("Confirm")) { app.answerDialog(true, app.dialog?.field ?? "") }
+            }
+        } message: { dialog in
+            Text(verbatim: dialog.text)
         }
     }
 }

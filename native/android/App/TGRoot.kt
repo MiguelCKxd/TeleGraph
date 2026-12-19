@@ -34,7 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
@@ -64,6 +64,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /** The haptic engine with «Vibración» off. */
 private object TGQuietHaptics : HapticFeedback {
@@ -96,7 +98,23 @@ private fun rememberHostInsets(): WindowInsets {
     return WindowInsets(room[0], room[1], room[2], room[3])
 }
 
-private enum class Screen { STARTING, LOCK, CHOOSER, LOGIN, READY }
+// 5.1: STARTUP, the cached list at startup, is a target of its own, so the screen leaving it keeps drawing it
+// (it re-read the live state and flashed the splash while fading out).
+private enum class Screen { STARTING, STARTUP, LOCK, CHOOSER, LOGIN, READY }
+
+/** 5.1: the last startup list shown, for the fade that leaves it once its rows are dropped (not state). */
+private class TGStartupHolder { var state: TGState? = null }
+
+private fun TGState.showsStartupList(): Boolean =
+    stage == TGStage.LOADING && !locked && cachedChats && startupRows.isNotEmpty()
+
+/** 5.1: one part of the shell's state, for screens that collected all of it and recomposed on every toast,
+ *  connection or busy change. */
+@Composable
+internal fun <T> TGStore.rememberShell(pick: (TGState) -> T): androidx.compose.runtime.State<T> {
+    val flow = remember(this) { state.map(pick).distinctUntilChanged() }
+    return flow.collectAsState(pick(state.value))
+}
 
 /** Only readers of local resources need to rebuild their addresses on a server change. */
 internal val LocalTGResourceKey = compositionLocalOf<Any?> { null }
@@ -106,6 +124,7 @@ private fun screenOf(state: TGState): Screen = when {
     state.locked -> Screen.LOCK
     state.stage == TGStage.CHOOSE_ACCOUNT -> Screen.CHOOSER
     state.stage == TGStage.READY -> Screen.READY
+    state.showsStartupList() -> Screen.STARTUP
     state.stage == TGStage.LOADING -> Screen.STARTING
     else -> Screen.LOGIN
 }
@@ -144,8 +163,10 @@ fun TGRoot(store: TGStore) {
             }
         }
     }
-    SideEffect {
-        val window = (view.context as? android.app.Activity)?.window ?: return@SideEffect
+    // 5.1: a SideEffect painted the window, looked the status bar view up and set the insets controller on every
+    // recomposition of the root; now only when the palette's background or brightness changes.
+    DisposableEffect(view, theme.background, theme.dark) {
+        val window = (view.context as? android.app.Activity)?.window ?: return@DisposableEffect onDispose {}
         val colour = theme.background.toArgb()
         window.decorView.setBackgroundColor(colour)
         window.decorView.findViewWithTag<android.view.View>("tg-status-bar")?.setBackgroundColor(colour)
@@ -155,8 +176,13 @@ fun TGRoot(store: TGStore) {
             isAppearanceLightStatusBars = !theme.dark
             isAppearanceLightNavigationBars = !theme.dark
         }
+        onDispose {}
     }
     val systemHaptics = LocalHapticFeedback.current
+    // 5.1: the hidden bottom tabs are read before the home lays out its bar; loaded by the bar itself, a hidden tab
+    // showed for a frame and then went, moving the others.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    remember(context) { TGHiddenTabs.load(context) }
     // Phase 3w: a link that leaves for another app does not lock TeleGraph meanwhile.
     val systemLinks = LocalUriHandler.current
     val miniApps = remember(store, state.revision) { TGMiniApps(store, state.account, state.revision) }
@@ -191,20 +217,28 @@ fun TGRoot(store: TGStore) {
                 .windowInsetsPadding(WindowInsets.safeDrawing.exclude(rememberHostInsets()))
                 .consumeWindowInsets(WindowInsets.safeDrawing)
         ) {
+            val startup = remember { TGStartupHolder() }
+            if (state.started && state.showsStartupList()) startup.state = state
             AnimatedContent(
                 targetState = screenOf(state),
                 transitionSpec = {
                     if (targetState == Screen.LOCK) (fadeIn(theme.spring()) + scaleIn(theme.spring(), initialScale = 1.04f))
                         .togetherWith(fadeOut(theme.spring()))
+                    // 5.1: the cached list becomes the live one (seeded with the same rows): a plain cross-fade.
+                    else if (initialState == Screen.STARTUP && targetState == Screen.READY)
+                        fadeIn(theme.spring()).togetherWith(fadeOut(theme.spring()))
                     else fadeIn(theme.spring()).togetherWith(fadeOut(theme.spring()) + scaleOut(theme.spring(), targetScale = 0.98f))
                 },
+                // 5.1: under the cover of an unverified reconnection, TalkBack does not reach the screens either.
+                modifier = Modifier.tgCovered(state.verifying),
                 label = "screen",
             ) { screen ->
                 // «Diseños»: «Moderno» draws the system's pieces (TGModern*.kt), «Clásico» TeleGraph's own.
-                if (screen == Screen.STARTING && state.started && state.stage == TGStage.LOADING && !state.locked &&
-                    state.cachedChats && state.startupRows.isNotEmpty()) {
-                    key(state.revision) { TGStartupList(store, state) }
+                if (screen == Screen.STARTUP) {
+                    val shown = startup.state ?: state
+                    key(shown.revision) { TGStartupList(store, shown) }
                 } else if (theme.modern) when (screen) {
+                    Screen.STARTUP -> Unit
                     Screen.STARTING -> TGModernStartingView(store)
                     Screen.LOCK -> TGModernLockView(store, state)
                     Screen.CHOOSER -> TGModernChooserView(store, state)
@@ -213,6 +247,7 @@ fun TGRoot(store: TGStore) {
                     // across a port change, but never carry another account's sheets or selection.
                     Screen.READY -> key(state.account) { TGModernHome(store, state) }
                 } else when (screen) {
+                    Screen.STARTUP -> Unit
                     Screen.STARTING -> TGStartingView(store)
                     Screen.LOCK -> TGLockView(store, state)
                     Screen.CHOOSER -> TGChooserView(store, state)
@@ -220,9 +255,20 @@ fun TGRoot(store: TGStore) {
                     Screen.READY -> key(state.account) { TGHome(store, state) }
                 }
             }
-            if (!state.started) return@Box
-            if (theme.modern) TGModernToast(store, state.toast, Modifier.align(Alignment.TopCenter))
-            else TGToast(store, state.toast, Modifier.align(Alignment.BottomCenter))
+            // 5.1: a reconnection whose server has not confirmed the owner yet covers the screens, which stay
+            // composed underneath (before, they were thrown away with their navigation after one second).
+            AnimatedVisibility(state.verifying, enter = fadeIn(theme.spring()), exit = fadeOut(theme.spring())) {
+                Box(Modifier.fillMaxSize().background(theme.background)
+                    .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } }) {
+                    if (theme.modern) TGModernStartingView(store) else TGStartingView(store)
+                }
+            }
+            // 5.1: composed only while covered, so it is the newest callback and wins over the screens' own; registered
+            // with the root, every screen composed after it (a chat, a sheet) still took back under the cover.
+            if (state.verifying) BackHandler {}
+            if (!state.started || state.verifying) return@Box
+            if (theme.modern) TGModernToast(store, state.toast, Modifier.align(Alignment.TopCenter), state.toastSerial)
+            else TGToast(store, state.toast, Modifier.align(Alignment.BottomCenter), state.toastSerial)
             // Phase 3w: a new message while the app is open, over every screen of the app in use.
             TGNoticeLayer(store, Modifier.align(Alignment.TopCenter))
             val folderLink by store.folderLink.collectAsState()
@@ -284,13 +330,16 @@ fun TGWordmark(modifier: Modifier = Modifier) {
 /** Short messages from the core (`toast` events), as the web's #toast: a box on the panel colour
  *  framed in the text colour near the bottom; it rises in and leaves alone. */
 @Composable
-fun TGToast(store: TGStore, text: String?, modifier: Modifier = Modifier) {
+fun TGToast(store: TGStore, text: String?, modifier: Modifier = Modifier, serial: Int = 0) {
     val theme = LocalTGTheme.current
     var shown by remember { mutableStateOf("") }
     if (text != null) shown = text
-    LaunchedEffect(text) {
+    // 5.1: keyed on the serial too: the same text again restarts its three seconds (it was cut short).
+    // 5.1: as the system's snackbars, longer when the person asked Android for more time to read («Time to take action»).
+    val accessibility = androidx.compose.ui.platform.LocalAccessibilityManager.current
+    LaunchedEffect(text, serial) {
         if (text != null) {
-            delay(3_000)
+            delay(accessibility?.calculateRecommendedTimeoutMillis(3_000L, containsText = true, containsControls = true) ?: 3_000L)
             store.dismissToast(text)
         }
     }

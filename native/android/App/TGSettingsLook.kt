@@ -160,10 +160,11 @@ internal fun TGSettings.logoSections(): List<TGSettingSection> {
 }
 
 /** The catalogue, once. */
-internal suspend fun TGSettings.loadLogos() {
+internal suspend fun TGSettings.loadLogos(quiet: Boolean = false) {
     if (state.value.logos != null) return
-    update { it.copy(logosFailed = false) }
-    val data = call { api.logoCatalogue() as? JSONObject }?.getOrNull()
+    // 5.1: fetched ahead for a search, it does not turn «Reintentar» back into «Cargando...».
+    if (!quiet) update { it.copy(logosFailed = false) }
+    val data = ask(quiet) { api.logoCatalogue() as? JSONObject }
     if (data == null) {
         update { it.copy(logosFailed = current()) }
         return

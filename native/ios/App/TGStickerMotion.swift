@@ -46,7 +46,12 @@ enum TGStickerMotion {
         let cache = NSCache<NSString, Loop>()
         cache.countLimit = 160
         // 5.0.1: loops now hold 24 frames a second (up to 72), the cost of smooth playback.
-        cache.totalCostLimit = 96 * 1024 * 1024
+        // 5.1: a little more for the sharper stickers of a chat (256 px, about 16 MB each).
+        // 5.1: on a phone with little memory a smaller share (it held more than a 3 GB phone could spare with the
+        // sticker panel, a video and the viewer open), and nothing kept once the system runs short.
+        cache.totalCostLimit = Int(min(128 * 1024 * 1024, ProcessInfo.processInfo.physicalMemory / 32))
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                               object: nil, queue: .main) { _ in cache.removeAllObjects() }
         return cache
     }()
     private static let still: NSCache<NSURL, NSNumber> = {
@@ -126,12 +131,19 @@ enum TGStickerMotion {
         // 5.0.1: on a device a web view in no window is a hidden page, and iOS suspends its process: the first
         // decodes never answered, held the three slots, and no sticker or emoji in the app moved again. It sits
         // behind the app's own view, in the window, where it counts as shown.
-        if decoder.window == nil, let window = Self.window {
-            window.insertSubview(decoder, at: 0)
-        }
+        // 5.1: in a window that is on screen. On an iPad with two windows it stayed in the first one, and once that
+        // one went to the background the other window's stickers stopped decoding.
+        rehome()
         do {
             for _ in 0..<120 where decoder.isLoading { try await Task.sleep(for: .milliseconds(50)) }
-            guard decoder.url == local, !decoder.isLoading else { page = nil; return nil }
+            // 5.1: a page that failed is taken out of the window and made again. One still loading after 6 s
+            // (a cold start on a device) is kept for the next sticker: before, it was dropped while it stayed in
+            // the window, each new try started another slow page, and the animations never started.
+            guard decoder.url == local else {
+                if decoder === page { decoder.removeFromSuperview(); page = nil; origin = nil }
+                return nil
+            }
+            guard !decoder.isLoading else { return nil }
             try Task.checkCancellation()
             let id = UUID().uuidString
             let result: String? = try await withTaskCancellationHandler {
@@ -148,7 +160,7 @@ enum TGStickerMotion {
                     Task { @MainActor in
                         try? await Task.sleep(for: .seconds(12))
                         guard once.claim() else { return }
-                        if decoder === page { page?.removeFromSuperview(); page = nil }
+                        if decoder === page { page?.removeFromSuperview(); page = nil; origin = nil }
                         continuation.resume(throwing: CancellationError())
                     }
                 }
@@ -161,15 +173,42 @@ enum TGStickerMotion {
             if text == "still" { still.setObject(true, forKey: url as NSURL); return nil }
             return await Task.detached(priority: .utility) { Loop(text, size: size) }.value
         } catch {
-            if !Task.isCancelled, decoder === page { page?.removeFromSuperview(); page = nil }
+            if !Task.isCancelled, decoder === page { page?.removeFromSuperview(); page = nil; origin = nil }
             return nil
         }
     }
 
+    /// A window of a scene on screen: the active one first, then one only covered for a moment (Control Center).
     private static var window: UIWindow? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let windows = scenes.flatMap(\.windows)
-        return windows.first { $0.isKeyWindow } ?? windows.first
+        func windows(_ state: UIScene.ActivationState) -> [UIWindow] {
+            scenes.filter { $0.activationState == state }.flatMap(\.windows)
+        }
+        for state in [UIScene.ActivationState.foregroundActive, .foregroundInactive] {
+            let shown = windows(state)
+            if let window = shown.first(where: \.isKeyWindow) ?? shown.first { return window }
+        }
+        let all = scenes.flatMap(\.windows)
+        return all.first { $0.isKeyWindow } ?? all.first
+    }
+
+    private static func onScreen(_ window: UIWindow?) -> Bool {
+        guard let state = window?.windowScene?.activationState else { return false }
+        return state == .foregroundActive || state == .foregroundInactive
+    }
+
+    private static var watching: NSObjectProtocol?
+
+    /// Puts the decoder in a window on screen, and moves it when its own window's scene goes to the background.
+    private static func rehome() {
+        if watching == nil {
+            watching = NotificationCenter.default.addObserver(forName: UIScene.didEnterBackgroundNotification, object: nil,
+                                                              queue: .main) { _ in
+                MainActor.assumeIsolated { rehome() }
+            }
+        }
+        guard let decoder = page, !onScreen(decoder.window), let window = Self.window, window !== decoder.window else { return }
+        window.insertSubview(decoder, at: 0)
     }
 }
 
@@ -219,7 +258,11 @@ struct TGStickerFrames<Content: View>: View {
     @State private var loaded: (Source, TGStickerMotion.Loop)?
 
     var body: some View {
-        let source = phase == .active && !theme.reduceMotion ? url.map { Source(url: $0, size: size) } : nil
+        // 5.1: paused only in the background. Pulling Control Center or Notification Center (the scene inactive)
+        // dropped every sticker and emoji to its still picture and back.
+        // 5.1: still in Low Power Mode too, as Telegram.
+        let source = phase != .background && !theme.reduceMotion && !TGPowerSaving.shared.on
+            ? url.map { Source(url: $0, size: size) } : nil
         // A loop decoded before is drawn in the first frame (scrolled back into view, the chat opened again),
         // never its fallback first: that one is often another size, and the row jumped twice.
         let current = loaded.flatMap { $0.0 == source ? $0.1 : nil }

@@ -23,7 +23,7 @@ struct TGStoriesScreen: View {
     init(store: TGStore, modern: Bool) {
         self.store = store
         self.modern = modern
-        _stories = StateObject(wrappedValue: TGStories(store: store))
+        _stories = StateObject(wrappedValue: TGTabModels.shared(store) { TGStories(store: store) })
     }
 
     var body: some View {
@@ -363,7 +363,8 @@ private struct TGStorySheetView: View {
             }
         case .storyMenu:
             if let group = stories.currentGroup, let story = stories.currentStory {
-                choices(stories.name(group), tgStoryActions(store, stories, group, story).map { action in
+                // 5.1: «Open chat» from this menu opens it (it only closed the viewer).
+                choices(stories.name(group), tgStoryActions(store, stories, group, story, openChat: openChat).map { action in
                     (action.title, action.danger, { then { action.run() } })
                 })
             }
@@ -446,7 +447,7 @@ private struct TGStorySheetView: View {
             .presentationCornerRadius(theme.modernSheetRadius)
         } else {
             TGSheet(title: title) {
-                TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.55) {
+                TGSheetScroll(maxHeight: tgWindowHeight() * 0.55) {
                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in TGSheetItem(item.0, danger: item.1, action: item.2) }
                 }
                 TGSheetItem(store.t("Cancelar"), action: close)
@@ -502,7 +503,7 @@ private struct TGStorySheetView: View {
             TGSheet(title: store.t("Viewers")) {
                 Text(line).font(theme.ems(0.85)).foregroundStyle(theme.muted)
                     .padding(.horizontal, theme.emLength(0.4)).padding(.bottom, theme.emLength(0.4))
-                TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.5) {
+                TGSheetScroll(maxHeight: tgWindowHeight() * 0.5) {
                     if rows.isEmpty {
                         TGEmpty(text: store.t("Nobody has seen this story yet."))
                     }
@@ -560,12 +561,12 @@ struct TGStoryAction {
         actions.append(TGStoryAction(title: store.t("Delete story"), danger: true) { stories.askDelete() })
     } else {
         actions.append(TGStoryAction(title: store.t("Open chat")) {
-            stories.close()
+            stories.finish()
             openChat?(stories.chat(group))
         })
         actions.append(TGStoryAction(title: store.t(group.hidden ? "Show stories" : "Hide stories")) {
             // As the web: the viewer closes, then the question comes over the list.
-            stories.close()
+            stories.finish()
             Task {
                 try? await Task.sleep(nanoseconds: 350_000_000)
                 stories.toggleHidden(group.peer)
@@ -623,10 +624,25 @@ struct TGStoryViewer: View {
     @State private var holdTask: Task<Void, Never>?
     @State private var menu = false
     @State private var reply = ""
+    /// 5.1: a reply on its way: a second tap (or Return then Send) does not send it twice.
+    @State private var replying = false
     @FocusState private var typing: Bool
+    /// 5.1: what a finger moving on the story is doing: nothing yet, turning to another person, or pulling it down.
+    private enum Axis { case none, side, down }
+    @State private var axis = Axis.none
+    /// 5.1: the cube follows the finger: how far it has been pulled sideways (points, negative towards the next
+    /// person), the neighbour shown on the incoming face (+1 next, −1 previous, 0 none) and the page's width.
+    @State private var swipe: CGFloat = 0
+    @State private var peek = 0
+    @State private var pageWidth: CGFloat = 390
+    /// The turn already made by the finger, the cube carries on from it instead of starting again from 0.
+    @State private var carried: Double?
+    @State private var leaving = false
+    /// 5.1: with VoiceOver a photo does not move on every few seconds while it is being read; Next and Previous do.
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     private var stopped: Bool {
-        paused || holding || typing || menu || stories.sheet != nil || stories.question != nil || !shown
+        paused || holding || typing || menu || axis != .none || stories.sheet != nil || stories.question != nil || !shown
     }
 
     /// The story showing, as «peer/id»: what restarts the bars and the photo's clock.
@@ -641,30 +657,40 @@ struct TGStoryViewer: View {
     /// How far the cube has turned from the person it leaves (`stories.leaving`) to the one showing.
     @State private var turn: Double = 0
 
-    /// One face of the cube: the person showing, and while it turns the person it leaves, at the story they were at.
+    /// One face of the cube: the person showing, and while it turns the person it leaves, at the story they were at;
+    /// while a finger turns it, the person coming. `turn`: −1 (gone round to the left) … 0 (facing) … 1 (still to
+    /// come from the right).
     private struct Face: Identifiable {
         let group: TGStoryGroup
         let story: Int
         let active: Bool
+        let turn: Double
         var id: Int64 { group.peer }
+    }
+
+    /// The person a swipe to the side would show (as `TGStories.moveGroup`), at the story it would open.
+    private func neighbour(_ step: Int) -> (TGStoryGroup, Int)? {
+        guard step != 0, let groups = stories.groups else { return nil }
+        let index = stories.position.group + step
+        guard groups.indices.contains(index), !groups[index].stories.isEmpty else { return nil }
+        return (groups[index], step > 0 ? groups[index].start : 0)
     }
 
     private var faces: [Face] {
         guard let groups = stories.groups, let current = stories.currentGroup else { return [] }
-        var result: [Face] = []
         if let leaving = stories.leaving, leaving.peer != current.peer,
            let group = groups.first(where: { $0.peer == leaving.peer }), group.stories.indices.contains(leaving.story) {
-            result.append(Face(group: group, story: leaving.story, active: false))
+            let side: Double = leaving.forward ? 1 : -1
+            return [Face(group: group, story: leaving.story, active: false, turn: -side * turn),
+                    Face(group: current, story: stories.position.story, active: true, turn: side * (1 - turn))]
         }
-        result.append(Face(group: current, story: stories.position.story, active: true))
-        return result
-    }
-
-    /// −1 (gone round to the left) … 0 (facing) … 1 (still to come from the right).
-    private func cubeTurn(_ face: Face) -> Double {
-        guard let leaving = stories.leaving else { return 0 }
-        let side: Double = leaving.forward ? 1 : -1
-        return face.active ? side * (1 - turn) : -side * turn
+        let shift = Double(swipe / max(1, pageWidth))
+        if let (group, story) = neighbour(peek) {
+            return [Face(group: group, story: story, active: false, turn: shift + Double(peek)),
+                    Face(group: current, story: stories.position.story, active: true, turn: shift)]
+        }
+        // Nobody on that side: the face gives a little, as a scroll view's edge.
+        return [Face(group: current, story: stories.position.story, active: true, turn: shift * 0.25)]
     }
 
     var body: some View {
@@ -673,7 +699,7 @@ struct TGStoryViewer: View {
             // Both faces keep their place (and what they loaded) while the cube turns.
             ForEach(faces) { face in
                 page(face.group, face.story, active: face.active)
-                    .modifier(TGCubeFace(turn: cubeTurn(face)))
+                    .modifier(TGCubeFace(turn: face.turn))
                     .allowsHitTesting(face.active)
                     .accessibilityHidden(!face.active)
             }
@@ -701,25 +727,17 @@ struct TGStoryViewer: View {
         .presentationBackground(.clear)
         .statusBarHidden()
         .tgStorySheets(store, stories, modern: modern, inViewer: true, openChat: openChat)
-        .confirmationDialog(stories.currentGroup.map(stories.name) ?? "", isPresented: $menu, titleVisibility: .visible) {
-            if let group = stories.currentGroup, let story = stories.currentStory {
-                ForEach(Array(tgStoryActions(store, stories, group, story, openChat: openChat).enumerated()), id: \.offset) { _, action in
-                    // Once the dialog has gone: what it starts may raise a sheet or a question.
-                    Button(action.title, role: action.danger ? .destructive : nil) {
-                        Task {
-                            try? await Task.sleep(nanoseconds: 300_000_000)
-                            action.run()
-                        }
-                    }
-                }
-            }
-            Button(store.t("Cancelar"), role: .cancel) {}
-        }
         .onAppear { withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.2)) { shown = true } }
+        // 5.1: closing on its own (end of the stories, Share, Open chat, Hide…) fades as the viewer's own close does.
+        .onChange(of: stories.closeRequest) { leave() }
         .onChange(of: stories.leaving) { _, now in
             guard let now else { return }
-            turn = 0
-            withAnimation(theme.reduceMotion ? nil : .easeInOut(duration: 0.4)) { turn = 1 } completion: {
+            // 5.1: after a swipe the cube goes on from where the finger left it, in the time that is left.
+            let start = carried ?? 0
+            carried = nil
+            turn = start
+            let animation: Animation = start > 0 ? .easeOut(duration: max(0.15, 0.35 * (1 - start))) : .easeInOut(duration: 0.4)
+            withAnimation(theme.reduceMotion ? nil : animation) { turn = 1 } completion: {
                 guard stories.leaving?.serial == now.serial else { return }
                 stories.turned(now.serial)
                 turn = 0
@@ -730,12 +748,12 @@ struct TGStoryViewer: View {
             ready = false
             reply = ""
         }
-        .task(id: "\(key)|\(stopped)|\(ready)") { await tick() }
+        .task(id: "\(key)|\(stopped)|\(ready)|\(voiceOver)") { await tick() }
     }
 
     /// A photo's clock: six seconds once it has loaded, while nothing stops it.
     private func tick() async {
-        guard ready, !stopped, stories.currentStory?.video == false else { return }
+        guard ready, !stopped, !voiceOver, stories.currentStory?.video == false else { return }
         let step = 0.05
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: UInt64(step * 1_000_000_000))
@@ -747,6 +765,9 @@ struct TGStoryViewer: View {
 
     /// Closes with the viewer fading and sliding down.
     private func leave() {
+        // 5.1: once (a close asked for while the fade runs would close again whatever came up meanwhile).
+        guard !leaving else { return }
+        leaving = true
         typing = false
         withAnimation(theme.reduceMotion ? nil : .easeIn(duration: 0.18)) {
             shown = false
@@ -766,32 +787,14 @@ struct TGStoryViewer: View {
     private func page(_ group: TGStoryGroup, _ index: Int, active: Bool) -> some View {
         let story = group.stories.indices.contains(index) ? group.stories[index] : nil
         ZStack {
-            Color.black
-            if let story {
-                TGStoryMedia(store: store, key: TGLargePictures.key(stories.account, group.peer, story.id),
-                             address: { stories.url(group, story, view: $0) }, video: story.video,
-                             stopped: stopped || !active, modern: modern,
-                             ready: {
-                                 guard active else { return }
-                                 ready = true
-                                 stories.read(group, story)
-                             },
-                             progress: { value in if active { clock.progress = value } },
-                             ended: { if active { stories.move(1) } })
-                    .id("\(group.peer)/\(story.id)")
-                    .accessibilityLabel(story.caption.isEmpty ? stories.name(group) : story.caption)
-                    // 5.0.1: the next photo of this person is fetched while this one shows.
-                    .task(id: active ? "\(group.peer)/\(story.id)" : "") {
-                        guard active, group.stories.indices.contains(index + 1) else { return }
-                        let next = group.stories[index + 1]
-                        guard !next.video else { return }
-                        try? await Task.sleep(for: .milliseconds(300))
-                        guard !Task.isCancelled else { return }
-                        _ = await TGLargePictures.load(TGLargePictures.key(stories.account, group.peer, next.id),
-                                                       stories.url(group, next, view: UUID().uuidString))
-                    }
+            // 5.1: the picture keeps its size while the reply is typed; only the footer rises over the keyboard
+            // (the whole story used to shrink to fit above it).
+            ZStack {
+                Color.black
+                if let story { media(group, story, index, active: active) }
+                if active { touchArea }
             }
-            if active { touchArea }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
             VStack(spacing: 0) {
                 header(group, story, index, active: active)
                 Spacer(minLength: 0)
@@ -804,14 +807,42 @@ struct TGStoryViewer: View {
         .accessibilityAction(named: store.t("Previous")) { stories.move(-1) }
     }
 
-    /// A tap on the left third goes back, anywhere else forward; holding pauses; a swipe to the side changes
-    /// person and one down closes.
+    private func media(_ group: TGStoryGroup, _ story: TGStory, _ index: Int, active: Bool) -> some View {
+        TGStoryMedia(store: store, key: TGLargePictures.key(stories.account, group.peer, story.id),
+                     address: { stories.url(group, story, view: $0) }, video: story.video,
+                     active: active, stopped: stopped || !active, modern: modern,
+                     ready: {
+                         guard active else { return }
+                         ready = true
+                         stories.read(group, story)
+                     },
+                     progress: { value in if active { clock.progress = value } },
+                     ended: { if active { stories.move(1) } })
+            .id("\(group.peer)/\(story.id)")
+            .accessibilityLabel(story.caption.isEmpty ? stories.name(group) : story.caption)
+            // 5.0.1: the next photo of this person is fetched while this one shows.
+            .task(id: active ? "\(group.peer)/\(story.id)" : "") {
+                guard active, group.stories.indices.contains(index + 1) else { return }
+                let next = group.stories[index + 1]
+                guard !next.video else { return }
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled else { return }
+                _ = await TGLargePictures.load(TGLargePictures.key(stories.account, group.peer, next.id),
+                                               stories.url(group, next, view: UUID().uuidString))
+                    }
+    }
+
+    /// A tap on the left third goes back, anywhere else forward; holding pauses; a swipe to the side turns the
+    /// cube to another person and one down closes.
+    /// 5.1: measured in the screen's space: the viewer moves with the finger, so its own space halved the pull
+    /// down (and made the story tremble). The cube and the pull follow the finger as it goes, and on release the
+    /// speed of the flick counts too; whatever follows carries on from where the finger left it.
     private var touchArea: some View {
         GeometryReader { box in
             Color.clear
                 .contentShape(Rectangle())
                 .gesture(
-                    DragGesture(minimumDistance: 0)
+                    DragGesture(minimumDistance: 0, coordinateSpace: .global)
                         .onChanged { value in
                             if holdTask == nil {
                                 holdTask = Task {
@@ -819,70 +850,148 @@ struct TGStoryViewer: View {
                                     if !Task.isCancelled { holding = true }
                                 }
                             }
-                            if value.translation.height > 0 && abs(value.translation.height) > abs(value.translation.width) {
-                                drag = value.translation
+                            let moved = value.translation
+                            if axis == .none, hypot(moved.width, moved.height) > 10 {
+                                if abs(moved.width) > abs(moved.height) {
+                                    // Not while the cube is still turning from a tap: it would jump when it stops.
+                                    if stories.leaving == nil { axis = .side }
+                                } else if moved.height > 0 {
+                                    axis = .down
+                                }
+                            }
+                            switch axis {
+                            case .side:
+                                pageWidth = max(1, box.size.width)
+                                swipe = moved.width
+                                peek = moved.width < 0 ? 1 : moved.width > 0 ? -1 : peek
+                            case .down:
+                                drag = CGSize(width: 0, height: max(0, moved.height))
+                            case .none:
+                                break
                             }
                         }
                         .onEnded { value in
                             holdTask?.cancel()
                             holdTask = nil
                             let moved = value.translation
+                            let flung = value.predictedEndTranslation
                             let held = holding
+                            let was = axis
                             holding = false
-                            if moved.height > 120 && moved.height > abs(moved.width) { return leave() }
-                            withAnimation(theme.reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 1)) { drag = .zero }
-                            if abs(moved.width) > 60 && abs(moved.width) > abs(moved.height) {
-                                return stories.moveGroup(moved.width < 0 ? 1 : -1)
+                            axis = .none
+                            switch was {
+                            case .down:
+                                if moved.height > 120 || (flung.height > 400 && flung.height > moved.height) { return leave() }
+                                withAnimation(theme.reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 1)) { drag = .zero }
+                            case .side:
+                                release(moved: moved.width, flung: flung.width)
+                            case .none:
+                                if held || abs(moved.width) > 12 || abs(moved.height) > 12 { return }
+                                if typing { typing = false; return }
+                                // The tapped side, from where the story is on the screen.
+                                let frame = box.frame(in: .global)
+                                stories.move(value.location.x - frame.minX < frame.width / 3 ? -1 : 1)
                             }
-                            if held || abs(moved.width) > 12 || abs(moved.height) > 12 { return }
-                            if typing { typing = false; return }
-                            stories.move(value.location.x < box.size.width / 3 ? -1 : 1)
                         }
                 )
         }
         .accessibilityHidden(true)
     }
 
+    /// A sideways drag let go: on to that person when it went far or fast enough, else the cube turns back.
+    private func release(moved: CGFloat, flung: CGFloat) {
+        let width = max(1, pageWidth)
+        let step = moved < 0 ? 1 : -1
+        let far = abs(moved) > width * 0.3 || (abs(flung) > width * 0.5 && flung * moved > 0)
+        guard far, moved != 0 else { return settle() }
+        if neighbour(step) != nil {
+            let progress = min(1, Double(abs(moved) / width))
+            if !theme.reduceMotion {
+                // In this very update, so the first frame of the turn is where the finger was.
+                turn = progress
+                carried = progress
+            }
+            swipe = 0
+            peek = 0
+            stories.moveGroup(step)
+        } else if step > 0 {
+            // Past the last person the viewer closes, as Telegram.
+            stories.moveGroup(step)
+        } else {
+            settle()
+        }
+    }
+
+    /// The cube turns back to the person showing; the neighbour's face goes once it is out of sight.
+    private func settle() {
+        withAnimation(theme.reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 1)) { swipe = 0 } completion: {
+            if swipe == 0 && axis == .none { peek = 0 }
+        }
+    }
+
     // MARK: the header
 
     @ViewBuilder
     private func header(_ group: TGStoryGroup, _ story: TGStory?, _ index: Int, active: Bool) -> some View {
-        VStack(spacing: modern ? 10 : theme.emLength(0.4)) {
-            bars(group, index, active: active)
-            HStack(spacing: modern ? 10 : theme.emLength(0.4)) {
-                if modern {
-                    TGModernChatAvatar(store: store, chat: stories.avatar(group), size: 36)
-                } else {
-                    TGChatAvatar(store: store, chat: stories.avatar(group), size: theme.emLength(2))
-                }
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(stories.name(group)).font(modern ? theme.font(.subheadline, bold: true) : theme.ems(0.95, bold: true))
-                        .foregroundStyle(.white).lineLimit(1)
-                    if let story {
-                        let details = [stories.ago(story.date), story.edited ? store.t("edited") : "", story.pinned ? "📌" : ""]
-                            .filter { !$0.isEmpty }.joined(separator: " · ")
-                        if !details.isEmpty {
-                            Text(details).font(modern ? theme.font(.caption) : theme.ems(0.78)).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+        // 5.1: no larger than the largest standard text size, as the app's bars: with the accessibility sizes the
+        // close button went off the screen. The theme is read inside, where the size is already limited.
+        TGStandardSize { theme in
+            VStack(spacing: modern ? 10 : theme.emLength(0.4)) {
+                bars(group, index, active: active)
+                HStack(spacing: modern ? 10 : theme.emLength(0.4)) {
+                    if modern {
+                        TGModernChatAvatar(store: store, chat: stories.avatar(group), size: 36)
+                    } else {
+                        TGChatAvatar(store: store, chat: stories.avatar(group), size: theme.emLength(2))
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(stories.name(group)).font(modern ? theme.font(.subheadline, bold: true) : theme.ems(0.95, bold: true))
+                            .foregroundStyle(.white).lineLimit(1)
+                        if let story {
+                            let details = [stories.ago(story.date), story.edited ? store.t("edited") : "", story.pinned ? "📌" : ""]
+                                .filter { !$0.isEmpty }.joined(separator: " · ")
+                            if !details.isEmpty {
+                                Text(details).font(modern ? theme.font(.caption) : theme.ems(0.78)).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+                            }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    if modern {
+                        modernButton(paused ? "play.fill" : "pause.fill", store.t(paused ? "Play" : "Pause")) { paused.toggle() }
+                        // 5.1: the menu hangs from its button (on iPad it pointed at the middle of the screen); one face only.
+                        modernButton("ellipsis", store.t("More")) { menu = true }
+                            .confirmationDialog(stories.currentGroup.map(stories.name) ?? "", isPresented: active ? $menu : .constant(false),
+                                                titleVisibility: .visible) { menuActions }
+                        modernButton("xmark", store.t("Cerrar")) { leave() }
+                    } else {
+                        classicButton(paused ? "▶" : "❚❚", store.t(paused ? "Play" : "Pause"), look: theme) { paused.toggle() }
+                        classicButton("⋯", store.t("More"), look: theme) { stories.sheet = .storyMenu }
+                        classicButton("×", store.t("Cerrar"), look: theme) { leave() }
+                    }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .combine)
-                if modern {
-                    modernButton(paused ? "play.fill" : "pause.fill", store.t(paused ? "Play" : "Pause")) { paused.toggle() }
-                    modernButton("ellipsis", store.t("More")) { menu = true }
-                    modernButton("xmark", store.t("Cerrar")) { leave() }
-                } else {
-                    classicButton(paused ? "▶" : "❚❚", store.t(paused ? "Play" : "Pause")) { paused.toggle() }
-                    classicButton("⋯", store.t("More")) { stories.sheet = .storyMenu }
-                    classicButton("×", store.t("Cerrar")) { leave() }
+            }
+            .padding(.horizontal, modern ? 12 : theme.emLength(0.6))
+            .padding(.top, 8)
+            .padding(.bottom, 24)
+            .background(LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom).allowsHitTesting(false))
+        }
+    }
+
+    /// The «⋯» menu of Moderno.
+    @ViewBuilder private var menuActions: some View {
+        if let group = stories.currentGroup, let story = stories.currentStory {
+            ForEach(Array(tgStoryActions(store, stories, group, story, openChat: openChat).enumerated()), id: \.offset) { _, action in
+                // Once the dialog has gone: what it starts may raise a sheet or a question.
+                Button(action.title, role: action.danger ? .destructive : nil) {
+                    Task {
+                        try? await Task.sleep(nanoseconds: 300_000_000)
+                        action.run()
+                    }
                 }
             }
         }
-        .padding(.horizontal, modern ? 12 : theme.emLength(0.6))
-        .padding(.top, 8)
-        .padding(.bottom, 24)
-        .background(LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom).allowsHitTesting(false))
+        Button(store.t("Cancelar"), role: .cancel) {}
     }
 
     /// One bar for each story of this person: the ones seen full, the one showing filling up.
@@ -905,9 +1014,9 @@ struct TGStoryViewer: View {
         .accessibilityLabel(label)
     }
 
-    private func classicButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+    private func classicButton(_ symbol: String, _ label: String, look: TGTheme? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text("[" + symbol + "]").font(theme.ems(1, bold: true)).foregroundStyle(.white)
+            Text("[" + symbol + "]").font((look ?? theme).ems(1, bold: true)).foregroundStyle(.white)
                 .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -945,7 +1054,19 @@ struct TGStoryViewer: View {
         .background(LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .top, endPoint: .bottom).allowsHitTesting(false))
     }
 
+    /// 5.1: the row needed 376 points in Moderno (cut on 375-point phones) and grew with the text size in Clásico:
+    /// it scrolls sideways when it does not fit.
     private func reactions(_ story: TGStory) -> some View {
+        ViewThatFits(in: .horizontal) {
+            reactionRow(story)
+            ScrollView(.horizontal, showsIndicators: false) { reactionRow(story) }
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(store.t("React"))
+    }
+
+    private func reactionRow(_ story: TGStory) -> some View {
         HStack(spacing: modern ? 4 : theme.emLength(0.2)) {
             ForEach(tgStoryReactions, id: \.self) { emoji in
                 let chosen = story.reaction == emoji
@@ -959,9 +1080,7 @@ struct TGStoryViewer: View {
                 .accessibilityAddTraits(chosen ? .isSelected : [])
             }
         }
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(store.t("React"))
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var replyField: some View {
@@ -982,7 +1101,7 @@ struct TGStoryViewer: View {
                     Image(systemName: "arrow.up.circle.fill").font(.system(size: 30)).foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)
-                .disabled(reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(replying || reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityLabel(store.t("Send"))
             } else {
                 classicButton(store.t("Send"), store.t("Send"), action: send)
@@ -992,11 +1111,14 @@ struct TGStoryViewer: View {
 
     private func send() {
         let text = reply
+        guard !replying, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        replying = true
         Task {
             if await stories.reply(text) {
                 reply = ""
                 typing = false
             }
+            replying = false
         }
     }
 
@@ -1027,6 +1149,9 @@ private struct TGStoryMedia: View {
     /// The address for one showing: the core downloads it once for it.
     let address: (String) -> URL
     let video: Bool
+    /// 5.1: the face showing. A face can become the one showing without being made again (the person coming as
+    /// the cube follows a finger, or going back to the one being left): it then says it is ready from here.
+    let active: Bool
     let stopped: Bool
     let modern: Bool
     let ready: () -> Void
@@ -1034,11 +1159,16 @@ private struct TGStoryMedia: View {
     let ended: () -> Void
     @Environment(\.tgTheme) private var theme
     @State private var player: AVPlayer?
+    /// 5.1: this player holds the app's sound (through `TGAudioRoute`, which leaves a call's microphone alone).
+    @State private var claimed = false
     @State private var failed = false
     @State private var started = false
     @State private var watcher: Any?
     @State private var view = UUID().uuidString
     @State private var picture: UIImage?
+    /// 5.1: the photo is on screen. Tasks and the player's observer keep the closures of when they started, which
+    /// may be those of a face that was not showing then: readiness goes through here, read with the current ones.
+    @State private var loaded = false
 
     private var url: URL { address(view) }
 
@@ -1075,22 +1205,40 @@ private struct TGStoryMedia: View {
             guard !video else { return }
             if let known = TGLargePictures.cached(key) {
                 picture = known
-                ready()
+                loaded = true
                 return
             }
-            guard let loaded = await TGLargePictures.load(key, url), !Task.isCancelled else {
+            guard let image = await TGLargePictures.load(key, url), !Task.isCancelled else {
                 if !Task.isCancelled { failed = true }
                 return
             }
-            picture = loaded
+            picture = image
+            loaded = true
+        }
+        .onChange(of: loaded) { _, now in if now { ready() } }
+        .onChange(of: started) { _, now in
+            guard now else { return }
+            if stopped { player?.pause() }
             ready()
+        }
+        .onChange(of: active) { _, now in
+            guard now else { return }
+            if video {
+                // Its player's observer reports to the face as it was: a new one reports to the face showing.
+                if !started { begin() } else { ready() }
+            } else if loaded {
+                ready()
+            }
         }
     }
 
     private func begin() {
         // 5.0.1: flipping quickly appeared again before disappearing; the previous player kept playing sound.
         stop()
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        // 5.1: through `TGAudioRoute`: setting `.playback` here cut a call's microphone, and the user's music never
+        // came back after the viewer closed.
+        TGAudioRoute.claim(.moviePlayback)
+        claimed = true
         let player = AVPlayer(url: url)
         watcher = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { time in
             guard let duration = player.currentItem?.duration.seconds, duration.isFinite, duration > 0 else { return }
@@ -1106,6 +1254,10 @@ private struct TGStoryMedia: View {
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         player = nil
+        if claimed {
+            claimed = false
+            TGAudioRoute.release()
+        }
     }
 
     /// Ready once it plays; «Media unavailable.» if it fails.
@@ -1117,8 +1269,6 @@ private struct TGStoryMedia: View {
             }
             if !started && player.timeControlStatus == .playing {
                 started = true
-                ready()
-                if stopped { player.pause() }
             }
             try? await Task.sleep(nanoseconds: 150_000_000)
         }

@@ -78,7 +78,15 @@ enum TGAttachKind: String, CaseIterable, Identifiable {
 struct TGPickedFile: Transferable {
     let url: URL
 
+    /// 5.1: a picture or a video first, by name: «any item» could take a Live Photo as its bundle (a folder the
+    /// upload refused) instead of its photo. A GIF is an image and stays a GIF.
     static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { received in
+            TGPickedFile(url: try tgTemporaryCopy(of: received.file))
+        }
+        FileRepresentation(importedContentType: .movie) { received in
+            TGPickedFile(url: try tgTemporaryCopy(of: received.file))
+        }
         FileRepresentation(importedContentType: .item) { received in
             TGPickedFile(url: try tgTemporaryCopy(of: received.file))
         }
@@ -95,8 +103,20 @@ func tgTemporaryCopy(of file: URL) throws -> URL {
 }
 
 /// The system's camera: a photo (as a JPEG file) or a video.
+/// 5.1: `prepared` comes at once with the file still being written: the photo's JPEG is encoded off the main thread
+/// (encoding a 12-megapixel photo there froze the chat for a moment after the shot).
 struct TGCameraPicker: UIViewControllerRepresentable {
-    let done: (URL?) -> Void
+    let done: (Task<URL?, Never>?) -> Void
+
+    init(prepared: @escaping (Task<URL?, Never>?) -> Void) { done = prepared }
+
+    /// The file once it is written.
+    init(done: @escaping (URL?) -> Void) {
+        self.done = { file in
+            guard let file else { return done(nil) }
+            Task { @MainActor in done(await file.value) }
+        }
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(done: done) }
 
@@ -112,8 +132,8 @@ struct TGCameraPicker: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
 
     final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-        let done: (URL?) -> Void
-        init(done: @escaping (URL?) -> Void) { self.done = done }
+        let done: (Task<URL?, Never>?) -> Void
+        init(done: @escaping (Task<URL?, Never>?) -> Void) { self.done = done }
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { done(nil) }
 
@@ -124,16 +144,66 @@ struct TGCameraPicker: UIViewControllerRepresentable {
             stamp.locale = Locale(identifier: "en_US_POSIX")
             let name = stamp.string(from: Date())
             if let video = info[.mediaURL] as? URL {
-                done(try? tgTemporaryCopy(of: video))
-            } else if let image = info[.originalImage] as? UIImage, let data = image.jpegData(compressionQuality: 0.92) {
-                let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tg-attach-" + UUID().uuidString, isDirectory: true)
-                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                let target = folder.appendingPathComponent(name + ".jpg")
-                done((try? data.write(to: target)) != nil ? target : nil)
+                // Copied while the picker still holds it (a clone on the same volume: no time).
+                let copy = try? tgTemporaryCopy(of: video)
+                done(Task { copy })
+            } else if let image = info[.originalImage] as? UIImage {
+                done(Task.detached(priority: .userInitiated) { Self.write(image, name: name) })
             } else {
                 done(nil)
             }
         }
+
+        private nonisolated static func write(_ image: UIImage, name: String) -> URL? {
+            guard let data = image.jpegData(compressionQuality: 0.92) else { return nil }
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tg-attach-" + UUID().uuidString, isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let target = folder.appendingPathComponent(name + ".jpg")
+            return (try? data.write(to: target)) != nil ? target : nil
+        }
+    }
+}
+
+/// 5.1: what is still on its way into a chat's composer (a video the library is preparing, a photo being encoded):
+/// the attachments' bar shows it with its progress at once. Nothing was shown while a long video loaded.
+@available(iOS 17.0, *)
+@MainActor @Observable
+final class TGAttachProgress {
+    static let shared = TGAttachProgress()
+
+    struct Job: Identifiable {
+        let id = UUID()
+        let peer: Int64?
+        let account: String?
+        var fraction: Double?
+    }
+
+    private(set) var jobs: [Job] = []
+
+    func start(peer: Int64?, account: String?) -> UUID {
+        let job = Job(peer: peer, account: account)
+        jobs.append(job)
+        return job.id
+    }
+
+    func update(_ id: UUID, fraction: Double?) {
+        guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
+        let rounded = fraction.map { (min(1, max(0, $0)) * 100).rounded() / 100 }
+        if jobs[index].fraction != rounded { jobs[index].fraction = rounded }
+    }
+
+    func finish(_ id: UUID) { jobs.removeAll { $0.id == id } }
+
+    /// The jobs for the chat the composer shows.
+    func jobs(for conversation: TGConversation) -> [Job] {
+        jobs.filter { $0.peer == conversation.peer && $0.account == conversation.account }
+    }
+
+    /// «45%» while something is being read from the library.
+    static func percent(_ jobs: [Job]) -> String? {
+        let known = jobs.compactMap(\.fraction)
+        guard !known.isEmpty else { return nil }
+        return "\(Int((known.reduce(0, +) / Double(known.count) * 100).rounded()))%"
     }
 }
 
@@ -179,6 +249,8 @@ struct TGAttachPickers: ViewModifier {
     let modern: Bool
     @State private var photos: [PhotosPickerItem] = []
     @State private var photo: TGAttachment?
+    /// 5.1: which importer is up, kept until it answers. `kind` is already nil when it does, so songs went as files.
+    @State private var importing: TGAttachKind?
     @StateObject private var photoHost = TGPhotoPresentationHost.Host()
     @Environment(\.tgTheme) private var theme
 
@@ -193,33 +265,65 @@ struct TGAttachPickers: ViewModifier {
             .onChange(of: photos) { _, chosen in
                 guard !chosen.isEmpty else { return }
                 photos = []
+                // 5.1: what was picked in one chat goes to that chat only. A slow video still loading when another
+                // chat was opened was staged (and could be sent) there.
+                let chat = (conversation.peer, conversation.account)
+                let progress = TGAttachProgress.shared
+                let jobs = chosen.map { _ in progress.start(peer: chat.0, account: chat.1) }
                 Task {
-                    for item in chosen {
-                        guard let picked = try? await item.loadTransferable(type: TGPickedFile.self) else {
+                    defer { jobs.forEach(progress.finish) }
+                    for (item, job) in zip(chosen, jobs) {
+                        let picked = await Self.load(item) { progress.update(job, fraction: $0) }
+                        progress.update(job, fraction: nil)
+                        guard let picked else {
+                            progress.finish(job)
                             store.toast = store.t("Error")
                             continue
                         }
+                        guard conversation.peer == chat.0, conversation.account == chat.1 else {
+                            try? FileManager.default.removeItem(at: picked.url)
+                            break
+                        }
                         await send(picked.url, asFile: false, preview: chosen.count == 1)
+                        progress.finish(job)
                     }
                 }
             }
             .fullScreenCover(isPresented: showing(.camera)) {
-                TGCameraPicker { url in
+                let chat = (conversation.peer, conversation.account)
+                TGCameraPicker(prepared: { file in
                     kind = nil
-                    if let url { Task { await send(url, asFile: false, preview: true) } }
-                }
+                    guard let file else { return }
+                    let progress = TGAttachProgress.shared
+                    let job = progress.start(peer: chat.0, account: chat.1)
+                    Task {
+                        defer { progress.finish(job) }
+                        guard let url = await file.value else {
+                            store.toast = store.t("Error")
+                            return
+                        }
+                        guard conversation.peer == chat.0, conversation.account == chat.1 else {
+                            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+                            return
+                        }
+                        await send(url, asFile: false, preview: true)
+                    }
+                })
                 .ignoresSafeArea()
             }
             .background { TGPhotoPresentationHost(host: photoHost).allowsHitTesting(false) }
             .fullScreenCover(item: $photo) { file in
                 TGPhotoEditor(store: store, photo: file).environment(\.tgTheme, theme)
             }
-            .fileImporter(isPresented: showing(.audio, .any), allowedContentTypes: kind == .audio ? [.audio] : [.item],
+            .onChange(of: kind) { _, now in if now == .audio || now == .any { importing = now } }
+            .fileImporter(isPresented: showing(.audio, .any), allowedContentTypes: (kind ?? importing) == .audio ? [.audio] : [.item],
                           allowsMultipleSelection: true) { result in
-                let asFile = kind != .audio
+                let asFile = importing != .audio
                 guard case .success(let urls) = result else { return }
+                let chat = (conversation.peer, conversation.account)
                 Task {
                     for url in urls.prefix(conversation.attachmentRoom) {
+                        guard conversation.peer == chat.0, conversation.account == chat.1 else { break }
                         // The files' app lends each file: it is copied while the loan lasts.
                         let lent = url.startAccessingSecurityScopedResource()
                         let copy = try? tgTemporaryCopy(of: url)
@@ -243,6 +347,22 @@ struct TGAttachPickers: ViewModifier {
                         .environment(\.tgTheme, theme)
                 }
             }
+    }
+
+    /// A library item copied to a file of ours, telling how far the library has got (a video may first come down from
+    /// iCloud or be converted).
+    private static func load(_ item: PhotosPickerItem, progress: @escaping @MainActor (Double) -> Void) async -> TGPickedFile? {
+        await withCheckedContinuation { continuation in
+            let tracker = item.loadTransferable(type: TGPickedFile.self) { result in
+                continuation.resume(returning: try? result.get())
+            }
+            Task { @MainActor in
+                while !tracker.isFinished && !tracker.isCancelled {
+                    progress(tracker.fractionCompleted)
+                    do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                }
+            }
+        }
     }
 
     private func send(_ file: URL, asFile: Bool, preview: Bool = false) async {
@@ -285,8 +405,10 @@ struct TGAttachmentThumbnail: View {
 
     var body: some View {
         Button { editing = true } label: {
-            AsyncImage(url: store.client.resource("staged", ["key": attachment.key])) { phase in
-                if let image = phase.image { image.resizable().scaledToFill() } else { theme.line }
+            // 5.1: through the memory of previews (AsyncImage kept nothing, so every rebuild of the composer
+            // flashed grey before the picture came back).
+            TGCachedPicture(url: store.client.resource("staged", ["key": attachment.key])) { image in
+                if let image { Image(uiImage: image).resizable().scaledToFill() } else { theme.line }
             }
             .frame(width: side, height: side)
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
@@ -311,7 +433,8 @@ struct TGAttachmentsBar: View {
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
-        if !conversation.attachments.isEmpty || conversation.uploading > 0 {
+        let loading = TGAttachProgress.shared.jobs(for: conversation)
+        if !conversation.attachments.isEmpty || conversation.uploading > 0 || !loading.isEmpty {
             TGFlow(spacing: theme.emLength(0.3)) {
                 ForEach(conversation.attachments) { file in
                     HStack(spacing: theme.emLength(0.4)) {
@@ -322,10 +445,13 @@ struct TGAttachmentsBar: View {
                     .padding(.leading, theme.emLength(0.4))
                     .overlay(Rectangle().stroke(theme.line, lineWidth: 1))
                 }
-                if conversation.uploading > 0 {
+                // 5.1: «Cargando…» (with how far, while the library prepares it) until the file waits here: it said
+                // «Enviando...» though nothing was being sent yet.
+                if conversation.uploading > 0 || !loading.isEmpty {
                     HStack(spacing: theme.emLength(0.4)) {
                         TGSpinner(color: theme.strong)
-                        Text(store.t("Enviando...")).font(theme.ems(0.85)).foregroundStyle(theme.muted)
+                        Text(store.t("Cargando...") + (TGAttachProgress.percent(loading).map { " " + $0 } ?? ""))
+                            .font(theme.ems(0.85)).foregroundStyle(theme.muted).monospacedDigit()
                     }
                     .frame(minHeight: theme.emLength(2.2))
                 }
@@ -356,7 +482,8 @@ struct TGModernAttachmentsBar: View {
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
-        if !conversation.attachments.isEmpty || conversation.uploading > 0 {
+        let loading = TGAttachProgress.shared.jobs(for: conversation)
+        if !conversation.attachments.isEmpty || conversation.uploading > 0 || !loading.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -384,10 +511,11 @@ struct TGModernAttachmentsBar: View {
                             .background(theme.fill(theme.panel), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .transition(.scale.combined(with: .opacity))
                         }
-                        if conversation.uploading > 0 {
+                        if conversation.uploading > 0 || !loading.isEmpty {
                             HStack(spacing: 8) {
                                 ProgressView()
-                                Text(store.t("Enviando...")).font(theme.font(.footnote)).foregroundStyle(theme.secondary)
+                                Text(store.t("Cargando...") + (TGAttachProgress.percent(loading).map { " " + $0 } ?? ""))
+                                    .font(theme.font(.footnote)).foregroundStyle(theme.secondary).monospacedDigit()
                             }
                             .padding(.horizontal, 10).frame(height: 48)
                             .background(theme.fill(theme.panel), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -429,6 +557,12 @@ final class TGVoiceRecorder: ObservableObject {
     @Published private(set) var phase = Phase.preparing
     @Published private(set) var seconds: Double = 0
     @Published private(set) var level: Double = 0
+    /// 5.1: every level heard, ten a second (halved when it grows long): the sheet draws them as the voice's
+    /// waveform while recording, and the whole message's while listening to it.
+    @Published private(set) var levels: [Double] = []
+    /// 5.1: where listening has got to, and how long the recording is, for the sheet's scrubber.
+    @Published private(set) var position: Double = 0
+    @Published private(set) var length: Double = 0
     /// Why it stopped: shown in the sheet.
     @Published private(set) var problem: String?
     private var recorded: (key: String, preview: String?, duration: Double)?
@@ -443,10 +577,18 @@ final class TGVoiceRecorder: ObservableObject {
         listening = nil
         if let player {
             player.stop()
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            TGAudioRoute.release()
         }
         player = nil
         playing = false
+        position = 0
+    }
+
+    /// 5.1: listening goes on from there.
+    func seek(_ seconds: Double) {
+        guard let player else { return }
+        player.currentTime = max(0, min(seconds, player.duration))
+        position = player.currentTime
     }
 
     func listen() {
@@ -460,13 +602,13 @@ final class TGVoiceRecorder: ObservableObject {
                 let (data, _) = try await URLSession.shared.data(from: url)
                 guard let self, !Task.isCancelled, self.phase == .recorded, !self.finished else { return }
                 let audio = try AVAudioPlayer(data: data)
-                let session = AVAudioSession.sharedInstance()
-                try session.setCategory(.playback)
-                try session.setActive(true)
+                TGAudioRoute.claim(.spokenAudio)
                 self.player = audio
+                self.length = audio.duration
                 guard audio.play() else { throw TGClientError.core(self.store.t("Error")) }
                 while audio.isPlaying {
-                    try await Task.sleep(for: .milliseconds(100))
+                    if abs(self.position - audio.currentTime) >= 0.05 { self.position = audio.currentTime }
+                    try await Task.sleep(for: .milliseconds(50))
                 }
             } catch {
                 if !Task.isCancelled { self?.problem = self?.store.t("Error") }
@@ -499,13 +641,15 @@ final class TGVoiceRecorder: ObservableObject {
         return "\(whole / 60):" + String(format: "%02d", whole % 60)
     }
 
-    /// Asks the core for the microphone and follows the clock and the level four times a second.
+    /// Asks the core for the microphone and follows the clock and the level ten times a second.
+    /// 5.1: ten, not four: the meter jumped. The core answers on this device, so it costs little.
     func start() async {
         phase = .preparing
         problem = nil
         let base = recorded?.duration ?? 0
         seconds = base
         level = 0
+        if recorded == nil { levels = [] }
         do {
             _ = try await api.voiceStart(capture: .string(capture), account: account.map(JSONValue.string))
         } catch {
@@ -519,12 +663,16 @@ final class TGVoiceRecorder: ObservableObject {
         phase = .recording
         meter = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 250_000_000)
+                try? await Task.sleep(nanoseconds: 100_000_000)
                 guard let self, self.phase == .recording, !Task.isCancelled else { return }
                 if let info = try? await self.api.voiceLevel(capture: .string(self.capture)), info["recording"]?.bool == true,
                    self.phase == .recording {
                     self.seconds = base + (info["seconds"]?.double ?? 0)
                     self.level = min(1, max(0, info["level"]?.double ?? 0))
+                    var heard = self.levels
+                    heard.append(self.level)
+                    if heard.count > 1200 { heard = stride(from: 0, to: heard.count - 1, by: 2).map { max(heard[$0], heard[$0 + 1]) } }
+                    self.levels = heard
                 }
             }
         }
@@ -568,6 +716,9 @@ final class TGVoiceRecorder: ObservableObject {
         }
         stopListening()
         phase = .sending
+        // 5.1: the chat goes down to one's own voice message, as for any send (it stayed where the reader was).
+        let chat = store.conversation
+        chat.noteSent()
         do {
             let thread = topic.map { JSONValue.number(Double($0)) }
             _ = try await api.sendVoice(peer: .number(Double(peer)), key: .string(recorded.key), duration: .number(recorded.duration),
@@ -575,6 +726,7 @@ final class TGVoiceRecorder: ObservableObject {
                                         replyTo: replyTo.map { .number(Double($0)) } ?? .null, threadRoot: thread,
                                         account: account.map(JSONValue.string), topicId: thread)
         } catch {
+            chat.justSent = false
             problem = message(error) ?? problem
             phase = .recorded
             TGHaptics.error()
@@ -591,6 +743,8 @@ final class TGVoiceRecorder: ObservableObject {
     /// «Record again»: what was recorded is thrown away and the microphone opens once more.
     func again() async {
         discard()
+        levels = []
+        length = 0
         capture = UUID().uuidString
         await start()
     }
@@ -612,6 +766,44 @@ final class TGVoiceRecorder: ObservableObject {
     }
 }
 
+/// 5.1: a voice's levels as bars: the last ones scrolling in while it records, the whole recording otherwise.
+@available(iOS 17.0, *)
+struct TGVoiceWave: View {
+    let levels: [Double]
+    let live: Bool
+    /// How much has been listened to, 0…1, or nil.
+    let heard: Double?
+    let ink: Color
+    let rest: Color
+
+    private static let bars = 40
+
+    private var shown: [Double] {
+        if live || levels.count <= Self.bars { return Array(levels.suffix(Self.bars)) }
+        let size = Double(levels.count) / Double(Self.bars)
+        return (0..<Self.bars).map { index in
+            let from = Int(Double(index) * size), to = max(from + 1, Int(Double(index + 1) * size))
+            return levels[from..<min(to, levels.count)].max() ?? 0
+        }
+    }
+
+    var body: some View {
+        let values = shown
+        Canvas { context, size in
+            let step = size.width / CGFloat(Self.bars)
+            // While recording the newest is on the right; a recording fills from the left.
+            let first = live ? Self.bars - values.count : 0
+            for (index, value) in values.enumerated() {
+                let slot = CGFloat(first + index)
+                let height = max(3, size.height * CGFloat(min(1, max(0, value))))
+                let bar = CGRect(x: slot * step + step * 0.2, y: (size.height - height) / 2, width: step * 0.6, height: height)
+                let played = heard.map { (slot + 0.5) / CGFloat(Self.bars) <= CGFloat($0) } ?? (live || heard == nil)
+                context.fill(Path(roundedRect: bar, cornerRadius: step * 0.3), with: .color(played ? ink : rest))
+            }
+        }
+    }
+}
+
 /// The voice message's sheet: «Preparing the microphone…», then the clock and the level with «Enviar»,
 /// «Stop» and «Cancelar»; once stopped, «Enviar», «Record again» and «Delete».
 @available(iOS 17.0, *)
@@ -621,6 +813,8 @@ struct TGVoiceSheet: View {
     let close: () -> Void
     @StateObject private var recorder: TGVoiceRecorder
     @Environment(\.tgTheme) private var theme
+    /// 5.1: the height Moderno's sheet needs for what it shows (it only grows, so it does not bounce while recording).
+    @State private var fit: CGFloat = 390
 
     init(store: TGStore, conversation: TGConversation, modern: Bool, close: @escaping () -> Void) {
         self.store = store
@@ -670,6 +864,7 @@ struct TGVoiceSheet: View {
                 let bars = recorder.phase == .recording ? Int((recorder.level * 20).rounded()) : 0
                 Text(String(repeating: "█", count: bars) + String(repeating: "░", count: 20 - bars))
                     .font(theme.ems(0.9)).foregroundStyle(theme.text).lineLimit(1).accessibilityHidden(true)
+                if recorder.playing { scrubber }
                 TGFlow(spacing: theme.emLength(0.35)) {
                     switch recorder.phase {
                     case .recording:
@@ -694,66 +889,82 @@ struct TGVoiceSheet: View {
         }
     }
 
-    private var modernBody: some View {
-        VStack(spacing: 16) {
-            HStack {
-                Text(store.t("Voice message")).accessibilityAddTraits(.isHeader).font(theme.font(.title3, bold: true)).foregroundStyle(theme.strong)
-                Spacer()
-                Button(store.t(recorder.phase == .recorded ? "Delete" : "Cancelar"), action: leave)
-                    .foregroundStyle(recorder.phase == .recorded ? theme.danger : theme.controlStrong)
-                    .disabled(recorder.phase == .saving || recorder.phase == .sending)
-            }
-            Text(status).font(theme.font(.subheadline)).foregroundStyle(recorder.problem == nil ? theme.secondary : theme.danger)
-                .multilineTextAlignment(.center)
-            HStack(spacing: 10) {
-                if recorder.phase == .recording {
-                    Circle().fill(theme.danger).frame(width: 10, height: 10)
-                }
-                Text(recorder.clock).font(.system(size: 40, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(theme.text)
-            }
-            // The level as a bar that follows the voice.
-            GeometryReader { box in
-                Capsule().fill(theme.line)
-                    .overlay(alignment: .leading) {
-                        Capsule().fill(theme.strong)
-                            .frame(width: max(6, box.size.width * (recorder.phase == .recording ? recorder.level : 0)))
-                    }
-            }
-            .frame(height: 6)
-            .animation(.linear(duration: 0.25), value: recorder.level)
-            .accessibilityHidden(true)
-            if recorder.phase == .recorded {
-                HStack {
-                    Button(action: recorder.listen) {
-                        Label(store.t(recorder.playing ? "Stop" : "Play"), systemImage: recorder.playing ? "stop.fill" : "play.fill")
-                    }
-                    Button { Task { await recorder.resume() } } label: {
-                        Label(store.t("Continue recording"), systemImage: "mic.fill")
-                    }
-                }
-                .buttonStyle(.bordered).tint(theme.controlStrong)
-            }
-            HStack(spacing: 12) {
-                switch recorder.phase {
-                case .recording:
-                    Button(store.t("Stop")) { Task { _ = await recorder.stop(send: false) } }
-                        .buttonStyle(.bordered).tint(theme.controlStrong)
-                    Button(store.t("Enviar"), action: sendNow).buttonStyle(TGModernPrimaryButtonStyle())
-                case .recorded:
-                    Button(store.t("Record again")) { Task { await recorder.again() } }
-                        .buttonStyle(.bordered).tint(theme.controlStrong)
-                    Button(store.t("Enviar"), action: sendNow).buttonStyle(TGModernPrimaryButtonStyle())
-                case .saving, .sending:
-                    ProgressView().frame(maxWidth: .infinity)
-                case .preparing:
-                    EmptyView()
-                }
-            }
-            .frame(minHeight: 50)
+    /// 5.1: where listening has got to, to move through it (there was only Play and Stop).
+    private var scrubber: some View {
+        HStack(spacing: 8) {
+            Text(TGMediaPreview.clock(Int(recorder.position))).monospacedDigit()
+            Slider(value: Binding(get: { recorder.position }, set: { recorder.seek($0) }), in: 0...max(0.1, recorder.length))
+                .tint(modern ? theme.controlStrong : theme.strong)
+                .accessibilityLabel(store.t("Voice message"))
+                .accessibilityValue(TGMediaPreview.clock(Int(recorder.position)))
+            Text(TGMediaPreview.clock(Int(recorder.length.rounded()))).monospacedDigit()
         }
-        .padding(20)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .presentationDetents([.height(390), .large])
+        .font(modern ? theme.font(.footnote) : theme.ems(0.85))
+        .foregroundStyle(modern ? theme.secondary : theme.muted)
+        .lineLimit(1)
+    }
+
+    private var modernBody: some View {
+        // 5.1: a fixed 390-point sheet clipped its buttons with large text; it is measured, and scrolls beyond the screen.
+        ScrollView {
+            VStack(spacing: 16) {
+                HStack {
+                    Text(store.t("Voice message")).accessibilityAddTraits(.isHeader).font(theme.font(.title3, bold: true)).foregroundStyle(theme.strong)
+                    Spacer()
+                    Button(store.t(recorder.phase == .recorded ? "Delete" : "Cancelar"), action: leave)
+                        .foregroundStyle(recorder.phase == .recorded ? theme.danger : theme.controlStrong)
+                        .disabled(recorder.phase == .saving || recorder.phase == .sending)
+                }
+                Text(status).font(theme.font(.subheadline)).foregroundStyle(recorder.problem == nil ? theme.secondary : theme.danger)
+                    .multilineTextAlignment(.center)
+                HStack(spacing: 10) {
+                    if recorder.phase == .recording {
+                        Circle().fill(theme.danger).frame(width: 10, height: 10)
+                    }
+                    Text(recorder.clock).font(.system(size: 40, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(theme.text)
+                }
+                // 5.1: the voice's waveform, moving while it records and the whole message once recorded, filled as far
+                // as it has been listened to (it was one bar that jumped four times a second).
+                TGVoiceWave(levels: recorder.levels, live: recorder.phase == .recording,
+                            heard: recorder.playing && recorder.length > 0 ? recorder.position / recorder.length : nil,
+                            ink: theme.strong, rest: theme.line)
+                    .frame(height: 36)
+                    .accessibilityHidden(true)
+                if recorder.playing { scrubber }
+                if recorder.phase == .recorded {
+                    HStack {
+                        Button(action: recorder.listen) {
+                            Label(store.t(recorder.playing ? "Stop" : "Play"), systemImage: recorder.playing ? "stop.fill" : "play.fill")
+                        }
+                        Button { Task { await recorder.resume() } } label: {
+                            Label(store.t("Continue recording"), systemImage: "mic.fill")
+                        }
+                    }
+                    .buttonStyle(.bordered).tint(theme.controlStrong)
+                }
+                HStack(spacing: 12) {
+                    switch recorder.phase {
+                    case .recording:
+                        Button(store.t("Stop")) { Task { _ = await recorder.stop(send: false) } }
+                            .buttonStyle(.bordered).tint(theme.controlStrong)
+                        Button(store.t("Enviar"), action: sendNow).buttonStyle(TGModernPrimaryButtonStyle())
+                    case .recorded:
+                        Button(store.t("Record again")) { Task { await recorder.again() } }
+                            .buttonStyle(.bordered).tint(theme.controlStrong)
+                        Button(store.t("Enviar"), action: sendNow).buttonStyle(TGModernPrimaryButtonStyle())
+                    case .saving, .sending:
+                        ProgressView().frame(maxWidth: .infinity)
+                    case .preparing:
+                        EmptyView()
+                    }
+                }
+                .frame(minHeight: 50)
+            }
+            .padding(20)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fit = max(fit, ceil($0) + 24) }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .presentationDetents([.height(fit), .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(theme.translucent ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(theme.panel))
         .presentationCornerRadius(theme.modernSheetRadius)

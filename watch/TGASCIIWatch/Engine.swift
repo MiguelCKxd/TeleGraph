@@ -62,6 +62,9 @@ final class Local: @unchecked Sendable {
         FileManager.default.fileExists(atPath: (Bundle.main.resourcePath ?? "") + "/app.zip")
     }
     private let queue = DispatchQueue(label: "tgwatch", qos: .userInitiated)
+    /// 5.1: requests run side by side once Python is up (its event loop interleaves them). On the one start
+    /// queue, a slow one (signing in, a chat over a weak network) held the avatars and the chat list behind it.
+    private let requests = DispatchQueue(label: "tgwatch.requests", qos: .userInitiated, attributes: .concurrent)
     private var started = false  // Accessed only on queue.
 
     private func start() -> Bool {
@@ -82,13 +85,15 @@ final class Local: @unchecked Sendable {
                     continuation.resume(throwing: PhoneError.failed("Python"))
                     return
                 }
-                guard let answer = tgw_request(payload) else {
-                    continuation.resume(throwing: PhoneError.failed("Python"))
-                    return
+                self.requests.async {
+                    guard let answer = tgw_request(payload) else {
+                        continuation.resume(throwing: PhoneError.failed("Python"))
+                        return
+                    }
+                    let text = String(cString: answer)
+                    tgw_free(answer)
+                    continuation.resume(returning: text)
                 }
-                let text = String(cString: answer)
-                tgw_free(answer)
-                continuation.resume(returning: text)
             }
         }
         let data = Data(text.utf8)
@@ -114,19 +119,27 @@ final class Engine: ObservableObject {
     }
     @Published var linked = false        // own connection signed in
     @Published var account = ""
+    /// 5.1: counts the answers saying that the account the screen belongs to is no longer the active one
+    /// (switched on the iPhone, or the watch's own account linked again); the open chats close.
+    @Published private(set) var accountChanges = 0
 
     func request<T: Decodable>(_ body: [String: Any], as type: T.Type) async throws -> T {
         let local = own
         let result: T
-        if local {
-            guard linked && Local.available else {
-                throw PhoneError.failed(L("Vincula la cuenta del reloj en Ajustes.", "Link the watch account in Settings."))
+        do {
+            if local {
+                guard linked && Local.available else {
+                    throw PhoneError.failed(L("Vincula la cuenta del reloj en Ajustes.", "Link the watch account in Settings."))
+                }
+                var request = body
+                request["interface_language"] = WatchLanguage.current
+                result = try await Local.shared.request(request, as: type)
+            } else {
+                result = try await Phone.shared.request(body, as: type)
             }
-            var request = body
-            request["interface_language"] = WatchLanguage.current
-            result = try await Local.shared.request(request, as: type)
-        } else {
-            result = try await Phone.shared.request(body, as: type)
+        } catch PhoneError.failed(let message) where message == PhoneError.accountChangedMessage {
+            accountChanges += 1
+            throw PhoneError.accountChanged
         }
         guard own == local else {
             throw PhoneError.failed(L("La conexión ha cambiado.", "The connection changed."))

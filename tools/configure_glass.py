@@ -26,7 +26,9 @@ NATIVE_APP = ('TGStore.swift', 'TGFolderUnjoined.swift', 'TGSettingsAutoSave.swi
               'TGVideoPlayback.swift',
               # 4.2: the chat folder manager and the QR codes.
               'TGFolderEditor.swift', 'TGQRCode.swift', 'TGAlbum.swift', 'TGReactors.swift',
-              'TGStickerEditor.swift', 'TGStickerMotion.swift', 'TGMessageMenu.swift', 'TGMiniApp.swift', 'TGAIWriter.swift')
+              'TGStickerEditor.swift', 'TGStickerMotion.swift', 'TGMessageMenu.swift', 'TGMiniApp.swift', 'TGAIWriter.swift',
+              # 5.1.1: Telegram's search in the chat.
+              'TGChatSearch.swift')
 
 
 def configure_glass(xcode):

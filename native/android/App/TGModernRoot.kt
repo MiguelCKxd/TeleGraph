@@ -73,13 +73,16 @@ fun TGModernWordmark(modifier: Modifier = Modifier) {
 
 /** Short messages from the core (`toast` events): they slide in from the top and leave alone. */
 @Composable
-fun TGModernToast(store: TGStore, text: String?, modifier: Modifier = Modifier) {
+fun TGModernToast(store: TGStore, text: String?, modifier: Modifier = Modifier, serial: Int = 0) {
     val theme = LocalTGTheme.current
     var shown by remember { mutableStateOf("") }
     if (text != null) shown = text
-    LaunchedEffect(text) {
+    // 5.1: keyed on the serial too: the same text again restarts its three seconds (it was cut short).
+    // 5.1: as the system's snackbars, longer when the person asked Android for more time to read («Time to take action»).
+    val accessibility = androidx.compose.ui.platform.LocalAccessibilityManager.current
+    LaunchedEffect(text, serial) {
         if (text != null) {
-            delay(3_000)
+            delay(accessibility?.calculateRecommendedTimeoutMillis(3_000L, containsText = true, containsControls = true) ?: 3_000L)
             store.dismissToast(text)
         }
     }

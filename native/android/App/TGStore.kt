@@ -18,6 +18,10 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** 5.1: where an account switch made inside the app should land (TGStore.switchKeepingPlace). */
+internal data class TGKeptPlace(val account: String, val tab: String, val settingsTab: TGSettingsTab?, val pushed: Boolean,
+                                val until: Long)
+
 data class TGAccount(
     val key: String,
     val label: String,
@@ -101,6 +105,9 @@ data class TGState(
     val look: Map<String, Any?> = emptyMap(),
     val qr: List<List<Boolean>>? = null,
     val started: Boolean = false,
+    /** 5.1: a reconnection whose new server has not confirmed the owner yet. The screens stay composed under an
+     *  opaque, input-blocking cover; before, `started` went false and the whole home (its navigation) was thrown away. */
+    val verifying: Boolean = false,
     /** Local startup list only. It never gives the live conversation or menus access to a loading session. */
     val cachedChats: Boolean = false,
     val startupRows: List<TGChat> = emptyList(),
@@ -110,6 +117,8 @@ data class TGState(
     /** The last failure of an action of this interface, shown under the form. */
     val failure: String? = null,
     val toast: String? = null,
+    /** 5.1: bumped with every toast, so the same text twice in a row shows again for its full time (it was cut short). */
+    val toastSerial: Int = 0,
     /** Phase 3n: bumped when the texts change language, so the screens draw again. */
     val texts: Int = 0,
     /** Bumped on every account, stage or lock change: answers that arrive later are dropped. */
@@ -138,6 +147,14 @@ class TGStore(
     private var events: Job? = null
     private var resync: Job? = null
     private var startupLoad: Job? = null
+    /** 5.1: the native look asked for after a settings or appearance event, apart from the event stream. */
+    private var lookLoad: Job? = null
+    private var lookText: String? = null
+    /** 5.1: an unlock's synchronization, apart from the event stream. */
+    private var unlockSync: Job? = null
+    /** 5.1: the previous root's flush; this store starts once it is done (TGNativeRoot). */
+    internal var startGate: Job? = null
+    private var gated: Job? = null
 
     /** The chat list (phase 2a): follows the account and the lock of this store. */
     val peerPalette: TGPeerPalette get() = state.value.peerPalette
@@ -186,6 +203,16 @@ class TGStore(
     fun expectExternal(seconds: Int = 120) = launch { runCatching { api.expectExternal(seconds = seconds) } }
 
     fun start() {
+        // 5.1: the interface is drawn at once; only the store waits for the previous root's flush (TGNativeRoot used
+        // to wait before setContent, leaving a transparent view over the unloaded web view).
+        startGate?.takeIf { it.isActive }?.let { gate ->
+            if (gated?.isActive != true) gated = scope.launch {
+                gate.join()
+                startGate = null
+                start()
+            }
+            return
+        }
         if (events != null) return
         listen()
         resync = scope.launch { synchronize(first = true) }
@@ -224,19 +251,30 @@ class TGStore(
             // unverified content is visible independently of HTTP retries and read timeouts.
             if (reconnecting) this.launch {
                 delay(1_000)
-                if (connection === client.connectionKey && client.awaitingOwner) {
-                    mutable.update { it.copy(started = false) }
-                }
+                if (connection === client.connectionKey && client.awaitingOwner) unverified()
             }
             client.events(reconnecting).collect { event ->
-                if (connection === client.connectionKey) receive(event)
+                // 5.1: one event a model could not read ended the collection, and with it every later event (a lock,
+                // a new message, the stage) until the app restarted. It is skipped and the stream goes on.
+                if (connection === client.connectionKey) try {
+                    receive(event)
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                }
             }
         }
     }
 
+    /** 5.1: content of a server that has not confirmed its owner is covered (TGRoot), not thrown away. */
+    private fun unverified() = mutable.update { if (it.started) it.copy(verifying = true) else it }
+
     fun stop() {
+        gated?.cancel()
         resync?.cancel()
         startupLoad?.cancel()
+        lookLoad?.cancel()
+        unlockSync?.cancel()
+        lookText = null
         mutable.update { it.copy(cachedChats = false, startupRows = emptyList(), startupPeer = null) }
         events?.cancel()
         events = null
@@ -273,7 +311,7 @@ class TGStore(
                 }
                 if (connection !== client.connectionKey) return
                 if (current.revision != state.value.revision) return@repeat
-                mutable.update { it.copy(started = true) }
+                mutable.update { it.copy(started = true, verifying = false) }
                 if (reconnecting) windows.reconnected()
                 if (first || reconnecting) launch { notices.route() }
                 return
@@ -284,7 +322,11 @@ class TGStore(
         }
         // After repeated failures to verify a new server, fall back to the existing startup
         // screen until a valid snapshot arrives. Never show an unverified owner's chat.
-        if (connection === client.connectionKey) mutable.update { it.copy(started = !client.awaitingOwner) }
+        // 5.1: an app already started keeps its screens under the cover instead of losing them.
+        if (connection === client.connectionKey) {
+            if (client.awaitingOwner && state.value.started) unverified()
+            else mutable.update { it.copy(started = !client.awaitingOwner) }
+        }
     }
 
     private fun followAccount() {
@@ -303,14 +345,29 @@ class TGStore(
         strings = values.keys().asSequence().mapNotNull { key -> (values.opt(key) as? String)?.let { key to it } }.toMap()
     }
 
-    private suspend fun loadLook() {
+    private suspend fun loadLook(revision: Int? = null) {
         val look = runCatching { api.nativeLook() as? JSONObject }.getOrNull() ?: return
+        // 5.1: toMap() keeps nested JSONObjects, which compare by identity, so every load published an unequal
+        // state and recomposed the whole home (and rebuilt TGTheme) for the same look. An unchanged look is skipped.
+        val text = look.toString()
+        if (text == lookText) return
+        if (revision != null && state.value.revision != revision) return
+        lookText = text
         mutable.update { it.copy(look = look.toMap()) }
+    }
+
+    /** 5.1: «settings» and «appearance» awaited the look inside the event stream, so the events after them
+     *  arrived late and then in a burst. It is asked for apart; a newer request replaces an older one. */
+    private fun refreshLookLater() {
+        val revision = state.value.revision
+        lookLoad?.cancel()
+        lookLoad = scope.launch { loadLook(revision) }
     }
 
     private fun adopt(snapshot: JSONObject) {
         client.confirmed()
         val before = state.value.account
+        val startupRows = state.value.startupRows
         if (snapshot.optBoolean("locked") || (if (snapshot.isNull("account")) null else snapshot.optString("account")) != before) {
             notices.clear()
             qrCode.value = null
@@ -358,6 +415,12 @@ class TGStore(
             )
         }
         tgDateLocale = tgLocaleOf(state.value.language)
+        // 5.1: the cached rows went with the startup list and the live list started from «Cargando...»; the live
+        // list of the same account now starts from them until its own rows arrive.
+        val now = state.value
+        if (now.stage == TGStage.READY && !now.locked && before != null && now.account == before && startupRows.isNotEmpty()) {
+            chats.seed(before, startupRows)
+        }
         followStartup()
     }
 
@@ -444,12 +507,16 @@ class TGStore(
                 if (value) calls.follow()
                 startupLoad?.cancel()
                 if (value) notices.clear()
+                unlockSync?.cancel()
                 if (value) {
                     qrCode.value = null
                     folderLink.value = null
                     conversation.close()
                     chats.clear()
-                } else synchronize()
+                } else {
+                    // 5.1: awaited here, it held every later event until the whole state had come back.
+                    unlockSync = scope.launch { synchronize() }
+                }
             }
             "accounts" -> mutable.update { it.copy(accounts = accounts(event.data)) }
             "news_settings" -> {
@@ -475,13 +542,13 @@ class TGStore(
                 }
                 chats.follow()
                 conversation.follow()
-                loadLook()
+                refreshLookLater()
             }
             "appearance" -> {
                 if (event.account == null || event.account == state.value.account) windows.follow(event.data as? JSONObject)
                 // Phase 3l: the account's chat backgrounds come with it.
                 if (event.account == null || event.account == state.value.account) (event.data as? JSONObject)?.let(wallpapers::update)
-                loadLook()
+                refreshLookLater()
             }
             "connection" -> {
                 val was = state.value.connection
@@ -498,10 +565,8 @@ class TGStore(
                 }
                 mutable.update { it.copy(qr = matrix) }
             }
-            "toast" -> (event.data as? JSONObject)?.optString("text")?.takeIf { it.isNotEmpty() }
-                ?.let { text -> mutable.update { it.copy(toast = text) } }
-            "status" -> (event.data as? JSONObject)?.optString("text")?.takeIf { it.isNotEmpty() }
-                ?.let { text -> mutable.update { it.copy(toast = text) } }
+            "toast" -> (event.data as? JSONObject)?.optString("text")?.takeIf { it.isNotEmpty() }?.let(::showToast)
+            "status" -> (event.data as? JSONObject)?.optString("text")?.takeIf { it.isNotEmpty() }?.let(::showToast)
             "message_notice" -> notices.receive(event.data)
             "notice_revoked" -> notices.revoked(event.data)
             "notification_route" -> launch { notices.route() }
@@ -549,7 +614,11 @@ class TGStore(
      */
     suspend fun perform(work: suspend () -> Any?): Result<Any?> {
         val started = state.value.revision
-        mutable.update { it.copy(busy = true, failure = null) }
+        // 5.1: busy was set after the step had been dispatched, so two quick taps could send a sign-in or an
+        // unlock twice. It is checked and set in one step; a second one while the first runs is dropped.
+        var claimed = false
+        mutable.update { if (it.busy) { claimed = false; it } else { claimed = true; it.copy(busy = true, failure = null) } }
+        if (!claimed) return Result.failure(IllegalStateException("busy"))
         val current = { state.value.revision == started || state.value.stage != TGStage.READY }
         return try {
             val answer = work()
@@ -562,7 +631,7 @@ class TGStore(
             }
             val text = when (error) {
                 is TGClientError.Core -> error.message
-                is TGClientError.Reconnecting -> t("Conectando...")
+                is TGClientError.Reconnecting, is TGClientError.ServerChanged -> t("Conectando...")
                 else -> null
             } ?: t("Error")
             mutable.update { if (current()) it.copy(busy = false, failure = text) else it.copy(busy = false) }
@@ -575,7 +644,7 @@ class TGStore(
         mutable.update { if (text == null || it.toast == text) it.copy(toast = null) else it }
 
     /** A short note over the screens (the chat list's actions report here). */
-    fun showToast(text: String) = mutable.update { it.copy(toast = text) }
+    fun showToast(text: String) = mutable.update { it.copy(toast = text, toastSerial = it.toastSerial + 1) }
 
     /** A haptic tap of the interface (quiet when animations are off). */
     fun play(kind: TGHaptic) { if (hapticsOn) haptic(kind) }
@@ -599,6 +668,34 @@ class TGStore(
     suspend fun retry() { perform { api.retry() } }
     suspend fun select(account: TGAccount) { perform { api.accountSelect(key = account.key) } }
 
+    /** 5.1: an account chosen from inside the app (Settings' «Usar», the Settings tab's menu): the new account opens on
+     *  the bottom tab, and the section of Settings, that were on screen, instead of the chats and «Apariencia». A
+     *  switch from anywhere else (a notification, the chooser at startup) still starts at the chats. */
+    suspend fun switchKeepingPlace(account: TGAccount, settingsTab: TGSettingsTab? = null, pushed: Boolean = false) {
+        keptPlace = TGKeptPlace(account.key, homeTab, settingsTab, pushed, System.currentTimeMillis() + 15_000)
+        select(account)
+    }
+
+    /** 5.1: the bottom tab on screen (its name), kept up to date by the home screen. Main thread only. */
+    internal var homeTab: String = ""
+    private var keptPlace: TGKeptPlace? = null
+
+    /** 5.1: where the home of [account] should open after [switchKeepingPlace] (for a few seconds, should the home be
+     *  composed twice on the way): the tab's name; null otherwise. */
+    internal fun keptTab(account: String?): String? {
+        val place = keptPlace?.takeIf { it.account == account && it.until > System.currentTimeMillis() } ?: return null
+        return place.tab.ifEmpty { null }
+    }
+
+    /** 5.1: the section of Settings to open on after [switchKeepingPlace] (taken once): of Settings as a bottom tab, or
+     *  ([pushed]) of the Settings screen that was over the list, which the home opens again. */
+    internal fun keptSettingsTab(account: String?, pushed: Boolean): TGSettingsTab? {
+        val place = keptPlace?.takeIf { it.account == account && it.pushed == pushed && it.until > System.currentTimeMillis() }
+            ?: return null
+        keptPlace = place.copy(settingsTab = null)
+        return place.settingsTab
+    }
+
     suspend fun choose(account: TGAccount, ask: Boolean) {
         if (perform { api.chooseAccount(key = account.key, ask = ask) }.isSuccess) {
             mutable.update { it.copy(stage = TGStage.LOADING) }
@@ -613,10 +710,34 @@ class TGStore(
         if (perform { api.unlockBiometric() }.isSuccess) opened()
     }
 
-    private suspend fun opened() {
+    private fun opened() {
         play(TGHaptic.SUCCESS)
         mutable.update { it.copy(locked = false, revision = it.revision + 1) }
-        synchronize()
+        // 5.1: synchronized in the lock screen's own scope, which goes with that screen on the next frame: the
+        // synchronization was cancelled, and the core's «lock» event, arriving after, was ignored as already open.
+        // It runs in the store's scope now, as the event's own does.
+        unlockSync?.cancel()
+        unlockSync = scope.launch { synchronize() }
+    }
+
+    // ---- 5.1: the bottom tabs' models
+
+    /** 5.1: switching bottom tabs threw the tab's model away (key(shownTab)), so each return reloaded it from
+     *  nothing. The models of the tabs live here per account, as [newsByAccount] does, and go with a lock or
+     *  another account. Main thread only. */
+    private val tabModels = mutableMapOf<String, Any>()
+    private var tabOwner: String? = null
+
+    @Suppress("UNCHECKED_CAST")
+    internal fun <T : Any> tabModel(kind: String, make: () -> T): T {
+        val now = state.value
+        val owner = if (now.locked) null else now.account
+        if (owner != tabOwner) {
+            tabModels.clear()
+            tabOwner = owner
+        }
+        if (owner == null) return make()
+        return tabModels.getOrPut(kind, make) as T
     }
 
     /**
@@ -1027,7 +1148,21 @@ class TGStore(
             "sending a file…", "choosing a sticker…", "playing a game…", "sending a location…", "choosing a contact…",
             "sending media…", "Folder tags in the chat list", "Bottom tabs", "Transparent mode (Modern)",
             // 5.0.1: the top of a chat.
-            "Loading earlier messages…", "Beginning of the conversation", "Compact chat list",
+            "Loading earlier messages…", "Beginning of the conversation", "Compact chat list", "Reload", "Retry",
+            // 5.1: the chat list's spoken labels.
+            "Secret chat", "1 unread message", "%d unread messages", "Unread mentions", "Unread reactions",
+            // 5.1: why a chat has no composer (send_rules.py).
+            "Only admins can post in this channel.", "Sending messages is not allowed in this group.",
+            "The admins of this group restricted you from writing here.", "You cannot send messages to this chat.",
+            // 5.1: where a chat opens when it has unread messages.
+            "Unread messages",
+            // 5.1: a bot's reply keyboard under the composer.
+            "Bot keyboard",
+            // 5.1.1: «Tamaño de los chats» and the margin bands.
+            "Chat size (%)", "Margin bands", "No bands", "Top", "Bottom", "Top and bottom",
+            // 5.1.1: Telegram's search in the chat and the option that keeps the old one.
+            "Classic in-chat search", "{current} of {total}", "No results", "Previous result", "Next result",
+            "Show results as a list", "Show results in the chat", "Jump to date",
         )
     }
 }

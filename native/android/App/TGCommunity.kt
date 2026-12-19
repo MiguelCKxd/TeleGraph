@@ -582,14 +582,16 @@ class TGMembers(private val store: TGStore, val peer: Long, val tabs: List<Pair<
 
     fun search(query: String) {
         mutable.update { it.copy(query = query) }
-        reload()
+        // 5.1: each letter emptied the list into «Cargando...» until the answer came; the rows stay until then.
+        reload(keep = true)
     }
 
-    /** The first page again, a moment later (app.js: 220 ms after the last change). */
-    fun reload(wait: Long = 220) {
+    /** The first page again, a moment later (app.js: 220 ms after the last change); [keep] leaves the rows
+     *  shown until it comes (a search, or the list again after a change), not a tab of other people. */
+    fun reload(wait: Long = 220, keep: Boolean = false) {
         waiting?.cancel()
         val mine = ++generation
-        mutable.update { it.copy(items = null, more = false, next = 0, failed = null, loading = true) }
+        mutable.update { it.copy(items = if (keep) it.items else null, more = false, next = 0, failed = null, loading = true) }
         waiting = store.launchJob {
             delay(wait)
             load(0, mine)

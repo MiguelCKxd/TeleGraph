@@ -57,6 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
@@ -89,16 +90,24 @@ internal fun rememberAttach(store: TGStore, voice: () -> Unit, compose: (TGAttac
     val scope = rememberCoroutineScope()
     var editor by remember { mutableStateOf<TGAttachment?>(null) }
     editor?.let { photo -> TGPhotoEditor(store, photo) { editor = null } }
+    // 5.1: one picker at a time: a quick second tap raised a second one over the first.
+    var picking by remember { mutableStateOf(false) }
     return { kind ->
         when {
             kind == TGAttachKind.VOICE -> voice()
             kind.composes -> compose(kind)
-            else -> scope.launch {
-                val chat = store.conversation
-                val wasEmpty = chat.state.value.attachments.isEmpty()
-                if (chat.pick(kind.wire) && wasEmpty && (kind == TGAttachKind.GALLERY || kind == TGAttachKind.CAMERA)) {
-                    // Albums keep their composer and the edit button on each thumbnail.
-                    editor = chat.state.value.attachments.singleOrNull()?.takeIf { it.isPhoto }
+            picking -> {}
+            else -> {
+                picking = true
+                scope.launch {
+                    try {
+                        val chat = store.conversation
+                        val wasEmpty = chat.state.value.attachments.isEmpty()
+                        if (chat.pick(kind.wire) && wasEmpty && (kind == TGAttachKind.GALLERY || kind == TGAttachKind.CAMERA)) {
+                            // Albums keep their composer and the edit button on each thumbnail.
+                            editor = chat.state.value.attachments.singleOrNull()?.takeIf { it.isPhoto }
+                        }
+                    } finally { picking = false }
                 }
             }
         }
@@ -110,8 +119,13 @@ internal fun rememberAttach(store: TGStore, voice: () -> Unit, compose: (TGAttac
 private fun TGAttachmentThumbnail(store: TGStore, attachment: TGAttachment, side: Dp, shape: Shape) {
     val theme = LocalTGTheme.current
     val url = store.client.resource("/staged", mapOf("key" to attachment.key))
-    val picture by produceState(mediaCache.get(url), url) {
-        if (value == null) value = fetchImage(url)?.also { mediaCache.put(url, it) }
+    // 5.1: the thumbnail used to decode the staged camera photo at 2048 px (~48 MB, more than the whole
+    // shared media cache), evicting every picture of the chat. Decode it at twice the shown size, under
+    // its own cache key so a full-size decode of the same address never gets this small copy.
+    val maxSide = with(LocalDensity.current) { (side.toPx() * 2).toInt().coerceIn(64, 512) }
+    val memory = "thumb$maxSide|$url"
+    val picture by produceState(mediaCache.get(memory), memory) {
+        if (value == null) value = fetchImage(url, maxSide)?.also { mediaCache.put(memory, it) }
     }
     var editing by remember(attachment.key) { mutableStateOf(false) }
     IconButton({ editing = true }) {

@@ -83,7 +83,10 @@ public final class TGForums: ObservableObject {
         guard let peer else { return }
         revision += 1
         let token = revision
-        busy = true
+        // 5.1: the mark goes when this call ends, also when a newer one (a refresh, another search) took over;
+        // it stayed on, and «Cargar más» stayed disabled, until the forum was opened again.
+        begin()
+        defer { end() }
         do {
             let page = try await api.forumTopics(peer: Self.number(peer), query: .string(query.trimmingCharacters(in: .whitespaces)),
                                                  account: account.map(JSONValue.string), openView: opening ? true : nil)
@@ -97,8 +100,11 @@ public final class TGForums: ObservableObject {
             failed = message(error) ?? failed
             if topics == nil { topics = [] }
         }
-        busy = false
     }
+
+    private var calls = 0
+    private func begin() { calls += 1; if !busy { busy = true } }
+    private func end() { calls = max(0, calls - 1); if calls == 0, busy { busy = false } }
 
     private func adopt(_ page: JSONValue) {
         topics = TGForumTopic.list(page["topics"])
@@ -112,7 +118,8 @@ public final class TGForums: ObservableObject {
         guard let peer, more, !busy, let cursor else { return }
         revision += 1
         let token = revision
-        busy = true
+        begin()
+        defer { end() }
         do {
             let page = try await api.forumTopics(peer: Self.number(peer), query: .string(query.trimmingCharacters(in: .whitespaces)),
                                                  cursor: cursor, account: account.map(JSONValue.string))
@@ -126,7 +133,6 @@ public final class TGForums: ObservableObject {
             guard current(peer, token) else { return }
             store.toast = message(error) ?? store.toast
         }
-        busy = false
     }
 
     /// Something changed in the forum (the core's `forum_topics`): the first page again, keeping the
@@ -253,16 +259,19 @@ struct TGTopicIcon: View {
     var square = false
 
     var body: some View {
-        let colour = Color(hex: String(format: "#%06x", (topic.iconColor ?? 0x6fb9f0) & 0xffffff))
+        let hex = String(format: "#%06x", (topic.iconColor ?? 0x6fb9f0) & 0xffffff)
         if let id = topic.iconEmoji, !id.isEmpty && id != "0" {
             TGStickerImage(store: store, id: id, emoji: "#", side: size).accessibilityHidden(true)
         } else {
-            fallback(colour)
+            fallback(hex)
         }
     }
 
-    private func fallback(_ colour: Color) -> some View {
-        Text("#").font(.system(size: size * 0.55, weight: .bold, design: .monospaced)).foregroundStyle(.white)
+    private func fallback(_ hex: String) -> some View {
+        let colour = Color(hex: hex)
+        // 5.1: black on Telegram's pale topic colours (yellow, light green), where white «#» could not be seen.
+        return Text("#").font(.system(size: size * 0.55, weight: .bold, design: .monospaced))
+            .foregroundStyle(TGTheme.gradientInk([hex]))
             .frame(width: size, height: size)
             .background(colour, in: square ? AnyShape(Rectangle()) : AnyShape(Circle()))
             .accessibilityHidden(true)
@@ -623,6 +632,7 @@ struct TGTopicPromptSheet: View {
         busy = true
         problem = nil
         store.toast = nil
+        store.status.held += 1
         Task {
             var done = false
             var made: TGForumTopic?
@@ -635,6 +645,11 @@ struct TGTopicPromptSheet: View {
             case .delete(let topic): done = await forums.manage(topic, "delete", in: peer)
             }
             busy = false
+            if !done, let toast = store.toast {
+                problem = toast
+                store.toast = nil
+            }
+            store.status.held -= 1
             if done {
                 close()
                 if let made {
@@ -642,9 +657,6 @@ struct TGTopicPromptSheet: View {
                     try? await Task.sleep(nanoseconds: 450_000_000)
                     created(made)
                 }
-            } else if let toast = store.toast {
-                problem = toast
-                store.toast = nil
             }
         }
     }
@@ -710,8 +722,7 @@ struct TGTopicPromptSheet: View {
             .disabled(!ready)
         }
         .padding(20)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .presentationDetents([.height(deleting ? 230 : 250)])
+        .tgFittedDetent(deleting ? "forum-topic-delete" : "forum-topic", fallback: deleting ? 230 : 250)
         .presentationDragIndicator(.visible)
         .presentationBackground(theme.translucent ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(theme.panel))
         .presentationCornerRadius(theme.modernSheetRadius)

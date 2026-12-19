@@ -85,9 +85,9 @@ public enum TGContactForm: Identifiable, Hashable {
 public final class TGContacts: ObservableObject {
     unowned let store: TGStore
     /// Sorted by name, as the core lists them; nil until they arrive.
-    @Published public private(set) var items: [TGContact]?
+    @Published public private(set) var items: [TGContact]? { didSet { shown = nil } }
     @Published public private(set) var failed: String?
-    @Published public var query = ""
+    @Published public var query = "" { didSet { if query != oldValue { shown = nil } } }
     /// The contacts chosen for a group or a card; an empty set while «Nuevo grupo» waits for them.
     @Published public private(set) var selection: Set<Int64>?
     /// The form on screen; the home presents it.
@@ -103,20 +103,36 @@ public final class TGContacts: ObservableObject {
         self.store = store
     }
 
-    public var visible: [TGContact] { (items ?? []).filter { $0.matches(query) } }
+    /// 5.1: every render of the screens filtered all the contacts again; kept until the contacts or the search change.
+    private var shown: [TGContact]?
+
+    public var visible: [TGContact] {
+        if let shown { return shown }
+        let rows = (items ?? []).filter { $0.matches(query) }
+        shown = rows
+        return rows
+    }
 
     /// Another account, the lock or signing out: nothing of the previous one stays.
     func follow() {
         guard owner != store.account || ownerRevision != store.revision else { return }
         items = nil
         failed = nil
-        query = ""
-        selection = nil
-        form = nil
-        opening = nil
+        // 5.1: the same account going on (its saved chats, then ready) keeps a form being filled in: «Nuevo grupo»
+        // opened during a start from the saved chats closed on its own, with what was typed, when the account was ready.
+        let sameAccount = owner != nil && owner == store.account && !store.locked
+        if !sameAccount {
+            query = ""
+            selection = nil
+            form = nil
+            opening = nil
+        }
         owner = store.account
         ownerRevision = store.revision
     }
+
+    /// What the screens' load follows: another account, or the same one after a lock, asks again.
+    static func session(_ store: TGStore) -> String { "\(store.account ?? ""):\(store.revision)" }
 
     private func live(_ account: String, _ revision: Int) -> Bool {
         store.account == account && store.revision == revision && !store.locked
@@ -288,7 +304,9 @@ extension EnvironmentValues {
 @available(iOS 17.0, *)
 struct TGContactsScreen: View {
     @ObservedObject var store: TGStore
-    @ObservedObject var chats: TGChatList
+    /// 5.1: observed before, so every change of any chat re-rendered (and re-filtered) the whole contacts screen;
+    /// it is only read for a row's chat (its photo) and to open one.
+    let chats: TGChatList
     @ObservedObject var contacts: TGContacts
     @Environment(\.tgTheme) private var theme
     @Environment(\.dismiss) private var dismiss
@@ -329,7 +347,9 @@ struct TGContactsScreen: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .task { await contacts.load() }
+        // 5.1: once for the screen, so another account (or a lock) emptied the contacts and an answer still on its
+        // way was dropped, leaving «Cargando...» for good. Now asked again for each account and session.
+        .task(id: TGContacts.session(store)) { await contacts.load() }
         .confirmationDialog(question?.text ?? "", isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }),
                             titleVisibility: .visible, presenting: question) { asked in
             Button(store.t("Confirm")) { Task { await asked.action() } }
@@ -523,7 +543,8 @@ private extension View {
 @available(iOS 17.0, *)
 struct TGModernContactsScreen: View {
     @ObservedObject var store: TGStore
-    @ObservedObject var chats: TGChatList
+    /// 5.1: not observed, as in «Clásico»: any chat's change re-rendered and re-filtered every contact.
+    let chats: TGChatList
     @ObservedObject var contacts: TGContacts
     @Environment(\.tgTheme) private var theme
     @Environment(\.tgNavigate) private var navigate
@@ -575,7 +596,8 @@ struct TGModernContactsScreen: View {
         }
         .animation(theme.spring, value: contacts.selection == nil)
         .refreshable { await contacts.load() }
-        .task { await contacts.load() }
+        // 5.1: asked again for each account and session (see TGContactsScreen).
+        .task(id: TGContacts.session(store)) { await contacts.load() }
         .confirmationDialog(question?.text ?? "", isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }),
                             titleVisibility: .visible, presenting: question) { asked in
             Button(store.t("Confirm")) { Task { await asked.action() } }
@@ -784,6 +806,8 @@ struct TGContactFormSheet: View {
         Group {
             if modern { modernBody } else { classicBody }
         }
+        // 5.1: not swiped away while «Create» or «Save» runs (the group was made anyway and opened later, unasked).
+        .interactiveDismissDisabled(busy)
         .task {
             // After the sheet has risen: focusing during its animation may leave the keyboard down.
             try? await Task.sleep(nanoseconds: 450_000_000)
@@ -817,6 +841,8 @@ struct TGContactFormSheet: View {
                             .submitLabel(index == fields.count - 1 ? .done : .next)
                             .onSubmit { if index == fields.count - 1 { submit() } else { focused = index + 1 } }
                             .disabled(busy)
+                            // 5.1: VoiceOver names the field (it said «text field»).
+                            .accessibilityLabel(label)
                     }
                 }
                 if forumOption {
@@ -883,6 +909,7 @@ struct TGContactFormSheet: View {
         busy = true
         problem = nil
         store.toast = nil
+        store.status.held += 1
         Task {
             let done: Bool
             switch form {
@@ -902,6 +929,7 @@ struct TGContactFormSheet: View {
                 problem = toast
                 store.toast = nil
             }
+            store.status.held -= 1
         }
     }
 }

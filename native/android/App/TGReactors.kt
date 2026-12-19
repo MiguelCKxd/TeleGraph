@@ -79,11 +79,18 @@ internal fun TGReactorsSheet(
     var failure by remember { mutableStateOf<String?>(null) }
     var pack by remember { mutableStateOf<String?>(null) }
     val total = tool.reactions.sumOf { it.count }
+    // 5.1: one tab per reaction: the same one twice crashed the row of tabs (two items with one key).
+    val tabs = remember(tool.reactions) { tool.reactions.distinctBy { it.value } }
+    // 5.1: the request on its way. Switching tabs quickly left the list blank: the new tab's load returned because
+    // the old one was still loading, and the old one's answer was then dropped as stale. A new tab now cancels
+    // the old request and asks for its own; only «more» waits for one already on its way.
+    var request by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val load: (Boolean) -> Unit = load@{ more ->
-        if (loading) return@load
+        if (more && loading) return@load
+        request?.cancel()
         loading = true
         val value = shown
-        scope.launch {
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 val (page, after) = store.conversation.reactors(tool.id, value.ifEmpty { null }, if (more) next else null)
                 if (value == shown) {
@@ -95,11 +102,16 @@ internal fun TGReactorsSheet(
                 }
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
-                failure = (error as? TGClientError.Core)?.message ?: store.t("Error")
+                if (value == shown) failure = (error as? TGClientError.Core)?.message ?: store.t("Error")
             } finally {
-                loading = false
+                if (request === kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]) {
+                    loading = false
+                    request = null
+                }
             }
         }
+        request = job
+        job.start()
     }
     LaunchedEffect(shown) {
         pack = null
@@ -117,6 +129,7 @@ internal fun TGReactorsSheet(
             shown = value
             people = emptyList()
             next = null
+            failure = null
         }
     }
     val body: @Composable () -> Unit = {
@@ -124,7 +137,7 @@ internal fun TGReactorsSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item { TGReactorsTab(store, "", total, shown.isEmpty(), modern) { choose("") } }
-                items(tool.reactions, key = { it.value }) { reaction ->
+                items(tabs, key = { it.value }) { reaction ->
                     TGReactorsTab(store, reaction.value, reaction.count, shown == reaction.value, modern) { choose(reaction.value) }
                 }
             }
@@ -135,7 +148,17 @@ internal fun TGReactorsSheet(
                         then { store.conversation.showTool(TGMessageTool.Pack(shown, custom = true)) }
                     }.padding(vertical = 4.dp))
             }
-            failure?.let { Text(it, style = theme.small(0.85f, theme.danger)) }
+            // 5.1: a list that failed can be asked for again (it stayed empty, or stopped half way, for good).
+            failure?.let { problem ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(problem, style = theme.small(0.85f, theme.danger), modifier = Modifier.weight(1f))
+                    Text(store.t("Reintentar"), style = theme.small(0.85f, theme.strong),
+                        modifier = Modifier.clip(theme.buttonShape).clickable(role = Role.Button) {
+                            failure = null
+                            load(people.isNotEmpty() && next != null)
+                        }.padding(horizontal = 6.dp, vertical = 4.dp))
+                }
+            }
             if (people.isEmpty() && failure == null && loading) Text(store.t("Cargando..."), style = theme.small(0.85f, theme.muted))
             LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(people, key = { "${it.peer}·${it.value}" }) { person ->

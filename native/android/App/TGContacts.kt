@@ -91,7 +91,10 @@ data class TGContactsState(
     /** Where a form leads once it has gone (a new chat, a group, a person found by username). */
     val opening: TGContactsOpening? = null,
 ) {
-    val visible: List<TGContact> get() = items.orEmpty().filter { it.matches(query) }
+    // 5.1: filtered once per state; it was filtered again on every recomposition of the list (a selection, a toast).
+    val visible: List<TGContact> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (query.isEmpty()) items.orEmpty() else items.orEmpty().filter { it.matches(query) }
+    }
 }
 
 class TGContacts(private val store: TGStore, private val scope: CoroutineScope) {
@@ -131,7 +134,10 @@ class TGContacts(private val store: TGStore, private val scope: CoroutineScope) 
         try {
             val answer = api.contacts()
             if (!live(account, revision)) return
-            mutable.update { it.copy(items = TGContact.list(answer), failed = null) }
+            // 5.1: a long address book was parsed on the main thread, and the list stuttered as it opened.
+            val items = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { TGContact.list(answer) }
+            if (!live(account, revision)) return
+            mutable.update { it.copy(items = items, failed = null) }
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             if (!live(account, revision)) return

@@ -77,6 +77,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -149,6 +150,14 @@ private val QR_DEFAULT = listOf(Color(0xFF3A3A3C), Color(0xFF1C1C1E))
 
 private fun tgQRColour(value: String): Color? = runCatching { Color(android.graphics.Color.parseColor(value)) }.getOrNull()
 
+/** 5.1: a gradient needs two colours; a pair the core sent with one (or one unreadable) crashed the screen and the
+ *  saved picture. One colour is used twice; none falls back to [fallback]. */
+private fun List<Color>.gradientOr(fallback: List<Color>): List<Color> = when (size) {
+    0 -> fallback
+    1 -> listOf(this[0], this[0])
+    else -> this
+}
+
 /** One code and what its screen does. */
 class TGQRModel(val store: TGStore, val peer: Long?) {
     private val owner = store.state.value.account
@@ -164,13 +173,15 @@ class TGQRModel(val store: TGStore, val peer: Long?) {
     val patterns = mutableStateOf<Map<String, ImageBitmap>>(emptyMap())
     val gifts = mutableStateOf<List<JSONObject>?>(null)
     val busy = mutableStateOf(false)
+    /** 5.1: the code could not be read; the screen offers «Reintentar» instead of a spinner for ever. */
+    val failed = mutableStateOf(false)
     private val current get() = store.state.value.account == owner
 
     /** The two colours of the background, from the top. */
     val gradient: List<Color> get() {
         val chosen = style.value
         when (chosen?.kind) {
-            "color", "emoji" -> colors.value.getOrNull(chosen.color)?.let { return it }
+            "color", "emoji" -> colors.value.getOrNull(chosen.color)?.takeIf { it.isNotEmpty() }?.let { return it.gradientOr(QR_DEFAULT) }
             "gift" -> {
                 // The first gift gives the colours.
                 val values = chosen.gifts.firstOrNull()?.optJSONArray("colors").strings().mapNotNull(::tgQRColour)
@@ -182,9 +193,11 @@ class TGQRModel(val store: TGStore, val peer: Long?) {
     }
 
     suspend fun load() {
+        failed.value = false
         try {
-            val value = store.client.api.qrCode(peer = peer ?: JSONObject.NULL) as? JSONObject ?: return
+            val value = store.client.api.qrCode(peer = peer ?: JSONObject.NULL) as? JSONObject
             if (!current) return
+            if (value == null) { failed.value = true; return }
             link.value = value.optString("link")
             label.value = value.optString("label")
             val rows = value.optJSONArray("matrix") ?: JSONArray()
@@ -200,6 +213,8 @@ class TGQRModel(val store: TGStore, val peer: Long?) {
             loadPattern()
         } catch (error: Exception) {
             if (error is kotlinx.coroutines.CancellationException) throw error
+            if (!current) return
+            failed.value = true
             store.showToast(tgFailure(store, error))
             store.play(TGHaptic.ERROR)
         }
@@ -255,9 +270,14 @@ class TGQRModel(val store: TGStore, val peer: Long?) {
         busy.value = true
         val file = File(folder, "qr-${UUID.randomUUID()}.jpg")
         try {
-            val poster = tgQRPoster(this)
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                file.outputStream().use { poster.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            // 5.1: drawing the 1080 × 1920 picture took the main thread (a frozen frame on each «Save» or «Share…»).
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                val poster = tgQRPoster(this@TGQRModel)
+                try {
+                    file.outputStream().use { poster.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                } finally {
+                    poster.recycle()
+                }
             }
             val answer = store.client.upload(file, "qr-code.jpg") as? JSONObject
             val key = answer?.optJSONObject("result")?.optString("key")?.takeIf { it.isNotEmpty() } ?: throw IllegalStateException()
@@ -504,7 +524,8 @@ internal fun rememberScanPerson(store: TGStore): () -> Unit {
 /** A round button of the screen. */
 @Composable
 private fun QRRound(description: String, side: Int = 50, click: () -> Unit, content: @Composable () -> Unit) {
-    Box(Modifier.size(side.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.18f)).clickable(onClick = click)
+    // 5.1: announced as buttons by TalkBack (the round controls had no role).
+    Box(Modifier.size(side.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.18f)).clickable(role = Role.Button, onClick = click)
         .semantics { contentDescription = description }, contentAlignment = Alignment.Center) { content() }
 }
 
@@ -531,7 +552,7 @@ fun TGQRScreen(store: TGStore, request: TGQRRequest, modern: Boolean, close: () 
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     QRRound(t("Close"), 44, close) { Icon(Icons.Filled.Close, null, tint = Color.White) }
                     Spacer(Modifier.weight(1f))
-                    Box(Modifier.height(44.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.18f)).clickable {
+                    Box(Modifier.height(44.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.18f)).clickable(role = Role.Button) {
                         scope.launch {
                             tgScanQR(store, { text, action -> question = text to action }, openLink) { chat ->
                                 close()
@@ -545,6 +566,10 @@ fun TGQRScreen(store: TGStore, request: TGQRRequest, modern: Boolean, close: () 
                 Spacer(Modifier.weight(1f))
                 if (model.loaded.value) {
                     TGQRCard(model, Modifier.align(Alignment.CenterHorizontally).width(if (panel == null) 300.dp else 220.dp))
+                } else if (model.failed.value) {
+                    TextButton({ scope.launch { model.load() } }, Modifier.align(Alignment.CenterHorizontally)) {
+                        Text(t("Reintentar"), color = Color.White, fontSize = 17.sp)
+                    }
                 } else CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally), color = Color.White)
                 Spacer(Modifier.weight(1f))
                 panel?.let { QRPanel(store, model, it, openLink, { next -> scope.launch { model.choose(next) } }) { gift -> scope.launch { model.toggle(gift) } } }
@@ -620,7 +645,7 @@ private fun QRChosenEmoji(store: TGStore, model: TGQRModel, remove: (TGQRMark) -
         .padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         val emojis = model.style.value?.emojis.orEmpty()
         emojis.forEach { mark ->
-            Box(Modifier.size(38.dp).clickable { remove(mark) }.semantics { contentDescription = store.t("Remove emoji") + " " + mark.emoji },
+            Box(Modifier.size(38.dp).clickable(role = Role.Button) { remove(mark) }.semantics { contentDescription = store.t("Remove emoji") + " " + mark.emoji },
                 contentAlignment = Alignment.Center) {
                 if (mark.id != null) TGStickerImage(store, mark.id, mark.emoji, 26.dp, client = model.client)
                 else TGReactionEmoji(store, mark.emoji, androidx.compose.ui.text.TextStyle(fontSize = 22.sp), 26.dp, model.client)
@@ -629,7 +654,7 @@ private fun QRChosenEmoji(store: TGStore, model: TGQRModel, remove: (TGQRMark) -
             }
         }
         if (emojis.size < TGQRStyle.MOST) {
-            Box(Modifier.size(38.dp).clickable(onClick = add).semantics { contentDescription = store.t("Add emoji") },
+            Box(Modifier.size(38.dp).clickable(role = Role.Button, onClick = add).semantics { contentDescription = store.t("Add emoji") },
                 contentAlignment = Alignment.Center) { Icon(Icons.Filled.Add, null, tint = Color.White) }
         }
     }
@@ -638,7 +663,7 @@ private fun QRChosenEmoji(store: TGStore, model: TGQRModel, remove: (TGQRMark) -
 @Composable
 private fun QRLook(description: String, icon: androidx.compose.ui.graphics.vector.ImageVector, on: Boolean, click: () -> Unit) {
     Box(Modifier.size(46.dp, 42.dp).clip(CircleShape).background(if (on) Color.White.copy(alpha = 0.2f) else Color.Transparent)
-        .clickable(onClick = click).semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
+        .clickable(role = Role.Button, onClick = click).semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
         Icon(icon, null, tint = Color.White)
     }
 }
@@ -658,8 +683,8 @@ private fun QRPanel(store: TGStore, model: TGQRModel, panel: String, openLink: (
                     val now = model.style.value
                     val chosen = now?.kind != "gift" && (now?.color ?: 0) == index
                     Box(Modifier.aspectRatio(1f).then(if (chosen) Modifier.border(2.5.dp, Color.White, CircleShape).padding(4.dp) else Modifier)
-                        .clip(CircleShape).background(Brush.verticalGradient(pair.ifEmpty { QR_DEFAULT }))
-                        .clickable {
+                        .clip(CircleShape).background(Brush.verticalGradient(pair.gradientOr(QR_DEFAULT)))
+                        .clickable(role = Role.Button) {
                             // Under the emoji when there are some; Telegram's default for the first colour alone.
                             choose(if (now?.kind == "emoji") now.copy(color = index) else if (index == 0) null else TGQRStyle("color", index))
                         }
@@ -681,9 +706,9 @@ private fun QRPanel(store: TGStore, model: TGQRModel, panel: String, openLink: (
                         val colours = gift.optJSONArray("colors").strings().mapNotNull(::tgQRColour)
                         val chosen = model.style.value?.kind == "gift" && model.style.value?.gifts.orEmpty().any { it.optString("id") == gift.optString("id") }
                         Box(Modifier.size(86.dp, 96.dp).clip(RoundedCornerShape(16.dp))
-                            .background(Brush.verticalGradient(colours.ifEmpty { listOf(Color.Gray, Color.Black) }))
+                            .background(Brush.verticalGradient(colours.gradientOr(listOf(Color.Gray, Color.Black))))
                             .then(if (chosen) Modifier.border(2.5.dp, Color.White, RoundedCornerShape(16.dp)) else Modifier)
-                            .clickable { toggleGift(gift) }
+                            .clickable(role = Role.Button) { toggleGift(gift) }
                             .semantics { contentDescription = gift.optString("title") }, contentAlignment = Alignment.Center) {
                             gift.optString("emoji").takeIf { it.isNotEmpty() && !gift.isNull("emoji") }?.let {
                                 TGStickerImage(store, it, "🎁", 56.dp, client = model.client)

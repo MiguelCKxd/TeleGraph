@@ -129,7 +129,9 @@ enum TGWallpaperSheet {
         self.assertNotIn('systemMenus', code)
         self.assertNotIn('TGModernFolderAssignment', code)
         self.assertEqual(code.count('ForEach(tgChatBatchOptions,'), 1)
-        self.assertIn('TGChatActionSheet(store: store, chats: chats, request: request, modern: true)', source('TGModern'))
+        # 5.1: one sheet for both designs, in the layer both homes share (TGHomeListLayer).
+        self.assertIn('TGChatActionSheet(store: store, chats: chats, request: request, modern: modern)', code)
+        self.assertIn('.modifier(TGHomeListLayer(store: store, chats: chats, modern: true, removed: router.closeBeside)', source('TGModern'))
 
     def test_selection_forms_and_contact_actions_keep_their_values(self):
         community = source('TGCommunityViews')

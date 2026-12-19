@@ -28,6 +28,7 @@ def header_for(entity):
     backend = Backend(entity)
     core = SimpleNamespace(account='a', backend=backend, locked=False, prefs=None, text=str,
                            emit=lambda kind, data: events.append((kind, data)))
+    core.send_rules = lambda *args: Core.send_rules(core, *args)  # 5.1: the header also says who may write
     asyncio.run(Core.refresh_header(core, 77))
     return events
 

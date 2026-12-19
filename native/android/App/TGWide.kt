@@ -41,10 +41,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -112,8 +116,26 @@ internal fun TGWideSplit(
         val shown by animateFloatAsState(width, if (dragging != null) snap() else theme.spring(), label = "side")
         val current by rememberUpdatedState(width)
         val label = store.t("Reset panel sizes")
+        // 5.1: the hidden list was disposed (`if (shown >= 1f)`), so showing it again rebuilt every screen
+        // of its side and lost their scroll. It stays composed now, laid out at its last open width and
+        // clipped to nothing, out of reach of touch and accessibility.
+        val open = remember { floatArrayOf(maxOf(base, 300f)) }
+        if (shown >= 1f) open[0] = shown
+        val hidden = shown < 1f
         Row(Modifier.fillMaxSize()) {
-            if (shown >= 1f) Box(Modifier.width(shown.dp).fillMaxHeight().clipToBounds(), content = side)
+            Box(
+                Modifier
+                    .clipToBounds()
+                    .then(if (hidden) Modifier.clearAndSetSemantics {} else Modifier)
+                    .layout { measurable, constraints ->
+                        val reported = if (hidden) 0 else shown.dp.roundToPx()
+                        val inner = maxOf(reported, open[0].dp.roundToPx())
+                        val placeable = measurable.measure(constraints.copy(minWidth = inner, maxWidth = inner))
+                        layout(reported, placeable.height) { placeable.place(0, 0) }
+                    }
+                    .fillMaxHeight(),
+                content = side,
+            )
             Box(
                 Modifier
                     .width(grip.dp)
@@ -123,18 +145,27 @@ internal fun TGWideSplit(
                     .systemGestureExclusion()
                     .pointerInput(total, rtl) {
                         var start = 0f
+                        val tracker = VelocityTracker()
                         detectHorizontalDragGestures(
-                            onDragStart = { start = current },
+                            onDragStart = { start = current; tracker.resetTracking() },
                             onDragEnd = {
                                 val final = dragging ?: return@detectHorizontalDragGestures
+                                // 5.1: only the distance decided; a quick flick towards the edge left the list
+                                // half open. A fast flick now hides it (or opens a hidden one at its default width).
+                                val speed = with(density) { tracker.calculateVelocity().x.toDp().value }.let { if (rtl) -it else it }
                                 // 1 = the list is hidden; a width close to the window hides the chat instead.
-                                store.windows.saveSide(if (final < 80f) 1.0 else final.roundToInt().toDouble())
+                                store.windows.saveSide(when {
+                                    final < 80f && speed > 1000f -> 0.0
+                                    final < 80f || (final < 200f && speed < -1000f) -> 1.0
+                                    else -> final.roundToInt().toDouble()
+                                })
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 dragging = null
                             },
                             onDragCancel = { dragging = null },
                         ) { change, amount ->
                             change.consume()
+                            tracker.addPointerInputChange(change)
                             start += with(density) { (if (rtl) -amount else amount).toDp().value }
                             val next = start.coerceIn(0f, total - grip)
                             dragging = if (next < 80f) 0f else next

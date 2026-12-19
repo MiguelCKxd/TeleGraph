@@ -63,6 +63,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 internal class TGVideoHub {
@@ -106,6 +108,16 @@ internal fun TGVideoLayer(store: TGStore, conversation: TGConversationState?, co
         onDispose {
             owner?.lifecycle?.removeObserver(observer)
             hub.close()
+        }
+    }
+    // 5.1: a call that starts ringing stops the recording (kept, to review) and the note playing, as in Telegram:
+    // the camera and the microphone went on under the call.
+    val calling by remember(store) { store.calls.state.map { it.call != null }.distinctUntilChanged() }
+        .collectAsState(store.calls.state.value.call != null)
+    LaunchedEffect(hub, calling) {
+        if (calling) {
+            hub.capture?.pause()
+            hub.stopPlayback()
         }
     }
     val session = hub.capture
@@ -435,7 +447,10 @@ private fun TGVideoReview(session: TGVideoCapture, store: TGStore, head: TGRevie
                     if (head.running) engine.play()
                 }
             }
-        } finally { playback?.release() }
+        } finally {
+            playback?.release()
+            playback = null // 5.1: never drawn or driven again once released.
+        }
     }
     val player = playback
     val listen = !head.listening && !session.muted && player?.failed != true

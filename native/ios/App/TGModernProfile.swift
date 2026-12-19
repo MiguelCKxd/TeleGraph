@@ -505,6 +505,7 @@ struct TGModernSharedScreen: View {
                         VStack(spacing: 5) {
                             Text(store.t(label)).font(theme.font(.subheadline, bold: on))
                                 .foregroundStyle(on ? theme.title : theme.secondary)
+                                .tgReservingWidth(of: Text(store.t(label)).font(theme.font(.subheadline, bold: true)))
                             ZStack {
                                 Capsule().fill(.clear).frame(height: 3)
                                 if on { Capsule().fill(theme.strong).frame(height: 3).matchedGeometryEffect(id: "underline", in: underline) }
@@ -557,8 +558,18 @@ struct TGModernSharedScreen: View {
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
             }
+        } else if model.failed {
+            // 5.1: as in Clásico, «Retry» when the first page did not arrive (it was a spinner for good).
+            ContentUnavailableView {
+                Label(store.t("Error"), systemImage: "exclamationmark.triangle")
+            } actions: {
+                Button(store.t("Retry")) { Task { await model.select(model.kind) } }
+                    .buttonStyle(TGModernSecondaryButtonStyle())
+            }
+            .foregroundStyle(theme.secondary)
         } else {
             ProgressView().tint(theme.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityLabel(store.t("Cargando..."))
         }
     }
 
