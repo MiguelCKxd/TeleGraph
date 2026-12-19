@@ -80,7 +80,7 @@ class SystemMessageMenus(unittest.TestCase):
         self.assertIn('checked = item.checked == true, action = choose', popup)
         self.assertIn('label(index, item.text)', popup)
         self.assertEqual(popup.count('DropdownMenu(open, dismiss'), 2)
-        self.assertIn('TGInlineLabel(store, text, conversation.pinned[index].emoji', screen)
+        self.assertIn('TGInlineLabel(store, text, pinned.getOrNull(index)?.emoji.orEmpty()', screen)
         for fragment in ('TGChatPopup(pinnedMenu', 'TGChatPopup(open && pending.settled', 'TGChatPopup(attaching',
                          'TGChatPopup(sendMenu', 'store.chatTools(chat, inChat = true)', 'store.endings(chat)',
                          'store.conversation.jump(message.id)', 'pending.note(store), enabled = false',

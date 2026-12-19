@@ -11,14 +11,18 @@ internal val TG_AUTO_SAVE_SIZES = listOf(1L shl 20 to "1 MB", 5L shl 20 to "5 MB
 internal const val TG_AUTO_SAVE_DEFAULT_SIZE = 100L shl 20
 
 internal fun TGSettings.autoSaveSections(): List<TGSettingSection> {
-    val data = state.value.autoSave ?: return emptyList()
+    // 5.1: until Telegram answers, the same sections and rows (greyed) instead of none, so «Datos» does not open short
+    // and then push everything under them down when they arrive.
+    val loaded = state.value.autoSave
+    val waiting = loaded == null
+    val data = loaded ?: JSONObject()
     val title = t("Guardar en galería")
     val sections = TG_AUTO_SAVE_KINDS.map { (kind, label) ->
         val own = data.optJSONObject(kind)
         val videos = own?.optBoolean("videos") == true
         TGSettingSection("$title · ${t(label)}", listOfNotNull(
-            TGSettingRow.Toggle("as:$kind|photos", t("Photos"), own?.optBoolean("photos") == true),
-            TGSettingRow.Toggle("as:$kind|videos", t("Videos"), videos),
+            TGSettingRow.Toggle("as:$kind|photos", t("Photos"), own?.optBoolean("photos") == true, waiting = waiting),
+            TGSettingRow.Toggle("as:$kind|videos", t("Videos"), videos, waiting = waiting),
             if (videos) sizeChoice("as:$kind|video_max_size", own) else null,
         ))
     }.toMutableList()
@@ -37,14 +41,28 @@ internal fun TGSettings.autoSaveSections(): List<TGSettingSection> {
 
 private fun TGSettings.sizeChoice(key: String, own: JSONObject?): TGSettingRow {
     val size = own?.optLong("video_max_size", TG_AUTO_SAVE_DEFAULT_SIZE) ?: TG_AUTO_SAVE_DEFAULT_SIZE
-    return TGSettingRow.Choice(key, t("Maximum video size"), size.toString(),
-        TG_AUTO_SAVE_SIZES.map { (value, label) -> TGSettingOption(value.toString(), label) }, numeric = true)
+    return TGSettingRow.Choice(key, t("Maximum video size"), size.toString(), tgSizeOptions(size), numeric = true)
+}
+
+/** 5.1: a size another Telegram app set (15 MB…) showed as its bytes («15728640») with nothing ticked; it is
+ *  listed among the others now, named as they are. */
+internal fun tgSizeOptions(size: Long): List<TGSettingOption> {
+    val options = TG_AUTO_SAVE_SIZES.map { (value, label) -> TGSettingOption(value.toString(), label) }
+    if (size <= 0 || TG_AUTO_SAVE_SIZES.any { it.first == size }) return options
+    return (options + TGSettingOption(size.toString(), tgSizeLabel(size))).sortedBy { it.value.toLongOrNull() ?: 0L }
+}
+
+/** A size as the list names them (binary «MB» and «GB»). */
+internal fun tgSizeLabel(size: Long): String = TG_AUTO_SAVE_SIZES.firstOrNull { it.first == size }?.second ?: when {
+    size >= 1L shl 30 && size % (1L shl 30) == 0L -> "${size shr 30} GB"
+    size >= 1L shl 20 && size % (1L shl 20) == 0L -> "${size shr 20} MB"
+    else -> TGDownload.size(size)
 }
 
 /** «Photos and videos · 100 MB», «Photos», «Never»… */
 private fun TGSettings.autoSaveSummary(item: JSONObject): String {
     val size = item.optLong("video_max_size", TG_AUTO_SAVE_DEFAULT_SIZE)
-    val limit = TG_AUTO_SAVE_SIZES.firstOrNull { it.first == size }?.second ?: ""
+    val limit = tgSizeLabel(size)
     return when {
         item.optBoolean("photos") && item.optBoolean("videos") -> t("Photos and videos") + " · " + limit
         item.optBoolean("photos") -> t("Photos")

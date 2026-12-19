@@ -7,8 +7,11 @@ extension View {
     @ViewBuilder func tgChatBubble<S: Shape>(_ theme: TGTheme, out: Bool, fill: Color, shape: S) -> some View {
         if out && theme.bubbles && theme.outgoingGradient.count > 1 {
             background {
-                TGMessageGradient(colors: theme.outgoingGradient, animated: theme.animateGradient && !theme.reduceMotion)
+                // The window-tall gradient overflows the bubble: the bubble's own box clips it, and it takes no touches.
+                Color.clear
+                    .overlay { TGMessageGradient(colors: theme.outgoingGradient, animated: theme.animateGradient && !theme.reduceMotion) }
                     .clipShape(shape)
+                    .allowsHitTesting(false)
             }
         } else {
             background(fill, in: shape)
@@ -16,22 +19,40 @@ extension View {
     }
 }
 
+/// Outgoing bubbles of a gradient theme. 5.1: as Telegram, one gradient as tall as the window, each bubble showing
+/// the part of it where it is (they each drew a gradient of their own), placed while drawing (`visualEffect`): the
+/// animated one read its place through a `GeometryReader`, which built every bubble again on each frame of a scroll.
 @available(iOS 17.0, *)
 private struct TGMessageGradient: View {
     let colors: [Color]
     let animated: Bool
+    /// False for a preview that shows the whole gradient in its own bubble (the theme editor's sample).
+    var screenWide = true
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        if animated && !reduced {
-            GeometryReader { proxy in
-                let y = proxy.frame(in: .scrollView).midY
-                let x = 0.5 + 0.5 * sin(y / 155)
-                LinearGradient(colors: colors, startPoint: UnitPoint(x: x, y: 0), endPoint: UnitPoint(x: 1 - x, y: 1))
-            }
+        if screenWide {
+            let window = TGMessageGradient.window
+            let sway = animated && !reduced
+            // Animated, the gradient runs corner to corner over a window and a half and drifts sideways as the
+            // bubble crosses the screen, so its colours move while scrolling; the drift depends only on the place
+            // on the screen, so bubbles side by side still match.
+            LinearGradient(colors: colors, startPoint: sway ? .topLeading : .top, endPoint: sway ? .bottomTrailing : .bottom)
+                .frame(width: window.width * (sway ? 1.5 : 1), height: window.height)
+                .visualEffect { content, proxy in
+                    let frame = proxy.frame(in: .global)
+                    let drift = sway ? (0.5 + 0.5 * sin(frame.midY / 155)) * window.width * 0.5 : 0
+                    return content.offset(x: -frame.minX - drift, y: -frame.minY)
+                }
         } else {
             LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
         }
+    }
+
+    /// The window's size (a Split View or Stage Manager window on iPad), read once per bubble drawn.
+    @MainActor private static var window: CGSize {
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        return (windows.first(where: \.isKeyWindow) ?? windows.first)?.bounds.size ?? UIScreen.main.bounds.size
     }
 }
 
@@ -46,6 +67,7 @@ struct TGChatThemeViews: View {
     @State private var loaded = false
     @State private var selected = ""
     @State private var dark = false
+    @State private var shownOnce = false
     @State private var loading = true
     @State private var downloading: String?
     @State private var saving = false
@@ -159,8 +181,8 @@ struct TGChatThemeViews: View {
                 Text(store.t("Light")).tag(false)
                 Text(store.t("Dark")).tag(true)
             }.pickerStyle(.segmented)
-            if loading { ProgressView() }
-            catalogue
+            // 5.1: over the catalogue instead of above it, which pushed it down and back up on every reload.
+            catalogue.overlay { if loading { ProgressView() } }
             if let problem { Text(problem).font(.footnote).foregroundStyle(theme.danger) }
             if chat.isAll {
                 if let choice {
@@ -221,10 +243,9 @@ struct TGChatThemeViews: View {
         .interactiveDismissDisabled(saving || editing != nil)
         .task(id: downloading) { await resolveDocument() }
         .presentationBackground(theme.background)
-        .task {
-            dark = theme.dark
-            await reload()
-        }
+        // 5.1: before the first frame (set in the task, the light preview showed for a moment in a dark theme).
+        .onAppear { if !shownOnce { shownOnce = true; dark = theme.dark } }
+        .task { await reload() }
     }
 
     private func reload() async {
@@ -408,7 +429,10 @@ private struct TGCloudThemeEditor: View {
                         Image(systemName: "checkmark").foregroundStyle(Color(hex: draft.outbox))
                     }.foregroundStyle(TGTheme.gradientInk(draft.outgoing))
                         .padding(.horizontal, 13).padding(.vertical, 10)
-                        .background { TGMessageGradient(colors: draft.outgoing.map { Color(hex: $0) }, animated: draft.animated).clipShape(bubble) }
+                        .background {
+                            TGMessageGradient(colors: draft.outgoing.map { Color(hex: $0) }, animated: draft.animated && !theme.reduceMotion,
+                                              screenWide: false).clipShape(bubble)
+                        }
                 }
             }.font(theme.font(.subheadline)).padding(14)
         }.frame(minHeight: 148).clipped()

@@ -45,6 +45,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -240,9 +241,10 @@ private fun TGExportSheet(store: TGStore, exports: TGExportState, modern: Boolea
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var format by remember { mutableStateOf("html") }
-    var media by remember { mutableStateOf(false) }
-    var size by remember { mutableStateOf("20") }
+    // 5.1: the options chosen survive turning the phone (the sheet comes back with the export).
+    var format by rememberSaveable { mutableStateOf("html") }
+    var media by rememberSaveable { mutableStateOf(false) }
+    var size by rememberSaveable { mutableStateOf("20") }
     var problem by remember { mutableStateOf<String?>(null) }
     val job = exports.job
     val busy = exports.busy

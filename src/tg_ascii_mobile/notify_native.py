@@ -364,6 +364,23 @@ def install_wear_notifications(app, activity):
     core.native_notify = android_message_poster(activity)
     core.native_reply_available = activity.getSystemService(Context.NOTIFICATION_SERVICE).areNotificationsEnabled
     core.native_notify_clear = lambda account, peer: TelegraphReplyReceiver.clear(activity, notification_id(account, peer))
+    try:
+        # 5.1: a notification tapped on the watch opens its chat (the phone's route); signing out removes
+        # the conversation shortcuts its notifications left on the watch.
+        from java import dynamic_proxy, jclass
+        from org.tgas.launcher import LauncherActivity
+
+        class Route(dynamic_proxy(jclass('java.lang.Runnable'))):
+            def run(self):
+                core.loop.call_soon_threadsafe(core.emit, 'notification_route', {})
+
+        app._notification_route = Route()
+        LauncherActivity.setConversationListener(app._notification_route)
+        core.native_take_notification_chat = lambda: LauncherActivity.takeConversation(activity)
+        core.native_forget_notification_chats = lambda account, peer: LauncherActivity.forgetConversations(
+            activity, None if account is None else str(account), None if peer is None else str(peer))
+    except Exception as error:
+        print('watch notification route:', type(error).__name__)
     asked = False
 
     def enable():

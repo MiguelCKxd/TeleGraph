@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,10 +57,13 @@ internal class TGFolderUnjoinedModel {
         }
         // The tab or the account changed while Telegram answered.
         if (folder != shared.id || store.state.value.account != account) return
-        peers = TGFolderPeer.list(value)
+        // 5.1: the rows are keyed by chat id; a chat listed twice closed the app.
+        peers = TGFolderPeer.list(value).distinctBy { it.id }
     }
 
     suspend fun join(peer: TGFolderPeer, store: TGStore) {
+        // 5.1: two quick taps on «Join» (before the spinner replaced it) asked Telegram twice.
+        if (peer.id in joining) return
         joining = joining + peer.id
         try {
             store.client.api.join(peer = peer.id)
@@ -105,7 +109,7 @@ internal fun LazyListScope.tgFolderUnjoined(
     items(model.peers, key = { "unjoined-${it.id}" }, contentType = { "unjoined" }) { peer ->
         val theme = LocalTGTheme.current
         Row(
-            Modifier.fillMaxWidth().clickable { open(peer) }
+            Modifier.fillMaxWidth().clickable(role = Role.Button) { open(peer) }
                 .padding(horizontal = if (modern) 16.dp else 10.dp, vertical = if (modern) 8.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -128,7 +132,7 @@ internal fun LazyListScope.tgFolderUnjoined(
                     modifier = Modifier
                         .semantics { contentDescription = "$label ${peer.name}" }
                         .then(if (modern) Modifier.background(theme.strong, shape) else Modifier.border(BorderStroke(1.dp, theme.strong), shape))
-                        .clickable { join(peer) }
+                        .clickable(role = Role.Button) { join(peer) }
                         .padding(horizontal = 14.dp, vertical = 6.dp))
             }
         }

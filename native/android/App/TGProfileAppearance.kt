@@ -11,6 +11,9 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
 
+// 5.1: built once, not on every keystroke.
+private val hexColor = Regex("#[0-9a-fA-F]{6}")
+
 @Composable
 internal fun TGProfileAppearance(model: TGProfileModel, modern: Boolean, close: () -> Unit) {
     val store = model.store
@@ -32,10 +35,11 @@ internal fun TGProfileAppearance(model: TGProfileModel, modern: Boolean, close: 
     val colors = listOf("background" to "Fondo de cabecera", "text" to "Texto de cabecera",
         "accent" to "Acento del avatar", "border_color" to "Borde de cabecera")
     val valid = config != null && numbers.all { (key, _, range) -> draft.optString("contact_$key").toIntOrNull() in range } &&
-        colors.all { (key, _) -> draft.optString("contact_$key").let { it.isEmpty() || it.matches(Regex("#[0-9a-fA-F]{6}")) } }
+        colors.all { (key, _) -> draft.optString("contact_$key").let { it.isEmpty() || it.matches(hexColor) } }
     TGComposeForm(store, title, store.t("Guardar"), modern, valid, submit = {
         val changes = JSONObject()
-        val previous = config?.getJSONObject("values")
+        // 5.1: optJSONObject; an answer without «values» threw out of the save.
+        val previous = config?.optJSONObject("values")
         for (key in draft.keys()) {
             val value = draft.get(key)
             if (previous?.opt(key).toString() != value.toString()) {
@@ -69,7 +73,7 @@ internal fun TGProfileAppearance(model: TGProfileModel, modern: Boolean, close: 
             colors.forEach { (key, label) ->
                 TGComposeField(store.t(label), draft.optString("contact_$key"), { put("contact_$key", it) }, modern, prompt = "#RRGGBB", capitalize = false)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    draft.optString("contact_$key").takeIf { it.matches(Regex("#[0-9a-fA-F]{6}")) }?.let {
+                    draft.optString("contact_$key").takeIf { it.matches(hexColor) }?.let {
                         Spacer(Modifier.size(24.dp).background(TGTheme.hex(it)))
                     }
                     ProfileButton(store, "Default", modern, enabled = draft.optString("contact_$key").isNotEmpty()) { put("contact_$key", "") }
@@ -99,7 +103,10 @@ internal fun TGProfileAppearance(model: TGProfileModel, modern: Boolean, close: 
                     }
                 }
             }
-            ProfileButton(store, "Restaurar ficha predeterminada", modern) { draft = JSONObject(config!!.getJSONObject("defaults").toString()) }
+            // 5.1: without «defaults» in the answer the button crashed the app; it is off then.
+            ProfileButton(store, "Restaurar ficha predeterminada", modern, enabled = config?.optJSONObject("defaults") != null) {
+                config?.optJSONObject("defaults")?.let { draft = JSONObject(it.toString()) }
+            }
         }
     }
 }

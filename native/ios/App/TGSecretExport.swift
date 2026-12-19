@@ -81,6 +81,10 @@ public final class TGSecrets: ObservableObject {
     @Published public private(set) var endings = 0
 
     private var account: String?
+    /// 5.1: a start or a sheet on its way: a second tap (the bar's 🔒, a menu's item) asked twice, starting two secret
+    /// chats or raising the sheet twice.
+    private var starting = false
+    private var opening = false
 
     init(store: TGStore) {
         self.store = store
@@ -102,7 +106,9 @@ public final class TGSecrets: ObservableObject {
 
     /// «Iniciar chat secreto» with a person: the new chat, to open; nil once it has said what failed.
     public func start(_ person: TGChat) async -> TGChat? {
-        guard let owner = store.account else { return nil }
+        guard let owner = store.account, !starting else { return nil }
+        starting = true
+        defer { starting = false }
         let began = Date()
         store.toast = store.t("Iniciando chat secreto...")
         do {
@@ -119,7 +125,9 @@ public final class TGSecrets: ObservableObject {
 
     /// The key's sheet for `chat`: it rises once the core has said what it is (nothing more if it fails).
     public func show(_ chat: TGChat) async {
-        guard let owner = store.account else { return }
+        guard let owner = store.account, !opening, self.chat == nil else { return }
+        opening = true
+        defer { opening = false }
         let began = Date()
         do {
             guard let info = try await TGSecretInfo(api.secretInfo(peer: Self.number(chat.id))), current(owner) else { return }
@@ -368,6 +376,10 @@ public final class TGExports: ObservableObject {
     @Published public private(set) var problem: String?
 
     private var account: String?
+    /// 5.1: a start or a sheet on its way: a second tap (the bar's 🔒, a menu's item) asked twice, starting two secret
+    /// chats or raising the sheet twice.
+    private var starting = false
+    private var opening = false
 
     init(store: TGStore) {
         self.store = store
@@ -592,6 +604,10 @@ private struct TGSecretSheet: View {
     let modern: Bool
     let close: () -> Void
     @Environment(\.tgTheme) private var theme
+    /// 5.1: the timer just chosen, shown until the core answers (the picker went back to the old one meanwhile).
+    @State private var chosen: Int?
+
+    private var ttl: Int { chosen ?? info.ttl }
 
     /// An action that closes the sheet once it went through (its notice then shows), or says inside what failed.
     private func act(_ work: @escaping () async -> Bool) {
@@ -600,8 +616,13 @@ private struct TGSecretSheet: View {
     }
 
     private func setTimer(_ seconds: Int) {
-        guard seconds != info.ttl, !secrets.busy else { return }
-        Task { await secrets.timer(seconds) }
+        guard seconds != ttl, !secrets.busy else { return }
+        chosen = seconds
+        // Then what the core confirmed, or the old one again if it failed (the sheet says why).
+        Task {
+            await secrets.timer(seconds)
+            chosen = nil
+        }
     }
 
     var body: some View {
@@ -645,16 +666,17 @@ private struct TGSecretSheet: View {
                         .padding(.top, theme.emLength(0.8)).padding(.bottom, theme.emLength(0.3))
                     TGFlow(spacing: theme.emLength(0.3)) {
                         ForEach(info.timers, id: \.self) { seconds in
-                            TGButton(store.timerLabel(seconds), primary: seconds == info.ttl) { setTimer(seconds) }
+                            TGButton(store.timerLabel(seconds), primary: seconds == ttl) { setTimer(seconds) }
                                 .disabled(secrets.busy)
-                                .accessibilityAddTraits(seconds == info.ttl ? .isSelected : [])
+                                .accessibilityAddTraits(seconds == ttl ? .isSelected : [])
                         }
                     }
                 }
                 .padding(.horizontal, theme.emLength(0.4))
                 .padding(.bottom, theme.emLength(0.6))
             }
-            .frame(maxHeight: UIScreen.main.bounds.height * 0.6)
+            // 5.1: the window's height, not the screen's (an iPad's Split View or Stage Manager window).
+            .frame(maxHeight: tgWindowHeight() * 0.6)
             TGSheetItem(store.t("Rotar clave ahora (PFS)")) { act { await secrets.rekey() } }
             TGSheetItem(store.t("Enviar aviso de captura de pantalla")) { act { await secrets.screenshot() } }
             TGSheetItem(store.t("Cerrar chat secreto"), danger: true, action: close)
@@ -670,7 +692,7 @@ private struct TGSecretSheet: View {
                 Section { VStack(spacing: 0) { details } }
                     .listRowBackground(Color.clear)
                 Section {
-                    Picker(selection: Binding(get: { info.ttl }, set: { setTimer($0) })) {
+                    Picker(selection: Binding(get: { ttl }, set: { setTimer($0) })) {
                         ForEach(info.timers, id: \.self) { seconds in Text(store.timerLabel(seconds)).tag(seconds) }
                     } label: {
                         Label(store.t("Temporizador de autodestrucción (TTL)"), systemImage: "timer").foregroundStyle(theme.text)

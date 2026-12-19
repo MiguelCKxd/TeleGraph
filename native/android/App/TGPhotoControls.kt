@@ -474,7 +474,9 @@ private fun PhotoStickers(store: TGStore, close: () -> Unit, inline: Boolean = f
                 if (!inline) PhotoButton(store.t("Stickers"), !state.custom) { scope.launch { picker.show(false) } }
                 PhotoButton(store.t("Emoji"), state.custom) { scope.launch { picker.show(true) } }
             }
-            OutlinedTextField(state.query, picker::search, Modifier.fillMaxWidth(), singleLine = true,
+            // 5.1: the field keeps its own text; the picker's comes back a frame later and could drop letters.
+            val (query, typed) = tgEchoField(state.query, picker::search)
+            OutlinedTextField(query, typed, Modifier.fillMaxWidth(), singleLine = true,
                 placeholder = { Text(store.t("Search packs, keywords or an emoji"), maxLines = 1) })
             LazyRow {
                 itemsIndexed(state.choices) { index, choice ->
@@ -488,26 +490,35 @@ private fun PhotoStickers(store: TGStore, close: () -> Unit, inline: Boolean = f
                 items(state.documents) { doc ->
                     val id = doc.docId
                     Box(Modifier.size(side + 6.dp).clickable(enabled = !loading, role = Role.Button) {
+                        // 5.1: a second tap before the first picture arrived added the sticker twice.
+                        if (loading) return@clickable
+                        failed = false
                         if (id == null) selected(null, doc)
-                        else scope.launch {
+                        else {
                             loading = true
-                            val client = store.state.value.account?.let(store.client::forAccount) ?: store.client
-                            val url = client.resource("/sticker", mapOf("id" to id))
-                            // A moving document may only have a monochrome outline as its preview.
-                            // Freeze an actual frame for the flat export whenever the decoder is ready.
-                            val bitmap = withTimeoutOrNull(1_500) { stickerFirstFrame(context, url) }
-                                ?: stickerCache.get(url) ?: fetchImage(url)
-                            if (bitmap == null) failed = true else {
-                                val picture = bitmap.asAndroidBitmap()
-                                val size = max(picture.width, picture.height)
-                                // Inline artwork is retained by undo entries too. Store only the resolution we need.
-                                val stamp = if (!inline || size <= 192) picture else withContext(Dispatchers.Default) {
-                                    android.graphics.Bitmap.createScaledBitmap(picture, max(1, picture.width * 192 / size),
-                                        max(1, picture.height * 192 / size), true)
-                                }
-                                selected(stamp, doc)
+                            scope.launch {
+                                try {
+                                    val client = store.state.value.account?.let(store.client::forAccount) ?: store.client
+                                    val url = client.resource("/sticker", mapOf("id" to id))
+                                    // A moving document may only have a monochrome outline as its preview.
+                                    // Freeze an actual frame for the flat export whenever the decoder is ready.
+                                    val bitmap = withTimeoutOrNull(1_500) { stickerFirstFrame(context, url) }
+                                        ?: stickerCache.get(url) ?: fetchImage(url)
+                                    if (bitmap == null) failed = true else {
+                                        val picture = bitmap.asAndroidBitmap()
+                                        val size = max(picture.width, picture.height)
+                                        // Inline artwork is retained by undo entries too. Store only the resolution we need.
+                                        val stamp = if (!inline || size <= 192) picture else withContext(Dispatchers.Default) {
+                                            android.graphics.Bitmap.createScaledBitmap(picture, max(1, picture.width * 192 / size),
+                                                max(1, picture.height * 192 / size), true)
+                                        }
+                                        selected(stamp, doc)
+                                    }
+                                } catch (e: Exception) {
+                                    if (e is kotlinx.coroutines.CancellationException) throw e
+                                    failed = true
+                                } finally { loading = false }
                             }
-                            loading = false
                         }
                     }, contentAlignment = Alignment.Center) {
                         if (id != null) TGStickerImage(store, id, doc.emoji, side)

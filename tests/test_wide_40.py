@@ -38,9 +38,11 @@ class SameRulesAsTheWeb(unittest.TestCase):
         self.assertIn('width >= 2 && width >= innerWidth - 160', web)
         ios = read(IOS / 'TGWindows.swift')
         self.assertIn('layout == "double" ? 560 : 760', ios)
+        # 5.1: the iPad home decides with its own width (the docked windows' column is not counted).
+        self.assertIn('width / windows.textScale >= (windows.layout == "double" ? 560 : 760)', read(IOS / 'TGWide.swift'))
         android = read(ANDROID / 'TGWindowsViews.kt')
         self.assertIn('if (state.layout == "double") 560 else 760', android)
-        self.assertIn('windows.sideWidth >= 2 && windows.sideWidth >= windows.viewport.width - 160 * windows.textScale',
+        self.assertIn('windows.sideWidth >= 2 && windows.sideWidth >= width - 160 * windows.textScale',
                       read(IOS / 'TGWide.swift'))
         self.assertIn('sideWidth >= 2 && sideWidth >= viewport - 160 * text', read(ANDROID / 'TGWide.kt'))
 
@@ -57,16 +59,35 @@ class SameRulesAsTheWeb(unittest.TestCase):
     def test_widths_grow_with_the_text(self):
         """Browser zoom grows the web's px and narrows its window: the native widths follow the text size."""
         ios = read(IOS / 'TGWindows.swift')
-        self.assertIn('viewport.width / textScale >= (layout == "double" ? 560 : 760)', ios)
+        self.assertIn('viewportWidth / textScale >= (layout == "double" ? 560 : 760)', ios)
         self.assertIn('UIFontMetrics(forTextStyle: .body).scaledValue(for: 17, compatibleWith: traits) / 17', ios)
         self.assertIn('windows.measure(text: size)', read(IOS / 'TGWindowsViews.swift'))
-        self.assertIn('min(max(300 * text, windows.viewport.width * 0.34), 430 * text, total - grip)', read(IOS / 'TGWide.swift'))
+        self.assertIn('min(max(300 * text, total * 0.34), 430 * text, total - grip)', read(IOS / 'TGWide.swift'))
         self.assertIn('width / tgTextScale() >= if (state.layout == "double") 560 else 760', read(ANDROID / 'TGWindowsViews.kt'))
         android = read(ANDROID / 'TGWide.kt')
         self.assertIn('LocalDensity.current.fontScale.coerceAtLeast(1f)', android)
         self.assertIn('minOf(maxOf(300f * text, viewport * 0.34f), 430f * text, total - grip)', android)
         for path in (ANDROID / 'TGChatList.kt', ANDROID / 'TGModernChatList.kt'):
             self.assertIn('tgListCoversAll(windows.sideWidth, viewport, tgTextScale())', read(path))
+
+    def test_resizing_redraws_only_what_changes(self):
+        """5.1.1: a window resized on a Mac (or in Stage Manager) changes its width on every frame. Only what the
+        width decides is published: the raw width redrew the whole home, every row of the list, on each frame."""
+        windows = read(IOS / 'TGWindows.swift')
+        self.assertNotIn('@Published private(set) var viewportWidth', windows)
+        self.assertIn('@Published private(set) var wide = false', windows)
+        self.assertIn('if next != wide { wide = next }', windows)
+        wide = read(IOS / 'TGWide.swift')
+        self.assertNotIn('@State private var measuredWidth', wide)
+        self.assertIn('@State private var measured = TGMeasuredWidth()', wide)
+        self.assertIn('before != (canBeWide(width), coversAll(width))', wide)
+        # The split makes its panes outside its GeometryReader, so a new width only lays them out again.
+        split = wide[wide.index('struct TGWideSplit'):]
+        body = split[split.index('var body: some View {'):]
+        self.assertLess(body.index('let sidePane = side(), mainPane = main()'), body.index('GeometryReader { geo in'))
+        reader = body[body.index('GeometryReader { geo in'):body.index('.ignoresSafeArea(.container')]
+        self.assertNotIn('side()', reader)
+        self.assertNotIn('main()', reader)
 
     def test_both_designs_use_the_split(self):
         self.assertIn('TGHomeStacks(store: store, router: router, modern: false', read(IOS / 'TGChatListView.swift'))
@@ -132,7 +153,12 @@ class ShapeChanges(unittest.TestCase):
         self.assertEqual(chat.count('TGConversationHold('), 2)
         wide = read(IOS / 'TGWide.swift')
         self.assertIn('Self.holders[key]?.remove(id)', wide)
-        self.assertIn('guard !covered, Self.holders[key] == nil else { return }', wide)
+        self.assertIn('if opened, Self.holders[key] == nil {', wide)
+        self.assertIn('if !covered { close() } else {', wide)
+        # 5.1: a covered screen closes it once SwiftUI lets the screen go for good.
+        self.assertIn('life.ended = { if Self.holders[key] == nil { close() } }', wide)
+        # 5.1: a screen that comes back under a newer one of another chat (a back swipe) waits for it to go.
+        self.assertIn('if Self.beneath(id) { Self.waiting[id] = open } else { open() }', wide)
 
     def test_panes_clip_what_slides_under_them(self):
         self.assertIn('Box(Modifier.weight(1f).fillMaxHeight().clipToBounds(), content = content)',

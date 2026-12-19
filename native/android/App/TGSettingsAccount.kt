@@ -88,19 +88,24 @@ private fun JSONObject.text(key: String): String = if (isNull(key)) "" else optS
  */
 internal suspend fun TGSettings.loadTab(tab: TGSettingsTab) {
     if (tab in asking) return
+    // 5.1: a search asked again at every keystroke for what had failed, each time with an error notice and a
+    // vibration, and «App logos» flickered between «Cargando...» and «Reintentar». What a search fetches ahead is
+    // asked for once per Settings screen, quietly; the tab itself, when opened, still says what went wrong.
+    val quiet = state.value.query.isNotEmpty()
+    if (quiet && !searchAsked.getOrPut(this) { mutableSetOf() }.add(tab)) return
     asking += tab
     try {
         when (tab) {
             TGSettingsTab.ACCOUNT -> {
-                if (state.value.me == null) call { api.myProfile() as? JSONObject }?.getOrNull()?.let { me -> update { it.copy(me = me) } }
+                if (state.value.me == null) ask(quiet) { api.myProfile() as? JSONObject }?.let { me -> update { it.copy(me = me) } }
                 val lock = runCatching { api.lockInfo() }.getOrNull()
                 if (lock != null && current()) shell.adoptLock(lock)
-                loadPrivacy()
+                loadPrivacy(quiet)
             }
             TGSettingsTab.PREMIUM -> if (state.value.premium == null) {
-                call { api.premiumSettings() as? JSONObject }?.getOrNull()?.let { data -> update { it.copy(premium = data) } }
+                ask(quiet) { api.premiumSettings() as? JSONObject }?.let { data -> update { it.copy(premium = data) } }
             }
-            TGSettingsTab.LOGOS -> loadLogos()
+            TGSettingsTab.LOGOS -> loadLogos(quiet)
             TGSettingsTab.NOTIFICATIONS -> call { api.accountNotifications() as? JSONArray }?.getOrNull()?.let { list ->
                 update { it.copy(accountNotify = (0 until list.length()).mapNotNull(list::optJSONObject)) }
             }
@@ -112,6 +117,21 @@ internal suspend fun TGSettings.loadTab(tab: TGSettingsTab) {
         }
     } finally {
         asking -= tab
+    }
+}
+
+/** The tabs a search of each Settings screen has already fetched ahead. */
+private val searchAsked = java.util.WeakHashMap<TGSettings, MutableSet<TGSettingsTab>>()
+
+/** One call to the core: as [TGSettings.call], or with [quiet] without a notice or a vibration when it fails. */
+internal suspend fun <T> TGSettings.ask(quiet: Boolean, work: suspend () -> T): T? {
+    if (!quiet) return call(work)?.getOrNull()
+    if (!current()) return null
+    return try {
+        work().takeIf { current() }
+    } catch (error: Exception) {
+        if (error is kotlinx.coroutines.CancellationException) throw error
+        null
     }
 }
 
@@ -291,7 +311,8 @@ private fun TGSettings.accountMenu(key: String) {
     if (index < 0) return
     val account = accounts[index]
     val items = mutableListOf<TGSettingItem>()
-    if (!account.current) items += TGSettingItem(t("Usar")) { shell.select(account) }
+    // 5.1: «Usar» opened the other account at the chats (and Settings at «Apariencia»); it stays where it was.
+    if (!account.current) items += TGSettingItem(t("Usar")) { shell.switchKeepingPlace(account, state.value.tab, pushed) }
     if (index > 0) items += TGSettingItem(t("Subir")) { moveUp(key) }
     items += TGSettingItem(t("Alias")) {
         show(TGSettingsSheet.Prompt("alias:$key", t("Alias"), account.alias, t("Nombre visible solo en este dispositivo"), 64))

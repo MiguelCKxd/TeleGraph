@@ -53,12 +53,14 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /** The active player belongs to the chat, not a row, so the top controls keep working when scrolled away.
  * Muted loops and the trim preview are discarded as soon as their own surfaces leave composition. */
-internal class TGVideoPlayback(context: Context, items: List<MediaItem>, audible: Boolean, loop: Boolean,
+internal class TGVideoPlayback(context: Context, items: List<MediaItem>, private val audible: Boolean, loop: Boolean,
                                initiallyMuted: Boolean = false) {
     var playing by mutableStateOf(true)
         private set
@@ -73,6 +75,8 @@ internal class TGVideoPlayback(context: Context, items: List<MediaItem>, audible
     private var frame by mutableStateOf(VideoSize.UNKNOWN)
     private var index by mutableIntStateOf(0)
     private var released = false
+    /** Whether the player holds the audio focus (declared before init, which mutes). */
+    private var focused = audible
     private val player = ExoPlayer.Builder(context.applicationContext)
         .setAudioAttributes(AudioAttributes.DEFAULT, audible)
         .setHandleAudioBecomingNoisy(audible).build()
@@ -127,7 +131,16 @@ internal class TGVideoPlayback(context: Context, items: List<MediaItem>, audible
     fun pause() { if (!released) player.pause() }
     fun play() { if (!released) player.play() }
 
-    fun mute(muted: Boolean) { if (!released) player.volume = if (muted) 0f else 1f }
+    /** 5.1: muted, it gives the sound back to the system, so the user's music goes on under a silent preview (the
+     *  trim editor's video started muted and still paused the music). */
+    fun mute(muted: Boolean) {
+        if (released) return
+        player.volume = if (muted) 0f else 1f
+        if (audible && focused != !muted) {
+            focused = !muted
+            player.setAudioAttributes(AudioAttributes.DEFAULT, !muted)
+        }
+    }
 
     fun toggle() {
         if (released) return
@@ -349,6 +362,21 @@ private fun TGVideoProgress(playback: TGVideoPlayback) {
     }
 }
 
+/** 5.1: which round video loops muted in a chat: the one most in view. Before, each note on screen built and ran
+ *  its own player (decoders are few and heavy: frames dropped while scrolling past several of them). */
+private class TGNoteLoops {
+    private val shares = mutableStateMapOf<Any, Int>()
+    val chosen: Any? by derivedStateOf { shares.entries.maxWithOrNull(compareBy({ it.value }, { System.identityHashCode(it.key) }))?.key }
+    fun place(token: Any, share: Int) {
+        if (share <= 0) shares.remove(token) else if (shares[token] != share) shares[token] = share
+    }
+}
+
+private val noteLoops = java.util.WeakHashMap<TGVideoHub, TGNoteLoops>()
+
+/** 5.1: the three fields of the store a round video depends on (it was composed again on any change of the state). */
+private data class TGNoteShell(val resourceKey: Any?, val account: String?, val inlineMedia: Boolean)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun TGVideoNote(store: TGStore, chat: TGChat, message: TGMessage, menu: (() -> Unit)?, quickReact: () -> Unit) {
@@ -356,7 +384,10 @@ internal fun TGVideoNote(store: TGStore, chat: TGChat, message: TGMessage, menu:
     val context = LocalContext.current
     val hub = LocalTGVideo.current
     val audio = LocalTGChatAudio.current
-    val shell by store.state.collectAsState()
+    val shell by remember(store) {
+        store.state.map { TGNoteShell(it.resourceKey, it.account, it.inlineMedia) }.distinctUntilChanged()
+    }.collectAsState(store.state.value.let { TGNoteShell(it.resourceKey, it.account, it.inlineMedia) })
+    val loops = remember(hub) { noteLoops.getOrPut(hub) { TGNoteLoops() } }
     val url = remember(shell.resourceKey, shell.account, chat.id, message.id) {
         store.client.resource("/media", mapOf("peer" to chat.id.toString(), "id" to message.id.toString(),
             "thumb" to "0", "window_account" to shell.account.orEmpty()))
@@ -365,11 +396,14 @@ internal fun TGVideoNote(store: TGStore, chat: TGChat, message: TGMessage, menu:
     val active = current?.player
     val token = remember(url) { Any() }
     DisposableEffect(current, token) { onDispose { current?.visibility?.leave(token) } }
+    DisposableEffect(loops, token) { onDispose { loops.place(token, 0) } }
     val size by animateDpAsState(if (active != null) 292.dp else 196.dp, theme.spring(), label = "video-note")
     var visible by remember(url) { mutableStateOf(false) }
     var loop by remember(url) { mutableStateOf<TGVideoPlayback?>(null) }
-    val autoplay = visible && active == null && hub.foreground && hub.capture == null &&
-        shell.inlineMedia && LocalTGChatActive.current
+    // 5.1: no silent loops with reduced motion, Battery Saver or Data Saver on (the still picture with ▶ stays).
+    val saving = rememberTGSaving()
+    val autoplay = visible && loops.chosen === token && active == null && hub.foreground && hub.capture == null &&
+        shell.inlineMedia && LocalTGChatActive.current && !theme.reduceMotion && !saving.battery && !saving.data
     LaunchedEffect(url, autoplay) {
         if (autoplay) {
             delay(160) // Skip prefetched rows and those moving quickly past the viewport.
@@ -391,6 +425,8 @@ internal fun TGVideoNote(store: TGStore, chat: TGChat, message: TGMessage, menu:
         .onGloballyPositioned {
             val rect = it.boundsInWindow()
             visible = rect.height >= it.size.height * 0.35f
+            // In steps of a tenth, so scrolling does not change the choice on every frame.
+            loops.place(token, if (visible && it.size.height > 0) (rect.height * 10 / it.size.height).roundToInt() else 0)
             current?.visibility?.place(token, rect.top, rect.bottom, it.size.height.toFloat())
         }
         .then(if (menu == null) Modifier else Modifier.combinedClickable(role = Role.Button, onClick = toggle,

@@ -76,6 +76,10 @@ data class TGStoryGroup(
     val readMax: Long,
     val hidden: Boolean,
     val stories: List<TGStory>,
+    /** 5.1: whether the list placed it under «New» when it loaded. Watching a story flips [unread] at once, and
+     *  the rows used to jump to «Seen» under the finger (and split the list into «New / Seen / New / Seen»);
+     *  the heading stays until the list is asked for again. */
+    val listedNew: Boolean = unread,
 ) {
     /** How many are new: never on your own. */
     val unseen: Int get() = if (own) 0 else stories.count { it.id > readMax }
@@ -105,7 +109,8 @@ data class TGStoryGroup(
 
         fun list(value: Any?): List<TGStoryGroup> {
             val rows = value as? JSONArray ?: return emptyList()
-            return (0 until rows.length()).mapNotNull { from(rows.optJSONObject(it)) }
+            // 5.1: one row per person: the same one twice made Clásico's list crash on its key.
+            return (0 until rows.length()).mapNotNull { from(rows.optJSONObject(it)) }.distinctBy { it.peer }
         }
     }
 }
@@ -154,6 +159,9 @@ class TGStories(private val store: TGStore) {
         val leaving: TGStoryLeaving? = null,
         /** The system's picker for «Publish story», and the core staging the file. */
         val uploading: Boolean = false,
+        /** 5.1: the viewer was asked to close (past the last story, «Share», «Hide stories»): it fades out and then
+         *  calls [dismissed], instead of vanishing in one frame. */
+        val closing: Boolean = false,
     ) {
         val currentGroup: TGStoryGroup? get() = groups?.getOrNull(position.group)
         val currentStory: TGStory? get() = currentGroup?.stories?.getOrNull(position.story)
@@ -161,19 +169,17 @@ class TGStories(private val store: TGStore) {
         /** The groups by heading: yours, then «New» and «Seen» (or «Hidden stories»). */
         val sections: List<TGStorySection>
             get() {
-                val result = mutableListOf<TGStorySection>()
+                val result = LinkedHashMap<String, MutableList<Int>>()
                 groups.orEmpty().forEachIndexed { index, group ->
                     val key = when {
                         group.own -> "own"
                         hidden -> "hidden"
-                        group.unread -> "new"
+                        group.listedNew -> "new"
                         else -> "seen"
                     }
-                    val last = result.lastOrNull()
-                    if (last?.key == key) result[result.size - 1] = last.copy(items = last.items + index)
-                    else result += TGStorySection(key, listOf(index))
+                    result.getOrPut(key) { mutableListOf() } += index
                 }
-                return result
+                return result.map { (key, items) -> TGStorySection(key, items) }
             }
 
         fun group(peer: Long): TGStoryGroup? = groups?.firstOrNull { it.peer == peer }
@@ -191,6 +197,7 @@ class TGStories(private val store: TGStore) {
     /** Stories marked seen in this screen, so each is marked once. */
     private val seen = mutableSetOf<String>()
     private var turns = 0
+    private var reacting = false
 
     private fun current(): Boolean = store.state.value.let { it.account == account && !it.locked }
 
@@ -222,12 +229,29 @@ class TGStories(private val store: TGStore) {
         try {
             val value = api.stories(account = account, hidden = wanted)
             if (!current() || feed != asked) return
-            mutable.update { it.copy(groups = TGStoryGroup.list(value)) }
+            // 5.1: read apart from the main thread, as the contacts are.
+            val groups = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { TGStoryGroup.list(value) }
+            if (!current() || feed != asked) return
+            mutable.update { now -> now.copy(groups = groups).following(now) }
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             if (!current() || feed != asked) return
-            mutable.update { it.copy(problem = tgFailure(store, error), groups = null) }
+            mutable.update { now -> now.copy(problem = tgFailure(store, error), groups = null).following(now) }
         }
+    }
+
+    /** 5.1: a new list under the viewer (deleting your last story asks for one while the viewer fades out): the
+     *  viewer stays on the same person and story. It kept the old place, so another person's story came up under it
+     *  and could be marked seen. When that person is no longer listed it shows nothing and fades out. */
+    private fun State.following(before: State): State {
+        if (!before.viewing) return this
+        val peer = before.currentGroup?.peer
+        val index = groups?.indexOfFirst { it.peer == peer } ?: -1
+        val group = groups?.getOrNull(index)
+        if (peer == null || group == null) return copy(position = TGStoryPosition(-1, 0), leaving = null, closing = true)
+        val story = group.stories.indexOfFirst { it.id == before.currentStory?.id }
+            .takeIf { it >= 0 } ?: before.position.story.coerceIn(0, (group.stories.size - 1).coerceAtLeast(0))
+        return copy(position = TGStoryPosition(index, story), leaving = null)
     }
 
     fun heading(key: String): String? = when (key) {
@@ -297,10 +321,16 @@ class TGStories(private val store: TGStore) {
         val groups = mutable.value.groups ?: return
         val index = groups.indexOfFirst { it.peer == peer }
         if (index < 0 || groups[index].stories.isEmpty()) return
-        mutable.update { it.copy(viewing = true, leaving = null, position = TGStoryPosition(index, groups[index].start)) }
+        mutable.update { it.copy(viewing = true, closing = false, leaving = null, position = TGStoryPosition(index, groups[index].start)) }
     }
 
-    fun close() = mutable.update { it.copy(viewing = false, leaving = null) }
+    /** Closes the viewer: while it is up it fades out first (it calls [dismissed]); locked, at once. */
+    fun close() = mutable.update {
+        if (it.viewing && current()) it.copy(closing = true) else it.copy(viewing = false, closing = false, leaving = null)
+    }
+
+    /** The viewer has faded out. */
+    fun dismissed() = mutable.update { it.copy(viewing = false, closing = false, leaving = null) }
 
     /** The next or previous story: past the last one of someone, the next person's (or the viewer closes). */
     fun move(step: Int) {
@@ -312,7 +342,7 @@ class TGStories(private val store: TGStore) {
         when {
             story >= group.stories.size ->
                 if (at.group + 1 < groups.size) go(TGStoryPosition(at.group + 1, 0), forward = true) else close()
-            story < 0 -> if (at.group > 0) go(TGStoryPosition(at.group - 1, groups[at.group - 1].stories.size - 1), forward = false)
+            story < 0 -> if (at.group > 0) go(TGStoryPosition(at.group - 1, (groups[at.group - 1].stories.size - 1).coerceAtLeast(0)), forward = false)
             else -> mutable.update { it.copy(position = at.copy(story = story)) }
         }
     }
@@ -321,6 +351,8 @@ class TGStories(private val store: TGStore) {
     fun moveGroup(step: Int) {
         val state = mutable.value
         val groups = state.groups ?: return
+        // 5.1: nobody showing (the person went from the list while the viewer fades out): no one to turn to.
+        if (state.currentGroup == null) return
         val index = state.position.group + step
         if (index >= groups.size) return close()
         if (index < 0 || groups[index].stories.isEmpty()) return
@@ -337,8 +369,14 @@ class TGStories(private val store: TGStore) {
     fun turned(serial: Int) = mutable.update { if (it.leaving?.serial == serial) it.copy(leaving = null) else it }
 
     /** The address of a story's photo or video; [view] keeps one download per showing. */
-    fun url(group: TGStoryGroup, story: TGStory, view: String): String = store.client.resource("/story",
-        mapOf("account" to (account ?: ""), "peer" to group.peer.toString(), "id" to story.id.toString(), "view" to view))
+    fun url(group: TGStoryGroup, story: TGStory, view: String): String {
+        // 5.1: a photo fetched ahead used another `view` than its showing, so the showing never shared that download
+        // and fetched it again. A photo keeps the first address asked for in this list; a video one per showing.
+        val shared = if (story.video) view else synchronized(photoViews) { photoViews.getOrPut("${group.peer}/${story.id}") { view } }
+        return store.client.resource("/story",
+            mapOf("account" to (account ?: ""), "peer" to group.peer.toString(), "id" to story.id.toString(), "view" to shared))
+    }
+    private val photoViews = HashMap<String, String>()
 
     /** The story showing was seen (the photo loaded or the video started): told to Telegram once, as the web does;
      *  the list counts it as seen only on someone else's. */
@@ -365,9 +403,17 @@ class TGStories(private val store: TGStore) {
         val state = mutable.value
         val group = state.currentGroup ?: return
         val story = state.currentStory ?: return
+        // 5.1: one at a time. A quick second tap read the reaction before the first answer and sent the same one again.
+        if (reacting) return
         val chosen = if (story.reaction == emoji) null else emoji
-        val result = call { api.storyReact(account = account, peer = group.peer, id = story.id, emoji = chosen ?: JSONObject.NULL) as? JSONObject }
-            ?.getOrNull() ?: return
+        reacting = true
+        val answer = try {
+            call { api.storyReact(account = account, peer = group.peer, id = story.id, emoji = chosen ?: JSONObject.NULL) as? JSONObject }
+                ?.getOrNull()
+        } finally {
+            reacting = false
+        }
+        val result = answer ?: return
         change(group.peer, story.id) { it.copy(reaction = if (result.isNull("reaction")) null else result.optString("reaction").ifEmpty { null }) }
         store.showToast(t(if (chosen == null) "Reaction removed." else "Reaction sent."))
         store.play(TGHaptic.SUCCESS)

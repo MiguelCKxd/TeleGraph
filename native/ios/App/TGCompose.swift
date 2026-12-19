@@ -69,6 +69,8 @@ struct TGComposeForm<Content: View>: View {
             .padding(.horizontal, theme.emLength(0.4))
             .padding(.top, theme.emLength(0.4))
         }
+        // 5.1: as in Moderno, not swiped away while publishing (that discarded the file still being sent).
+        .interactiveDismissDisabled(busy)
     }
 
     private var modernBody: some View {
@@ -109,6 +111,7 @@ struct TGComposeForm<Content: View>: View {
         busy = true
         problem = nil
         store.toast = nil
+        store.status.held += 1
         Task {
             let done = await submit()
             busy = false
@@ -118,6 +121,7 @@ struct TGComposeForm<Content: View>: View {
                 problem = toast
                 store.toast = nil
             }
+            store.status.held -= 1
         }
     }
 }
@@ -430,7 +434,7 @@ struct TGContactCardSheet: View {
                     }
                 }
             }
-            .frame(maxHeight: UIScreen.main.bounds.height * 0.5)
+            .frame(maxHeight: tgWindowHeight() * 0.5)
             TGSheetItem(store.t("Cancelar"), action: close)
         }
     }
@@ -518,8 +522,16 @@ struct TGSendSheets: ViewModifier {
     @Binding var sheet: TGSendSheet?
     @State private var next: TGSendSheet?
 
+    /// 5.1: «Telegram AI» with nothing written raised an empty sheet that slid up and straight back down (the writer
+    /// closes itself without a draft). It is not raised then: the note says to write first. Editing a message keeps
+    /// the older sheet, which needs no draft.
+    private var aiWithoutDraft: Bool {
+        conversation.editing == nil
+            && (conversation.composeInput(chat)?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
     func body(content: Content) -> some View {
-        content.sheet(item: $sheet, onDismiss: {
+        content.sheet(item: Binding(get: { sheet == .ai && aiWithoutDraft ? nil : sheet }, set: { sheet = $0 }), onDismiss: {
             sheet = next
             next = nil
         }) { which in
@@ -537,6 +549,11 @@ struct TGSendSheets: ViewModifier {
                     TGComposeAISheet(store: store, conversation: conversation, chat: chat, modern: modern) { sheet = nil }
                 }
             }
+        }
+        .onChange(of: sheet) { _, value in
+            guard value == .ai, aiWithoutDraft else { return }
+            sheet = nil
+            if conversation.composeInput(chat) != nil { store.toast = store.t("Escribe un mensaje") }
         }
     }
 
@@ -619,7 +636,7 @@ private struct TGComposeAISheet: View {
                 .presentationDragIndicator(.visible)
             } else {
                 TGSheet(title: title) {
-                    TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.55) { contents }
+                    TGSheetScroll(maxHeight: tgWindowHeight() * 0.55) { contents }
                     TGSheetItem(store.t("Cancelar"), action: close)
                 }
             }
@@ -709,7 +726,14 @@ struct TGScheduleSheet: View {
     @Environment(\.tgTheme) private var theme
 
     /// The core's format: local time, «YYYY-MM-DDTHH:MM» (core.py scheduled_at).
-    static func stamp(_ date: Date) -> String {
+    /// 5.1 (C3-K25): never a minute already gone: the earliest time the picker offered was fixed when the sheet opened,
+    /// and a minute on the sheet later it was in the past (the core refused it or sent at once). Rounded up to the
+    /// minute, at least a minute ahead.
+    static func stamp(_ chosen: Date) -> String {
+        let earliest = Date().addingTimeInterval(60)
+        var date = max(chosen, earliest)
+        let seconds = Calendar.current.component(.second, from: date)
+        if seconds > 0, date <= earliest.addingTimeInterval(60) { date = date.addingTimeInterval(Double(60 - seconds)) }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
@@ -822,11 +846,8 @@ struct TGScheduledSheet: View {
     private func when(_ message: TGMessage) -> String {
         if message.whenOnline { return store.t("Send when online") }
         guard let seconds = message.scheduled else { return "" }
-        let formatter = DateFormatter()
-        formatter.locale = TGJoined.locale(store.language)
-        formatter.dateStyle = .short
-        formatter.timeStyle = .short
-        return formatter.string(from: Date(timeIntervalSince1970: seconds))
+        return TGDateFormatters.formatter(TGJoined.locale(store.language), date: .short, time: .short)
+            .string(from: Date(timeIntervalSince1970: seconds))
     }
 
     private func line(_ message: TGMessage) -> String {
@@ -882,7 +903,7 @@ struct TGScheduledSheet: View {
                         }
                     }
                 }
-                .frame(maxHeight: UIScreen.main.bounds.height * 0.5)
+                .frame(maxHeight: tgWindowHeight() * 0.5)
                 TGSheetItem(store.t("Cancelar"), action: close)
             }
         }
@@ -948,13 +969,15 @@ struct TGScheduledSheet: View {
 /// «Poll · 12», and «Retract vote», the explanation, «Add answer» and «Close poll» when they apply.
 @available(iOS 17.0, *)
 struct TGPollBox: View {
-    @ObservedObject var store: TGStore
+    /// 5.1: not observed (TGRowLook).
+    let store: TGStore
     let peer: Int64
     let message: TGMessage
     let poll: TGPoll
     let modern: Bool
     var ink: Color?
     var quiet: Color?
+    var look = TGRowLook()
     @Environment(\.tgTheme) private var theme
     @State private var picked: Set<String> = []
     @State private var adding = false
@@ -1269,7 +1292,7 @@ struct TGArticleSheet: View {
                         }
                         .padding(.horizontal, theme.emLength(0.4))
                     }
-                    .frame(maxHeight: UIScreen.main.bounds.height * 0.6)
+                    .frame(maxHeight: tgWindowHeight() * 0.6)
                     HStack(spacing: theme.emLength(0.4)) {
                         TGButton(store.t("Copy"), action: copy).disabled(text == nil)
                         TGButton(store.t("Cancelar"), action: close)

@@ -1,3 +1,5 @@
+import Combine
+import ImageIO
 import SwiftUI
 
 /// The previews already read (/media?thumb=1 and the like), the last few by address: a row that comes back into
@@ -11,6 +13,49 @@ enum TGThumbnails {
         return images
     }()
 
+    /// 5.1: the sharp copies of the photos drawn large (TGMediaPreview), apart so they do not push the small
+    /// previews out. Both are emptied when the system runs short of memory: nothing let them go before.
+    private static let sharp: NSCache<NSURL, UIImage> = {
+        let images = NSCache<NSURL, UIImage>()
+        images.countLimit = 40
+        images.totalCostLimit = 64 * 1024 * 1024
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                               object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                TGThumbnails.sharp.removeAllObjects()
+                TGThumbnails.cache.removeAllObjects()
+            }
+        }
+        return images
+    }()
+
+    private static func cost(_ image: UIImage) -> Int { image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0 }
+
+    static func sharpCached(_ url: URL) -> UIImage? { sharp.object(forKey: url as NSURL) }
+
+    /// 5.1: a photo's display copy read for a box of `pixels` on its longest side, decoded at that size (a
+    /// 1280-pixel photo decoded whole for a 600-pixel box spent four times the memory).
+    static func sharp(_ url: URL, pixels: Int) async -> UIImage? {
+        if let known = sharpCached(url) { return known }
+        guard let image = await fetch(url, pixels: pixels) else { return nil }
+        sharp.setObject(image, forKey: url as NSURL, cost: cost(image))
+        return image
+    }
+
+    nonisolated static func fetch(_ url: URL, pixels: Int) async -> UIImage? {
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200, !Task.isCancelled,
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(64, pixels),
+        ]
+        guard let picture = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: picture)
+    }
+
     /// The proportions of the pictures read, kept after the pictures themselves have gone from the cache: a
     /// placeholder takes the picture's box before it comes again.
     private static var ratios: [URL: CGFloat] = [:]
@@ -20,7 +65,7 @@ enum TGThumbnails {
     static func ratio(_ url: URL) -> CGFloat? { ratios[url] }
 
     static func keep(_ image: UIImage, for url: URL) {
-        cache.setObject(image, forKey: url as NSURL, cost: image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0)
+        cache.setObject(image, forKey: url as NSURL, cost: cost(image))
         if image.size.width > 0, image.size.height > 0 {
             if ratios.count > 2000 { ratios.removeAll(keepingCapacity: true) }
             ratios[url] = image.size.width / image.size.height
@@ -65,7 +110,8 @@ struct TGCachedPicture<Content: View>: View {
 /// With «Show media in the chat» or «Photo previews» off it is the web's placeholder, «▣ Foto».
 @available(iOS 17.0, *)
 struct TGMediaPreview: View {
-    @ObservedObject var store: TGStore
+    /// 5.1: not observed (TGRowLook): a toast, the busy mark or the connection redrew every picture in the chat.
+    let store: TGStore
     let peer: Int64
     let message: TGMessage
     /// The longest side: 22em for photos and videos, 9em for stickers (app.css .msg .media).
@@ -75,40 +121,114 @@ struct TGMediaPreview: View {
     var fill: Color
     var ink: Color
     var modern = false
-    /// 4.3: a tile of an album, cropped to this size instead of keeping the picture's proportions.
+    /// 4.3: a tile of an album, cropped to the size its grid gives it instead of keeping the picture's proportions.
+    var tiled = false
+    /// A preview of exactly this size (a reply's small square), cropped.
     var tile: CGSize?
+    var look = TGRowLook()
     @Environment(\.tgTheme) private var theme
+    @Environment(\.displayScale) private var scale
+    @Environment(\.tgViewerZoom) private var zoom
+    @Environment(\.tgMenuPreview) private var menuPreview
     @State private var loaded: (url: URL, image: UIImage?)?
+    @State private var sharp: (url: URL, image: UIImage)?
+    /// 5.1: a failed preview is asked for again by a tap (and when the connection comes back).
+    @State private var attempt = 0
     // Reuse a visible thumbnail when its message is lifted. A weak value keeps neither
     // old media nor a second copy of a large album after the row has gone away.
     private static let visible = NSMapTable<NSURL, UIImage>.strongToWeakObjects()
 
+    /// 5.1: the address of a message's preview as the chat reads it (bound to the account, with the edit's version).
+    /// The viewer asks for the same one, so it opens on the picture the chat already holds instead of on black.
+    @MainActor static func thumbnail(_ store: TGStore, peer: Int64, message: TGMessage) -> URL {
+        // 4.0.2: an edited message may carry another photo (replaced in place): its address changes with the edit.
+        var query = ["peer": String(peer), "id": String(message.id), "thumb": "1"]
+        if let edited = message.editedAt { query["v"] = String(Int64(edited)) }
+        let client = store.account.map { store.client.bound(to: $0) } ?? store.client
+        return client.resource("/media", query)
+    }
+
+    /// A preview the chat has drawn, from memory: nil when it was never read or has been let go.
+    @MainActor static func remembered(_ url: URL) -> UIImage? {
+        TGThumbnails.cached(url) ?? visible.object(forKey: url as NSURL)
+    }
+
+    /// «0:07», «12:40» or «1:02:03».
+    static func clock(_ seconds: Int) -> String {
+        let value = max(0, seconds)
+        return value >= 3600 ? String(format: "%d:%02d:%02d", value / 3600, value / 60 % 60, value % 60)
+            : String(format: "%d:%02d", value / 60, value % 60)
+    }
+
+    /// 5.1: the address of a photo's display copy (1280 pixels or more, the one the viewer opens with).
+    @MainActor static func display(_ store: TGStore, peer: Int64, message: TGMessage) -> URL {
+        var query = ["peer": String(peer), "id": String(message.id), "thumb": "0", "quality": "display"]
+        if let edited = message.editedAt { query["v"] = String(Int64(edited)) }
+        let client = store.account.map { store.client.bound(to: $0) } ?? store.client
+        return client.resource("/media", query)
+    }
+
     private var sticker: Bool { message.kind == "sticker" }
     private var video: Bool { message.kind == "video" || message.kind == "round" }
-    private var ratio: CGFloat {
-        guard message.width > 0, message.height > 0 else { return sticker ? 1 : 4 / 3 }
-        return min(4, max(0.25, CGFloat(message.width) / CGFloat(message.height)))
+    private var gif: Bool { message.kind == "gif" }
+
+    /// 5.1: a picture of unknown size takes the proportions it had when it was last read (TGThumbnails keeps them)
+    /// instead of staying cropped to 4:3.
+    private func ratio(_ url: URL) -> CGFloat {
+        if message.width > 0, message.height > 0 {
+            return min(4, max(0.25, CGFloat(message.width) / CGFloat(message.height)))
+        }
+        if !sticker, let known = TGThumbnails.ratio(url) { return min(4, max(0.25, known)) }
+        return sticker ? 1 : 4 / 3
+    }
+
+    /// 5.1: a sticker is decoded for its box at this screen's scale (192 px was blurry in a 150-point box).
+    private var stickerPixels: Int { side * scale > 192 ? 256 : 192 }
+
+    /// 5.1: how many pixels a photo is drawn at, when its 320-pixel preview would be blurry there (a 280-point photo
+    /// is 840 pixels on a 3× screen): nil for the small ones (a reply's square, a small album tile).
+    private func sharpPixels(_ url: URL) -> Int? {
+        // 5.1: the core calls a photo «image» (media_kind): with «photo» only, no photo ever asked for its sharp copy.
+        guard message.kind == "image" || message.kind == "photo", tile == nil else { return nil }
+        let r = ratio(url)
+        let longest = tiled ? side : max(side * min(1, r), side * min(1, r) / r)
+        let pixels = Int((longest * scale).rounded(.up))
+        return pixels > 420 ? min(2048, (pixels + 127) / 128 * 128) : nil
+    }
+
+    /// What the preview is, for the placeholder and VoiceOver: a GIF is not a «Foto».
+    private var kindLabel: String? { gif ? "GIF" : message.mediaLabel }
+
+    /// 5.1: a sticker is read as its emoji (it was «Stickers» for every one).
+    private var stickerLabel: String {
+        message.text.first { $0.unicodeScalars.contains { $0.properties.isEmojiPresentation } }.map(String.init)
+            ?? store.t("Stickers")
+    }
+
+    /// A video's length or «GIF» in the corner, as Telegram: a GIF looked like a still photo and a video gave no length.
+    private var badge: String? {
+        guard side >= 100 || tiled else { return nil }
+        if gif { return "GIF" }
+        guard video, let seconds = message.duration, seconds > 0 else { return nil }
+        return Self.clock(seconds)
     }
 
     var body: some View {
-        if !store.inlineMedia && !sticker, let label = message.mediaLabel {
+        if !store.inlineMedia && !sticker, let label = kindLabel {
             placeholder(label)
         } else {
-            // 4.0.2: an edited message may carry another photo (replaced in place): its address changes with the edit.
-            var query = ["peer": String(peer), "id": String(message.id), "thumb": "1"]
-            let _ = message.editedAt.map { query["v"] = String(Int64($0)) }
-            let client = store.account.map { store.client.bound(to: $0) } ?? store.client
-            let url = client.resource("/media", query)
-            let thumbnail = loaded?.url == url ? loaded?.image
-                : TGThumbnails.cached(url) ?? Self.visible.object(forKey: url as NSURL)
+            let url = Self.thumbnail(store, peer: peer, message: message)
+            let thumbnail = loaded?.url == url ? loaded?.image : Self.remembered(url)
             let failed = loaded?.url == url && loaded?.image == nil
+            let pixels = sharpPixels(url)
+            let large = pixels.map { _ in Self.display(store, peer: peer, message: message) }
+            let detailed = large.flatMap { large in sharp?.url == large ? sharp?.image : TGThumbnails.sharpCached(large) }
             // The placeholder owns the layout in every state, even on a failed
             // download. A replacement gets a new task and can recover in place.
-            (sticker ? Color.clear : fill)
-                .modifier(TGMediaFrame(ratio: ratio, side: side, tile: tile))
+            let box = (sticker ? Color.clear : fill)
                 .overlay {
                     if sticker, let id = message.stickerID {
-                        TGStickerFrames(url: store.animationURL(id: id), size: 192) { frame in
+                        TGStickerFrames(url: store.animationURL(id: id), size: stickerPixels) { frame in
                             if let image = frame ?? thumbnail {
                                 Image(uiImage: image).resizable().scaledToFit()
                             } else if failed {
@@ -116,16 +236,44 @@ struct TGMediaPreview: View {
                             }
                         }
                     } else if failed {
-                        Text("[" + (message.filename ?? message.kind ?? "") + "]")
-                            .font(theme.ems(0.85)).foregroundStyle(ink).lineLimit(3)
+                        // 5.1: a picture that did not come can be asked for again (it only came back with its row).
+                        Button { attempt += 1 } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: "arrow.clockwise").font(.title3.weight(.semibold))
+                                Text("[" + (message.filename ?? message.kind ?? "") + "]")
+                                    .font(theme.ems(0.85)).lineLimit(2)
+                            }
+                            .foregroundStyle(ink).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(store.t("Retry"))
                     } else if let image = thumbnail {
                         Image(uiImage: image).resizable().scaledToFill()
+                            .overlay {
+                                // 5.1: the sharp copy fades in over the preview once it is read.
+                                if let detailed { Image(uiImage: detailed).resizable().scaledToFill().transition(.opacity) }
+                            }
+                    } else {
+                        // 5.1: while it comes, a spinner instead of an empty box.
+                        ProgressView().tint(ink).opacity(0.7)
                     }
                 }
+            Group {
+                // 5.1: exactly the picture's box, never wider than the bubble offers (a fixed width ran off small
+                // screens); an album's tile fills the size its grid gives it.
+                if let tile { box.frame(width: tile.width, height: tile.height) }
+                else if tiled { box }
+                else { TGMediaBox(ratio: ratio(url), side: side, tallest: Self.tallest) { box } }
+            }
             .clipShape(sticker ? AnyShape(Rectangle()) : shape)
+            // 5.1: the viewer grows out of this picture and goes back into it (not a reply's square, a sticker or the
+            // copy the message menu lifts, which would be a second tile for the same message).
+            .tgViewerZoomSource(message.id, tile == nil && !sticker && !menuPreview ? zoom : nil)
+            // 5.1: a cropped picture spilt past its frame for touches: a tap just beside the photo opened the viewer.
+            .contentShape(sticker ? AnyShape(Rectangle()) : shape)
             .overlay { if let border, !sticker { shape.stroke(border, lineWidth: 1) } }
             .overlay {
-                if video && !failed {
+                if (video || gif) && !failed && !(gif && badge != nil) {
                     if modern {
                         Image(systemName: "play.fill").font(.title2).foregroundStyle(.white)
                             .frame(width: 48, height: 48).background(.black.opacity(0.45), in: Circle())
@@ -134,8 +282,20 @@ struct TGMediaPreview: View {
                     }
                 }
             }
-            .accessibilityLabel(store.t(sticker ? "Stickers" : (message.mediaLabel ?? "Foto")))
-            .task(id: url) {
+            .overlay(alignment: .topLeading) {
+                if let badge, !failed {
+                    Text(badge)
+                        .font(modern ? .caption2.weight(.semibold) : theme.ems(0.72, bold: true)).monospacedDigit()
+                        .foregroundStyle(.white).lineLimit(1).fixedSize()
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(.black.opacity(0.5), in: modern ? AnyShape(Capsule()) : AnyShape(Rectangle()))
+                        .padding(6)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .accessibilityLabel(sticker ? stickerLabel : store.t(kindLabel ?? "Foto") + (badge.map { gif ? "" : ", " + $0 } ?? ""))
+            .task(id: Attempt(url: url, attempt: attempt)) {
                 guard loaded?.url != url || loaded?.image == nil else { return }
                 // Already read: drawn as it is, without the fade of a picture that has just arrived.
                 if let thumbnail { loaded = (url, thumbnail); return }
@@ -147,31 +307,57 @@ struct TGMediaPreview: View {
                 }
                 withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.15)) { loaded = (url, image) }
             }
+            .task(id: large) {
+                // After the preview, so a chat opens with every picture as soon as it can.
+                guard let large, let pixels, sharp?.url != large, TGThumbnails.sharpCached(large) == nil else { return }
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled, let image = await TGThumbnails.sharp(large, pixels: pixels), !Task.isCancelled else { return }
+                withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.2)) { sharp = (large, image) }
+            }
+            .onReceive(store.$connection.removeDuplicates()) { now in if now == "online" && failed { attempt += 1 } }
         }
     }
 
+    private struct Attempt: Equatable { let url: URL; let attempt: Int }
+
+    /// 5.1: 60% of the screen's height, the most a picture takes.
+    @MainActor private static var tallest: CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        return (scene?.screen.bounds.height ?? 1000) * 0.6
+    }
+
     @ViewBuilder private func placeholder(_ label: String) -> some View {
+        let moving = label == "Vídeo" || label == "GIF"
         if modern {
-            Label(store.t(label), systemImage: label == "Vídeo" ? "play.rectangle" : "photo")
+            Label(store.t(label), systemImage: moving ? "play.rectangle" : "photo")
                 .font(theme.font(.footnote)).foregroundStyle(ink)
         } else {
-            Text((label == "Vídeo" ? "▶ " : "▣ ") + store.t(label)).font(theme.ems(0.85)).foregroundStyle(ink)
+            Text((moving ? "▶ " : "▣ ") + store.t(label)).font(theme.ems(0.85)).foregroundStyle(ink)
         }
     }
 }
 
-
-/// The preview's size: its own proportions up to `side`, or exactly an album tile's.
-private struct TGMediaFrame: ViewModifier {
+/// 5.1: the preview's box: its own proportions, `side` at most on its longest side and never wider than what its
+/// bubble offers. The picture gets exactly this box (`.aspectRatio` with `.frame(maxWidth:)` could leave room
+/// around it that still took touches, and a fixed width ran off the screen).
+@available(iOS 17.0, *)
+private struct TGMediaBox: Layout {
     let ratio: CGFloat
     let side: CGFloat
-    let tile: CGSize?
+    var tallest: CGFloat = .infinity
 
-    func body(content: Content) -> some View {
-        if let tile {
-            content.frame(width: tile.width, height: tile.height).clipped()
-        } else {
-            content.aspectRatio(ratio, contentMode: .fit).frame(maxWidth: side * min(1, ratio))
-        }
+    private func size(_ proposal: ProposedViewSize) -> CGSize {
+        var width = side * min(1, ratio)
+        if let offered = proposal.width, offered.isFinite { width = min(width, max(0, offered)) }
+        // 5.1: never taller than most of the screen (a tall photo in Clásico was taller than an iPhone SE in
+        // landscape): the picture is cropped to fill the box, as Telegram does.
+        return CGSize(width: width, height: min(width / ratio, max(160, tallest)))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { size(proposal) }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for view in subviews { view.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size)) }
     }
 }

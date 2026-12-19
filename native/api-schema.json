@@ -22,6 +22,13 @@
    "emitted_in": [
     "tg_ascii_mobile/core.py"
    ],
+   "handled_by_web": false,
+   "type": "archived_unread"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
    "handled_by_web": true,
    "type": "chat"
   },
@@ -142,7 +149,7 @@
    "emitted_in": [
     "tg_ascii_mobile/core.py"
    ],
-   "handled_by_web": false,
+   "handled_by_web": true,
    "type": "history_error"
   },
   {
@@ -650,6 +657,14 @@
    "name": "archived",
    "parameters": [],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "archived_unread",
+   "parameters": [],
+   "summary": "5.1: what the ``archived_unread`` event says, for a screen that opens after it.",
    "while_locked": false
   },
   {
@@ -1954,9 +1969,14 @@
      "default": null,
      "name": "media",
      "required": false
+    },
+    {
+     "default": null,
+     "name": "formats",
+     "required": false
     }
    ],
-   "summary": "Edits a message's text; 4.0.2: ``media``, a staged file, also replaces its photo (Telegram's edit of one's own photo), and without ``text`` its caption stays as it is, formatting included. The staged file goes once Telegram has it; an edit stored to send later keeps it.",
+   "summary": "Edits a message's text; 4.0.2: ``media``, a staged file, also replaces its photo (Telegram's edit of one's own photo), and without ``text`` its caption stays as it is, formatting included. The staged file goes once Telegram has it; an edit stored to send later keeps it. 5.1: ``formats``, [[start, end, style, argument]] as in ``api_send`` (``pre`` included), is the formatting of the new text; given (even empty) with ``text``, the message keeps exactly that formatting.",
    "while_locked": false
   },
   {
@@ -3472,6 +3492,33 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "newer",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "after",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": 60,
+     "name": "limit",
+     "required": false
+    }
+   ],
+   "summary": "5.1: the messages after ``after``, oldest first (at most ``limit``, 60 by default; 100 at most), to read forward from a message reached by a jump (``context``) or from the first unread one. Answers ``{'messages': [...], 'more': bool, ...}``; ``more`` is False once the page reaches the newest message. The chat's copy grows with them when it holds ``after``, so live messages follow on.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.news.MobileNews",
    "name": "news_action",
    "parameters": [
@@ -4053,6 +4100,28 @@
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "played",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    }
+   ],
+   "summary": "5.1: a voice or round message just started playing: its dot goes (an ``edit`` event with the message) and Telegram learns it was played, as its apps tell it. Only someone else's message has the dot.",
    "while_locked": false
   },
   {
@@ -5184,7 +5253,7 @@
      "required": false
     }
    ],
-   "summary": "spans: text formatting [[start, end, style, argument]] (bold, italic, underline, strike, spoiler, code, link, quote, collapsed_quote); emojis: custom emoji [[id, alt]].",
+   "summary": "spans: text formatting [[start, end, style, argument]] (bold, italic, underline, strike, spoiler, code, pre, link, quote, collapsed_quote); emojis: custom emoji [[id, alt]].",
    "while_locked": false
   },
   {
@@ -6932,6 +7001,29 @@
    "parameters": [],
    "summary": "Face ID / Touch ID / fingerprint or the device code, through the system.",
    "while_locked": true
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "unread",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": 40,
+     "name": "limit",
+     "required": false
+    }
+   ],
+   "summary": "5.1: the page where reading stopped, for an opening whose ``first_unread`` is null although ``unread`` > 0 (the unread messages begin before the newest page): up to 20 messages already read, then up to ``limit`` (40 by default, 100 at most) after them, oldest first. Answers ``{'messages', 'more' (newer ones follow: read on with ``newer``), 'unread', 'read_inbox_max_id', 'first_unread'}``. The chat's copy becomes this page, as with ``context``. Without a known mark the page is empty.",
+   "while_locked": false
   },
   {
    "cancel_on_disconnect": false,

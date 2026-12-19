@@ -68,6 +68,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -80,8 +81,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -104,10 +108,15 @@ internal fun TGChoices(title: String, onDismiss: () -> Unit, choices: List<TGCho
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // 5.1: one choice per sheet. A second tap while it went down ran its action again (a contact deleted twice, a
+    // chat opened twice).
+    var chosen by remember { mutableStateOf(false) }
     TGSheet(onDismiss, sheet, title) {
         note?.let { Text(it, style = theme.small(0.9f, theme.muted), modifier = Modifier.padding(theme.emDp(0.6f))) }
         choices.forEach { choice ->
             TGSheetItem(choice.text, choice.danger) {
+                if (chosen) return@TGSheetItem
+                chosen = true
                 scope.launch { sheet.hide() }.invokeOnCompletion {
                     onDismiss()
                     choice.action()
@@ -128,14 +137,19 @@ internal fun TGContactsScreen(store: TGStore, chats: TGChatsState, open: (TGRout
     val theme = LocalTGTheme.current
     val model = store.contacts
     val contacts by model.state.collectAsState()
-    val shell by store.state.collectAsState()
+    // 5.1: only the connection (the whole shell recomposed the list on every toast or busy change).
+    val connection by store.rememberShell { it.connection }
     val scope = rememberCoroutineScope()
     var adding by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf<TGContact?>(null) }
     var choosing by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<TGContact?>(null) }
     var refreshing by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { model.load() }
+    // 5.1: asked again for another account or after the lock: the model empties then (TGStore.followAccount), and a
+    // tab that stayed on screen kept «Cargando...» for good.
+    val account by store.rememberShell { it.account }
+    val revision by store.rememberShell { it.revision }
+    LaunchedEffect(account, revision) { model.load() }
     val chatOf: (TGContact) -> TGChat = { chats.chat(it.id) ?: it.chat }
 
     Box(Modifier.fillMaxSize()) {
@@ -145,7 +159,7 @@ internal fun TGContactsScreen(store: TGStore, chats: TGChatsState, open: (TGRout
                 // 4.0.1: a bottom tab's base has no way back.
                 if (!LocalTGTabRoot.current) TGSymbolButton("<", store.t("Volver"), close)
                 TGBarTitle(store.t("Contactos"))
-                TGConnectionStatus(store, shell.connection) { scope.launch { store.chats.reconnect() } }
+                TGConnectionStatus(store, connection) { scope.launch { store.chats.reconnect() } }
                 TGSymbolButton("+", store.t("Actions"), { adding = true })
             }
             contacts.selection?.let { chosen ->
@@ -179,7 +193,8 @@ internal fun TGContactsScreen(store: TGStore, chats: TGChatsState, open: (TGRout
             val pull = rememberPullToRefreshState()
             PullToRefreshBox(
                 isRefreshing = refreshing,
-                onRefresh = { scope.launch { refreshing = true; model.load(); refreshing = false } },
+                // 5.1: a failed or cancelled refresh left the pull spinner turning for good; it always stops now.
+                onRefresh = { scope.launch { refreshing = true; try { model.load() } finally { refreshing = false } } },
                 modifier = Modifier.fillMaxSize(),
                 state = pull,
                 indicator = {
@@ -267,7 +282,9 @@ private fun TGContactRow(store: TGStore, contact: TGContact, chat: TGChat, chose
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.6f)),
     ) {
-        if (chosen != null) Text(if (chosen) "☑" else "☐", style = theme.small(1.1f, if (chosen) theme.strong else theme.muted))
+        // 5.1: TalkBack says «selected» from the row; the box drawn in text was read out as a symbol.
+        if (chosen != null) Text(if (chosen) "☑" else "☐", style = theme.small(1.1f, if (chosen) theme.strong else theme.muted),
+            modifier = Modifier.clearAndSetSemantics {})
         if (theme.presentation.listAvatars) TGChatAvatar(store, chat, theme.emDp(2.4f))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(theme.emDp(0.15f))) {
             TGInlineLabel(store, contact.name, contact.nameEmoji, contact.emojiStatus, style = theme.style(TGTextStyle.BODY, color = store.peerPalette.apply(contact.peerStyle).nameColor(theme.dark) ?: theme.title).copy(fontWeight = theme.titleWeight),
@@ -298,7 +315,12 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
     var menu by remember { mutableStateOf<Long?>(null) }
     var deleting by remember { mutableStateOf<TGContact?>(null) }
     var refreshing by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { model.load() }
+    /** 5.1: the height of the bar while choosing people, so the last rows can scroll above it at any font size. */
+    var chooserHeight by remember { mutableIntStateOf(0) }
+    // 5.1: asked again for another account or after the lock (see TGContactsScreen).
+    val account by store.rememberShell { it.account }
+    val revision by store.rememberShell { it.revision }
+    LaunchedEffect(account, revision) { model.load() }
     val chatOf: (TGContact) -> TGChat = { chats.chat(it.id) ?: it.chat }
 
     TGModernMaterial {
@@ -332,9 +354,12 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                 ) {
                     Icon(Icons.Filled.Search, null, tint = theme.muted, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.size(8.dp))
+                    // 5.1: the field keeps its own text: the query comes back a frame late through the model's state, and
+                    // fast typing lost letters and the keyboard's composition.
+                    val (query, edit) = tgEchoField(contacts.query) { model.search(it) }
                     BasicTextField(
-                        value = contacts.query,
-                        onValueChange = { model.search(it) },
+                        value = query,
+                        onValueChange = edit,
                         singleLine = true,
                         textStyle = theme.style(TGTextStyle.BODY),
                         cursorBrush = SolidColor(theme.strong),
@@ -342,7 +367,7 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                         modifier = Modifier.weight(1f).semantics { contentDescription = store.t("Search contacts") },
                         decorationBox = { field ->
                             Box {
-                                if (contacts.query.isEmpty()) Text(store.t("Search contacts"), style = theme.style(TGTextStyle.BODY, color = theme.muted))
+                                if (query.text.isEmpty()) Text(store.t("Search contacts"), style = theme.style(TGTextStyle.BODY, color = theme.muted))
                                 field()
                             }
                         },
@@ -352,10 +377,15 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                             .clip(CircleShape).clickable(role = Role.Button) { model.search("") })
                     }
                 }
-                PullToRefreshBox(refreshing, { scope.launch { refreshing = true; model.load(); refreshing = false } },
+                // 5.1: a failed or cancelled refresh left the pull spinner turning for good; it always stops now.
+                PullToRefreshBox(refreshing, { scope.launch { refreshing = true; try { model.load() } finally { refreshing = false } } },
                     Modifier.fillMaxSize()) {
                     val rows = contacts.visible
-                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = if (contacts.selection != null) 150.dp else 16.dp)) {
+                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = when {
+                        contacts.selection == null -> 16.dp
+                        chooserHeight > 0 -> with(LocalDensity.current) { chooserHeight.toDp() } + 16.dp
+                        else -> 150.dp
+                    })) {
                         if (rows.isEmpty()) item("empty") {
                             Row(Modifier.fillMaxWidth().height(120.dp), horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically) {
@@ -436,7 +466,7 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                 exit = slideOutVertically(theme.spring()) { it } + fadeOut(theme.spring())) {
                 val chosen = contacts.selection.orEmpty()
                 Column(
-                    Modifier.fillMaxWidth().tgPanelEffects(theme, theme.modernSheetShape).clip(theme.modernSheetShape)
+                    Modifier.fillMaxWidth().onSizeChanged { chooserHeight = it.height }.tgPanelEffects(theme, theme.modernSheetShape).clip(theme.modernSheetShape)
                         .background(theme.fill(theme.panel)).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -542,7 +572,9 @@ internal fun TGContactFormSheet(store: TGStore, form: TGContactForm, modern: Boo
     val requesters = remember(fields.size) { List(fields.size) { FocusRequester() } }
     val leave: () -> Unit = { scope.launch { sheet.hide() }.invokeOnCompletion { onGone() } }
     val submit: () -> Unit = submit@{
-        if (!ready) return@submit
+        // 5.1: [ready] is read as composed; a second tap (or «Done» on the keyboard) before the next frame created
+        // the group or the channel twice. [busy] is the live value.
+        if (!ready || busy) return@submit
         busy = true
         problem = null
         store.dismissToast()
@@ -553,10 +585,13 @@ internal fun TGContactFormSheet(store: TGStore, form: TGContactForm, modern: Boo
                 is TGContactForm.Community -> model.createCommunity(title.trim(), about, form.channel, forum)
                 is TGContactForm.Group -> model.createGroup(title.trim(), form.people)
             }
-            busy = false
-            if (done) leave() else store.state.value.toast?.let { text ->
-                problem = text
-                store.dismissToast(text)
+            // 5.1: done, it stays busy while it goes down (its button came back for a moment); a failure without a
+            // message of its own still says so in the form.
+            if (done) leave() else {
+                busy = false
+                val text = store.state.value.toast
+                problem = text ?: store.t("Error")
+                if (text != null) store.dismissToast(text)
             }
         }
     }

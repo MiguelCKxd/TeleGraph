@@ -75,6 +75,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -263,12 +264,22 @@ private fun TGTabItems(store: TGStore, tab: TGTab, choose: (TGTab) -> Unit, chos
             item(t("News settings")) { go(TGTab.News); store.openNewsSettings() }
         }
         TGTab.Settings -> {
-            item(t("Añadir cuenta")) { store.launch { store.client.api.accountAdd() } }
+            // 5.1: a failure (the core restarting, an error of its own) was thrown out of the store's scope and closed
+            // the app; the core's own text is shown instead, as Settings › Account does.
+            item(t("Añadir cuenta")) {
+                store.launch {
+                    runCatching { store.client.api.accountAdd() }.onFailure { error ->
+                        if (error is kotlinx.coroutines.CancellationException) throw error
+                        (error as? TGClientError.Core)?.message?.let(store::showToast)
+                    }
+                }
+            }
             val accounts = store.state.collectAsState().value.accounts
             if (!classic || accounts.isNotEmpty()) divider()
             accounts.forEach { account ->
                 item(tgAccountName(account), on = account.current) {
-                    if (!account.current) store.launch { store.select(account) }
+                    // 5.1: the other account opens on this same tab, not at the chats.
+                    if (!account.current) store.launch { store.switchKeepingPlace(account) }
                 }
             }
         }
@@ -304,7 +315,8 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) { TGHiddenTabs.load(context) }
     // 4.1: «Noticias» starts loading in the background, so it is ready when opened.
-    val account = store.state.collectAsState().value.account
+    // 5.1: only the account: the whole state recomposed the bar on every toast, connection or busy change.
+    val account by store.rememberShell { it.account }
     var editing by remember(account) { mutableStateOf(false) }
     if (editing) TGFoldersScreen(store, modern) { editing = false }
     LaunchedEffect(account, TGTab.News in tabs) {
@@ -340,7 +352,9 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                 .tgGlass(theme, shape, LocalTGGlassBackdrop.current)
                 .padding(4.dp)
                 .onSizeChanged { width = it.width; height = it.height }
-                .pointerInput(tabs) {
+                // 5.1: restarted with the chosen tab too: it kept the one chosen when it began, so after a tap on another
+                // tab, sliding back to the first and letting go did nothing (it was still «the chosen one»).
+                .pointerInput(tabs, rtl, chosen) {
                     // 4.0.2: the drop lifts when the finger slides along the bar, or when it holds a tab still for a
                     // quarter of a second (as iOS's own glass bar); from then on the bar keeps the finger, so the tab
                     // under it does not take the release as a tap.
@@ -418,7 +432,8 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                     }
                 },
         ) {
-            tabs.forEach { tab ->
+            // 5.1: keyed by tab, so hiding one does not hand its highlight's animation (and press state) to its neighbour.
+            tabs.forEach { tab -> key(tab) {
                 val selected = tab == lit
                 val pill by animateColorAsState(if (selected) theme.text.copy(alpha = 0.1f) else Color.Transparent, theme.spring(), label = "pill")
                 Column(
@@ -456,7 +471,7 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                         color = if (selected) theme.strong else theme.text).copy(fontSize = 10.sp),
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-            }
+            } }
         }
         // The drop: a little larger than a tab, over the bar, following the finger.
         val dragging by remember { derivedStateOf { finger != null } }
@@ -545,8 +560,9 @@ fun TGTabBarHost(store: TGStore, visible: Boolean, tabs: List<TGTab>, chosen: TG
     Box(androidx.compose.ui.Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
         androidx.compose.animation.AnimatedVisibility(
             visible,
-            enter = androidx.compose.animation.slideInVertically(theme.spring()) { it } + androidx.compose.animation.fadeIn(),
-            exit = androidx.compose.animation.slideOutVertically(theme.spring()) { it } + androidx.compose.animation.fadeOut(),
+            // 5.1: the fades follow the app's motion too («Disable all animations» left them at the default speed).
+            enter = androidx.compose.animation.slideInVertically(theme.spring()) { it } + androidx.compose.animation.fadeIn(theme.spring()),
+            exit = androidx.compose.animation.slideOutVertically(theme.spring()) { it } + androidx.compose.animation.fadeOut(theme.spring()),
         ) {
             TGTabBar(store, tabs, chosen, unread, modern,
                 androidx.compose.ui.Modifier.onSizeChanged { onHeight(with(density) { it.height.toDp() }) }, choose = choose)

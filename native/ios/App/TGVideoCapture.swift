@@ -105,6 +105,9 @@ final class TGNoteCamera: NSObject, AVCaptureFileOutputRecordingDelegate, @unche
     private static let queue = DispatchQueue(label: "org.tgas.video-note.camera", qos: .userInitiated)
     private let output = AVCaptureMovieFileOutput()
     private var device: AVCaptureDevice?
+    /// 5.1: which way is up for the lens, so a note recorded on an iPad in landscape (or a phone upside down) comes
+    /// out upright: the recording was always turned 90°, right only for a device held in portrait.
+    private var rotation: AVCaptureDevice.RotationCoordinator?
     private var closed = false
     private var stopping = false
     typealias Event = @MainActor @Sendable (Bool) -> Void
@@ -177,7 +180,11 @@ final class TGNoteCamera: NSObject, AVCaptureFileOutputRecordingDelegate, @unche
         }
         guard let connection = output.connection(with: .video), output.connection(with: .audio) != nil
         else { throw CocoaError(.fileWriteUnknown) }
-        if connection.isVideoRotationAngleSupported(90) { connection.videoRotationAngle = 90 }
+        if rotation?.device !== lens { rotation = AVCaptureDevice.RotationCoordinator(device: lens, previewLayer: nil) }
+        // Each segment keeps the angle it started with; a round note is square, so any angle fills it.
+        let angle = rotation?.videoRotationAngleForHorizonLevelCapture ?? 90
+        if connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
+        else if connection.isVideoRotationAngleSupported(90) { connection.videoRotationAngle = 90 }
         if connection.isVideoMirroringSupported {
             connection.automaticallyAdjustsVideoMirroring = false
             connection.isVideoMirrored = front

@@ -369,6 +369,7 @@ private fun TGModernDownloadsSheet(store: TGStore, state: TGDownloadsState) {
     TGDownloadQuestions(store, choosing, deleting, modern = true) { choosing = null; deleting = null }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TGModernDownloadCard(store: TGStore, item: TGDownload, scope: CoroutineScope, save: (TGDownload) -> Unit,
                                  delete: (TGDownload) -> Unit) {
@@ -402,7 +403,9 @@ private fun TGModernDownloadCard(store: TGStore, item: TGDownload, scope: Corout
         }
         item.errorKey?.let { Text(store.t(it), style = theme.small(0.85f, theme.danger)) }
         if (actions.isNotEmpty()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            // 5.1: the buttons wrap; in one row, long labels or large text squeezed the last ones until they were cut.
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically) {
                 actions.take(3).forEach { action ->
                     FilledTonalButton(action.run, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
                         colors = ButtonDefaults.filledTonalButtonColors(containerColor = theme.strong.copy(alpha = 0.16f),

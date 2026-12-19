@@ -16,9 +16,12 @@ extension TGTheme {
     var menuShape: RoundedRectangle { RoundedRectangle(cornerRadius: menuRadius, style: .continuous) }
     /// The web's em-based lengths: a multiple of the interface's text size.
     func emLength(_ value: CGFloat) -> CGFloat { layoutEm * value }
-    /// The system symbol standing for the web's line icon of a control («Iconos»).
-    static let icons = ["<": "chevron.left", "≡": "line.3.horizontal", "⋯": "ellipsis", "+": "plus",
-                        "✎": "square.and.pencil", "×": "xmark"]
+    /// The system symbol standing for the web's line icon of a control («Iconos»). 5.1: «back» is the system's
+    /// backward chevron, which turns round in right-to-left languages (`chevron.left` pointed forward there).
+    static let icons = ["<": "chevron.backward", "≡": "line.3.horizontal", "⋯": "ellipsis", "+": "plus",
+                        "✎": "square.and.pencil", "×": "xmark",
+                        // 5.1.1: the bar of the search in the chat.
+                        "▲": "chevron.up", "▼": "chevron.down", "▦": "calendar", "≣": "list.bullet"]
 }
 
 /// A horizontal line: dashed (TeleGraph's), solid or none, as «Separadores de chats».
@@ -26,27 +29,39 @@ extension TGTheme {
 struct TGLine: View {
     var style = "dashed"
     var color: Color
+    /// 5.1: a solid line one pixel thick, as the system's lists draw theirs (the chat rows); bars keep the web's point.
+    var hairline = false
+    @Environment(\.displayScale) private var scale
 
     var body: some View {
         if style != "none" {
-            Canvas { context, size in
-                var path = Path()
-                path.move(to: CGPoint(x: 0, y: 0.5))
-                path.addLine(to: CGPoint(x: size.width, y: 0.5))
-                context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1, dash: style == "dashed" ? [3, 3] : []))
-            }
-            .frame(height: 1)
-            .accessibilityHidden(true)
+            // 5.1: a shape, not a Canvas: one drawing context per row of the list cost more than the row's text.
+            let width = hairline && style != "dashed" ? 1 / max(scale, 1) : 1
+            TGLineShape()
+                .stroke(color, style: StrokeStyle(lineWidth: width, dash: style == "dashed" ? [3, 3] : []))
+                .frame(height: 1)
+                .accessibilityHidden(true)
         }
+    }
+}
+
+/// A line across the top of its box, half a point down (so a one-point stroke covers exactly one point).
+struct TGLineShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY + 0.5))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + 0.5))
+        return path
     }
 }
 
 @available(iOS 17.0, *)
 extension View {
     /// A separator along the bottom edge (`border-bottom`), starting `inset` points in.
-    func tgSeparator(_ theme: TGTheme, style: String? = nil, inset: CGFloat = 0, color: Color? = nil) -> some View {
+    func tgSeparator(_ theme: TGTheme, style: String? = nil, inset: CGFloat = 0, color: Color? = nil, hairline: Bool = false) -> some View {
         overlay(alignment: .bottom) {
-            TGLine(style: style ?? theme.presentation.separators, color: color ?? theme.separator).padding(.leading, inset)
+            TGLine(style: style ?? theme.presentation.separators, color: color ?? theme.separator, hairline: hairline)
+                .padding(.leading, inset)
         }
     }
 
@@ -65,6 +80,9 @@ struct TGControlFace: View {
     let color: Color
     var symbol: String?
     var bold = false
+    /// 5.1: how many lines a long label may take before it is cut (a bot's buttons take two, centred, as Telegram;
+    /// in one line their words were cut after a few letters).
+    var lines = 1
     @Environment(\.tgTheme) private var theme
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -73,6 +91,7 @@ struct TGControlFace: View {
         let icon = symbol.flatMap { TGTheme.icons[$0] }
         let compact = symbol != nil || text.count == 1 || Int(text) != nil
         let face = theme.ems(1, bold: bold, px: compact ? 17 * theme.barFontScale : 0)
+        let limit = typeSize.isAccessibilitySize ? nil : max(1, lines)
         switch theme.presentation.controls {
         case "icons" where icon != nil:
             Image(systemName: icon!).font(.system(size: 20, weight: .regular)).foregroundStyle(color)
@@ -82,9 +101,9 @@ struct TGControlFace: View {
             (Text("[" + gap).foregroundStyle(theme.muted).fontWeight(.regular)
              + Text(text).foregroundStyle(color)
              + Text(gap + "]").foregroundStyle(theme.muted).fontWeight(.regular))
-                .font(face).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                .font(face).lineLimit(limit).multilineTextAlignment(lines > 1 ? .center : .leading)
         default:
-            Text(text).font(face).foregroundStyle(color).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+            Text(text).font(face).foregroundStyle(color).lineLimit(limit).multilineTextAlignment(lines > 1 ? .center : .leading)
         }
     }
 }
@@ -117,23 +136,25 @@ struct TGButton: View {
     var danger = false
     var symbol: String?
     var label: String?
+    var lines = 1
     let action: () -> Void
     @Environment(\.tgTheme) private var theme
 
     init(_ text: String, primary: Bool = false, danger: Bool = false, symbol: String? = nil, label: String? = nil,
-         action: @escaping () -> Void) {
+         lines: Int = 1, action: @escaping () -> Void) {
         self.text = text
         self.primary = primary
         self.danger = danger
         self.symbol = symbol
         self.label = label
+        self.lines = lines
         self.action = action
     }
 
     var body: some View {
         Button(action: action) {
             TGControlFace(text: text, color: danger ? theme.danger : primary ? theme.controlStrong : theme.control,
-                          symbol: symbol, bold: primary)
+                          symbol: symbol, bold: primary, lines: lines)
                 .padding(.horizontal, theme.emLength(0.35))
         }
         .buttonStyle(TGPressStyle())
@@ -256,6 +277,9 @@ struct TGBarTitle<Leading: View>: View {
                     Text(sub).font(theme.ems(0.75, px: theme.presentation.metadataFontSize > 0
                                               ? theme.presentation.metadataFontSize : 12.75 * theme.barFontScale))
                         .foregroundStyle(subColor ?? theme.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        // 5.1: a status that changes («en línea», «escribiendo…») fades into the next in its own line.
+                        .contentTransition(.opacity)
+                        .animation(theme.reduceMotion ? nil : .easeInOut(duration: 0.2), value: sub)
                 }
             }
         }
@@ -360,7 +384,24 @@ struct TGSheet<Content: View>: View {
     var title: String?
     @ViewBuilder let content: () -> Content
     @Environment(\.tgTheme) private var theme
-    @State private var height: CGFloat = 320
+    /// 5.1: the last height a sheet of this title had, so it opens at it instead of at 320 and then jumping.
+    @State private var measured: CGFloat?
+    /// 5.1: where its height is remembered: `key`, or the place in the code that raises it, and that with the title.
+    /// Keyed by the title alone, a title with a count or a name in it («Selected: 3», «Leave: Ana?») was new every
+    /// time, so the sheet rose at 320 and then snapped to its height.
+    private let site: String
+    private let exact: String
+
+    init(title: String? = nil, key: String? = nil, file: StaticString = #fileID, line: UInt = #line,
+         @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.content = content
+        site = "sheet|" + (key ?? "\(file):\(line)")
+        // The same place may raise sheets of different lengths (a helper's title): its own title's height first.
+        exact = key == nil ? site + "|" + (title ?? "") : site
+    }
+
+    private var remembered: CGFloat { measured ?? TGSheetHeights.known[exact] ?? TGSheetHeights.known[site] ?? 320 }
 
     var body: some View {
         // Phase 4a: a phone in landscape (or a short window) does not fit every item; they scroll then.
@@ -373,13 +414,17 @@ struct TGSheet<Content: View>: View {
             .padding(.top, theme.emLength(0.6))
             .padding(.bottom, theme.emLength(0.6))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { value in
+                measured = value
+                TGSheetHeights.known[exact] = value
+                TGSheetHeights.known[site] = value
+            }
         }
         .scrollBounceBehavior(.basedOnSize)
         .frame(maxHeight: .infinity, alignment: .top)
         .tgTopLine(theme.text)
         .tgPanelEffects(theme, theme.menuShape)
-        .presentationDetents([.height(height)])
+        .presentationDetents([.height(remembered)])
         .presentationDragIndicator(.hidden)
         .presentationBackground(theme.fill(theme.panel))
         .presentationCornerRadius(theme.menuRadius)
@@ -487,12 +532,26 @@ struct TGSpinner: View {
     var size: CGFloat = 1
     @Environment(\.tgTheme) private var theme
 
+    private static let glyphs = ["|", "/", "-", "\\"]
+
     var body: some View {
-        TimelineView(.periodic(from: .now, by: theme.reduceMotion ? 3600 : 0.15)) { context in
-            let frame = theme.reduceMotion ? 0 : Int(context.date.timeIntervalSinceReferenceDate / 0.15) % 4
-            Text(String(Array("|/-\\")[frame])).font(theme.ems(size)).foregroundStyle(color ?? theme.text)
+        if theme.modern {
+            // 5.1: Moderno's own spinner where a view shared by both designs shows one (the history's edge).
+            ProgressView().controlSize(size < 1 ? .small : .regular).tint(color ?? theme.secondary)
+                .accessibilityLabel("…")
+        } else {
+            TimelineView(.periodic(from: .now, by: theme.reduceMotion ? 3600 : 0.15)) { context in
+                let frame = theme.reduceMotion ? 0 : Int(context.date.timeIntervalSinceReferenceDate / 0.15) % 4
+                // 5.1: one cell as wide as the widest glyph, the current one centred in it: in a proportional font
+                // «|» and «-» differ, and the words beside the spinner shook sideways four times a second.
+                ZStack {
+                    ForEach(Self.glyphs, id: \.self) { Text($0).hidden() }
+                    Text(Self.glyphs[frame]).foregroundStyle(color ?? theme.text)
+                }
+                .font(theme.ems(size))
+            }
+            .accessibilityLabel("…")
         }
-        .accessibilityLabel("…")
     }
 }
 
@@ -506,14 +565,12 @@ struct TGLogo: View {
     var body: some View {
         let query = theme.brandLogo.isEmpty
             ? ["variant": "title-short", "color": "default", "theme": theme.dark ? "dark" : "light"] : theme.brandLogo
-        AsyncImage(url: store.client.resource("/logo", query.merging(["face": "3"]) { $1 })) { phase in
-            if let image = phase.image {
-                image.resizable().scaledToFit().frame(maxWidth: 340).padding(.horizontal, 40)
-                    .accessibilityLabel(theme.name)
-            } else {
-                TGWordmark()
-            }
+        // 5.1: from the shared picture cache; `AsyncImage` loaded it again on every visit, showing the wordmark first.
+        TGCachedImage(url: store.client.resource("/logo", query.merging(["face": "3"]) { $1 }), side: 340, fit: true) {
+            TGWordmark()
         }
+        .frame(maxWidth: 340).padding(.horizontal, 40)
+        .accessibilityLabel(theme.name)
     }
 }
 
@@ -538,7 +595,9 @@ struct TGEmpty: View {
 /// veiled by the palette (the web's backdrop()).
 @available(iOS 17.0, *)
 struct TGBackdrop: View {
-    @ObservedObject var store: TGStore
+    /// 5.1: not observed: it only needs the client's address, and every notice or busy mark of the store redrew the
+    /// picture under each screen.
+    let store: TGStore
     var name: String?
     @Environment(\.tgTheme) private var theme
 
@@ -600,7 +659,18 @@ extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
     }
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        viewControllers.count > 1
+        // 5.1: never during a push or pop. A swipe started mid-transition left a blank or frozen screen and a
+        // navigation path out of step with what was shown.
+        viewControllers.count > 1 && transitionCoordinator == nil
+    }
+
+    /// 5.1: the edge swipe goes first; the scroll views under it wait for it to fail, which it does at once for a
+    /// touch away from the edge. Standing in for the system's delegate lost that order: with the keyboard up the
+    /// conversation's scroll view tracks every drag (to take the keyboard down with the finger) and took the edge
+    /// swipe too, so the chat did not go back.
+    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                                  shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        gestureRecognizer === interactivePopGestureRecognizer && TGContentSwipe.scrolling(other, in: view)
     }
 }
 
@@ -672,6 +742,72 @@ private final class TGContentSwipe: NSObject, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ swipe: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-        systems?.gestureRecognizer?(swipe, shouldBeRequiredToFailBy: other) ?? false
+        if let systems { return systems.gestureRecognizer?(swipe, shouldBeRequiredToFailBy: other) ?? false }
+        // 5.1: with the bar hidden, the scroll views under the finger wait for this one to decide, as they do for
+        // the system's; it decides on its first step (a sideways swipe towards the back, not over something that
+        // still scrolls that way). Started over a message the conversation's scroll view took the swipe first, so it
+        // never went back from there. Sliders and other drags keep theirs.
+        guard let navigation else { return false }
+        return Self.scrolling(other, in: navigation.view)
+    }
+
+    /// Whether `other` is the pan of a scroll view inside `container`.
+    static func scrolling(_ other: UIGestureRecognizer, in container: UIView?) -> Bool {
+        guard let container, let scroll = other.view as? UIScrollView, other === scroll.panGestureRecognizer else { return false }
+        return scroll.isDescendant(of: container)
+    }
+}
+
+extension View {
+    /// 5.1: lays the view out at the width of `widest` (the same label in bold) and draws it centred on top. Tabs whose
+    /// label turned bold when chosen grew a little wider and pushed every tab after them sideways.
+    func tgReservingWidth<Widest: View>(of widest: Widest) -> some View {
+        widest.hidden().overlay(self)
+    }
+}
+
+@MainActor private enum TGSheetHeights { static var known: [String: CGFloat] = [:] }
+
+/// 5.1: a sheet exactly as tall as what it holds, remembered by `key` so it opens at that height the next time.
+/// Fixed heights cut off the button with large text sizes and left a gap with small ones.
+@available(iOS 17.0, *)
+struct TGFittedDetent: ViewModifier {
+    let key: String
+    let fallback: CGFloat
+    @State private var height: CGFloat?
+
+    func body(content: Content) -> some View {
+        content
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { value in
+                height = value
+                TGSheetHeights.known[key] = value
+            }
+            .frame(maxHeight: .infinity, alignment: .top)
+            .presentationDetents([.height(height ?? TGSheetHeights.known[key] ?? fallback)])
+    }
+}
+
+@available(iOS 17.0, *)
+extension View {
+    func tgFittedDetent(_ key: String, fallback: CGFloat) -> some View { modifier(TGFittedDetent(key: key, fallback: fallback)) }
+}
+
+/// 5.1: date formatters made once per language and style. Making one is slow (it loads the locale's rules), and rows
+/// that made their own on every redraw (reactions, scheduled messages) stuttered while scrolling.
+@MainActor enum TGDateFormatters {
+    private static var made: [String: DateFormatter] = [:]
+
+    static func formatter(_ locale: Locale, date: DateFormatter.Style, time: DateFormatter.Style,
+                          relative: Bool = false) -> DateFormatter {
+        let key = "\(locale.identifier)|\(date.rawValue)|\(time.rawValue)|\(relative)"
+        if let known = made[key] { return known }
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.doesRelativeDateFormatting = relative
+        formatter.dateStyle = date
+        formatter.timeStyle = time
+        made[key] = formatter
+        return formatter
     }
 }

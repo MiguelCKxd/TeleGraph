@@ -69,12 +69,14 @@ data class TGPresentation(
     val separatorInset: Int = 0,
     val rowHeight: Int = 0,
     val avatarSize: Int = 0,
-    val previewLines: Int = 1,
+    val previewLines: Int = 2,
     val listAvatars: Boolean = true,
     val listTimes: Boolean = true,
     val listBadges: Boolean = true,
-    /** 5.0.1.1: «Lista de chats compacta»: smaller photos and rows, one line of preview, no folder tags. */
-    val compactList: Boolean = false,
+    /** 5.1.1: «Tamaño de los chats», a percentage (70 to 150) of Telegram's own row: 1 is Telegram's size. */
+    val listScale: Float = 1f,
+    /** 5.1.1: «Búsqueda clásica en el chat»: the search sheet of 5.1 instead of Telegram's search in the chat itself. */
+    val classicChatSearch: Boolean = false,
     val titleColor: Color? = null,
     val secondaryColor: Color? = null,
     val panelColor: Color? = null,
@@ -89,6 +91,10 @@ data class TGPresentation(
     val titleWeight: Int = 700,
     val buttonHeight: Int = 44,
 ) {
+    /** The preview lines of a row, chosen in «Líneas de previsualización» whatever the size (two, as in Telegram, by
+     *  default): the text grows or shrinks to fit them (TGTheme.listRowTheme). */
+    val listPreviewLines: Int get() = previewLines
+
     companion object {
         fun from(source: Any?): TGPresentation {
             val base = TGPresentation()
@@ -102,9 +108,15 @@ data class TGPresentation(
                 showOnline = flag("show_online", true), textDecoration = flag("text_decoration", true),
                 separators = string("separators", base.separators), separatorInset = number("separator_inset", 0),
                 rowHeight = number("row_height", 0), avatarSize = number("avatar_size", 0),
-                previewLines = number("preview_lines", 1).coerceIn(1, 4), listAvatars = flag("list_avatars", true),
+                previewLines = number("preview_lines", 2).coerceIn(1, 4), listAvatars = flag("list_avatars", true),
                 listTimes = flag("list_times", true), listBadges = flag("list_badges", true),
-                compactList = flag("compact_list", false),
+                // The five sizes of the first 5.1.1 builds and 5.0.1.1's compact list are read as their percentage.
+                listScale = ((lookup(source, "list_size") as? Number)?.toFloat()
+                    ?: when (lookup(source, "list_size") as? String) {
+                        "smallest" -> 70f; "smaller" -> 85f; "larger" -> 120f; "largest" -> 140f
+                        "default" -> 100f; else -> if (flag("compact_list", false)) 85f else 100f
+                    }).let { if (it.isNaN()) 100f else it.coerceIn(70f, 150f) } / 100f,
+                classicChatSearch = flag("classic_chat_search", false),
                 titleColor = color("title_color"), secondaryColor = color("secondary_color"), panelColor = color("panel_color"),
                 separatorColor = color("separator_color"), badgeColor = color("badge_color"), controlColor = color("control_color"),
                 messageFontSize = number("message_font_size", 0),
@@ -139,6 +151,9 @@ data class TGTheme(
     val dark: Boolean = true,
     val name: String = "TeleGraph",
     val scale: Float = 1f,
+    /** 5.1.1: how much a chat list row's text was grown or shrunk to fit its lines (listRowTheme); the photo and the
+     *  room around it do not follow it. */
+    val listText: Float = 1f,
     val bold: Boolean = false,
     val italic: Boolean = false,
     val font: String = "",
@@ -190,6 +205,17 @@ data class TGTheme(
                           val outgoingInk: Color?)
 
     val modern: Boolean get() = design == "modern"
+
+    /** 5.1.1: how much a row's text grows or shrinks so the name, the chosen preview lines and the folder tags (when
+     *  they are on) fit the row of «Tamaño de los chats»: 1 at 100 % with two lines and no tags. Between 0.6 and 1.6,
+     *  so it stays readable and never huge; past them the row grows instead of anything spilling out of it. */
+    val listTextFactor: Float get() {
+        val needed = 1.15f + presentation.listPreviewLines + (if (folderTags) 0.9f else 0f)
+        return (presentation.listScale * 3.15f / needed).coerceIn(0.6f, 1.6f)
+    }
+
+    /** 5.1.1: the theme of a chat list row: its text scaled by [listTextFactor]. */
+    val listRowTheme: TGTheme get() = if (listText != 1f) this else listTextFactor.let { copy(scale = scale * it, listText = it) }
     /** 4.0.2: Moderno with «Transparente» and «Translúcido»: the chat's top is a pill and circles of glass. */
     val glassChat: Boolean get() = modern && transparent && translucent
     // The presentation colours over the palette, as presentation.css does.

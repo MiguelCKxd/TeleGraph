@@ -203,7 +203,11 @@ public final class TGCalls: ObservableObject {
     @Published private(set) var group: TGCall?
     @Published private(set) var details: TGGroupCallDetails?
     /// «Minimize»: the group call goes into a bubble.
-    @Published var minimised = false
+    /// 5.1: the cameras' loop kept fetching and decoding pictures nobody saw while the call was a bubble (and
+    /// republishing them re-rendered every screen watching the calls); it now stops there and comes back with the call.
+    @Published var minimised = false {
+        didSet { if minimised != oldValue { watchGroupFrames() } }
+    }
     /// The pictures of the call: the other person's (or the shown participant's) and your camera's.
     @Published private(set) var remote: UIImage?
     @Published private(set) var local: UIImage?
@@ -211,12 +215,19 @@ public final class TGCalls: ObservableObject {
     @Published private(set) var tiles: [(String, UIImage)] = []
     @Published var sheet: TGCallSheet?
     @Published var question: TGSettingQuestion?
+    /// 5.1: the question on show is «End call for everyone?» from inside the call (it goes when the call does).
+    private var askingEndAll = false
     let store: TGStore
     private var owner: String?
     private var next: (@MainActor () async -> Void)?
     private var frames: Task<Void, Never>?
     private var groupFrames: Task<Void, Never>?
     private var refresher: Task<Void, Never>?
+    /// 5.1: «Cancelar» while a group call was still joining did nothing (there was no token to leave yet), so the
+    /// call opened anyway. Now the join is marked abandoned: the placeholder goes at once, and when the core answers
+    /// the call it joined is left instead of shown.
+    private var abandoned: Int?
+    private var joins = 0
 
     init(store: TGStore) { self.store = store }
 
@@ -253,6 +264,7 @@ public final class TGCalls: ObservableObject {
         remote = nil; local = nil; tiles = []
         sheet = nil; question = nil; next = nil
         available = false; groupAvailable = false
+        abandoned = nil
     }
 
     /// refreshCallState: whether calls work here, and the calls on now.
@@ -283,7 +295,7 @@ public final class TGCalls: ObservableObject {
         call = TGCall.from(snapshot)
         if was != nil, call == nil, let error = snapshot?["error"]?.string, !error.isEmpty { store.toast = error }
         if call?.token != was?.token || call?.active != was?.active || call?.video != was?.video
-            || call?.remoteVideo != was?.remoteVideo { watchFrames() }
+            || call?.remoteVideo != was?.remoteVideo || call?.screen != was?.screen { watchFrames(was: was) }
     }
 
     /// «Call» or «Video call» to someone.
@@ -316,11 +328,23 @@ public final class TGCalls: ObservableObject {
         } catch { fail(error, account) }
     }
 
-    private func watchFrames() {
+    private func watchFrames(was: TGCall?) {
         frames?.cancel()
-        remote = nil
-        local = nil
-        guard let now = call, now.active, now.video || now.remoteVideo else { return }
+        // 5.1: both pictures were dropped on every change, so turning a camera on or off blanked the other one too
+        // (and «Moderno» fell back to the avatar until the next frame). Only what is really gone goes now: both for
+        // another call or one no longer on, the other person's when their video stops, yours when your camera stops.
+        guard let now = call, now.active, now.video || now.remoteVideo else {
+            remote = nil
+            local = nil
+            return
+        }
+        if now.token != was?.token || was?.active != true {
+            remote = nil
+            local = nil
+        } else {
+            if !now.remoteVideo { remote = nil }
+            if !now.video, !now.screen { local = nil }
+        }
         frames = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, self.call?.token == now.token, !self.store.locked else { return }
@@ -342,11 +366,22 @@ public final class TGCalls: ObservableObject {
     // MARK: a group call
 
     func receiveGroup(_ snapshot: JSONValue?) {
+        // 5.1: a join the user cancelled: what the core says about it is not shown (groupAct leaves it).
+        if abandoned != nil, group == nil, TGCall.from(snapshot) != nil { return }
         let was = group
         group = TGCall.from(snapshot)
         if was != nil, group == nil, let error = snapshot?["error"]?.string, !error.isEmpty { store.toast = error }
         if group == nil || group?.token != was?.token { details = nil }
         if group == nil { minimised = false }
+        // 5.1: the call's own sheets and question go with it: choosing in them after it ended only gave an error.
+        if was != nil, group == nil {
+            switch sheet {
+            case .person?, .volume?, .invite?: sheet = nil
+            default: break
+            }
+            if askingEndAll, question != nil { question = nil }
+            askingEndAll = false
+        }
         if group?.token != was?.token || group?.active != was?.active { followGroup() }
         else if group?.video != was?.video || group?.remoteVideo != was?.remoteVideo { watchGroupFrames() }
     }
@@ -357,7 +392,10 @@ public final class TGCalls: ObservableObject {
                   message: Int64? = nil) async -> JSONValue? {
         let account = store.account
         let before = group
-        if ["join", "create", "conference", "invitation"].contains(action), let peer {
+        let joining = ["join", "create", "conference", "invitation"].contains(action) && peer != nil
+        if joining { joins += 1 }
+        let join = joins
+        if joining, let peer {
             group = TGCall(token: "", state: "preparing", peer: peer)
             minimised = false
         }
@@ -366,19 +404,50 @@ public final class TGCalls: ObservableObject {
                 action: .string(action), peer: peer.map(Self.number), token: before.map { .string($0.token) },
                 video: video ? .bool(true) : nil, value: value, user: user.map(Self.number), message: message.map(Self.number))
             guard current(account) else { return nil }
+            if joining, abandoned == join {
+                await leaveAbandoned(result, join, account)
+                return nil
+            }
             receiveGroup(result)
             return result
         } catch {
+            if joining, abandoned == join {
+                abandoned = nil
+                // Nothing was joined, or the core says so on its own: what it has now.
+                if current(account) { await refresh() }
+                return nil
+            }
             if current(account), group?.token.isEmpty == true { group = nil }
             fail(error, account)
             return nil
         }
     }
 
+    /// The call a cancelled join ended up in: left at once, and the core's answer taken as it is.
+    private func leaveAbandoned(_ result: JSONValue, _ join: Int, _ account: String?) async {
+        guard let joined = TGCall.from(result) else {
+            abandoned = nil
+            receiveGroup(result)
+            return
+        }
+        // Still marked abandoned while it is left, so the core's events about it do not bring it back meanwhile.
+        let left = try? await api.groupCallAction(action: .string("leave"), token: .string(joined.token))
+        if abandoned == join { abandoned = nil }
+        guard current(account), group == nil else { return }
+        if let left { receiveGroup(left) } else { await refresh() }
+    }
+
     /// The «Cancelar» of a call still joining, or «Hang up».
     func leave() async {
         guard let now = group else { return }
-        if now.token.isEmpty { return }
+        if now.token.isEmpty {
+            // 5.1: still joining: the placeholder goes now, and the join's answer is left (see `abandoned`).
+            abandoned = joins
+            group = nil
+            minimised = false
+            details = nil
+            return
+        }
         // Refused (the call had already ended elsewhere): what the core has now, so a call that is gone does not
         // stay on screen, and one still on is not hidden.
         if await groupAct("leave") == nil { await refresh() }
@@ -411,6 +480,8 @@ public final class TGCalls: ObservableObject {
 
     private func watchGroupFrames() {
         groupFrames?.cancel()
+        // 5.1: a minimised call shows no pictures: nothing is fetched until it is opened again (see `minimised`).
+        if minimised, group?.active == true { return }
         guard let now = group, now.active,
               now.video || now.remoteVideo || (details?.people.contains { $0.video || $0.screen } ?? false) else {
             if group?.active != true { tiles = [] }
@@ -498,6 +569,7 @@ public final class TGCalls: ObservableObject {
     }
 
     private func askEnd(_ chat: TGChat, _ info: TGGroupCallInfo) {
+        askingEndAll = false
         question = TGSettingQuestion(text: t("End call for everyone?"), danger: true) {
             await self.manage(chat, info, "end", nil)
         }
@@ -505,6 +577,7 @@ public final class TGCalls: ObservableObject {
 
     /// «End call for everyone» from inside the call.
     func askEndAll() {
+        askingEndAll = true
         question = TGSettingQuestion(text: t("End call for everyone?"), danger: true) { await self.groupAct("end_all") }
     }
 
@@ -706,12 +779,21 @@ final class TGCallHistory: ObservableObject {
     /// When it was, short, in the app's language.
     func date(_ record: TGCallRecord) -> String {
         guard record.date > 0 else { return "" }
+        return Self.formatter(store.language).string(from: Date(timeIntervalSince1970: record.date))
+    }
+
+    /// 5.1: every row made its own DateFormatter on every render (and the list rendered often); one per language now.
+    private static var formatters: [String: DateFormatter] = [:]
+
+    private static func formatter(_ language: String) -> DateFormatter {
+        if let known = formatters[language] { return known }
         // As app.js's toLocaleString(dateStyle: 'short', timeStyle: 'short'): «11/12/26, 4:46».
         let format = DateFormatter()
-        format.locale = TGJoined.locale(store.language)
+        format.locale = TGJoined.locale(language)
         format.dateStyle = .short
         format.timeStyle = .short
-        return format.string(from: Date(timeIntervalSince1970: record.date))
+        formatters[language] = format
+        return format
     }
 
     /// «Outgoing call · Video call · Missed · 1:23».

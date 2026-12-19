@@ -87,7 +87,7 @@ fun main() {
         for name in ('TGChatView.kt', 'TGModernChatView.kt'):
             view = (APP / name).read_text('utf-8')
             for fragment in ('TGMessageMenuHost(store, conversation', '.tgMessageSource(anchor)',
-                             'anchor.show(chat, message, conversation, item.id)', 'chat.stickerSource(message, picture, conversation)',
+                             'anchor.show(bubbleChat, message, it, item.id)', 'chat.stickerSource(message, picture, conversation)',
                              'showReactors(message.albumReactor', 'TGVideoNote(store, chat, message, menu, quickReact)',
                              'onDoubleClick = quickReact', '.tgSwipeToReply('):
                 self.assertIn(fragment, view, name)

@@ -37,6 +37,9 @@ struct TGNotice: Identifiable, Equatable {
 public final class TGNotices: ObservableObject {
     unowned let store: TGStore
     @Published private(set) var current: TGNotice?
+    /// 5.1: how tall Moderno's banner stands at the top, so a notice shows right below it (a fixed gap let a banner
+    /// of three lines, larger text or the reply field cover it).
+    @Published var bannerHeight: CGFloat = 0
     /// «Reply» was pressed: the field takes the place of the text until it is sent or cancelled.
     @Published private(set) var editing = false
     @Published var text = ""
@@ -315,6 +318,13 @@ struct TGModernNoticeBanner: View {
             .shadow(color: .black.opacity(0.18), radius: 18, y: 6)
             .padding(.horizontal, 10)
             .padding(.top, 6)
+            .background {
+                GeometryReader { space in
+                    Color.clear.onChange(of: space.size.height, initial: true) { _, height in
+                        if notices.bannerHeight != height { notices.bannerHeight = height }
+                    }
+                }
+            }
             .transition(.move(edge: .top).combined(with: .opacity))
             .gesture(TGNoticeSwipe(notices: notices, theme: theme).gesture)
             .task(id: notice.id) { await TGNoticeSwipe.expire(notice, notices, theme) }

@@ -7,7 +7,11 @@ the system starting it over, which would start the core and its connection again
 """
 import re
 
-CHANGES = ('orientation', 'screenSize', 'screenLayout', 'smallestScreenSize', 'keyboardHidden')
+# 5.1: dark mode, display size, font size and text direction also restarted the activity, which rebuilt
+# the native interface's store and its connection; Compose follows those changes itself (LocalDensity,
+# LocalConfiguration) and the palette comes from the core's look, not from the configuration.
+CHANGES = ('orientation', 'screenSize', 'screenLayout', 'smallestScreenSize', 'keyboardHidden',
+           'uiMode', 'density', 'fontScale', 'layoutDirection')
 MAIN = re.compile(r'<activity\b[^>]*android:name="org\.beeware\.android\.MainActivity"[^>]*>')
 
 

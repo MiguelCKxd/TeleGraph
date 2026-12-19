@@ -79,14 +79,19 @@ extension View {
 /// Presents `conversation.tool`; what a choice starts runs once its sheet has gone (another may follow).
 @available(iOS 17.0, *)
 private struct TGMessageToolsModifier: ViewModifier {
-    @ObservedObject var store: TGStore
-    @ObservedObject var conversation: TGConversation
+    /// 5.1: neither is observed: only `conversation.tool` decides what is up, and watching the whole conversation
+    /// built the open sheet again on every chat event (a message, a typing mark, a read receipt).
+    let store: TGStore
+    let conversation: TGConversation
     let modern: Bool
+    @State private var tool: TGMessageTool?
     @State private var next: (() -> Void)?
 
     func body(content: Content) -> some View {
-        content.tgChoiceSheet(store, item: Binding(get: { conversation.tool }, set: { conversation.tool = $0 }),
-                              modern: modern, onDismiss: {
+        content.tgChoiceSheet(store, item: Binding(get: { tool }, set: { value in
+            tool = value
+            if conversation.tool != value { conversation.tool = value }
+        }), modern: modern, onDismiss: {
             let work = next
             next = nil
             work?()
@@ -96,6 +101,9 @@ private struct TGMessageToolsModifier: ViewModifier {
                 conversation.tool = nil
             }
         }
+        .onReceive(conversation.$tool.removeDuplicates()) { value in
+            if tool != value { tool = value }
+        }
     }
 }
 
@@ -103,7 +111,8 @@ private struct TGMessageToolsModifier: ViewModifier {
 @available(iOS 17.0, *)
 struct TGMessageToolSheet: View {
     @ObservedObject var store: TGStore
-    @ObservedObject var conversation: TGConversation
+    /// 5.1: only its actions are used here: watching it redrew the open sheet on every chat event.
+    let conversation: TGConversation
     let tool: TGMessageTool
     let modern: Bool
     /// Closes the sheet, then runs `work`.
@@ -127,7 +136,9 @@ struct TGMessageToolSheet: View {
             reading(title, text, copyLabel: store.t("Copy"))
         case .languages, .chatLanguages, .reportReasons:
             if let options = tgMessageChoices(tool, store: store, conversation: conversation) {
-                choices(options.title, options.items.map { ($0.text, go($0.work)) })
+                // 5.1: the languages and a report's reasons are lists of different lengths: each keeps its own height.
+                choices(options.title, options.items.map { ($0.text, go($0.work)) },
+                        key: { if case .reportReasons = tool { "tool-reasons" } else { "tool-languages" } }())
             }
         case .reportComment(let id, let option, let optional):
             TGComposeForm(store: store, title: store.t("Denunciar mensaje"), action: store.t("Enviar"), modern: modern,
@@ -181,7 +192,7 @@ struct TGMessageToolSheet: View {
     @ViewBuilder
     private func reading(_ title: String, _ text: String, copyLabel: String) -> some View {
         let field = TGSelectableText(text: text, font: theme.uiFont(1), color: UIColor(theme.text),
-                                     maxHeight: UIScreen.main.bounds.height * (modern ? 0.7 : 0.5), selection: $selection)
+                                     maxHeight: tgWindowHeight() * (modern ? 0.7 : 0.5), selection: $selection)
         if modern {
             NavigationStack {
                 field.padding(20)
@@ -218,7 +229,7 @@ struct TGMessageToolSheet: View {
     // MARK: a list to choose from (chooseLanguage, the report's reasons)
 
     @ViewBuilder
-    private func choices(_ title: String, _ items: [(String, () -> Void)]) -> some View {
+    private func choices(_ title: String, _ items: [(String, () -> Void)], key: String) -> some View {
         if modern {
             NavigationStack {
                 List {
@@ -242,8 +253,8 @@ struct TGMessageToolSheet: View {
             .presentationBackground(theme.translucent ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(theme.background))
             .presentationCornerRadius(theme.modernSheetRadius)
         } else {
-            TGSheet(title: title) {
-                TGSheetScroll(maxHeight: UIScreen.main.bounds.height * 0.55) {
+            TGSheet(title: title, key: key) {
+                TGSheetScroll(maxHeight: tgWindowHeight() * 0.55) {
                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in TGSheetItem(item.0, action: item.1) }
                 }
                 TGSheetItem(store.t("Cancelar"), action: close)

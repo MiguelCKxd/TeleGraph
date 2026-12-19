@@ -25,6 +25,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case approveLogin = "approve_login"
     case archiveChat = "archive_chat"
     case archived = "archived"
+    case archivedUnread = "archived_unread"
     case article = "article"
     case autoDownload = "auto_download"
     case autoSave = "auto_save"
@@ -173,6 +174,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case nativeDialog = "native_dialog"
     case nativeDialogCancel = "native_dialog_cancel"
     case nativeLook = "native_look"
+    case newer = "newer"
     case newsAction = "news_action"
     case newsAdEvent = "news_ad_event"
     case newsHidden = "news_hidden"
@@ -203,6 +205,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case pinChat = "pin_chat"
     case pinMessage = "pin_message"
     case pinned = "pinned"
+    case played = "played"
     case pollAnswer = "poll_answer"
     case pollClose = "poll_close"
     case premium = "premium"
@@ -329,6 +332,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case typing = "typing"
     case unlock = "unlock"
     case unlockBiometric = "unlock_biometric"
+    case unread = "unread"
     case voiceCancel = "voice_cancel"
     case voiceLevel = "voice_level"
     case voiceStart = "voice_start"
@@ -347,6 +351,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
 public enum TGEventType: String, CaseIterable, Sendable {
     case accounts = "accounts"
     case appearance = "appearance"
+    case archivedUnread = "archived_unread"
     case chat = "chat"
     case chatExport = "chat_export"
     case chatPatch = "chat_patch"
@@ -534,6 +539,11 @@ public extension TGClient {
     @discardableResult
     func archived() async throws -> JSONValue {
         try await call("archived", [:])
+    }
+    /// 5.1: what the ``archived_unread`` event says, for a screen that opens after it.
+    @discardableResult
+    func archivedUnread() async throws -> JSONValue {
+        try await call("archived_unread", [:])
     }
     /// A whole article: its text and how many photos it has (carousel).
     @discardableResult
@@ -1051,15 +1061,18 @@ public extension TGClient {
     }
     /// Edits a message's text; 4.0.2: ``media``, a staged file, also replaces its photo (Telegram's edit of
     /// one's own photo), and without ``text`` its caption stays as it is, formatting included. The staged
-    /// file goes once Telegram has it; an edit stored to send later keeps it.
+    /// file goes once Telegram has it; an edit stored to send later keeps it. 5.1: ``formats``, [[start,
+    /// end, style, argument]] as in ``api_send`` (``pre`` included), is the formatting of the new text;
+    /// given (even empty) with ``text``, the message keeps exactly that formatting.
     @discardableResult
-    func edit(peer: JSONValue, id: JSONValue, text: JSONValue? = nil, custom: JSONValue? = nil, media: JSONValue? = nil) async throws -> JSONValue {
+    func edit(peer: JSONValue, id: JSONValue, text: JSONValue? = nil, custom: JSONValue? = nil, media: JSONValue? = nil, formats: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
         params["peer"] = peer
         params["id"] = id
         if let text { params["text"] = text }
         if let custom { params["custom"] = custom }
         if let media { params["media"] = media }
+        if let formats { params["formats"] = formats }
         return try await call("edit", params)
     }
     /// The emoji Telegram suggests for a profile photo, as documents /sticker can draw.
@@ -1657,6 +1670,19 @@ public extension TGClient {
     func nativeLook() async throws -> JSONValue {
         try await call("native_look", [:])
     }
+    /// 5.1: the messages after ``after``, oldest first (at most ``limit``, 60 by default; 100 at most), to
+    /// read forward from a message reached by a jump (``context``) or from the first unread one. Answers
+    /// ``{'messages': [...], 'more': bool, ...}``; ``more`` is False once the page reaches the newest
+    /// message. The chat's copy grows with them when it holds ``after``, so live messages follow on.
+    @discardableResult
+    func newer(peer: JSONValue, after: JSONValue, account: JSONValue? = nil, limit: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["peer"] = peer
+        params["after"] = after
+        if let account { params["account"] = account }
+        if let limit { params["limit"] = limit }
+        return try await call("newer", params)
+    }
     /// Handle a rating, channel visibility change, mark-all-read or explicit post action.
     @discardableResult
     func newsAction(account: JSONValue, section: JSONValue, action: JSONValue, peer: JSONValue? = nil, id: JSONValue? = nil) async throws -> JSONValue {
@@ -1894,6 +1920,17 @@ public extension TGClient {
         params["peer"] = peer
         if let threadRoot { params["thread_root"] = threadRoot }
         return try await call("pinned", params)
+    }
+    /// 5.1: a voice or round message just started playing: its dot goes (an ``edit`` event with the
+    /// message) and Telegram learns it was played, as its apps tell it. Only someone else's message has the
+    /// dot.
+    @discardableResult
+    func played(peer: JSONValue, id: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["peer"] = peer
+        params["id"] = id
+        if let account { params["account"] = account }
+        return try await call("played", params)
     }
     @discardableResult
     func pollAnswer(peer: JSONValue, id: JSONValue, answer: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
@@ -2328,7 +2365,7 @@ public extension TGClient {
         return try await call("secret_ttl", params)
     }
     /// spans: text formatting [[start, end, style, argument]] (bold, italic, underline, strike, spoiler,
-    /// code, link, quote, collapsed_quote); emojis: custom emoji [[id, alt]].
+    /// code, pre, link, quote, collapsed_quote); emojis: custom emoji [[id, alt]].
     @discardableResult
     func send(peer: JSONValue, text: JSONValue, replyTo: JSONValue? = nil, silent: JSONValue? = nil, schedule: JSONValue? = nil, spans: JSONValue? = nil, emojis: JSONValue? = nil, custom: JSONValue? = nil, account: JSONValue? = nil, threadRoot: JSONValue? = nil, topicId: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
@@ -2964,6 +3001,20 @@ public extension TGClient {
     @discardableResult
     func unlockBiometric() async throws -> JSONValue {
         try await call("unlock_biometric", [:])
+    }
+    /// 5.1: the page where reading stopped, for an opening whose ``first_unread`` is null although
+    /// ``unread`` > 0 (the unread messages begin before the newest page): up to 20 messages already read,
+    /// then up to ``limit`` (40 by default, 100 at most) after them, oldest first. Answers ``{'messages',
+    /// 'more' (newer ones follow: read on with ``newer``), 'unread', 'read_inbox_max_id',
+    /// 'first_unread'}``. The chat's copy becomes this page, as with ``context``. Without a known mark the
+    /// page is empty.
+    @discardableResult
+    func unread(peer: JSONValue, account: JSONValue? = nil, limit: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["peer"] = peer
+        if let account { params["account"] = account }
+        if let limit { params["limit"] = limit }
+        return try await call("unread", params)
     }
     @discardableResult
     func voiceCancel(keys: JSONValue? = nil, capture: JSONValue? = nil) async throws -> JSONValue {

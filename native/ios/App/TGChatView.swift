@@ -14,6 +14,21 @@ import SwiftUI
 private struct TGScrollEdges: Equatable {
     let top: Bool
     let bottom: Bool
+    /// 5.1: far enough from the newest message (half a screen) for the button that goes down to it.
+    var far = false
+    /// 5.1: within a screen and a half of the oldest loaded message: the earlier page is fetched from here, so in
+    /// normal reading it is there before the reader reaches the top (it was asked for only at the very top).
+    var nearTop = false
+}
+
+/// 5.1: what decides whether the earlier page is wanted; the fetch runs again whenever any of it changes, so it
+/// can never stay waiting with the reader at the top (a page that came, a request that ended or failed).
+private struct TGEarlierKey: Hashable {
+    let armed: Bool
+    let first: TGMessage.ID?
+    let loading: Bool
+    let failures: Int
+    let retry: Int
 }
 
 private struct TGScrollTracking: ViewModifier {
@@ -24,8 +39,10 @@ private struct TGScrollTracking: ViewModifier {
         if #available(iOS 18.0, *) {
             content
                 .onScrollGeometryChange(for: TGScrollEdges.self) { geometry in
-                    TGScrollEdges(top: geometry.visibleRect.minY <= 8,
-                                  bottom: geometry.contentSize.height - geometry.visibleRect.maxY <= 16)
+                    let below = geometry.contentSize.height - geometry.visibleRect.maxY
+                    return TGScrollEdges(top: geometry.visibleRect.minY <= 8, bottom: below <= 16,
+                                         far: below > max(160, geometry.visibleRect.height / 2),
+                                         nearTop: geometry.visibleRect.minY <= geometry.visibleRect.height * 1.5)
                 } action: { _, next in edges(next) }
                 .onScrollPhaseChange { _, phase in
                     if phase == .interacting { moving(true) }
@@ -33,6 +50,157 @@ private struct TGScrollTracking: ViewModifier {
                 }
         } else {
             content
+        }
+    }
+}
+
+/// 5.1: where the conversation's scroll view keeps its content. It opens at the newest message and a short chat sits
+/// by the composer; when the content changes size it holds the bottom (new messages follow the reader there, an
+/// earlier page and rows measured as they come grow above without moving what is read), except in the one update
+/// where a message arrives below a reader scrolled up: from iOS 18 they keep the messages they read (the bottom
+/// anchor moved them up by the new message's height).
+@available(iOS 17.0, *)
+private struct TGBottomAnchor: ViewModifier {
+    let follow: UnitPoint?
+    /// 5.1: iOS 17 has one anchor for everything: the bottom at the end, while scrolling and when a page lands above;
+    /// the top while reading back and still, so a message, a reaction or a photo below no longer moves what is read.
+    var legacy: UnitPoint = .bottom
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(.bottom, for: .alignment)
+                .defaultScrollAnchor(follow, for: .sizeChanges)
+        } else {
+            content.defaultScrollAnchor(legacy)
+        }
+    }
+}
+
+/// 5.1: the UIKit scroll view under the conversation, for iOS 17, which has no scroll phases: whether it is held or
+/// still gliding (a correction of the position then would stop the fling dead).
+@available(iOS 17.0, *)
+@MainActor private final class TGScrollProbeBox {
+    weak var scroll: UIScrollView?
+    var moving: Bool { scroll.map { $0.isDragging || $0.isDecelerating } ?? false }
+    /// 5.1: iOS 17: whether the list is held or gliding, and whether it is half a screen or more from the newest
+    /// message (the button down came after scrolling one point). Called when either changes.
+    var report: ((_ moving: Bool, _ far: Bool) -> Void)?
+    private var watch: NSKeyValueObservation?
+    private var last: (moving: Bool, far: Bool) = (false, false)
+    private var idle: Task<Void, Never>?
+
+    func attach(_ list: UIScrollView) {
+        guard scroll !== list else { return }
+        scroll = list
+        watch = list.observe(\.contentOffset, options: []) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.check() }
+        }
+    }
+
+    func check() {
+        guard let scroll else { return }
+        let moving = scroll.isDragging || scroll.isDecelerating
+        let below = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.contentOffset.y - scroll.bounds.height
+        let far = below > max(160, scroll.bounds.height / 2)
+        if moving != last.moving || far != last.far {
+            last = (moving, far)
+            report?(moving, far)
+        }
+        // The offset stops changing when a glide ends: look once more after it.
+        idle?.cancel()
+        guard moving else { return }
+        idle = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            self?.check()
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGScrollProbe: UIViewRepresentable {
+    let box: TGScrollProbeBox
+
+    final class Probe: UIView {
+        var box: TGScrollProbeBox?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            var parent = superview
+            while let view = parent, box?.scroll == nil {
+                if let list = view as? UIScrollView { box?.attach(list) }
+                parent = view.superview
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe()
+        view.box = box
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ uiView: Probe, context: Context) { uiView.box = box }
+}
+
+/// 5.1: down to the newest message, shown as soon as the reader is away from it (it only came after going to an old
+/// message and waited for the network). It scrolls at once; after going to an old message it fetches the newest ones,
+/// turning while they come, and goes down once.
+@available(iOS 17.0, *)
+private struct TGDownButton: View {
+    let label: String
+    let busy: Bool
+    /// 5.1: messages that came in below while reading history, on the button as Telegram's.
+    var count = 0
+    let action: () -> Void
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        face
+            .overlay(alignment: .top) {
+                if count > 0 {
+                    Text(verbatim: count > 999 ? "999+" : "\(count)")
+                        .font(theme.modern ? .system(size: 12, weight: .semibold) : theme.ems(0.75, bold: true))
+                        .monospacedDigit()
+                        .foregroundStyle(theme.background)
+                        .padding(.horizontal, 6).frame(minWidth: 20, minHeight: 20)
+                        .background(theme.strong, in: Capsule())
+                        .offset(y: theme.modern ? 2 : 0)
+                        .allowsHitTesting(false)
+                        .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .animation(theme.reduceMotion ? nil : theme.spring, value: count > 0)
+            .accessibilityValue(count > 0 ? "\(count)" : "")
+    }
+
+    @ViewBuilder private var face: some View {
+        if theme.modern {
+            Button(action: action) {
+                ZStack {
+                    if busy {
+                        ProgressView().tint(theme.controlStrong)
+                    } else {
+                        Image(systemName: "chevron.down").font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(theme.controlStrong)
+                    }
+                }
+                .frame(width: 42, height: 42)
+                .background(theme.fill(theme.panel), in: Circle())
+                .overlay(Circle().stroke(theme.line, lineWidth: 0.5))
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(12)
+            .accessibilityLabel(label)
+        } else {
+            TGButton("v", label: label, action: action)
+                .opacity(busy ? 0 : 1)
+                .overlay { if busy { TGSpinner(color: theme.muted, size: 0.85) } }
+                .background(theme.bar)
+                .padding(theme.emLength(0.6))
         }
     }
 }
@@ -51,22 +219,145 @@ struct TGConversationList<Row: View>: View {
     @State private var lit: Int64?
     @State private var going = false
     @State private var topInView = false
+    /// 5.1: the row heading the history (loading, retry or «Beginning of the conversation») is on screen: the
+    /// floating day stays away so the two never overlap.
+    @State private var edgeInView = false
+    /// 5.1: near enough to the top to fetch the earlier page (iOS 18; iOS 17 has only `topInView`).
+    @State private var nearTop = false
+    /// 5.1: iOS 17: the rows among the first `nearRows` in view (forgotten when a page lands above them).
+    @State private var nearIDs = Set<TGChatRows.Key>()
+    private static var nearRows: Int { 15 }
+    /// 5.1: «Reintentar» tapped on the top row after the earlier page failed a few times.
+    @State private var retry = 0
+    /// The last tap of «Reintentar» already answered (kept out of the task's key so answering it does not cancel it).
+    @State private var retried = 0
     @State private var moving = false
+    /// 5.1: iOS 17: the list held or gliding (from its scroll view; iOS 18 has `moving`).
+    @State private var gliding = false
+    /// 5.1: away from the newest message (the button down shows), and the newest page being fetched for it.
+    @State private var far = false
+    @State private var fetchingLatest = false
+    /// 5.1 (C3-9): the newest message when the reader left the bottom; what came after it is counted on «Bajar».
+    @State private var bottomMark: Int64?
+    @State private var probe = TGScrollProbeBox()
+    /// 5.1: the list's ends as last drawn, to tell a message that just arrived below (TGBottomAnchor).
+    @State private var seenNewest: TGMessage.ID?
+    @State private var seenOldest: TGMessage.ID?
+    /// 5.1: the day of the top message in view, shown over the list while the reader scrolls (iOS 18).
+    @State private var visible = TGVisibleRows()
+    @State private var topDay: String?
+    @State private var showsDay = false
 
-    // Start at the edge, including while decelerating. Waiting for idle here
-    // would cancel the same page each time the next swipe begins. Leaving the
-    // edge or jumping elsewhere supersedes the request and its anchor.
-    private func earlier() async {
-        while !Task.isCancelled, topInView, !going, settled, !conversation.loadingOlder,
-              !conversation.reachedStart, let first = conversation.messages.first?.id {
-            await conversation.older()
-            guard !Task.isCancelled, topInView, !going, conversation.messages.first?.id != first else { return }
-            // Only fill another page when the current history still fits
-            // entirely on screen. A long chat must not drain at the edge.
-            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
-            if !atBottom { return }
+    /// 5.1: a chat with unread messages opens at the first of them, under «Unread messages», as Telegram and
+    /// WhatsApp do (it opened at the newest, and the reader had to look for where they stopped).
+    private func placeUnread(_ proxy: ScrollViewProxy) {
+        guard !conversation.unreadPlaced, !moving, conversation.focus == nil, let first = conversation.firstUnread,
+              conversation.message(first) != nil else { return }
+        conversation.unreadPlaced = true
+        proxy.scrollTo(conversation.rows.rowID(first), anchor: .top)
+    }
+
+    private func seen(_ id: Int64, _ shown: Bool) {
+        if shown { visible.ids.insert(id) } else { visible.ids.remove(id) }
+        guard let top = visible.ids.min(), let seconds = conversation.message(top)?.date else { return }
+        let day = TGClock.day(seconds, conversation.store)
+        if day != topDay { topDay = day }
+    }
+
+    /// 5.1: what stays put when rows change height. At the end, the newest message. While reading back and the list
+    /// is still, the top: a reaction, an edit or a photo below no longer moves what is read. While scrolling (rows
+    /// above are measured as they come) and when an earlier page lands above, the bottom.
+    private var sizeAnchor: UnitPoint? {
+        if atBottom || moving { return holdsBottom ? .bottom : nil }
+        let prepended = seenOldest != nil && conversation.messages.first?.id != seenOldest
+        return prepended ? .bottom : .top
+    }
+
+    /// 5.1: iOS 17's one anchor (TGBottomAnchor.legacy): the top only for a reader scrolled up and still, when no
+    /// earlier page landed above in this update.
+    private var legacyAnchor: UnitPoint {
+        let prepended = seenOldest != nil && conversation.messages.first?.id != seenOldest
+        return atBottom || gliding || going || prepended ? .bottom : .top
+    }
+
+    /// 5.1: false only in the update where a message arrives below a reader scrolled up and nothing changed above.
+    private var holdsBottom: Bool {
+        let newest = conversation.messages.last?.id
+        let arrivedBelow = seenNewest != nil && newest != seenNewest && conversation.messages.first?.id == seenOldest
+        return atBottom || !arrivedBelow
+    }
+
+    /// 5.1: down to the newest message: at once when it is loaded, after fetching it after going to an old one.
+    private func down(_ proxy: ScrollViewProxy) {
+        // 5.1: back first to where the reader went to a reply's original from.
+        while let back = conversation.returnTo.popLast() {
+            if conversation.message(back) != nil {
+                Task { await conversation.jump(back) }
+                return
+            }
+        }
+        if conversation.detached {
+            guard !fetchingLatest else { return }
+            fetchingLatest = true
+            Task {
+                await conversation.latest()
+                fetchingLatest = false
+            }
+        } else {
+            going = false
+            withAnimation(theme.reduceMotion ? nil : .easeInOut(duration: 0.3)) { proxy.scrollTo("bottom", anchor: .bottom) }
+            // 5.1 (C3-9): a long way up, the rows on the way were only estimated and the animated scroll stopped a
+            // screen or more short: once it ends, the bottom again, without animation.
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(theme.reduceMotion ? 50 : 340))
+                if !atBottom { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
         }
     }
+
+    /// Messages from others that arrived below while the reader was up in the history.
+    private var unseenBelow: Int {
+        guard let mark = bottomMark, !conversation.detached else { return 0 }
+        var count = 0
+        for message in conversation.messages.reversed() {
+            if message.id <= mark { break }
+            if !message.out, !message.service { count += 1 }
+        }
+        return count
+    }
+
+    // Start near the edge, including while decelerating. Waiting for idle here
+    // would cancel the same page each time the next swipe begins. Leaving the
+    // edge or jumping elsewhere supersedes the request and its anchor.
+    /// 5.1: one page per run; the task runs again when a page lands, a request ends or fails (TGEarlierKey), so
+    /// while the reader stays near the top the next page follows, and once the page pushed the top a screen and a
+    /// half away it stops (a long chat does not drain). A failed request is retried after 1, 2 and 4 seconds, then
+    /// waits for «Reintentar».
+    private var wantsEarlier: Bool { settled && (topInView || nearTop) && !going && !conversation.loading }
+
+    private func earlier() async {
+        guard wantsEarlier, !conversation.loadingOlder, !conversation.reachedStart, !conversation.messages.isEmpty else { return }
+        let failures = conversation.olderFailures
+        if failures > 0 {
+            let tapped = retry != retried
+            guard failures < Self.retries || tapped else { return }
+            if !tapped {
+                do { try await Task.sleep(for: .seconds(1 << (failures - 1))) } catch { return }
+            }
+            retried = retry
+        } else {
+            // A page that just landed moves the top away a frame later: let the edges catch up before asking for the
+            // next one, so a reader who is no longer near the top does not get a second page.
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+        }
+        guard wantsEarlier, !conversation.loadingOlder else { return }
+        // The request itself is not this task's: the task's key changes as soon as it starts (`loadingOlder`), and
+        // cancelling it with the key cancelled the request too, which then counted as a failure.
+        await Task { await conversation.older() }.value
+    }
+
+    /// Failed earlier pages retried by themselves (after 1, 2 and 4 seconds) before the top row asks for a tap.
+    private static var retries: Int { 4 }
 
     private func jump(_ proxy: ScrollViewProxy) async {
         lit = nil
@@ -82,7 +373,12 @@ struct TGConversationList<Row: View>: View {
         let row = conversation.rows.rowID(id)
         withAnimation(theme.reduceMotion ? nil : .easeInOut(duration: 0.25)) { proxy.scrollTo(row, anchor: .center) }
         lit = id
-        do { try await Task.sleep(nanoseconds: 1_500_000_000) } catch { return }
+        // 5.1: the rows on the way were only estimated: once the animation ended and they are measured, land on the
+        // message again (it often stopped a little above or below it).
+        do { try await Task.sleep(for: .milliseconds(theme.reduceMotion ? 60 : 300)) } catch { return }
+        guard going, !moving, !probe.moving else { return }
+        proxy.scrollTo(row, anchor: .center)
+        do { try await Task.sleep(nanoseconds: 1_200_000_000) } catch { return }
         going = false
         if lit == id { withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.4)) { lit = nil } }
     }
@@ -90,6 +386,7 @@ struct TGConversationList<Row: View>: View {
     var body: some View {
         let lines = conversation.rows
         let highlighted = lit.map { lines.rowID($0) }
+        let unreadKey = conversation.firstUnread.map { lines.rowID($0) }
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: spacing) {
@@ -102,42 +399,120 @@ struct TGConversationList<Row: View>: View {
                     // loading row is already there as the reader scrolls up (shown only once the request began, it
                     // came a second before the page did); the real top says it is the beginning.
                     if !conversation.messages.isEmpty {
-                        if !conversation.reachedStart {
+                        Group {
+                        if !conversation.reachedStart && conversation.olderFailures >= Self.retries && !conversation.loadingOlder {
+                            // 5.1: the earlier page failed again and again (offline): a tap asks once more.
+                            Button { retry += 1 } label: {
+                                TGHistoryEdge(text: conversation.store.t("La conexión falló durante la solicitud."), busy: false,
+                                              action: conversation.store.t("Reintentar"))
+                            }
+                            .buttonStyle(.plain)
+                            .frame(maxWidth: .infinity).padding(.vertical, 6)
+                        } else if !conversation.reachedStart {
                             TGHistoryEdge(text: conversation.store.t("Loading earlier messages…"), busy: true)
                                 .frame(maxWidth: .infinity).padding(.vertical, 6)
                         } else if !conversation.detached {
                             TGHistoryEdge(text: conversation.store.t("Beginning of the conversation"), busy: false)
                                 .frame(maxWidth: .infinity).padding(.vertical, 6)
                         }
+                        }
+                        .onAppear { edgeInView = true }
+                        .onDisappear { edgeInView = false }
                     }
                     ForEach(lines) { item in
                         // Give LazyVStack one child per message, including during selection.
-                        VStack(spacing: 0) { row(lines.line(item)) }
+                        VStack(spacing: 0) {
+                            if item.id == unreadKey {
+                                TGHistoryEdge(text: conversation.store.t("Unread messages"), busy: false)
+                                    .accessibilityAddTraits(.isHeader)
+                                    .frame(maxWidth: .infinity).padding(.vertical, 6)
+                            }
+                            // 5.1: the day above its first message, as in Telegram and WhatsApp.
+                            if let day = lines.dayStart(item, fromStart: conversation.reachedStart) {
+                                TGHistoryEdge(text: TGClock.day(day, conversation.store), busy: false)
+                                    .accessibilityAddTraits(.isHeader)
+                                    .frame(maxWidth: .infinity).padding(.vertical, 6)
+                            }
+                            row(lines.line(item))
+                                .background(highlighted == item.id ? theme.selected : .clear)
+                        }
                             .id(item.id)
-                            .background(highlighted == item.id ? theme.selected : .clear)
+                            .modifier(TGRowVisibility { shown in
+                                if case .message(let id) = item.id { seen(id, shown) }
+                            })
+                            .onAppear {
+                                // 5.1: iOS 17 has no scroll geometry: the first rows coming into view stand for «near
+                                // the top» (iOS 18 measures a screen and a half).
+                                if #unavailable(iOS 18.0), item.index < Self.nearRows { nearIDs.insert(item.id); nearTop = true }
+                            }
+                            .onDisappear {
+                                if #unavailable(iOS 18.0), nearIDs.remove(item.id) != nil { nearTop = !nearIDs.isEmpty }
+                            }
                     }
                     Color.clear.frame(height: 1).id("bottom")
-                        .onAppear { if #unavailable(iOS 18.0) { atBottom = true } }
-                        .onDisappear { if #unavailable(iOS 18.0) { atBottom = false } }
+                        .onAppear { if #unavailable(iOS 18.0) { atBottom = true; far = false } }
+                        // 5.1: «Bajar» from half a screen away (TGScrollProbeBox), not one point.
+                        .onDisappear { if #unavailable(iOS 18.0) { atBottom = false; if probe.scroll == nil { far = true } else { probe.check() } } }
                 }
                 .padding(padding)
+                .background { if #unavailable(iOS 18.0) { TGScrollProbe(box: probe) } }
             }
-            .defaultScrollAnchor(.bottom)
+            .modifier(TGBottomAnchor(follow: sizeAnchor, legacy: legacyAnchor))
+            .onAppear {
+                guard #unavailable(iOS 18.0) else { return }
+                probe.report = { moving, away in
+                    gliding = moving
+                    if !atBottom { far = away }
+                }
+            }
             .modifier(TGScrollBoundary())
             .modifier(TGFloatingNoteLayer(store: conversation.store))
             .overlay(alignment: .top) {
                 // 5.0.1.1: the loading row heads the list itself (above). This only covers a chat that has
                 // nothing to show yet while its first older page is on its way.
-                if conversation.loadingOlder, conversation.messages.isEmpty {
-                    TGHistoryEdge(text: conversation.store.t("Loading earlier messages…"), busy: true)
+                // 5.1: and a chat opening with nothing to show yet: the list, the composer and this row are there
+                // from the first frame instead of a spinner over the whole screen.
+                if conversation.loadingOlder || conversation.loading, conversation.rowsEmpty {
+                    TGHistoryEdge(text: conversation.store.t(conversation.loading ? "Cargando..." : "Loading earlier messages…"),
+                                  busy: true)
                         .padding(8).allowsHitTesting(false)
                         .transition(.opacity)
                 }
+            }
+            .overlay(alignment: .top) {
+                // 5.1: while the reader scrolls, the day of what is at the top stays over the list, and fades away a
+                // moment after the list stops.
+                if showsDay, !edgeInView, let topDay, !conversation.rowsEmpty {
+                    TGHistoryEdge(text: topDay, busy: false)
+                        .padding(.top, 6).allowsHitTesting(false).accessibilityHidden(true)
+                        .transition(.opacity)
+                }
+            }
+            .task(id: moving) {
+                if moving {
+                    withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.15)) { showsDay = true }
+                    return
+                }
+                guard showsDay else { return }
+                do { try await Task.sleep(for: .seconds(1.2)) } catch { return }
+                withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.3)) { showsDay = false }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                // Only the button springs: animating the whole list on the jump moved every message with it.
+                ZStack {
+                    if (far || conversation.detached), !conversation.rowsEmpty {
+                        TGDownButton(label: conversation.store.t("Bajar"), busy: fetchingLatest, count: unseenBelow) { down(proxy) }
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                }
+                .animation(theme.spring, value: far || conversation.detached)
             }
             .scrollDismissesKeyboard(.interactively)
             .modifier(TGScrollTracking(edges: { position in
                 topInView = position.top
                 atBottom = position.bottom
+                far = position.far
+                nearTop = position.nearTop
             }, moving: { active in
                 moving = active
                 if active {
@@ -149,28 +524,62 @@ struct TGConversationList<Row: View>: View {
                 // Default anchoring handles the first frame. Correct a genuinely missed end once
                 // (a delayed composer on wide iPad), never after a drag or a jump.
                 do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return }
-                if !settled, !atBottom, !going, conversation.focus == nil {
+                if !settled, !atBottom, !going, conversation.focus == nil, !conversation.unreadPlaced {
                     if #available(iOS 18.0, *) { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
                 settled = true
             }
+            // 5.1: at the bottom of an old stretch the next page comes, as the earlier one does at the top.
+            .task(id: TGNewerKey(armed: settled && atBottom && conversation.detached && !going && !conversation.loading,
+                                 last: conversation.messages.last?.id, failures: conversation.newerFailures)) {
+                guard settled, atBottom, conversation.detached, !going, !conversation.loadingNewer,
+                      conversation.newerFailures < Self.retries else { return }
+                if conversation.newerFailures > 0 {
+                    do { try await Task.sleep(for: .seconds(1 << (conversation.newerFailures - 1))) } catch { return }
+                }
+                await Task { await conversation.newer() }.value
+            }
             // While the chat opens on the messages it showed last time, `older()` waits for the first page.
-            .task(id: settled && topInView && !going && !conversation.loading) {
+            .task(id: TGEarlierKey(armed: wantsEarlier, first: conversation.messages.first?.id,
+                                   loading: conversation.loadingOlder, failures: conversation.olderFailures, retry: retry)) {
                 await earlier()
             }
+            .onAppear {
+                seenNewest = conversation.messages.last?.id
+                seenOldest = conversation.messages.first?.id
+                placeUnread(proxy)
+            }
+            .onChange(of: conversation.firstUnread) { _, _ in placeUnread(proxy) }
+            .onChange(of: atBottom, initial: true) { _, bottom in
+                conversation.readingHistory = !bottom
+                bottomMark = bottom ? nil : (bottomMark ?? conversation.messages.last?.id)
+            }
+            .onChange(of: conversation.loading) { _, _ in placeUnread(proxy) }
+            .onChange(of: conversation.messages.last?.id) { _, newest in seenNewest = newest }
             .onChange(of: conversation.messages.first?.id) { previous, current in
+                seenOldest = current
+                // The rows that were first are no longer near the top once a page landed above them.
+                if #unavailable(iOS 18.0), !nearIDs.isEmpty { nearIDs.removeAll(); nearTop = false }
+                // 5.1: from iOS 18 the bottom anchor (TGBottomAnchor) keeps what is read in place as the earlier page
+                // grows above it; scrolling here stopped the reader's fling dead. iOS 17 still needs it, only while
+                // the list is neither held nor gliding.
+                guard #unavailable(iOS 18.0) else { return }
                 // Wait for ForEach to have the new indices. Scrolling inside
                 // older() would still resolve the old first message to index 0.
-                guard settled, topInView, !going, let previous, let current, current < previous,
+                guard settled, topInView, !going, !probe.moving, let previous, let current, current < previous,
                       conversation.message(previous) != nil else { return }
                 proxy.scrollTo(conversation.rows.rowID(previous), anchor: .top)
             }
             .onChange(of: lines.last?.id) { previous, _ in
-                guard !going, !moving, !conversation.detached else { return }
+                // 5.1: iOS 17 has no scroll phases: the probe says whether the list is held or gliding, so a new
+                // message never yanks it from under the finger.
+                guard !going, !moving, !probe.moving, !conversation.detached else { return }
                 // A delivered copy replaces a pending row. Don't animate a second time or pull the
                 // reader back if they already scrolled away while the message was in flight.
-                let replacing = previous?.hasPrefix("p") == true && conversation.pending.isEmpty
-                let mine = !conversation.pending.isEmpty || conversation.messages.last?.out == true
+                let replacing = previous?.isPending == true && conversation.pending.isEmpty
+                // 5.1: only what was sent from here pulls the reader down (TGConversation.justSent).
+                let mine = conversation.justSent && (!conversation.pending.isEmpty || conversation.messages.last?.out == true)
+                if mine && !replacing { conversation.justSent = false }
                 guard atBottom || (mine && !replacing) else { return }
                 let animate = settled && !replacing && !theme.reduceMotion
                 withAnimation(animate ? .easeOut(duration: 0.2) : nil) { proxy.scrollTo("bottom", anchor: .bottom) }
@@ -199,11 +608,14 @@ private struct TGScrollBoundary: ViewModifier {
     func body(content: Content) -> some View { AnyView(content) }
 }
 
-/// A message slides towards its start to be answered (as app.js: 60 pt is enough, 90 at most,
-/// a tap of the haptic engine when it is enough). Vertical drags stay the scroll view's.
+/// A message slides towards its start to be answered (as app.js: 60 pt is enough, a tap of the haptic engine when it
+/// is enough). Vertical drags stay the scroll view's.
 /// Phase 4b: from iOS 18 a SwiftUI drag on the message kept every drag that began on it, so the chat did not
 /// scroll from a message nor go back with a swipe towards its end; there a UIKit pan that only begins sideways
 /// towards the start answers instead, and the other drags stay the scroll view's and the back swipe's.
+/// 5.1: it follows the finger one to one up to 70 pt and resists beyond (it stopped dead at 90), measured in the
+/// window so moving the message does not feed back into the measure; a drag that starts upright stays the scroll's for
+/// good; and the message goes back with a spring that carries on from the finger's speed.
 @available(iOS 17.0, *)
 struct TGSwipeToReply: ViewModifier {
     @Environment(\.tgTheme) private var theme
@@ -211,35 +623,98 @@ struct TGSwipeToReply: ViewModifier {
     let rtl: Bool
     let reply: () -> Void
     @State private var shift: CGFloat = 0
+    /// iOS 17: the drag's direction, decided by its first steps (true: sideways, the answer's; false: the scroll's).
+    @State private var sideways: Bool?
+    /// iOS 17: a drag is under way. A drag the scroll view takes over ends without `onEnded`: this resets with it,
+    /// so the message never stays pulled aside nor the next drag inherits this one's direction.
+    @GestureState private var dragging = false
 
     private var direction: CGFloat { rtl ? 1 : -1 }
+    private static let threshold: CGFloat = 60
+    private static let free: CGFloat = 70
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content
-                .offset(x: shift * direction)
                 .gesture(TGReplyPan(enabled: enabled, direction: direction, changed: follow, ended: finish))
+                .offset(x: shift * direction)
+                .overlay { arrow }
         } else {
             content
+                .simultaneousGesture(DragGesture(minimumDistance: 14, coordinateSpace: .global)
+                    .updating($dragging) { _, active, _ in active = true }
+                    .onChanged { drag in
+                        guard enabled else { return }
+                        if sideways == nil {
+                            sideways = abs(drag.translation.width) > abs(drag.translation.height) * 1.2
+                                && drag.translation.width * direction > 0
+                        }
+                        guard sideways == true else { return }
+                        follow(drag.translation.width)
+                    }
+                    .onEnded { drag in
+                        let was = sideways
+                        sideways = nil
+                        guard was == true else { return }
+                        finish(true, drag.velocity.width)
+                    })
+                .onChange(of: dragging) { _, active in
+                    guard !active else { return }
+                    sideways = nil
+                    finish(false, 0)
+                }
                 .offset(x: shift * direction)
-                .simultaneousGesture(DragGesture(minimumDistance: 14).onChanged { drag in
-                    guard enabled, abs(drag.translation.width) > abs(drag.translation.height) * 1.2 || shift > 0 else { return }
-                    follow(drag.translation.width)
-                }.onEnded { _ in finish(true) })
+                .overlay { arrow }
         }
     }
 
+    /// 5.1 (C3-18): Telegram's reply arrow in the room the message leaves, growing with the pull and full at the
+    /// point where letting go replies. Sides are fixed (the pull is), whatever the layout direction.
+    @ViewBuilder private var arrow: some View {
+        if shift > 0 {
+            let grown = min(1, shift / Self.threshold)
+            HStack(spacing: 0) {
+                if !rtl { Spacer(minLength: 0) }
+                Image(systemName: "arrowshape.turn.up.left.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(theme.background)
+                    .frame(width: 30, height: 30)
+                    .background(theme.muted.opacity(0.8), in: Circle())
+                    .scaleEffect(shift > Self.threshold ? 1.1 : 0.4 + 0.6 * grown)
+                    .opacity(grown)
+                    .padding(.horizontal, 8)
+                if rtl { Spacer(minLength: 0) }
+            }
+            .environment(\.layoutDirection, .leftToRight)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .animation(theme.reduceMotion ? nil : .spring(duration: 0.2), value: shift > Self.threshold)
+        }
+    }
+
+    /// Past `free` points the message resists the finger more and more, as a scroll view's edge does.
     private func follow(_ width: CGFloat) {
-        let next = min(90, max(0, width * direction))
+        let pulled = max(0, width * direction)
+        let next = pulled <= Self.free ? pulled : Self.free + 40 * (1 - 1 / ((pulled - Self.free) / 80 + 1))
         guard next != shift else { return }
-        if next > 60 && shift <= 60 { TGHaptics.tap() }
+        if next > Self.threshold && shift <= Self.threshold { TGHaptics.tap() }
         shift = next
     }
 
-    private func finish(_ completed: Bool) {
+    private func finish(_ completed: Bool, _ velocity: CGFloat) {
         guard shift > 0 else { return }
-        if completed && enabled && shift > 60 { reply() }
-        withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.18)) { shift = 0 }
+        if completed && enabled && shift > Self.threshold { reply() }
+        guard !theme.reduceMotion else {
+            shift = 0
+            return
+        }
+        // The spring starts at the finger's speed: its velocity is in shares of the way back per second (bounded, so
+        // a hard flick back does not throw the message past its place).
+        let speed = velocity * direction
+        let share = min(8, max(-8, -speed / max(shift, 1)))
+        withAnimation(.interpolatingSpring(stiffness: 420, damping: 41, initialVelocity: Double(share))) {
+            shift = 0
+        }
     }
 }
 
@@ -249,7 +724,7 @@ private struct TGReplyPan: UIGestureRecognizerRepresentable {
     let enabled: Bool
     let direction: CGFloat
     let changed: (CGFloat) -> Void
-    let ended: (Bool) -> Void
+    let ended: (Bool, CGFloat) -> Void
 
     func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
 
@@ -265,10 +740,11 @@ private struct TGReplyPan: UIGestureRecognizerRepresentable {
     }
 
     func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        // 5.1: in the window's coordinates: the message moves with the finger, so its own space would shift under it.
         switch recognizer.state {
-        case .began, .changed: changed(recognizer.translation(in: recognizer.view).x)
-        case .ended: ended(true)
-        case .cancelled, .failed: ended(false)
+        case .began, .changed: changed(recognizer.translation(in: nil).x)
+        case .ended: ended(true, recognizer.velocity(in: nil).x)
+        case .cancelled, .failed: ended(false, recognizer.velocity(in: nil).x)
         default: break
         }
     }
@@ -279,7 +755,7 @@ private struct TGReplyPan: UIGestureRecognizerRepresentable {
 
         func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
             guard enabled, let pan = recognizer as? UIPanGestureRecognizer else { return false }
-            let speed = pan.velocity(in: pan.view)
+            let speed = pan.velocity(in: nil)
             return abs(speed.x) > abs(speed.y) * 1.2 && speed.x * direction > 0
         }
     }
@@ -291,11 +767,16 @@ private struct TGReplyPan: UIGestureRecognizerRepresentable {
 struct TGBubbleWidth: Layout {
     var fraction: CGFloat = 0.88
     var trailing = false
+    /// 5.1: no wider than Telegram's bubbles (about 480 points, more with larger text) on an iPad or in landscape,
+    /// where lines of 120 characters were hard to read.
+    private var cap: CGFloat { UIFontMetrics.default.scaledValue(for: 480) }
+
+    private func limit(_ width: CGFloat) -> CGFloat { min(width * fraction, max(cap, 0)) }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let child = subviews.first else { return .zero }
         let width = proposal.width ?? .infinity
-        let size = child.sizeThatFits(ProposedViewSize(width: width.isFinite ? width * fraction : nil, height: nil))
+        let size = child.sizeThatFits(ProposedViewSize(width: width.isFinite ? limit(width) : nil, height: nil))
         return CGSize(width: width.isFinite ? width : size.width, height: size.height)
     }
 
@@ -303,7 +784,7 @@ struct TGBubbleWidth: Layout {
         guard let child = subviews.first else { return }
         child.place(at: CGPoint(x: trailing ? bounds.maxX : bounds.minX, y: bounds.minY),
                     anchor: trailing ? .topTrailing : .topLeading,
-                    proposal: ProposedViewSize(width: bounds.width * fraction, height: nil))
+                    proposal: ProposedViewSize(width: limit(bounds.width), height: nil))
     }
 }
 
@@ -420,8 +901,8 @@ struct TGComposerText: ViewModifier {
             .onAppear { text = conversation.composerText }
             .onChange(of: conversation.composerRevision) { _, _ in text = conversation.composerText }
             .onChange(of: text) { _, value in conversation.edited(value) }
-            .onChange(of: conversation.replyTo) { _, value in if value != nil { focus.wrappedValue = true } }
-            .onChange(of: conversation.editing) { _, value in if value != nil { focus.wrappedValue = true } }
+            // 5.1: only a reply or an edit started now raises the keyboard (TGConversation bumps `composerFocus`): an
+            // answer kept in the draft raised it by itself every time its chat was opened.
             .onChange(of: conversation.composerFocus) { _, _ in focus.wrappedValue = true }
     }
 }
@@ -444,9 +925,13 @@ struct TGChatScreen: View {
     @ObservedObject private var conversation: TGConversation
     @ObservedObject private var wallpapers: TGWallpapers
     @Environment(\.tgTheme) private var baseTheme
-    private var theme: TGTheme { baseTheme.conversation(wallpapers.look.palette(chat.id, dark: baseTheme.dark)) }
+    private var theme: TGTheme { themeMemo.theme(baseTheme, wallpapers.look.palette(chat.id, dark: baseTheme.dark)) }
+    /// 5.1: the chat's theme made once, not on each of the many times the screen reads it while drawing.
+    @State private var themeMemo = TGChatThemeMemo()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.tgNavigate) private var navigate
+    /// 5.1: the chat beside the list on iPad is its column's root: no «<» to go back from.
+    @Environment(\.tgBesideList) private var besideList
     @StateObject private var messageMenu = TGMessageMenuHost()
     @Environment(\.scenePhase) private var scenePhase
     /// Phase 3j: «Clear history», «Leave» or «Delete chat», asked before it happens.
@@ -462,7 +947,14 @@ struct TGChatScreen: View {
     @State private var chatMenu = false
     /// What a sheet's choice does once the sheet has gone.
     @State private var then: (() -> Void)?
+    /// 5.1: the keyboard's height kept while the sticker panel stands in for it (TGKeyboardHold).
+    @State private var keyboardHold: CGFloat = 0
     @Namespace private var hero
+    /// 5.1 (M23): a chat photo grows into the viewer and the viewer shrinks back into the tile of the page it closes
+    /// on (iOS 18 and later; not with Reduce Motion, where the viewer fades as before).
+    @Namespace private var media
+    @State private var mediaFocus = TGViewerFocus()
+    private var mediaZoom: TGViewerZoom? { theme.reduceMotion ? nil : TGViewerZoom(space: media, focus: mediaFocus) }
 
     init(store: TGStore, chats: TGChatList, seed: TGChat, topic: TGForumTopic? = nil, comments: Int64? = nil) {
         self.store = store
@@ -480,6 +972,8 @@ struct TGChatScreen: View {
     /// The chat the messages are in: for a post's comments, its discussion group.
     private var chat: TGChat { comments == nil ? whole : conversation.discussionChat(whole) }
     private var mine: Bool { conversation.shows(seed.id, topic: topic, comments: comments) }
+    /// 5.1.1: Telegram's search in this chat is open.
+    private var searching: Bool { mine && conversation.finding }
     /// The header's name: the topic's (as it is now), «Comments», or the chat's.
     private var heading: String {
         if comments != nil { return store.t("Comments") }
@@ -499,15 +993,22 @@ struct TGChatScreen: View {
                 TGViewer(store: store, request: request, jumpInChat: { id in
                     guard mine, conversation.peer == request.peer else { return }
                     await conversation.jump(id)
-                }) { tgPresentViewer($viewer, nil) }
+                }) { tgPresentViewer($viewer, nil, zoom: mediaZoom?.focus) }
                 .environment(\.tgTheme, theme)
+                .tgViewerZoomTarget(mediaZoom)
             }
+            // Above the cover, so the list's tiles and the viewer in the cover both see it.
+            .environment(\.tgViewerZoom, mediaZoom)
             .background { Color.clear.tgArticleReader(store, conversation, peer: chat.id, modern: false) }
             .background { Color.clear.tgMessageTools(store, conversation, modern: false) }
             .sheet(isPresented: $acting, onDismiss: run) { selectionSheet }
             .sheet(isPresented: $chatMenu, onDismiss: run) {
                 TGScrollableChatMenu(title: heading) {
-                    TGSheetItem(store.t("Buscar en el chat")) { choose { conversation.tool = .search("") } }
+                    // 5.1.1: Telegram's search in the chat itself, or the sheet with «Búsqueda clásica en el chat».
+                    TGSheetItem(store.t("Buscar en el chat")) {
+                        let classic = theme.presentation.classicChatSearch
+                        choose { conversation.findInChat(classic: classic) }
+                    }
                     TGSheetItem(store.t("Profile")) { choose { profile = true } }
                     if !conversation.pinned.isEmpty {
                         TGSheetItem(store.t("Pinned messages")) { choose { pinnedList = true } }
@@ -558,19 +1059,22 @@ struct TGChatScreen: View {
                     ScrollView {
                         VStack(spacing: 0) {
                             ForEach(conversation.pinned) { message in
-                                TGSheetItem(message.quote, label: TGInlineLabel(store: store, text: message.quote.isEmpty ? "…" : String(message.quote.prefix(90)), emoji: message.emoji)) {
+                                TGSheetItem(message.quote(store), label: TGInlineLabel(store: store, text: message.quote(store).isEmpty ? "…" : String(message.quote(store).prefix(90)), emoji: message.emoji)) {
                                     choose { Task { await conversation.jump(message.id) } }
                                 }
                             }
                         }
                     }
-                    .frame(maxHeight: UIScreen.main.bounds.height * 0.5)
+                    .frame(maxHeight: tgWindowHeight() * 0.5)
                     TGSheetItem(store.t("Cancelar")) { pinnedList = false }
                 }
             }
+            .modifier(TGDeleteQuestion(store: store, conversation: conversation, modern: false,
+                                       peerName: chat.kind == "user" && !whole.isSelf ? whole.name : nil))
             .sheet(isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
                 let everyone = deleting ?? false
-                TGSheet(title: store.t(everyone ? "Delete this message for everyone?" : "Delete this message for you?")
+                // 5.1: the way chosen and how many, said the same for one message or several.
+                TGSheet(title: store.t(everyone ? "Delete for everyone" : "Delete for me")
                         + " (\(conversation.selection?.count ?? 0))") {
                     TGSheetItem(store.t("Confirm"), danger: true) {
                         deleting = nil
@@ -652,17 +1156,22 @@ struct TGChatScreen: View {
         } label: {
             // Phase 4b: like the system's bars it stops growing at the largest standard text size (with the
             // accessibility sizes it took a third of the screen); held, it shows its words large.
+            // 5.1: two lines of fixed height, as Moderno's bar: what it is, then the message cut short with «…».
+            // It wrapped the message under the pin, so the bar was ragged and its height changed with the text.
             TGStandardSize { theme in
-                TGInlineLabel(store: store, text: String(latest.quote.prefix(120)), emoji: latest.emoji,
-                              prefix: Text("📌 " + store.t("Pinned messages") + (count > 1 ? " (\(count))" : "") + ": ").foregroundStyle(theme.muted))
-                    .foregroundStyle(theme.text)
-                    .font(theme.ems(0.9)).lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, theme.emLength(0.7))
-                    .padding(.vertical, theme.emLength(0.45))
-                    .contentShape(Rectangle())
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("📌 " + store.t("Pinned messages") + (count > 1 ? " (\(count))" : ""))
+                        .foregroundStyle(theme.muted)
+                    TGInlineLabel(store: store, text: String(latest.quote(store).prefix(120)), emoji: latest.emoji)
+                        .foregroundStyle(theme.text)
+                }
+                .font(theme.ems(0.9)).lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, theme.emLength(0.7))
+                .padding(.vertical, theme.emLength(0.35))
+                .contentShape(Rectangle())
             }
-            .accessibilityShowsLargeContentViewer { Text(store.t("Pinned messages") + ": " + latest.quote) }
+            .accessibilityShowsLargeContentViewer { Text(store.t("Pinned messages") + ": " + latest.quote(store)) }
         }
         .buttonStyle(TGItemPressStyle())
         .background(theme.bar)
@@ -679,21 +1188,29 @@ struct TGChatScreen: View {
         }
         let conversation = conversation
         var reply: (@MainActor (TGMessage) -> Void)?
-        if conversation.canWrite { reply = { (picture: TGMessage) in conversation.reply(picture.id) } }
+        if conversation.canWrite { reply = { (picture: TGMessage) in conversation.reply(picture.id, focusAfter: .milliseconds(450)) } }
         tgPresentViewer($viewer, TGViewerRequest(peer: chat.id, title: heading,
                                                  selected: message, items: { conversation.messages },
                                                  more: { await conversation.older(); return !conversation.reachedStart },
-                                                 reply: reply))
+                                                 reply: reply), zoom: mediaZoom?.focus)
     }
 
     @ViewBuilder private var screen: some View {
         let typing = comments == nil && watch.typing
         // In a topic, under its name: the group's; in a post's comments, the channel's.
+        // 5.1: until the chat says its status, a blank line holds its place (except in «Saved Messages», which has
+        // none): the title came centred and jumped up when the status arrived just after the push.
         let status = comments != nil ? whole.name : topic != nil ? chat.name : typing ? store.t("Typing…")
-            : mine && !conversation.status.isEmpty ? conversation.status : chat.online ? store.t("Online") : nil
+            : mine && !conversation.status.isEmpty ? conversation.status : chat.online ? store.t("Online")
+            : whole.isSelf || !(conversation.statusPending || !mine) ? nil : " "
         VStack(spacing: 0) {
             TGBar {
-                TGSymbolButton("<", label: store.t("Volver")) { dismiss() }
+              if searching {
+                // 5.1.1: while searching, the search field and «Cancelar» stand in the header (Telegram's).
+                TGChatFinderField(store: store, finder: conversation.finder, modern: false)
+                    .transition(.opacity)
+              } else {
+                if !besideList { TGSymbolButton("<", label: store.t("Volver")) { dismiss() } }
                 Button { profile = true } label: {
                     TGBarTitle(text: heading, sub: status, subColor: typing && topic == nil ? theme.strong : nil,
                                label: topic == nil && comments == nil ? TGInlineLabel(store: store, text: heading, emoji: chat.nameEmoji, status: chat.emojiStatus) : nil,
@@ -717,84 +1234,52 @@ struct TGChatScreen: View {
                 if whole.kind == "secret" && comments == nil {
                     TGSymbolButton("🔒", label: store.t("Clave de cifrado y autodestrucción")) { Task { await store.secrets.show(whole) } }
                 }
-                if mine { TGSymbolButton("⋯", label: store.t("More options")) { chatMenu = true } }
+                // 5.1: there from the first frame, usable once the chat is open (it appeared late, moving the title).
+                TGSymbolButton("⋯", label: store.t("More options")) { chatMenu = true }.disabled(!mine)
+              }
             }
+            .animation(theme.reduceMotion ? nil : .easeInOut(duration: 0.18), value: searching)
             if mine, conversation.preview { TGPreviewStrip(store: store, conversation: conversation, modern: false) }
-            if mine, let latest = conversation.pinned.first { pinnedBar(latest) }
-            if mine, let chosen = conversation.selection { selectionBar(chosen) }
+            if mine, !searching, let latest = conversation.pinned.first { pinnedBar(latest) }
+            // 5.1 (C3-13): only the bar springs. The whole screen in one spring moved every message and re-wrapped
+            // it inside the animation while the list held its bottom, so the chat slid (Moderno dropped it in 5.0.1).
+            VStack(spacing: 0) {
+                if mine, let chosen = conversation.selection {
+                    selectionBar(chosen).transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .animation(theme.reduceMotion ? nil : theme.spring, value: conversation.selection == nil)
             Group {
-                if !mine || (conversation.loading && conversation.messages.isEmpty) {
-                    TGEmpty(text: store.t("Cargando..."), busy: true).frame(maxHeight: .infinity)
-                } else if conversation.rowsEmpty {
+                if !mine {
+                    // 5.1: another chat's messages are still in the conversation: an empty list with the loading row
+                    // where the list draws it, instead of a spinner over the whole screen.
+                    TGOpeningList(store: store)
+                } else if conversation.rowsEmpty && !conversation.loading {
                     TGEmpty(text: store.t("No hay mensajes en este chat.")).frame(maxHeight: .infinity)
                 } else {
+                    let look = TGRowLook(store)
                     TGConversationList(conversation: conversation, spacing: theme.emLength(0.45),
                                        padding: EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8)) { line in
-                        switch line {
-                        case .message(let message):
-                            if let chosen = conversation.selection {
-                                // While choosing: «☐ » / «☑ » before each message, and a tap chooses it.
-                                let picked = message.albumIDs.allSatisfy(chosen.contains)
-                                let shown = message.albumCarrier
-                                HStack(alignment: .top, spacing: 0) {
-                                    if !message.service {
-                                        Text(picked ? "☑ " : "☐ ").font(theme.ems(1.1)).foregroundStyle(picked ? theme.strong : theme.muted)
-                                    }
-                                    TGChatMessageView(store: store, chat: chat, message: message,
-                                                      replied: conversation.message(message.replyTo),
-                                                      translation: conversation.translation(shown),
-                                                      showsOriginal: conversation.originals.contains(shown.id),
-                                                      picked: chosen, pick: { conversation.toggleSelected([$0]) })
-                                        .allowsHitTesting(message.visualAlbum)
-                                }
-                                .background(picked ? theme.selected : .clear)
-                                .contentShape(Rectangle())
-                                .onTapGesture { conversation.toggleSelected(message.albumIDs) }
-                                .accessibilityAddTraits(picked ? [.isButton, .isSelected] : .isButton)
-                            } else {
-                                let shown = message.albumCarrier
-                                TGChatMessageView(store: store, chat: chat, message: message, replied: conversation.message(message.replyTo),
-                                                  translation: conversation.translation(shown),
-                                                  showsOriginal: conversation.originals.contains(shown.id),
-                                                  menu: { messageMenu.open(message.id) },
-                                                  quickReact: { react(message, conversation.doubleTapReaction) },
-                                                  react: { react(message, $0) }, view: { view(message) }, viewItem: { view($0) },
-                                                  jump: { if let id = message.replyTo { Task { await conversation.jump(id) } } })
-                                    .equatable()
-                                    .environment(\.tgMenuLink, TGMenuLink(host: messageMenu, id: message.id, modern: false) {
-                                        let commands = TGMenuCommands(store: store, conversation: conversation, chat: chat) {
-                                            stickerPhoto = $0
-                                        }
-                                        return TGMenuContent(store: store, conversation: conversation, chat: chat,
-                                                             message: message, actions: commands.actions(message))
-                                    })
-                                    .tgSwipeToReply(!message.service, rtl: store.rtl) { conversation.reply(message.id) }
-                                    .accessibilityActions {
-                                        if !message.service {
-                                            Button(store.t("Responder")) { conversation.reply(message.id) }
-                                        }
-                                    }
-                            }
-                        case .pending(let pending):
-                            TGPendingView(store: store, conversation: conversation, pending: pending)
-                        }
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        // After going to an old message: back to the newest ones (`.down`).
-                        if conversation.detached {
-                            TGButton("v", label: store.t("Bajar")) { Task { await conversation.latest() } }
-                                .background(theme.bar)
-                                .padding(theme.emLength(0.6))
-                        }
+                        row(line, look: look)
                     }
                 }
             }
             .frame(maxHeight: .infinity)
-            if mine {
-                if conversation.canJoin, conversation.topic == nil {
+            // 5.1.1: the search's results as a list, over the chat.
+            .overlay { if searching { TGChatFinderResults(store: store, finder: conversation.finder, modern: false) } }
+            if !mine {
+                TGComposerShell(store: store, modern: false)
+            } else {
+                if searching {
+                    // 5.1.1: while searching, the search's bar stands for the composer (Telegram's).
+                    TGChatFinderBar(store: store, finder: conversation.finder, modern: false)
+                } else if conversation.canJoin, conversation.topic == nil {
                     TGJoinBar(store: store, conversation: conversation, modern: false)
+                } else if let reason = conversation.sendBlocked {
+                    TGReadOnlyBar(store: store, chats: store.chats, chat: chat, reason: reason, modern: false)
                 } else if conversation.canWrite {
-                    TGChatComposer(store: store, chat: chat, conversation: conversation, menu: messageMenu)
+                    TGChatComposer(store: store, chat: chat, conversation: conversation, menu: messageMenu, hold: $keyboardHold)
+                        .modifier(TGCornerRoom())
                 } else {
                     // forums.js: a closed topic, or one that is gone, cannot be written to.
                     Text(store.t(conversation.topicGone ? "This topic is no longer available." : "No puedes enviar mensajes a este tema"))
@@ -806,6 +1291,7 @@ struct TGChatScreen: View {
                 }
             }
         }
+        .tgKeyboardHeld($keyboardHold)
         // Phase 3l: the chat's own background (or the interface's picture).
         .background { ZStack { theme.background; TGChatBackdropView(store: store, wallpapers: store.wallpapers, peer: chat.id) }.ignoresSafeArea() }
         .toolbar(.hidden, for: .navigationBar)
@@ -819,7 +1305,84 @@ struct TGChatScreen: View {
         .onChange(of: store.locked) { if store.locked { messageMenu.dismiss() } }
         .onChange(of: conversation.peer) { messageMenu.dismiss() }
         .onChange(of: store.revision) { messageMenu.dismiss() }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { messageMenu.dismiss() } }
+        // 5.1: the draft is saved as the app leaves (it waited 0.8 s, and a phone call or the Home gesture lost it).
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { messageMenu.dismiss(); conversation.flushDraft() } else { conversation.refreshPinnedSoon() }
+        }
+    }
+
+    /// 5.1: one row of the list, on its own so the compiler checks it apart from the screen (in one piece the
+    /// release build gave up on the screen without saying why).
+    @ViewBuilder private func row(_ line: TGChatLine, look: TGRowLook) -> some View {
+        switch line {
+        case .message(let message):
+            // 5.1: one structure while choosing or not: only «☐ » / «☑ » before the message comes and
+            // goes, and the message keeps its identity (a sticker no longer restarts, nothing snaps).
+            // What choosing turns off is turned off by flags, not by another view.
+            let chosen = conversation.selection
+            let selecting = chosen != nil
+            let picked = chosen.map { message.albumIDs.allSatisfy($0.contains) } ?? false
+            let mark = Text(picked ? "☑ " : "☐ ").font(theme.ems(1.1)).foregroundStyle(picked ? theme.strong : theme.muted)
+            HStack(alignment: .top, spacing: 0) {
+                // 5.1 (C3-13): with bubbles, the mark sits in a gutter that only moves the bubbles from the left (as
+                // Telegram's); a bubble keeps its width and its lines. The lines of the terminal look still make room.
+                if selecting && !message.service && !theme.bubbles {
+                    mark.transition(.opacity)
+                }
+                bubble(message, chosen: chosen, look: look)
+                    .padding(.leading, selecting && !message.service && theme.bubbles && !message.out ? theme.emLength(1.6) : 0)
+            }
+            .overlay(alignment: .topLeading) {
+                if selecting && !message.service && theme.bubbles { mark.transition(.opacity).allowsHitTesting(false) }
+            }
+            .background(picked ? theme.selected : .clear)
+            .contentShape(Rectangle())
+            // While choosing, a tap chooses; otherwise the row takes no tap of its own (`.subviews`).
+            .gesture(TapGesture().onEnded { conversation.toggleSelected(message.albumIDs) },
+                     including: selecting ? .all : .subviews)
+            .accessibilityAddTraits(selecting ? (picked ? [.isButton, .isSelected] : .isButton) : [])
+        case .pending(let pending):
+            TGPendingView(store: store, conversation: conversation, chat: chat, pending: pending, look: look)
+        }
+    }
+
+    /// A message of the list with its menu, reply swipe and actions (off while choosing messages).
+    private func bubble(_ message: TGMessage, chosen: Set<Int64>?, look: TGRowLook) -> some View {
+        let selecting = chosen != nil
+        let shown = message.albumCarrier
+        let host = messageMenu
+        let id = message.id
+        let open: @MainActor @Sendable () -> Void = { @MainActor @Sendable in host.open(id) }
+        let menu = selecting ? nil : open
+        let link: TGMenuLink? = selecting ? nil : TGMenuLink(host: messageMenu, id: message.id, modern: false) {
+            let commands = TGMenuCommands(store: store, conversation: conversation, chat: chat) {
+                stickerPhoto = $0
+            }
+            return TGMenuContent(store: store, conversation: conversation, chat: chat,
+                                 message: message, actions: commands.actions(message))
+        }
+        let replies = !message.service && !selecting && conversation.canReply
+        let runStart = !theme.bubbles || conversation.rows.run(message.id).top
+        return TGChatMessageView(store: store, chat: chat, message: message, runStart: runStart,
+                                  replied: conversation.message(message.replyTo),
+                                  translation: conversation.translation(shown),
+                                  showsOriginal: conversation.originals.contains(shown.id),
+                                  menu: menu,
+                                  quickReact: { if conversation.selection == nil { TGHaptics.tap(); react(message, conversation.doubleTapReaction) } },
+                                  react: { react(message, $0) }, view: { view(message) }, viewItem: { view($0) },
+                                  picked: message.visualAlbum ? chosen : nil,
+                                  pick: { conversation.toggleSelected([$0]) },
+                                  jump: { if let id = message.replyTo { conversation.returnTo.append(message.id); Task { await conversation.jump(id) } } },
+                                  look: look)
+                    .equatable()
+                    .allowsHitTesting(!selecting || message.visualAlbum)
+                    .environment(\.tgMenuLink, link)
+                    .tgSwipeToReply(replies, rtl: store.rtl) { conversation.reply(message.id) }
+                    .accessibilityActions {
+                        if replies {
+                            Button(store.t("Responder")) { conversation.reply(message.id) }
+                        }
+                    }
     }
 
     private func react(_ message: TGMessage, _ value: String?) {
@@ -837,6 +1400,77 @@ extension TGChat {
     }
 }
 
+extension String {
+    /// 5.1: one to three emoji and nothing else: drawn large and without a bubble, as Telegram does (only a single
+    /// one was enlarged, inside its filled bubble).
+    var tgFewEmoji: [String]? {
+        guard utf16.count <= 72 else { return nil }
+        let marks = filter { !$0.isWhitespace }.map(String.init)
+        guard (1...3).contains(marks.count), marks.allSatisfy(\.tgSingleEmoji) else { return nil }
+        return marks
+    }
+}
+
+@available(iOS 17.0, *)
+extension TGMessage {
+    /// 5.1: a message that is only one to three emoji, drawn large (TGBigEmoji).
+    @MainActor func bigEmoji(_ store: TGStore, translated: Bool) -> [String]? {
+        let shown = albumCarrier
+        guard !store.asciiText, !translated, shown.emoji.isEmpty, shown.formats.isEmpty, poll == nil, !visual,
+              webpage == nil else { return nil }
+        return shown.body.tgFewEmoji
+    }
+
+    /// 5.1: such a message stands without its bubble when nothing else goes in it.
+    func bareEmoji(_ big: [String]?) -> Bool {
+        big != nil && replyTo == nil && forwarded == nil && albumReactor.reactions.isEmpty && keyboard.isEmpty
+            && comments == nil
+    }
+}
+
+/// 5.1: one to three emoji, large (the single one as before, the others a little smaller side by side).
+@available(iOS 17.0, *)
+struct TGBigEmoji: View {
+    let store: TGStore
+    let marks: [String]
+
+    var body: some View {
+        let side: CGFloat = marks.count == 1 ? 48 : 40
+        HStack(spacing: 2) {
+            ForEach(Array(marks.enumerated()), id: \.offset) { _, mark in
+                TGReactionEmoji(store: store, value: mark, font: .largeTitle, side: side).frame(width: side, height: side)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(marks.joined())
+    }
+}
+
+/// 5.1: what a message's row takes from the store besides its message: the texts' language and the name colours,
+/// plain text, links and pictures in the text, the direction and group calls. The rows no longer observe the store:
+/// a toast, the busy mark or the connection redrew every visible message (mid-scroll too); they draw again when
+/// one of these changes instead.
+@available(iOS 17.0, *)
+struct TGRowLook: Equatable {
+    var looks = 0
+    var ascii = false
+    var links = true
+    var media = true
+    var rtl = false
+    var groupCalls = false
+
+    init() {}
+
+    @MainActor init(_ store: TGStore) {
+        looks = store.rowLooks
+        ascii = store.asciiText
+        links = store.textLinks
+        media = store.inlineMedia
+        rtl = store.rtl
+        groupCalls = store.calls.groupAvailable
+    }
+}
+
 /// A message (`.msg`), as app.js's messageNode draws it.
 @available(iOS 17.0, *)
 struct TGChatMessageView: View, Equatable {
@@ -845,17 +1479,20 @@ struct TGChatMessageView: View, Equatable {
     // still invalidate the row directly, even when its messages didn't change.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.message == rhs.message && lhs.replied == rhs.replied && lhs.chat.drawsMessagesAs(rhs.chat)
-            && lhs.translation == rhs.translation && lhs.showsOriginal == rhs.showsOriginal
+            && lhs.translation == rhs.translation && lhs.showsOriginal == rhs.showsOriginal && lhs.picked == rhs.picked
+            && (lhs.menu == nil) == (rhs.menu == nil) && lhs.look == rhs.look && lhs.runStart == rhs.runStart
     }
 
-    @ObservedObject var store: TGStore
+    let store: TGStore
     let chat: TGChat
     let message: TGMessage
+    /// 5.1 (C3-19): the first message of a run by the same author (see TGConversation.run).
+    var runStart = true
     let replied: TGMessage?
     /// Phase 3l: its words' translation while the chat is translated, and «Mostrar original» (the album's text).
     var translation: TGTranslation?
     var showsOriginal = false
-    var menu: (() -> Void)?
+    var menu: (@MainActor @Sendable () -> Void)?
     var quickReact: () -> Void = {}
     var react: (String) -> Void = { _ in }
     /// Opens the photo or video in the viewer.
@@ -867,7 +1504,11 @@ struct TGChatMessageView: View, Equatable {
     var pick: ((Int64) -> Void)?
     /// Goes to the message this one answers.
     var jump: (() -> Void)?
+    /// 5.1: what it takes from the store (TGRowLook).
+    var look = TGRowLook()
     @Environment(\.tgTheme) private var theme
+    /// 5.1: a finger is down on the bubble (it gives a little under it).
+    @State private var pressing = false
 
     var body: some View {
         if message.service {
@@ -897,19 +1538,59 @@ struct TGChatMessageView: View, Equatable {
         let ink = theme.bubbles && !message.round ? theme.bubbleInk(out: message.out) : nil
         let shape = RoundedRectangle(cornerRadius: theme.bubbleRadius, style: .continuous)
         let fill = (message.out ? theme.bubbleOut : theme.bubbleIn) ?? (message.out ? theme.selected : theme.panel)
+        let big = message.bigEmoji(store, translated: translation != nil)
+        // 5.1: a sticker on its own goes without a filled bubble, as in Moderno and Telegram.
+        let boxed = theme.bubbles && !message.round && !message.bareEmoji(big)
+            && !(message.kind == "sticker" && message.body.isEmpty && message.replyTo == nil && message.forwarded == nil)
         // 4.3: an album's text and reactions are those of one of its messages (TGMessage.albumCarrier).
         let shown = message.albumCarrier
         let reactions = message.albumReactor.reactions
+        // 5.1: a channel post's signature and views before the time, as in Telegram.
+        let views = message.viewCount(store)
+        let said = [message.postAuthor, views.map { "👁 " + $0.shown }, message.edited ? store.t("editado") : nil,
+                    theme.bubbles ? message.clock(store) : nil].compactMap { $0 }
+        let spoken = [message.postAuthor, views?.spoken, message.edited ? store.t("editado") : nil,
+                      theme.bubbles ? message.clock(store) : nil].compactMap { $0 }
+        // 5.1: the time and ticks at the end of the last line when it has room, as Telegram does (a line of their own
+        // made every short message twice as tall).
+        let inline = boxed && big == nil && !said.isEmpty && message.endsInWords(translated: translation != nil)
+            // A message written the other way round ends its last line on the other side.
+            && (message.albumCarrier.body.tgWritingDirection ?? .leftToRight) == (store.rtl ? .rightToLeft : .leftToRight)
+        let room = TGTrailingRoom(words: "\u{2003}\u{2002}" + said.joined(separator: " ") + (message.out ? " ✓✓" : "") + "\u{2002}",
+                                  font: theme.ems(0.78))
+        // 5.1: the ticks in a slot as wide as «✓✓», apart from the time: being read no longer moves the time nor widens
+        // the bubble. Phase 4b: a screen reader does not read the ticks as marks (the menu has the read time).
+        let footer = HStack(spacing: theme.emLength(0.25)) {
+            if !said.isEmpty {
+                Text(said.joined(separator: " ")).accessibilityLabel(spoken.joined(separator: ", "))
+            }
+            if message.out { TGClassicTicks(mark: message.read ? "✓✓" : "✓").accessibilityHidden(true) }
+        }
+        .font(theme.ems(0.78))
+        .foregroundStyle(message.out ? theme.chatLink(out: true, fallback: ink ?? theme.muted) : ink ?? theme.muted)
+        .accessibilityElement(children: .combine)
+        .accessibilityHidden(said.isEmpty)
         return VStack(alignment: .trailing, spacing: theme.emLength(0.15)) {
           VStack(alignment: .leading, spacing: theme.emLength(0.15)) {
+            // 5.1 (C3-19): with «Burbujas», the name only on others' messages in groups, once per run (as Telegram):
+            // a private chat or one's own bubbles said who wrote them on every message.
+            let named = !theme.bubbles || (runStart && !message.out && chat.kind == "group")
+            if named || message.viaBot != nil || !theme.bubbles {
             HStack(spacing: theme.emLength(0.6)) {
+                if named {
                 Text(message.who(store, chat)).font(theme.ems(0.82, bold: true))
                     .foregroundStyle(author.nameColor(dark: theme.dark) ?? ink ?? theme.strong).tgReadableLines()
+                }
+                // 5.1: sent with an inline bot («via @gif»), as Telegram says it.
+                if let bot = message.viaBot {
+                    Text(verbatim: "via @" + bot).font(theme.ems(0.82)).foregroundStyle(ink ?? theme.muted).lineLimit(1)
+                }
                 // With «Burbujas» the time goes to the footer (app.css: .bubbles .header-clock).
-                if !theme.bubbles { Text(message.time).font(theme.ems(0.82)).foregroundStyle(ink ?? theme.muted) }
+                if !theme.bubbles { Text(message.clock(store)).font(theme.ems(0.82)).foregroundStyle(ink ?? theme.muted) }
+            }
             }
             if message.forwarded != nil {
-                Text("» " + store.t("reenviado")).font(theme.ems(0.8)).foregroundStyle(ink ?? theme.muted)
+                Text("» " + message.forwardLine(store)).font(theme.ems(0.8)).foregroundStyle(ink ?? theme.muted).lineLimit(2)
             }
             if message.replyTo != nil {
                 TGReplyPreview(store: store, chat: chat, original: replied, reply: message,
@@ -924,14 +1605,14 @@ struct TGChatMessageView: View, Equatable {
                 TGAlbumGrid(store: store, peer: chat.id, items: message.albumItems, side: theme.emLength(22),
                             radius: theme.bubbles ? max(0, theme.bubbleRadius - 4) : 0, border: theme.line,
                             fill: theme.panel, ink: ink ?? theme.muted, open: { viewItem?($0) }, hold: menu,
-                            picked: picked, pick: pick)
+                            picked: picked, pick: pick, look: look)
                     .padding(.vertical, theme.emLength(0.3))
             } else if message.visual {
                 TGMediaPreview(store: store, peer: chat.id, message: message,
                                side: theme.emLength(message.kind == "sticker" ? 9 : 22),
                                shape: AnyShape(RoundedRectangle(cornerRadius: theme.bubbles ? max(0, theme.bubbleRadius - 4) : 0,
                                                                 style: .continuous)),
-                               border: theme.line, fill: theme.panel, ink: ink ?? theme.muted)
+                               border: theme.line, fill: theme.panel, ink: ink ?? theme.muted, look: look)
                     .padding(.vertical, theme.emLength(0.3))
                     // Its tap would keep the row's long press from starting: the picture opens the menu too.
                     .tgTapHold(tap: { if message.viewable || message.stickerID != nil { view?() } }, hold: menu)
@@ -939,24 +1620,24 @@ struct TGChatMessageView: View, Equatable {
             }
             if !message.albumItems.isEmpty && !message.visualAlbum {
                 TGAlbumFiles(items: message.albumItems) { item in
-                    if item.fileBox { TGFileBox(store: store, peer: chat.id, message: item, ink: ink) }
+                    if item.fileBox { TGFileBox(store: store, peer: chat.id, message: item, ink: ink, look: look) }
                 }
             } else if message.fileBox {
-                TGFileBox(store: store, peer: chat.id, message: message, ink: ink)
+                TGFileBox(store: store, peer: chat.id, message: message, ink: ink, look: look)
             }
             // A poll is drawn instead of its text (app.js: !message.poll).
             if let poll = message.poll {
                 TGPollBox(store: store, peer: chat.id, message: message, poll: poll, modern: false, ink: ink,
-                          quiet: ink?.opacity(0.75))
-            } else if !store.asciiText, shown.emoji.isEmpty, shown.formats.isEmpty, shown.body.tgSingleEmoji, translation == nil {
-                TGReactionEmoji(store: store, value: shown.body, font: .largeTitle, side: 48)
-                    .frame(width: 48, height: 48)
+                          quiet: ink?.opacity(0.75), look: look)
+            } else if let big {
+                TGBigEmoji(store: store, marks: big)
             } else if !shown.body.isEmpty {
                 // Phase 3i: its formatting, links and quotes.
                 // Phase 3l: or its translation, while the chat is translated.
                 TGMessageBody(store: store, conversation: store.conversation, message: shown, translation: translation,
                               original: showsOriginal, font: theme.messageFont, ink: ink ?? theme.text,
-                              linkColor: theme.chatLink(out: message.out, fallback: ink ?? theme.strong), quiet: ink?.opacity(0.75) ?? theme.muted, modern: false, quoteStyle: author)
+                              linkColor: theme.chatLink(out: message.out, fallback: ink ?? theme.strong), quiet: ink?.opacity(0.75) ?? theme.muted, modern: false, quoteStyle: author,
+                              look: look)
                     .textSelection(.disabled)
             }
             if let page = message.webpage {
@@ -971,36 +1652,44 @@ struct TGChatMessageView: View, Equatable {
             }
             if message.comments != nil { TGCommentsButton(store: store, chat: chat, message: message, modern: false, ink: ink) }
             if !reactions.isEmpty {
-                TGReactionsRow(store: store, reactions: reactions, react: react) { value in
+                TGReactionsRow(store: store, reactions: reactions, react: react, look: look) { value in
                     store.conversation.showReactors(message.albumReactor, value: value)
                 }
             }
           }
+          .environment(\.tgTrailingRoom, inline ? room : nil)
+          .overlay(alignment: .bottomTrailing) { if inline { footer } }
           .frame(maxWidth: theme.bubbles ? nil : .infinity, alignment: .leading)
-            let said = [message.edited ? store.t("editado") : nil, theme.bubbles ? message.time : nil].compactMap { $0 }
-            let footer = said + [message.out ? (message.read ? "✓✓" : "✓") : nil].compactMap { $0 }
-            if !footer.isEmpty {
-                // Phase 4b: a screen reader does not read the ticks as marks (the menu has the read time).
-                Text(footer.joined(separator: " ")).font(theme.ems(0.78))
-                    .foregroundStyle(message.out ? theme.chatLink(out: true, fallback: ink ?? theme.muted) : ink ?? theme.muted)
-                    .accessibilityLabel(said.joined(separator: " "))
-                    .accessibilityHidden(said.isEmpty)
-            }
+            if !inline && (!said.isEmpty || message.out) { footer }
         }
         .padding(.horizontal, theme.emLength(0.45))
         .padding(.vertical, theme.emLength(0.35))
         .frame(maxWidth: theme.bubbles ? nil : .infinity, alignment: .leading)
-        .tgChatBubble(theme, out: message.out && !message.round, fill: theme.bubbles && !message.round ? fill : .clear, shape: shape)
-        .overlay { if theme.bubbles && !message.round { shape.stroke(theme.line, lineWidth: 1) } }
+        .tgChatBubble(theme, out: message.out && boxed, fill: boxed ? fill : .clear, shape: shape)
+        .overlay { if boxed { shape.stroke(theme.line, lineWidth: 1) } }
         .overlay(alignment: .leading) { if message.out && !theme.bubbles && !message.round { Rectangle().fill(theme.line).frame(width: 2) } }
         .tgMenuTarget()
+        // 5.1: the bubble gives a little under the finger from the touch on, as the system's lift does, so the
+        // hold is felt before the menu comes (it showed nothing until then).
+        // A touch that turns into a scroll lets go within the short wait, so the list does not flicker as it scrolls.
+        .scaleEffect(pressing ? 0.97 : 1)
+        .animation(theme.reduceMotion ? nil : pressing ? .easeOut(duration: 0.3).delay(0.1) : .easeOut(duration: 0.15),
+                   value: pressing)
         .contentShape(Rectangle())
+        // 5.1: under an iPad's pointer the message lights up, as the system's lists do.
+        .hoverEffect(.highlight)
         .onTapGesture(count: 2, perform: quickReact)
         .onLongPressGesture(minimumDuration: 0.45) {
             guard let menu else { return }
             TGHaptics.tap()
             TGAlbumTile.pressed = nil  // pressed outside the album's pictures
-            menu()
+            // The menu measures the bubble where it is: at its own size, not pressed in.
+            var still = Transaction()
+            still.disablesAnimations = true
+            withTransaction(still) { pressing = false }
+            DispatchQueue.main.async { menu() }
+        } onPressingChanged: { down in
+            pressing = down && menu != nil
         }
         .tgSecondaryClick {
             TGAlbumTile.pressed = nil
@@ -1018,69 +1707,265 @@ struct TGChatMessageView: View, Equatable {
 /// The reactions under a message: «👍 2», mine framed; a tap toggles it.
 @available(iOS 17.0, *)
 struct TGReactionsRow: View {
-    @ObservedObject var store: TGStore
+    /// 5.1: not observed (TGRowLook).
+    let store: TGStore
     let reactions: [TGReaction]
     let react: (String) -> Void
+    var look = TGRowLook()
     /// 4.3 (point 10): a long press on a reaction lists who reacted.
     var hold: ((String) -> Void)?
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: theme.emLength(0.3)) {
-                ForEach(reactions, id: \.value) { reaction in
-                    // A tap toggles it; a long press lists who reacted (a button would also toggle it on release).
-                    HStack(spacing: theme.emLength(0.2)) {
-                        TGReactionEmoji(store: store, value: reaction.value, font: theme.ems(0.85), side: theme.emLength(1.1))
-                        Text("\(reaction.count)")
-                    }
-                    .font(theme.ems(0.85))
-                    .foregroundStyle(reaction.chosen ? theme.strong : theme.text)
-                    .padding(.horizontal, theme.emLength(0.35)).padding(.vertical, theme.emLength(0.1))
-                    .overlay(theme.buttonShape.stroke(reaction.chosen ? theme.strong : theme.line, lineWidth: 1))
-                    .contentShape(Rectangle())
-                    .onTapGesture { react(reaction.value) }
-                    .onLongPressGesture(minimumDuration: 0.45) {
-                        TGHaptics.tap()
-                        hold?(reaction.value)
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(reaction.chosen ? [.isButton, .isSelected] : .isButton)
-                    .accessibilityAction { react(reaction.value) }
-                    .accessibilityAction(named: store.t("Reactions")) { hold?(reaction.value) }
+        // 5.1: on as many lines as they need inside the bubble (a single line ran past it and off the screen).
+        TGWrap(spacing: theme.emLength(0.3), lineSpacing: theme.emLength(0.3)) {
+            ForEach(reactions, id: \.value) { reaction in
+                // A tap toggles it; a long press lists who reacted (a button would also toggle it on release).
+                HStack(spacing: theme.emLength(0.2)) {
+                    TGReactionEmoji(store: store, value: reaction.value, font: theme.ems(0.85), side: theme.emLength(1.1))
+                    Text("\(reaction.count)")
                 }
+                .font(theme.ems(0.85))
+                .foregroundStyle(reaction.chosen ? theme.strong : theme.text)
+                .padding(.horizontal, theme.emLength(0.35)).padding(.vertical, theme.emLength(0.1))
+                .overlay(theme.buttonShape.stroke(reaction.chosen ? theme.strong : theme.line, lineWidth: 1))
+                .contentShape(Rectangle())
+                .hoverEffect(.highlight)
+                .onTapGesture { react(reaction.value) }
+                .onLongPressGesture(minimumDuration: 0.45) {
+                    TGHaptics.tap()
+                    hold?(reaction.value)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(reaction.chosen ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { react(reaction.value) }
+                .accessibilityAction(named: store.t("Reactions")) { hold?(reaction.value) }
             }
         }
     }
 }
 
-/// A message on its way: «◷ text», or «⚠ text» when it failed; under it its time and «Pendiente de envio» or
-/// «No enviado» and why, and, unless it is going right now, «[ Reintentar ]», «[ Editar ]» and «[ Eliminar ]»
-/// (app.js drawOutbox).
+/// 5.1: children side by side, on to the next line when the width runs out, and only as wide as the widest line
+/// (a bubble keeps hugging its content). Reactions under a message.
+@available(iOS 17.0, *)
+struct TGWrap: Layout {
+    var spacing: CGFloat
+    var lineSpacing: CGFloat
+
+    private func lines(_ width: CGFloat, _ subviews: Subviews) -> [[(index: Int, size: CGSize)]] {
+        var lines: [[(index: Int, size: CGSize)]] = [[]]
+        var x: CGFloat = 0
+        for (index, view) in subviews.enumerated() {
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width {
+                lines.append([])
+                x = 0
+            }
+            lines[lines.count - 1].append((index, size))
+            x += size.width + spacing
+        }
+        return lines
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let all = lines(proposal.width ?? .infinity, subviews)
+        let widths = all.map { line in line.reduce(0) { $0 + $1.size.width } + spacing * CGFloat(max(0, line.count - 1)) }
+        let heights = all.map { $0.map(\.size.height).max() ?? 0 }
+        return CGSize(width: widths.max() ?? 0,
+                      height: heights.reduce(0, +) + lineSpacing * CGFloat(max(0, heights.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for line in lines(bounds.width, subviews) {
+            let height = line.map(\.size.height).max() ?? 0
+            var x = bounds.minX
+            for item in line {
+                subviews[item.index].place(at: CGPoint(x: x, y: y + (height - item.size.height) / 2), anchor: .topLeading,
+                                           proposal: ProposedViewSize(item.size))
+                x += item.size.width + spacing
+            }
+            y += height + lineSpacing
+        }
+    }
+}
+
+/// A message on its way, drawn as the message that takes its place (5.1): the same bubble, side and header, «◷» where
+/// the ticks go (or «⚠» when it failed, with «No enviado» and why), and, unless it is going right now,
+/// «[ Reintentar ]», «[ Editar ]» and «[ Eliminar ]» (app.js drawOutbox). It was plain text at the right, so the
+/// message jumped from one side and one look to the other when Telegram's copy came.
 @available(iOS 17.0, *)
 struct TGPendingView: View {
-    @ObservedObject var store: TGStore
+    /// 5.1: not observed (TGRowLook).
+    let store: TGStore
     let conversation: TGConversation
+    let chat: TGChat
     let pending: TGPending
+    var look = TGRowLook()
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: theme.emLength(0.2)) {
-            Text((pending.failed ? "⚠ " : "◷ ") + (pending.files ? "📎 " : "") + pending.text).font(theme.messageFont)
-                .foregroundStyle(pending.failed ? theme.danger : theme.muted)
-            Text(pending.note(store)).font(theme.ems(0.8)).foregroundStyle(pending.failed ? theme.danger : theme.muted)
-            if pending.settled {
-                HStack(spacing: theme.emLength(0.3)) {
-                    if pending.failed {
-                        TGButton(store.t("Reintentar")) { Task { await conversation.retryPending(pending.key) } }
+        if theme.bubbles {
+            TGBubbleWidth(fraction: 0.88, trailing: true) { bubble }
+        } else {
+            bubble.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var bubble: some View {
+        let ink = theme.bubbles ? theme.bubbleInk(out: true) : nil
+        let shape = RoundedRectangle(cornerRadius: theme.bubbleRadius, style: .continuous)
+        let fill = theme.bubbleOut ?? theme.selected
+        // My name in the colour my sent messages carry, so the header does not change when the copy comes.
+        let author = conversation.messages.last(where: { $0.out && !$0.service })
+            .map { store.peerPalette.apply($0.authorStyle(in: chat)) }
+        let time = pending.time(store)
+        return VStack(alignment: .trailing, spacing: theme.emLength(0.15)) {
+            VStack(alignment: .leading, spacing: theme.emLength(0.15)) {
+                HStack(spacing: theme.emLength(0.6)) {
+                    Text(store.t("Tú")).font(theme.ems(0.82, bold: true))
+                        .foregroundStyle(author?.nameColor(dark: theme.dark) ?? ink ?? theme.strong).tgReadableLines()
+                    if !theme.bubbles, let time { Text(time).font(theme.ems(0.82)).foregroundStyle(ink ?? theme.muted) }
+                }
+                let pictured = !pending.visualMedia.isEmpty && look.media
+                if pictured {
+                    TGPendingMediaBox(store: store, conversation: conversation, pending: pending,
+                                      side: theme.emLength(22), radius: theme.bubbles ? max(0, theme.bubbleRadius - 4) : 0,
+                                      fill: theme.panel, modern: false)
+                        .padding(.vertical, theme.emLength(0.3))
+                }
+                if !pending.text.isEmpty || (pending.files && !pictured) {
+                    Text((pending.files && !pictured ? "📎 " : "") + pending.text).font(theme.messageFont).foregroundStyle(ink ?? theme.text)
+                }
+                if !pending.settled, pending.progress >= 0, !pictured {
+                    Text(verbatim: "\(pending.progress)%").font(theme.ems(0.78)).monospacedDigit().foregroundStyle(ink ?? theme.muted)
+                }
+                if pending.failed {
+                    Text(pending.note(store)).font(theme.ems(0.8)).foregroundStyle(theme.danger)
+                }
+                if pending.settled {
+                    HStack(spacing: theme.emLength(0.3)) {
+                        if pending.failed {
+                            TGButton(store.t("Reintentar")) { Task { await conversation.retryPending(pending.key) } }
+                        }
+                        if !pending.files { TGButton(store.t("Editar")) { conversation.tool = .editPending(pending) } }
+                        TGButton(store.t("Eliminar"), danger: true) { Task { await conversation.removePending(pending.key) } }
                     }
-                    if !pending.files { TGButton(store.t("Editar")) { conversation.tool = .editPending(pending) } }
-                    TGButton(store.t("Eliminar"), danger: true) { Task { await conversation.removePending(pending.key) } }
+                }
+            }
+            .frame(maxWidth: theme.bubbles ? nil : .infinity, alignment: .leading)
+            HStack(spacing: theme.emLength(0.25)) {
+                if theme.bubbles, let time { Text(time) }
+                TGClassicTicks(mark: pending.failed ? "⚠" : "◷")
+            }
+            .font(theme.ems(0.78))
+            .foregroundStyle(pending.failed ? theme.danger : theme.chatLink(out: true, fallback: ink ?? theme.muted))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(pending.note(store))
+        }
+        .padding(.horizontal, theme.emLength(0.45))
+        .padding(.vertical, theme.emLength(0.35))
+        .frame(maxWidth: theme.bubbles ? nil : .infinity, alignment: .leading)
+        .tgChatBubble(theme, out: true, fill: theme.bubbles ? fill : .clear, shape: shape)
+        .overlay { if theme.bubbles { shape.stroke(theme.line, lineWidth: 1) } }
+        .overlay(alignment: .leading) { if !theme.bubbles { Rectangle().fill(theme.line).frame(width: 2) } }
+    }
+}
+
+/// 5.1 (C3-M4): the pictures and videos of a message on its way, at the size the sent message will have (the core
+/// gives each one's size as shown), with Telegram's ring filling as they upload and its ✕ to stop them. The sent copy
+/// then takes the same room: nothing jumps when it comes.
+@available(iOS 17.0, *)
+struct TGPendingMediaBox: View {
+    let store: TGStore
+    let conversation: TGConversation
+    let pending: TGPending
+    let side: CGFloat
+    let radius: CGFloat
+    let fill: Color
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        let items = pending.visualMedia
+        Group {
+            if items.count == 1, let item = items.first {
+                tile(item).frame(width: size(item).width, height: size(item).height)
+                    .clipShape(item.kind == "round" ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: radius, style: .continuous)))
+            } else {
+                let cell = (side - 2) / 2
+                LazyVGrid(columns: [GridItem(.fixed(cell), spacing: 2), GridItem(.fixed(cell), spacing: 2)], spacing: 2) {
+                    ForEach(Array(items.prefix(4).enumerated()), id: \.offset) { _, item in
+                        tile(item).frame(width: cell, height: cell).clipped()
+                    }
+                }
+                .frame(width: side)
+                .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            }
+        }
+        .overlay { ring }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(store.t(items.first?.kind == "round" ? "Video message" : items.first?.kind == "video" ? "Vídeo" : "Foto") + (items.count > 1 ? " ×\(items.count)" : ""))
+        .accessibilityValue(pending.progress >= 0 ? "\(pending.progress) %" : pending.note(store))
+    }
+
+    private func size(_ item: TGPendingMedia) -> CGSize {
+        if item.kind == "round" { return CGSize(width: side * 0.75, height: side * 0.75) }
+        let ratio = item.ratio
+        return ratio >= 1 ? CGSize(width: side, height: side / ratio) : CGSize(width: side * ratio, height: side)
+    }
+
+    private func tile(_ item: TGPendingMedia) -> some View {
+        TGCachedPicture(url: store.client.resource("staged", ["key": item.key])) { image in
+            ZStack {
+                fill
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else if item.kind != "photo" {
+                    Image(systemName: "video.fill").font(.title2).foregroundStyle(.white.opacity(0.8))
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.horizontal, theme.emLength(0.45))
+    }
+
+    /// The upload's ring with ✕ in it while it goes; «!» when it failed (the bubble's menu sends it again).
+    @ViewBuilder private var ring: some View {
+        if pending.failed {
+            Image(systemName: "exclamationmark")
+                .font(.system(size: 18, weight: .bold)).foregroundStyle(.white)
+                .frame(width: 44, height: 44).background(.black.opacity(0.5), in: Circle())
+        } else if !pending.settled {
+            Button {
+                Task { await conversation.removePending(pending.key) }
+            } label: {
+                ZStack {
+                    Circle().fill(.black.opacity(0.5))
+                    Circle().trim(from: 0, to: CGFloat(max(0.03, Double(max(0, pending.progress)) / 100)))
+                        .stroke(.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .padding(4)
+                        .animation(theme.reduceMotion ? nil : .linear(duration: 0.2), value: pending.progress)
+                    Image(systemName: "xmark").font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
+                }
+                .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(store.t("Cancelar"))
+        }
+    }
+}
+
+/// 5.1: Clásico's ticks («✓», «✓✓»), or «◷» and «⚠» on a message on its way, in a slot as wide as «✓✓» and against
+/// its end: the second tick, the clock turning into ticks, never moves the time or resizes the bubble.
+@available(iOS 17.0, *)
+struct TGClassicTicks: View {
+    let mark: String
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            Text(verbatim: "✓✓").hidden()
+            Text(verbatim: mark)
+        }
     }
 }
 
@@ -1095,19 +1980,391 @@ extension TGPending {
         return clock + (failed ? store.t("No enviado") + (error.isEmpty ? "" : ": " + error) : store.t("Pendiente de envio"))
     }
 
-    /// One formatter per language: a new one for each row and each drawing was most of the row's cost.
-    @MainActor private static var clocks: [String: DateFormatter] = [:]
+    /// 5.1: when it was written, as a message's time («12:30»); nil when the core did not say.
+    @available(iOS 17.0, *)
+    @MainActor
+    func time(_ store: TGStore) -> String? {
+        created.map { Self.clock(store.language).string(from: Date(timeIntervalSince1970: $0)) }
+    }
 
     @available(iOS 17.0, *)
     @MainActor
-    private static func clock(_ language: String) -> DateFormatter {
-        if let known = clocks[language] { return known }
+    private static func clock(_ language: String) -> DateFormatter { TGClock.time(language) }
+}
+
+/// 5.1: the times and days the chat shows, in the app's language. One formatter per language and kind: a new one
+/// for each row and each drawing was most of the row's cost.
+@available(iOS 17.0, *)
+@MainActor
+@available(iOS 17.0, *)
+enum TGClock {
+    private static var formatters: [String: DateFormatter] = [:]
+
+    private static func formatter(_ language: String, _ kind: String, _ make: (DateFormatter) -> Void) -> DateFormatter {
+        let key = kind + ":" + language
+        if let known = formatters[key] { return known }
         let formatter = DateFormatter()
         formatter.locale = TGJoined.locale(language)
-        formatter.dateStyle = .none
-        formatter.timeStyle = .short
-        clocks[language] = formatter
+        make(formatter)
+        formatters[key] = formatter
         return formatter
+    }
+
+    static func time(_ language: String) -> DateFormatter {
+        formatter(language, "time") { $0.dateStyle = .none; $0.timeStyle = .short }
+    }
+
+    /// «Hoy», «Ayer», «14 de marzo» this year, «14 de marzo de 2025» before.
+    static func day(_ seconds: Double, _ store: TGStore) -> String {
+        let date = Date(timeIntervalSince1970: seconds)
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return store.t("Hoy") }
+        if calendar.isDateInYesterday(date) { return store.t("Ayer") }
+        let thisYear = calendar.isDate(date, equalTo: Date(), toGranularity: .year)
+        return formatter(store.language, thisYear ? "day" : "year") {
+            $0.setLocalizedDateFormatFromTemplate(thisYear ? "dMMMM" : "dMMMMy")
+        }.string(from: date)
+    }
+}
+
+extension TGMessage {
+    /// 5.1: its time in the app's language and the phone's clock («12:30», «12:30 PM»), from when it was sent; the
+    /// core's text only when it gave no date.
+    @available(iOS 17.0, *)
+    @MainActor
+    func clock(_ store: TGStore) -> String {
+        date.map { TGClock.time(store.language).string(from: Date(timeIntervalSince1970: $0)) } ?? time
+    }
+}
+
+@available(iOS 17.0, *)
+extension TGMessage {
+    /// 5.1: whether its words end the bubble, as a plain paragraph: its time and ticks then go at the end of the last
+    /// line when they fit. Not after a quote or code block, a preview, buttons, reactions or a translation.
+    func endsInWords(translated: Bool) -> Bool {
+        let shown = albumCarrier
+        guard !translated, !round, !service, poll == nil, webpage == nil, keyboard.isEmpty, comments == nil,
+              kind != "article", kind != "conference", albumReactor.reactions.isEmpty, !shown.body.isEmpty,
+              transcript == nil else { return false }
+        let length = shown.body.utf16.count
+        return !shown.formats.contains { ["quote", "collapsed_quote", "pre"].contains($0.style) && $0.end >= length - 1 }
+    }
+
+    /// 5.1: a channel post's views, short («10,4 K») and read out in full («10432 views»).
+    @available(iOS 17.0, *)
+    @MainActor
+    func viewCount(_ store: TGStore) -> (shown: String, spoken: String)? {
+        guard let views else { return nil }
+        let shown = views.formatted(.number.notation(.compactName).locale(TGJoined.locale(store.language)))
+        return (shown, store.t("{count} views").replacingOccurrences(of: "{count}", with: "\(views)"))
+    }
+
+    /// 5.1: «reenviado · Python News», or «reenviado» when Telegram hid who it came from.
+    @available(iOS 17.0, *)
+    @MainActor
+    func forwardLine(_ store: TGStore) -> String {
+        store.t("reenviado") + (forwardFrom.map { " · " + $0 } ?? "")
+    }
+}
+
+/// 5.1: in place of the composer where one cannot write: a channel one only reads offers «Silenciar» / «Activar
+/// sonido» as Telegram does; a group says why (the composer was there and every message failed).
+@available(iOS 17.0, *)
+struct TGReadOnlyBar: View {
+    let store: TGStore
+    @ObservedObject var chats: TGChatList
+    let chat: TGChat
+    let reason: String
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        let live = chats.chat(chat.id) ?? chat
+        Group {
+            if chat.kind == "channel" {
+                let title = store.t(live.muted ? "Activar sonido" : "Silenciar")
+                if modern {
+                    Button { Task { await chats.mute(live, !live.muted) } } label: {
+                        Label(title, systemImage: live.muted ? "bell" : "bell.slash")
+                            .font(theme.font(.headline)).frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.plain).foregroundStyle(theme.strong)
+                    .padding(.horizontal, 12).padding(.vertical, 4)
+                    .background(theme.translucent ? AnyShapeStyle(.bar) : AnyShapeStyle(theme.bar))
+                } else {
+                    TGButton(title) { Task { await chats.mute(live, !live.muted) } }
+                        .frame(maxWidth: .infinity)
+                        .padding(theme.emLength(0.6))
+                        .background(theme.bar)
+                        .tgSeparator(theme, style: "solid", color: theme.line)
+                }
+            } else {
+                let text = store.t(reason.isEmpty ? "You cannot send messages to this chat." : reason)
+                if modern {
+                    Label(text, systemImage: "lock")
+                        .font(theme.font(.subheadline)).foregroundStyle(theme.secondary).multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity).padding(14)
+                        .background(theme.translucent ? AnyShapeStyle(.bar) : AnyShapeStyle(theme.bar))
+                } else {
+                    Text(text).font(theme.ems(0.9)).foregroundStyle(theme.muted).multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity).padding(theme.emLength(0.8))
+                        .background(theme.bar)
+                        .tgSeparator(theme, style: "solid", color: theme.line)
+                }
+            }
+        }
+        .transition(.opacity)
+    }
+}
+
+/// 5.1 (A17): a bot's reply keyboard, under the composer where the system keyboard goes, as Telegram draws it: its
+/// rows of keys; a key sends its words to the bot (or does what it does: a link, a copy…).
+@available(iOS 17.0, *)
+struct TGReplyKeyboardPanel: View {
+    let store: TGStore
+    @ObservedObject var conversation: TGConversation
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+    @Environment(\.openURL) private var openURL
+    @Environment(\.tgNavigate) private var navigate
+    @State private var busy = false
+
+    var body: some View {
+        if conversation.botKeysShown, conversation.editing == nil, let found = conversation.botKeyboard {
+            let rows = found.keyboard.rows
+            let grid = VStack(spacing: 6) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    HStack(spacing: 6) {
+                        ForEach(row) { key in
+                            Button { press(found.message, key) } label: {
+                                Text(key.text).lineLimit(2).multilineTextAlignment(.center)
+                                    .frame(maxWidth: .infinity, minHeight: 40)
+                                    .padding(.horizontal, 6)
+                                    .background(theme.fill(theme.panel),
+                                                in: modern ? AnyShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                                    : AnyShape(theme.buttonShape))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!key.supported || busy)
+                            .opacity(key.supported ? 1 : 0.45)
+                        }
+                    }
+                }
+            }
+            .font(modern ? theme.font(.subheadline) : theme.ems(0.9))
+            .foregroundStyle(theme.text)
+            Group {
+                // More than four rows scroll inside the keyboard's height instead of pushing the chat away.
+                if rows.count > 4 { ScrollView { grid }.frame(maxHeight: 220) } else { grid }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(store.t("Bot keyboard"))
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    private func press(_ message: TGMessage, _ key: TGBotKey) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            let answer = await conversation.pressReplyKey(message, key)
+            busy = false
+            guard let answer else { return }
+            if let notice = answer.notice {
+                if answer.alert {
+                    conversation.tool = .result(title: message.sender.isEmpty ? key.text : message.sender, text: store.t(notice))
+                } else {
+                    store.toast = store.t(notice)
+                }
+            }
+            if let copy = answer.copy {
+                UIPasteboard.general.string = copy
+                store.toast = store.t("Copiado.")
+            }
+            if let link = answer.url, let url = URL(string: link), ["http", "https", "tg"].contains(url.scheme?.lowercased() ?? "") {
+                if !store.openMiniApp(url, peer: conversation.peer) { openURL(url) }
+            }
+            if let id = answer.profile { navigate(.profile(TGChat(id: id, name: ""))) }
+        }
+    }
+}
+
+/// 5.1 (A17): «⌨» beside the field while a bot offers its keys: the bot's keys or the system keyboard.
+@available(iOS 17.0, *)
+struct TGReplyKeyboardToggle: View {
+    let store: TGStore
+    @ObservedObject var conversation: TGConversation
+    let modern: Bool
+    @Binding var focused: Bool
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        if conversation.editing == nil, let found = conversation.botKeyboard {
+            let shown = conversation.botKeysShown
+            Button {
+                withAnimation(theme.reduceMotion ? nil : theme.spring) { conversation.botKeysShown.toggle() }
+                if !shown, !found.keyboard.persistent { focused = false }
+                if shown { focused = true }
+            } label: {
+                if modern {
+                    Image(systemName: shown ? "keyboard.chevron.compact.down" : "keyboard")
+                        .font(.system(size: 18)).foregroundStyle(theme.muted)
+                        .frame(width: 40, height: 44).contentShape(Rectangle())
+                } else {
+                    TGControlFace(text: "⌨", color: theme.control, symbol: "⌨").padding(.horizontal, theme.emLength(0.35))
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(store.t("Bot keyboard"))
+            .accessibilityAddTraits(shown ? .isSelected : [])
+        }
+    }
+}
+
+/// 5.1: the composer's side of a bot's keys: what the field says while they show, a non-persistent keyboard put away
+/// when the field is focused, and the answer a bot asks for (`force_reply`) set as the reply.
+@available(iOS 17.0, *)
+struct TGReplyKeyboardFollow: ViewModifier {
+    @ObservedObject var conversation: TGConversation
+    @Binding var focused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: focused) { _, now in
+                if now, conversation.botKeysShown, let found = conversation.botKeyboard, !found.keyboard.persistent {
+                    conversation.botKeysShown = false
+                }
+            }
+            .onChange(of: conversation.forceReplyTo, initial: true) { _, id in
+                if let id, conversation.replyTo == nil, conversation.editing == nil { conversation.reply(id) }
+            }
+    }
+}
+
+@available(iOS 17.0, *)
+extension TGConversation {
+    /// 5.1: the field's words while a bot's keys show: the bot's own hint when it gave one.
+    func composerPrompt(_ fallback: String) -> String {
+        guard editing == nil, botKeysShown, let hint = botKeyboard?.keyboard.placeholder else { return fallback }
+        return hint
+    }
+}
+
+/// 5.1: slow mode: the time left before the next message, in place of «Send», counting down (the core refused the
+/// message and said so after it was written).
+@available(iOS 17.0, *)
+struct TGSlowWait<Content: View>: View {
+    let store: TGStore
+    @ObservedObject var conversation: TGConversation
+    let modern: Bool
+    @ViewBuilder let content: Content
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        if conversation.editing == nil, conversation.slowLeft() > 0 {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let left = conversation.slowLeft(at: context.date)
+                let clock = String(format: "%d:%02d", left / 60, left % 60)
+                content
+                    .opacity(left > 0 ? 0 : 1)
+                    .allowsHitTesting(left == 0)
+                    .overlay {
+                        if left > 0 {
+                            Text(verbatim: clock)
+                                .font(modern ? theme.font(.subheadline, bold: true) : theme.ems(0.9, bold: true))
+                                .monospacedDigit()
+                                .foregroundStyle(theme.muted)
+                                .accessibilityLabel(store.t("Slow mode") + ", " + clock)
+                        }
+                    }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// 5.1: iPadOS 26 windows: the room the window's controls and its resize grip take at the corners beyond the safe
+/// area. The composer keeps clear of the grip (it covered the send button); elsewhere this is zero.
+private final class TGCornerProbeView: UIView {
+    var report: ((CGFloat, CGFloat) -> Void)?
+    private var last: (CGFloat, CGFloat) = (0, 0)
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        measure()
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        measure()
+    }
+
+    private func measure() {
+        guard #available(iOS 26.0, *) else { return }
+        let adapted = layoutGuide(for: .safeArea(cornerAdaptation: .horizontal)).layoutFrame
+        let plain = safeAreaLayoutGuide.layoutFrame
+        let room = (max(0, adapted.minX - plain.minX).rounded(), max(0, plain.maxX - adapted.maxX).rounded())
+        guard room != last else { return }
+        last = room
+        let report = report
+        DispatchQueue.main.async { report?(room.0, room.1) }
+    }
+}
+
+private struct TGCornerProbe: UIViewRepresentable {
+    let report: (CGFloat, CGFloat) -> Void
+
+    func makeUIView(context: Context) -> TGCornerProbeView {
+        let view = TGCornerProbeView()
+        view.isUserInteractionEnabled = false
+        view.report = report
+        return view
+    }
+
+    func updateUIView(_ view: TGCornerProbeView, context: Context) { view.report = report }
+}
+
+@available(iOS 17.0, *)
+struct TGCornerRoom: ViewModifier {
+    @State private var left: CGFloat = 0
+    @State private var right: CGFloat = 0
+    @Environment(\.layoutDirection) private var direction
+
+    func body(content: Content) -> some View {
+        let rtl = direction == .rightToLeft
+        content
+            .padding(.leading, rtl ? right : left)
+            .padding(.trailing, rtl ? left : right)
+            .background { TGCornerProbe { left = $0; right = $1 }.allowsHitTesting(false) }
+    }
+}
+
+/// 5.1: what starts the next page at the bottom of an old stretch again.
+struct TGNewerKey: Hashable {
+    let armed: Bool
+    let last: Int64?
+    let failures: Int
+}
+
+/// 5.1: the rows in view, kept where SwiftUI does not look (each row coming and going would redraw the list); only
+/// the day of the top one is published.
+@MainActor final class TGVisibleRows {
+    var ids = Set<Int64>()
+}
+
+/// 5.1: a row tells the list when it comes into view and leaves it (iOS 18 measures it; iOS 17 has no such thing).
+@available(iOS 17.0, *)
+private struct TGRowVisibility: ViewModifier {
+    let seen: (Bool) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollVisibilityChange(threshold: 0.3, seen)
+        } else {
+            content
+        }
     }
 }
 
@@ -1121,13 +2378,15 @@ struct TGQuickReactions: View {
     let expand: Bool
     let choose: (String) -> Void
     let more: () -> Void
+    /// 5.1: starts from what the chat answered last time (TGConversation keeps it), so the row is right when it rises.
     @State private var allowed: [String]?
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
         GeometryReader { proxy in
             let count = max(1, Int(proxy.size.width / 38) - (expand ? 1 : 0))
-            let values = Array((allowed ?? conversation.reactionChoices).prefix(min(7, count)))
+            let values = Array((allowed ?? (expand ? conversation.knownQuickReactions() : nil) ?? conversation.reactionChoices)
+                .prefix(min(7, count)))
             HStack(spacing: 0) {
                 ForEach(values, id: \.self) { value in
                     let chosen = message.reactions.contains { $0.value == value && $0.chosen }
@@ -1149,11 +2408,15 @@ struct TGQuickReactions: View {
                 }
             }
             .buttonStyle(.plain)
+            // 5.1: a fade, and only when the chat's answer differs from what is shown.
+            .animation(theme.reduceMotion ? nil : .easeInOut(duration: 0.2), value: values)
         }
         .frame(height: 44)
         .padding(4)
         .task(id: message.id) {
-            if expand { allowed = await conversation.quickReactions(message) }
+            guard expand else { return }
+            let shown = allowed ?? conversation.knownQuickReactions() ?? conversation.reactionChoices
+            if let fresh = await conversation.quickReactions(message), fresh != shown { allowed = fresh }
         }
         .modifier(TGReactionsBackground(modern: modern, panel: theme.panel))
     }
@@ -1182,12 +2445,13 @@ struct TGChatComposer: View {
     let chat: TGChat
     @ObservedObject var conversation: TGConversation
     let menu: TGMessageMenuHost
+    /// 5.1: the keyboard's height the screen keeps while the sticker panel stands in for it (TGKeyboardHold).
+    @Binding var hold: CGFloat
+    @State private var keyboardLift: CGFloat = 0
     @Environment(\.tgTheme) private var theme
     @State private var text = ""
     @State private var focused = false
-    /// Phase 3d: «Adjuntar»'s sheet, what it chose (raised once the sheet has gone) and the picker that is up.
-    @State private var attachMenu = false
-    @State private var chosen: TGAttachKind?
+    /// Phase 3d: the picker «Adjuntar» raised.
     @State private var attaching: TGAttachKind?
     /// Phase 3f: holding «>» (app.js sendButton: without sound, for later, the messages for later).
     @State private var sending: TGSendSheet?
@@ -1201,22 +2465,37 @@ struct TGChatComposer: View {
     /// «+» and «☺» (not while editing).
     @ViewBuilder private var tools: some View {
         if conversation.composesAttachments {
-            TGSymbolButton("+", label: store.t("Adjuntar")) { attachMenu = true }
+            // 5.1: the kinds drop from «[+]» itself, as in Moderno, and the chosen picker rises at once. A sheet of
+            // them had to finish going before the picker could come (two presentations cannot rise together).
+            Menu {
+                ForEach(TGAttachKind.offered(store, chat)) { kind in
+                    Button(kind.label(store)) { attaching = kind }
+                }
+            } label: {
+                TGControlFace(text: "+", color: theme.control, symbol: "+")
+                    .padding(.horizontal, theme.emLength(0.35))
+            }
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .buttonStyle(TGPressStyle())
+            .accessibilityLabel(store.t("Adjuntar"))
                 .disabled(conversation.attachmentRoom == 0)
                 .modifier(TGAIWriterAccess(store: store, conversation: conversation, chat: chat, modern: false, visible: showWriter))
             // Phase 3h: stickers and custom emoji (app.js stickerPicker, custom emoji first).
             TGSymbolButton("☺", label: store.t("Custom emoji") + " / " + store.t("Stickers")) {
-                if !theme.closePicker { focused = false }
+                if focused { hold = keyboardLift }
                 conversation.tool = .stickers(custom: true, reactTo: nil)
+                if !theme.closePicker { focused = false }
             }
         }
     }
 
     /// The field, up to six lines.
     private var field: some View {
-        TGComposerField(text: menu.draft($text), choice: $choice, caret: $caret, prompt: TGPrompt(store.t("Escribe un mensaje"), theme),
+        TGComposerField(text: menu.draft($text), choice: $choice, caret: $caret,
+                        prompt: TGPrompt(conversation.composerPrompt(store.t("Escribe un mensaje")), theme),
                         focus: $focused, store: store, emoji: conversation.visibleEmoji(in: text))
-            .lineLimit(1...6)
+            .modifier(TGComposerLineLimit())
             .modifier(TGAIWriterMeasure(visible: $showWriter))
             .textInputAutocapitalization(.sentences)
             .autocorrectionDisabled(false)
@@ -1233,12 +2512,44 @@ struct TGChatComposer: View {
     }
 
     /// «>»: a tap sends, a hold offers the other ways (without sound, for later).
-    @ViewBuilder private var send: some View {
-        if conversation.editing == nil && conversation.attachments.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            TGNoteControl(store: store, modern: false, secret: chat.kind == "secret") { attaching = .voice }
+    /// 5.1: the microphone and «>» take turns in one box as wide as the wider of the two, so the field no longer
+    /// changes width (and reflows its text) with the first letter typed or the last one erased; with the bracket
+    /// controls the microphone is framed as «[🎙]», as the buttons beside it.
+    private var send: some View {
+        let audio = conversation.editing == nil && conversation.attachments.isEmpty
+            && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return ZStack {
+            Group {
+                TGButton(">", primary: true, label: store.t("Enviar")) {}
+                micFrame { Color.clear.frame(width: 28, height: 44) }
+            }
+            .hidden()
+            .accessibilityHidden(true)
+            if audio {
+                micFrame {
+                    TGNoteControl(store: store, modern: false, secret: chat.kind == "secret") { attaching = .voice }
+                        // Its own 44-point frame, drawn 28 wide between the brackets (the touch stays 44 wide).
+                        .padding(.horizontal, -8)
+                }
                 .disabled(conversation.uploading > 0)
+            } else {
+                submitButton
+            }
+        }
+    }
+
+    /// The microphone between «[» and «]» with the bracket controls, bare with the others.
+    @ViewBuilder private func micFrame<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if theme.presentation.controls == "brackets" {
+            HStack(spacing: 0) {
+                Text(verbatim: "[").accessibilityHidden(true)
+                content()
+                Text(verbatim: "]").accessibilityHidden(true)
+            }
+            .font(theme.ems(1, px: 17 * theme.barFontScale))
+            .foregroundStyle(theme.muted)
         } else {
-            submitButton
+            content().padding(.horizontal, 8)
         }
     }
 
@@ -1248,12 +2559,17 @@ struct TGChatComposer: View {
             if held { held = false } else { Task { await conversation.submit() } }
         }
         .opacity(conversation.canSubmit ? 1 : 0.45)
+        // 5.1: ⌘↩ sends from a hardware keyboard (Return adds a line).
+        .background { TGSendKey { if conversation.canSubmit { Task { await conversation.submit() } } } }
         .simultaneousGesture(LongPressGesture(minimumDuration: 0.55).onEnded { _ in
             guard !conversation.sendChoices(chat).isEmpty else { return }
             held = true
             TGHaptics.tap()
             sending = .options
         })
+        // 5.1: a hold whose finger slid off the button never reaches its action, which kept `held` and swallowed
+        // the next tap on «>»: it ends with the choices it opened.
+        .onChange(of: sending) { _, shown in if shown == nil { held = false } }
         .accessibilityActions {
             if !conversation.sendChoices(chat).isEmpty {
                 Button(store.t("More options")) { sending = .options }
@@ -1262,7 +2578,7 @@ struct TGChatComposer: View {
     }
 
     var body: some View {
-        let target = conversation.message(conversation.editing ?? conversation.replyTo)
+        let target = conversation.replyTarget(store)
         VStack(spacing: theme.emLength(0.3)) {
             if conversation.composesAttachments { TGAttachmentsBar(store: store, conversation: conversation) }
             TGComposerPreview(store: store, conversation: conversation, modern: false)
@@ -1284,40 +2600,34 @@ struct TGChatComposer: View {
                     field
                     HStack(alignment: .bottom, spacing: theme.emLength(0.3)) {
                         tools
+                        TGReplyKeyboardToggle(store: store, conversation: conversation, modern: false, focused: $focused)
                         Spacer(minLength: 0)
-                        send
+                        TGSlowWait(store: store, conversation: conversation, modern: false) { send }
                     }
                     .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 }
             } else {
                 HStack(alignment: .bottom, spacing: theme.emLength(0.3)) {
                     tools
+                    TGReplyKeyboardToggle(store: store, conversation: conversation, modern: false, focused: $focused)
                     field
-                    send
+                    TGSlowWait(store: store, conversation: conversation, modern: false) { send }
                 }
             }
             // Phase 3i: the format bar, under the field (the system's menu goes over the chosen words).
             TGFormatBar(store: store, conversation: conversation, choice: choice, modern: false, focused: focused) { caret = $0 }
+            TGReplyKeyboardPanel(store: store, conversation: conversation, modern: false)
         }
+        .modifier(TGReplyKeyboardFollow(conversation: conversation, focused: $focused))
+        // 5.1 (C3-26): while choosing messages nothing is typed or sent, and the keyboard leaves the rows free.
+        .disabled(conversation.selection != nil)
+        .opacity(conversation.selection != nil ? 0.45 : 1)
+        .onChange(of: conversation.selection != nil) { _, choosing in if choosing { focused = false } }
         .padding(theme.emLength(0.4))
         .tgTopLine(theme.line)
         .modifier(TGComposerText(conversation: conversation, text: $text, focus: $focused))
         .modifier(TGKeyboardDismiss(store: store, focused: $focused, modern: false))
-        .sheet(isPresented: $attachMenu, onDismiss: {
-            // Two presentations cannot rise at once: the picker comes when this sheet has gone.
-            attaching = chosen
-            chosen = nil
-        }) {
-            TGSheet(title: store.t("Adjuntar")) {
-                ForEach(TGAttachKind.offered(store, chat)) { kind in
-                    TGSheetItem(kind.label(store)) {
-                        chosen = kind
-                        attachMenu = false
-                    }
-                }
-                TGSheetItem(store.t("Cancelar")) { attachMenu = false }
-            }
-        }
+        .modifier(TGKeyboardHold(toolOpen: conversation.tool != nil, lift: $keyboardLift, hold: $hold))
         .tgAttachPickers(store, conversation, kind: $attaching, modern: false)
         .background { Color.clear.tgSendSheets(store, conversation, chat: chat, modern: false, sheet: $sending) }
     }
@@ -1327,10 +2637,12 @@ struct TGChatComposer: View {
 /// «Voice message · 0:08») and «[Open] [Save] [Share]», which fetch it once through the downloads.
 @available(iOS 17.0, *)
 struct TGFileBox: View {
-    @ObservedObject var store: TGStore
+    /// 5.1: not observed (TGRowLook).
+    let store: TGStore
     let peer: Int64
     let message: TGMessage
     var ink: Color?
+    var look = TGRowLook()
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
@@ -1395,7 +2707,30 @@ final class TGChatAudio {
     private(set) var duration: Double = 0
     private(set) var player: AVPlayer?
     private(set) var round = false
-    private(set) var rate: Float = 1
+    /// 5.1: the speed chosen stays for the next voice message and the next launch, as in Telegram (it went back to
+    /// 1× after each one).
+    private(set) var rate: Float = TGChatAudio.savedRate {
+        didSet { UserDefaults.standard.set(rate, forKey: "voice_rate") }
+    }
+
+    private static var savedRate: Float {
+        let saved = UserDefaults.standard.float(forKey: "voice_rate")
+        return [0.5, 1, 1.5, 2].contains(saved) ? saved : 1
+    }
+
+    /// 5.1: what plays after a voice or round message ends: the next one in the chat, as Telegram does.
+    struct Next {
+        let track: Track
+        let url: URL
+        let duration: Int?
+        let round: Bool
+    }
+
+    @ObservationIgnored var following: ((Track) -> Next?)?
+
+    /// 5.1: the session (TGAudioRoute) follows whether something plays: spoken audio with the ring switch on silent
+    /// too, and the reader's music or podcast back once it stops.
+    private func route() { TGAudioRoute.chat(playing: playing, round: round) }
 
     func nextSpeed() {
         rate = rate == 1 ? 1.5 : rate == 1.5 ? 2 : rate == 2 ? 0.5 : 1
@@ -1407,7 +2742,7 @@ final class TGChatAudio {
             stop()
             self.duration = Double(duration ?? 0)
             self.track = track
-            self.round = round
+            if round != self.round { self.round = round }
             player = AVPlayer(url: url)
             generation = UUID()
         }
@@ -1420,10 +2755,12 @@ final class TGChatAudio {
         if playing {
             if durationAtEnd { seek(0) }
             waiting = player.currentItem?.status != .readyToPlay
+            route()
             player.playImmediately(atRate: rate)
         } else {
             waiting = false
             player.pause()
+            route()
         }
     }
 
@@ -1441,15 +2778,33 @@ final class TGChatAudio {
                 playing = false
                 waiting = false
                 self.player = nil
+                route()
                 return
             }
+            // 5.1: written only when they change, and checked once a second while paused. Every write redrew
+            // the voice rows five times a second even with nothing playing.
             let length = item.duration.seconds
-            if length.isFinite && length > 0 { duration = length }
+            if length.isFinite && length > 0 && length != duration { duration = length }
             let time = player.currentTime().seconds
-            if time.isFinite { elapsed = min(max(0, time), duration > 0 ? duration : time) }
-            if durationAtEnd && player.timeControlStatus == .paused { playing = false }
-            waiting = playing && player.timeControlStatus == .waitingToPlayAtSpecifiedRate
-            do { try await Task.sleep(for: .milliseconds(200)) }
+            if time.isFinite {
+                let now = min(max(0, time), duration > 0 ? duration : time)
+                if abs(now - elapsed) > 0.05 { elapsed = now }
+            }
+            if durationAtEnd && player.timeControlStatus == .paused && playing {
+                playing = false
+                route()
+            }
+            // 5.1: paused from outside (the lock screen, a call, headphones taken off): the button no longer says
+            // «Pause» over silence.
+            if playing && !durationAtEnd && player.timeControlStatus == .paused && player.rate == 0 {
+                playing = false
+                waiting = false
+                route()
+            }
+            let stalled = playing && player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            if stalled != waiting { waiting = stalled }
+            let idle = !playing && player.timeControlStatus == .paused
+            do { try await Task.sleep(for: .milliseconds(idle ? 1000 : 200)) }
             catch { return }
         }
     }
@@ -1459,16 +2814,22 @@ final class TGChatAudio {
         playing = false
         waiting = false
         elapsed = duration
+        if let track, let next = following?(track) {
+            toggle(next.track, url: next.url, duration: next.duration, round: next.round)
+        } else {
+            route()
+        }
     }
 
     func stop() {
+        let sounded = playing
         player?.pause()
         player = nil
         track = nil
-        round = false
-        rate = 1
+        if round { round = false }
         generation = nil
         playing = false
+        if sounded { route() }
         waiting = false
         failed = false
         elapsed = 0
@@ -1483,12 +2844,22 @@ struct TGChatAudioScope: ViewModifier {
     let revision: Int
     let active: Bool
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var audio = TGChatAudio()
 
     func body(content: Content) -> some View {
         content
             .accessibilityHidden(video.active)
-            .safeAreaInset(edge: .top, spacing: 0) { TGNotePlaybackBar(store: store, audio: audio) }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    if audio.round {
+                        TGNotePlaybackBar(store: store, audio: audio).transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                }
+                .clipped()
+                // 5.1: the round note's bar slides in and out, and the list under it with it (it jumped).
+                .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.9), value: audio.round)
+            }
             .overlay { if video.active { TGNoteOverlay(store: store, note: video) } }
             .environment(video)
             .onChange(of: video.active) { if video.active { audio.stop() } }
@@ -1503,9 +2874,79 @@ struct TGChatAudioScope: ViewModifier {
             }
             .onChange(of: revision) { audio.stop() }
             .onChange(of: active) { if !active { audio.stop() } }
-            .onChange(of: scenePhase) { if scenePhase == .background { audio.stop() } }
+            // 5.1: a voice message keeps playing with the phone locked (the lock screen controls it); a round note,
+            // a video, stops.
+            .onChange(of: scenePhase) { if scenePhase == .background, audio.round { audio.stop() } }
+            .onAppear { audio.following = { [store] in Self.next(after: $0, store) } }
+            // 5.1 (B16): a message that starts playing (by a tap or after the one before) is played: its dot goes.
+            .onChange(of: audio.track) { _, track in
+                if let track { store.conversation.played((track.peer, track.message)) }
+            }
             .onDisappear { audio.stop() }
     }
+
+    /// 5.1: the voice or round message right after the one that ended, in the open chat.
+    private static func next(after track: TGChatAudio.Track, _ store: TGStore) -> TGChatAudio.Next? {
+        let conversation = store.conversation
+        guard conversation.peer == track.peer, let account = store.account,
+              let index = conversation.messages.firstIndex(where: { $0.id == track.message }),
+              conversation.messages[index].voice || conversation.messages[index].round,
+              let next = conversation.messages[(index + 1)...].first(where: { !$0.service }),
+              next.voice || next.round else { return nil }
+        let peer = String(track.peer), id = String(next.id)
+        let url = next.round
+            ? store.client.resource("/media", ["peer": peer, "id": id, "thumb": "0", "stream": UUID().uuidString,
+                                               "window_account": account])
+            : store.client.resource("/media", ["peer": peer, "id": id, "thumb": "0", "window_account": account, "play": "caf"])
+        return TGChatAudio.Next(track: TGChatAudio.Track(peer: track.peer, message: next.id), url: url,
+                                duration: next.duration, round: next.round)
+    }
+}
+
+/// 5.1 (B16): a voice message's waveform as Telegram draws it: one rounded bar per level, the played part in full ink
+/// and the rest faint. The levels are resampled to the bars that fit, so its height and width never change.
+@available(iOS 17.0, *)
+struct TGVoiceLevels: View {
+    let levels: [UInt8]
+    let progress: Double
+    let ink: Color
+    let active: Bool
+    let moved: (Double) -> Void
+    let done: (Double) -> Void
+    @State private var width: CGFloat = 1
+
+    var body: some View {
+        Canvas { context, size in
+            let bar: CGFloat = 2.5, gap: CGFloat = 1.5
+            let count = max(1, Int((size.width + gap) / (bar + gap)))
+            let played = CGFloat(progress) * size.width
+            for index in 0..<count {
+                let level: CGFloat
+                if levels.isEmpty {
+                    level = 0
+                } else {
+                    let from = index * levels.count / count, to = max(from + 1, (index + 1) * levels.count / count)
+                    let slice = levels[from..<min(to, levels.count)]
+                    level = CGFloat(slice.max() ?? 0) / 31
+                }
+                let height = max(2, level * size.height)
+                let x = CGFloat(index) * (bar + gap)
+                let rect = CGRect(x: x, y: (size.height - height) / 2, width: bar, height: height)
+                context.fill(Path(roundedRect: rect, cornerRadius: bar / 2),
+                             with: .color(x + bar / 2 <= played ? ink : ink.opacity(0.35)))
+            }
+        }
+        .frame(height: 22)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = max(1, $0) }
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+            moved(fraction(drag.location.x))
+        }.onEnded { drag in
+            done(fraction(drag.location.x))
+        }, including: active ? .all : .subviews)
+    }
+
+    private func fraction(_ x: CGFloat) -> Double { Double(min(1, max(0, x / width))) }
 }
 
 /// 4.3: the transcription of a voice or round video message, under its player (Telegram's «→A»).
@@ -1546,9 +2987,13 @@ struct TGChatAudioControls: View {
     let modern: Bool
     @Environment(\.tgTheme) private var theme
     @Environment(TGChatAudio.self) private var audio
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var seeking: Double?
 
     var body: some View {
+        // 5.1: at the accessibility text sizes the time goes under the button and the bar, whole (it was cut to «0:…»).
+        let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 6))
         let track = TGChatAudio.Track(peer: peer, message: message.id)
         let active = audio.track == track
         let playing = active && audio.playing
@@ -1556,7 +3001,8 @@ struct TGChatAudioControls: View {
         let duration = active ? audio.duration : Double(message.duration ?? 0)
         let elapsed = active ? (seeking ?? audio.elapsed) : 0
         VStack(alignment: .leading, spacing: 4) {
-        HStack(spacing: 6) {
+        row {
+          HStack(spacing: 6) {
             Button {
                 guard let account = store.account else { return }
                 let url = store.client.resource("/media", [
@@ -1573,6 +3019,24 @@ struct TGChatAudioControls: View {
             .buttonStyle(.plain)
             if active && audio.waiting {
                 ProgressView().accessibilityLabel(store.t("Cargando..."))
+            } else if message.voice && !failed && duration > 0 {
+                // 5.1 (B16): a voice message shows its waveform, filled as it plays; dragging on it seeks.
+                TGVoiceLevels(levels: message.waveform, progress: duration > 0 ? min(1, elapsed / duration) : 0,
+                              ink: ink, active: active) { fraction in
+                    if active { seeking = fraction * duration } else { seeking = nil }
+                } done: { fraction in
+                    guard active else { return }
+                    audio.seek(fraction * duration)
+                    seeking = nil
+                }
+                .frame(maxWidth: .infinity)
+                .accessibilityLabel(store.t("Audio"))
+                .accessibilityValue(Self.time(elapsed) + " / " + Self.time(duration))
+                .accessibilityAdjustableAction { direction in
+                    guard active else { return }
+                    let step = max(1, duration / 10)
+                    audio.seek(min(duration, max(0, elapsed + (direction == .increment ? step : -step))))
+                }
             } else if active && !failed && duration > 0 {
                 Slider(value: Binding(get: { min(elapsed, duration) }, set: { seeking = $0 }),
                        in: 0...duration) { editing in
@@ -1580,12 +3044,23 @@ struct TGChatAudioControls: View {
                 }
                 .tint(ink)
                 .accessibilityLabel(store.t("Audio"))
+            } else if !failed && duration > 0 {
+                // 5.1: the bar's room is kept before it plays: pressing play no longer widens the bubble.
+                Capsule().fill(ink.opacity(0.25)).frame(height: 4).frame(maxWidth: .infinity)
+                    .accessibilityHidden(true)
             }
+          }
             if failed {
                 Text(store.t("Media unavailable."))
             } else {
-                Text(Self.time(elapsed) + (duration > 0 ? " / " + Self.time(duration) : ""))
-                    .monospacedDigit()
+                HStack(spacing: 4) {
+                    Text(Self.time(elapsed) + (duration > 0 ? " / " + Self.time(duration) : ""))
+                        .monospacedDigit().lineLimit(1).fixedSize()
+                    // 5.1 (B16): Telegram's dot: not played yet (on one's own message: by the other person).
+                    if message.mediaUnread && !active {
+                        Circle().fill(ink).frame(width: 5, height: 5).accessibilityHidden(true)
+                    }
+                }
             }
             if message.voice || message.round {
                 Spacer(minLength: 0)
@@ -1627,17 +3102,208 @@ struct TGChatAudioControls: View {
     }
 }
 
+/// 5.1: the chat's own theme (its palette over the interface's), kept until either changes. The screens rebuilt it
+/// (colours parsed from hex, contrasts measured) every time they read it, some forty times per drawing.
+@available(iOS 17.0, *)
+@MainActor final class TGChatThemeMemo {
+    private var base: TGTheme?
+    private var palette: TGChatPalette?
+    private var made: TGTheme?
+
+    func theme(_ base: TGTheme, _ palette: TGChatPalette?) -> TGTheme {
+        if let made, palette == self.palette, base == self.base { return made }
+        let next = base.conversation(palette)
+        self.base = base
+        self.palette = palette
+        made = next
+        return next
+    }
+}
+
+/// 5.1: the sticker and emoji panel stands in for the keyboard: the keyboard goes down behind it and comes back after.
+/// The screen keeps the keyboard's height meanwhile (`hold`, applied with `tgKeyboardHeld`), so the composer and the
+/// list stay where they were instead of dropping and rising again. The hold ends when the keyboard is fully back (the
+/// two places are then the same), or, if it does not come back, with a spring once the panel has gone.
+@available(iOS 17.0, *)
+struct TGKeyboardHold: ViewModifier {
+    let toolOpen: Bool
+    /// The keyboard's height above the bottom safe area, as last seen (0 while it is down).
+    @Binding var lift: CGFloat
+    @Binding var hold: CGFloat
+    @Environment(\.tgTheme) private var theme
+    @State private var ending: Task<Void, Never>?
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+                guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+                      let window = Self.window() else { return }
+                let frame = window.convert(end, from: window.screen.coordinateSpace)
+                // A floating or undocked keyboard (iPad) does not push the screen up: it counts as down.
+                let docked = frame.maxY >= window.bounds.maxY - 1 && frame.width >= window.bounds.width - 1
+                lift = docked ? max(0, window.bounds.maxY - frame.minY - window.safeAreaInsets.bottom) : 0
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                // The keyboard is on its way back: the hold ends when it is up (keyboardDidShow), not by the timer.
+                ending?.cancel()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+                // The keyboard went down with no panel standing in for it (it had stayed beside one): the composer
+                // follows it down. Read once it is down, when whether a panel is up is surely known.
+                guard hold > 0, !toolOpen else { return }
+                ending?.cancel()
+                withAnimation(theme.spring) { hold = 0 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                guard hold > 0 else { return }
+                ending?.cancel()
+                var still = Transaction()
+                still.disablesAnimations = true
+                withTransaction(still) { hold = 0 }
+            }
+            .onChange(of: toolOpen) { _, open in
+                guard !open, hold > 0 else { return }
+                ending?.cancel()
+                // The field was let go when the panel opened («close_picker» off): the keyboard will not come back,
+                // so the composer goes down with the panel, not after it.
+                guard theme.closePicker else {
+                    withAnimation(theme.spring) { hold = 0 }
+                    return
+                }
+                // Otherwise the keyboard comes back as the panel goes; if it does not (the field was let go some
+                // other way), the composer goes down a moment later.
+                ending = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(500))
+                    guard !Task.isCancelled, hold > 0 else { return }
+                    if lift > 0 {
+                        // The keyboard stayed up (a panel beside it, as on an iPad): both places are the same.
+                        var still = Transaction()
+                        still.disablesAnimations = true
+                        withTransaction(still) { hold = 0 }
+                    } else {
+                        withAnimation(theme.spring) { hold = 0 }
+                    }
+                }
+            }
+            // 5.1 (C3-K16): a composer that goes while holding (choosing messages, a chat that can no longer be
+            // written to) leaves no gap under the screen.
+            .onDisappear {
+                ending?.cancel()
+                if hold > 0 { hold = 0 }
+            }
+    }
+
+    @MainActor private static func window() -> UIWindow? {
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        return windows.first(where: \.isKeyWindow) ?? windows.first
+    }
+}
+
+@available(iOS 17.0, *)
+extension View {
+    /// 5.1: the screen's side of TGKeyboardHold: while `hold` is set it ignores the keyboard and keeps its height.
+    func tgKeyboardHeld(_ hold: Binding<CGFloat>) -> some View {
+        modifier(TGKeyboardHeld(hold: hold))
+    }
+}
+
+/// 5.1 (C3-K16): a held keyboard height belongs to the window it was measured in: turning the phone or resizing the
+/// window lets it go (a portrait keyboard's height stayed under a landscape chat), and it never takes more than half
+/// the screen.
+@available(iOS 17.0, *)
+struct TGKeyboardHeld: ViewModifier {
+    @Binding var hold: CGFloat
+    @Environment(\.tgTheme) private var theme
+    @State private var size = CGSize.zero
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaPadding(.bottom, size.height > 0 ? min(hold, size.height / 2) : hold)
+            .ignoresSafeArea(.keyboard, edges: hold > 0 ? .bottom : [])
+            .onGeometryChange(for: CGSize.self, of: { $0.size }) { now in
+                // Only the width: the height follows the keyboard while nothing is held.
+                if hold > 0, size.width > 0, abs(now.width - size.width) > 1 {
+                    withAnimation(theme.reduceMotion ? nil : theme.spring) { hold = 0 }
+                }
+                size = now
+            }
+    }
+}
+
+/// 5.1: a chat whose conversation is not open yet (or still another chat's, while a back swipe is undecided): the list's
+/// place, empty, with the loading row where the list draws it, so nothing moves when the messages come.
+@available(iOS 17.0, *)
+struct TGOpeningList: View {
+    let store: TGStore
+
+    var body: some View {
+        Color.clear
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .top) {
+                TGHistoryEdge(text: store.t("Cargando..."), busy: true).padding(8).allowsHitTesting(false)
+            }
+    }
+}
+
+/// 5.1: the composer's place while the chat is not open yet: a field that cannot be used, as tall as the real one,
+/// so the screen does not grow a bar a moment after it came (the real composer would show another chat's draft).
+@available(iOS 17.0, *)
+struct TGComposerShell: View {
+    let store: TGStore
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        if modern {
+            Text(store.t("Escribe un mensaje")).font(theme.font(.body)).foregroundStyle(theme.muted).lineLimit(1)
+                .padding(.leading, 16).padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .tgIsland(theme, fill: theme.fill(theme.panel), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .padding(.horizontal, 8 + 44 + 6).padding(.vertical, 6)
+                .background(theme.glassBars ? AnyShapeStyle(Color.clear) : theme.fill(theme.bar))
+                .accessibilityHidden(true)
+        } else {
+            Text(store.t("Escribe un mensaje")).font(theme.ems(1)).foregroundStyle(theme.muted).lineLimit(1)
+                .padding(.horizontal, theme.emLength(0.6))
+                .padding(.vertical, theme.emLength(0.45))
+                .frame(maxWidth: .infinity, minHeight: theme.presentation.buttonHeight, alignment: .leading)
+                .background(theme.fill(theme.panel), in: theme.buttonShape)
+                .overlay(theme.buttonShape.stroke(theme.line, lineWidth: 1))
+                .padding(theme.emLength(0.4))
+                .tgTopLine(theme.line)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 /// 5.0.1: the label at the top of a chat: older messages on their way, or the beginning of the conversation.
 @available(iOS 17.0, *)
 struct TGHistoryEdge: View {
     let text: String
     let busy: Bool
+    /// 5.1: what a tap does, under the text in the control's colour («Reintentar» after the earlier page failed).
+    var action: String?
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
         HStack(spacing: 8) {
-            if busy { TGSpinner(color: theme.muted, size: 0.85) }
-            Text(text).font(theme.ems(0.85)).foregroundStyle(theme.muted).lineLimit(2).multilineTextAlignment(.center)
+            // 5.1: Moderno turns the system's spinner (the drawn one looked foreign there and its glyphs jittered).
+            if busy {
+                if theme.modern { ProgressView().controlSize(.small).tint(theme.muted) }
+                else { TGSpinner(color: theme.muted, size: 0.85) }
+            }
+            if !busy, action != nil {
+                Group {
+                    if theme.modern { Image(systemName: "exclamationmark.triangle") } else { Text(verbatim: "⚠") }
+                }
+                .font(theme.ems(0.85)).foregroundStyle(theme.muted).accessibilityHidden(true)
+            }
+            VStack(spacing: 2) {
+                Text(text).font(theme.ems(0.85)).foregroundStyle(theme.muted).lineLimit(2).multilineTextAlignment(.center)
+                if let action {
+                    Text(action).font(theme.ems(0.85, bold: true)).foregroundStyle(theme.controlStrong).lineLimit(1)
+                }
+            }
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
         .background {

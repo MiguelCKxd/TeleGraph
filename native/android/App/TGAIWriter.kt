@@ -237,6 +237,9 @@ private class WriterSession(
                 examples = data.optInt("examples", 1).coerceAtLeast(1)
                 restoreStyle()
                 loading = false
+            } catch (e: CancellationException) {
+                // 5.1: a catalog replaced by a newer read showed «No disponible» over the one still loading.
+                throw e
             } catch (e: Exception) {
                 loadError = message(e)
                 loading = false
@@ -274,6 +277,8 @@ private class WriterSession(
                 if (store.conversation.composeInput(chat) != input) return@launch stale()
                 chatStyle = WriterChatStyle.read(response)
                 if (setting == null) restoreStyle()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 styleError = message(e)
             } finally {

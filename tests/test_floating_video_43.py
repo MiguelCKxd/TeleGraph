@@ -29,6 +29,7 @@ class FloatingVideo(unittest.TestCase):
 import Foundation
 import CoreGraphics
 import Observation
+enum TGAudioRoute { static func chat(playing: Bool, round: Bool) {} }
 struct CMTime {
     static let zero = CMTime(seconds: 0)
     var seconds: Double
@@ -93,6 +94,7 @@ precondition(TGNoteTrimDrag(start: 30, end: 30.5, duration: 60, position: 160, w
     .moved(by: 1) == 30...31.5)
 ''' + section(chat, '@MainActor @Observable\nfinal class TGChatAudio', '\n@available(iOS 17.0, *)\nstruct TGChatAudioScope') + section(
             video, 'struct TGNoteDock {', '@available(iOS 17.0, *)\nstruct TGFloatingNoteLayer') + '''
+UserDefaults.standard.removeObject(forKey: "voice_rate")  // 5.1: the speed chosen is kept
 let audio = TGChatAudio()
 let first = TGChatAudio.Track(peer: 1, message: 17)
 let second = TGChatAudio.Track(peer: 1, message: 18)

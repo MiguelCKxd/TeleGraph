@@ -408,7 +408,8 @@ extension TGSettings {
     /// «Telegram Premium» shows what was applied there.
     private func profileStyle(_ field: String) {
         show(.profileStyle(field))
-        then { [weak self] in
+        // 5.1: after it goes. `then` closed the screen it had just opened, so it never appeared.
+        afterSheet { [weak self] in
             guard let self, let data = await self.call({ try await self.api.premiumSettings() }), data.object != nil else { return }
             self.premium = data
         }

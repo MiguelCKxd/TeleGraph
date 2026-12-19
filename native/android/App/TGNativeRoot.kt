@@ -13,12 +13,14 @@ import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.plus
 
 object TGNativeRoot {
     private var view: ComposeView? = null
@@ -71,14 +73,18 @@ object TGNativeRoot {
     private fun bind(compose: ComposeView, port: Int, token: String) {
         releaseStore()
         val previous = release
-        val fresh = MainScope()
+        // 5.1: a failure no action caught (a core error in a menu's work, a malformed answer) ended the whole app: the
+        // store's scope had no handler, so the main thread rethrew it. It is logged and the rest goes on.
+        val fresh = MainScope() + CoroutineExceptionHandler { _, error ->
+            android.util.Log.e("TeleGraph", "Unhandled failure in the native interface", error)
+        }
         scope = fresh
         val next = TGStore(TGClient(port, token), fresh, haptic = { haptic(compose, it) })
         store = next
-        fresh.launch {
-            previous?.join()
-            if (view === compose && store === next) compose.setContent { TGRoot(next) }
-        }
+        // 5.1: setContent waited for the previous store's flush, leaving a transparent view over the unloaded
+        // web view meanwhile. The interface is set at once; only the store's start waits for that flush.
+        next.startGate = previous?.takeIf { it.isActive }
+        compose.setContent { TGRoot(next) }
         fresh.launch {
             // Phase 4c: the launch ends when the chats are on screen ("Fully drawn" in the system log,
             // time to full display in Android vitals); the system counts only the first call.

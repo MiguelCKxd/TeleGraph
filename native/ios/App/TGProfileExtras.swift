@@ -138,10 +138,10 @@ struct TGProfileHeaderAvatar: View {
                 } else { Color(hex: card.text("accent")) }
                 Text(chat.initials).font(.system(size: card.avatar * 0.36, weight: .semibold)).foregroundStyle(.white)
                 if (profile?.hasPhoto ?? (chat.photo != nil)), let account = model.account {
-                    AsyncImage(url: model.api.resource("/avatar", ["peer": String(chat.id), "account_key": account,
-                                  "p": (profile?.photoID ?? chat.photo ?? "") + "-" + String(model.avatarRevision)])) { phase in
-                        phase.image?.resizable().scaledToFill()
-                    }
+                    // 5.1: from the shared picture cache; `AsyncImage` showed the initials again on every visit.
+                    TGCachedImage(url: model.api.resource("/avatar", ["peer": String(chat.id), "account_key": account,
+                                  "p": (profile?.photoID ?? chat.photo ?? "") + "-" + String(model.avatarRevision)]),
+                                  side: card.avatar) { Color.clear }
                 }
             }
             .frame(width: card.avatar, height: card.avatar)
@@ -328,7 +328,8 @@ struct TGProfileTab: View {
         .padding(.horizontal, theme.emLength(0.6))
         .padding(.vertical, theme.emLength(0.4))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task { await load() }
+        // 5.1: only the first page by itself: every return to the tab appended the next page unasked.
+        .task { if rows.isEmpty { await load() } }
     }
 
     private var sheet: some View {
@@ -340,7 +341,7 @@ struct TGProfileTab: View {
                 Button(store.t(failure != nil ? "Reintentar" : "More")) { Task { await load() } }
             }
             if rows.isEmpty, !loading, next == nil { Text(store.t("No results.")) }
-        }.task { await load() }
+        }.task { if rows.isEmpty { await load() } }
     }
 
     @ViewBuilder private func content(_ row: JSONValue) -> some View {
@@ -451,38 +452,40 @@ private struct TGProfileGallery: View {
     @State private var failure: String?
     @State private var zoomed = false
     @State private var bars = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var store: TGStore { model.store }
 
+    // 5.1: the bars float over the photo and fade, as in Telegram; laid out above and below it, hiding them made
+    // the photo jump to a new size under the finger.
     var body: some View {
-        VStack {
-            if bars {
-                HStack {
-                    Button(store.t("Close")) { dismiss() }
-                    Spacer()
-                    Text(model.profile?.name ?? store.t("Profile photo"))
-                    Spacer()
-                    if let item = photos.first(where: { $0.id == selected }) {
-                        Menu {
-                            Button(store.t("Guardar en archivos")) { Task { await export(item, "save") } }
-                            Button(store.t("Guardar en galería")) { Task { await export(item, "save_gallery") } }
-                            Button(store.t("Compartir")) { Task { await export(item, "share") } }
-                        } label: { Image(systemName: "square.and.arrow.up").accessibilityLabel(store.t("Compartir")) }
-                        .disabled(exporting)
-                    }
-                }.padding()
+        pages
+            .overlay(alignment: .top) { topBar }
+            .overlay(alignment: .bottom) { bottomBar }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: bars)
+            .foregroundStyle(.white).tint(.white).background(.black)
+            .task { await load() }
+            .onChange(of: selected) { _, value in
+                zoomed = false
+                if photos.last?.id == value, next != nil, failure == nil { Task { await load() } }
             }
+    }
+
+    private var pages: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
             if photos.isEmpty {
-                Spacer()
-                if loading || next == 0 && failure == nil { ProgressView() }
-                else if failure == nil { Text(store.t("No photo.")) }
-                Spacer()
+                VStack {
+                    if loading || next == 0 && failure == nil { ProgressView() }
+                    else if failure == nil { Text(store.t("No photo.")) }
+                }
             } else {
                 TabView(selection: $selected) {
                     ForEach(photos) { item in
                         Group {
                             if item.video {
                                 TGViewerVideo(store: store, url: url(item, thumb: false), poster: url(item, thumb: true),
-                                              active: selected == item.id, loop: true, modern: modern, external: nil) { bars.toggle() }
+                                              active: selected == item.id, loop: true, modern: modern,
+                                              chrome: bars, inset: 64, external: nil) { bars.toggle() }
                             } else {
                                 TGViewerPhoto(store: store, thumb: url(item, thumb: true), full: url(item, thumb: false),
                                               zoomed: $zoomed, modern: modern) { bars.toggle() }
@@ -490,27 +493,62 @@ private struct TGProfileGallery: View {
                         }.tag(item.id)
                     }
                 }.tabViewStyle(.page(indexDisplayMode: .never))
-                if bars, let i = photos.firstIndex(where: { $0.id == selected }) {
-                    HStack {
-                        Button { selected = photos[i - 1].id } label: { Image(systemName: "chevron.left") }
-                            .accessibilityLabel(store.t("Previous page")).disabled(i == 0)
-                        Text(String(i + 1) + " / " + String(photos.count))
-                        Button { Task {
-                            if i + 1 == photos.count { await load() }
-                            if photos.indices.contains(i + 1) { selected = photos[i + 1].id }
-                        } } label: { Image(systemName: "chevron.right") }
-                        .accessibilityLabel(store.t("Next page")).disabled(i + 1 == photos.count && (next == nil || loading))
-                    }.padding()
+                .ignoresSafeArea()
+            }
+        }
+    }
+
+    @ViewBuilder private var topBar: some View {
+        if bars {
+            HStack {
+                Button(store.t("Close")) { dismiss() }
+                Spacer()
+                Text(model.profile?.name ?? store.t("Profile photo")).lineLimit(1)
+                Spacer()
+                if let item = photos.first(where: { $0.id == selected }) {
+                    Menu {
+                        Button(store.t("Guardar en archivos")) { Task { await export(item, "save") } }
+                        Button(store.t("Guardar en galería")) { Task { await export(item, "save_gallery") } }
+                        Button(store.t("Compartir")) { Task { await export(item, "share") } }
+                    } label: { Image(systemName: "square.and.arrow.up").accessibilityLabel(store.t("Compartir")) }
+                    .disabled(exporting)
                 }
+            }
+            .padding()
+            .background(LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea())
+            .transition(.opacity)
+        }
+    }
+
+    private var bottomBar: some View {
+        VStack {
+            if bars, let i = photos.firstIndex(where: { $0.id == selected }) {
+                pager(at: i).padding().transition(.opacity)
             }
             if let failure { Text(failure); Button(store.t("Reintentar")) { Task { await load() } } }
         }
-        .foregroundStyle(.white).tint(.white).background(.black)
-        .task { await load() }
-        .onChange(of: selected) { _, value in
-            zoomed = false
-            if photos.last?.id == value, next != nil, failure == nil { Task { await load() } }
+        .frame(maxWidth: .infinity)
+        .background(LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
+            .ignoresSafeArea()
+            .opacity(bars || failure != nil ? 1 : 0))
+    }
+
+    /// The «‹ 2 / 5 ›» bar under the photo; on its own so the body stays quick to type-check.
+    private func pager(at index: Int) -> some View {
+        let last = index + 1 == photos.count
+        return HStack {
+            Button { if index > 0 { selected = photos[index - 1].id } } label: { Image(systemName: "chevron.left") }
+                .accessibilityLabel(store.t("Previous page")).disabled(index == 0)
+            Text("\(index + 1) / \(photos.count)")
+            Button { Task { await showPhoto(after: index) } } label: { Image(systemName: "chevron.right") }
+                .accessibilityLabel(store.t("Next page")).disabled(last && (next == nil || loading))
         }
+    }
+
+    private func showPhoto(after index: Int) async {
+        if index + 1 == photos.count { await load() }
+        if photos.indices.contains(index + 1) { selected = photos[index + 1].id }
     }
 
     private func load() async {
@@ -594,6 +632,7 @@ struct TGProfileSections: View {
                         } label: {
                             Text(model.store.t(names[key] ?? key)).font(theme.ems(1, bold: selected))
                                 .foregroundStyle(selected ? theme.strong : theme.muted)
+                                .tgReservingWidth(of: Text(model.store.t(names[key] ?? key)).font(theme.ems(1, bold: true)))
                                 .padding(.horizontal, theme.emLength(0.6))
                                 .padding(.vertical, theme.emLength(0.25))
                                 .overlay(theme.buttonShape.stroke(selected ? theme.text : .clear, lineWidth: 1))

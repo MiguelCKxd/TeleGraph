@@ -204,18 +204,21 @@ data class TGNewsSettings(
 ) {
     /** Events contain only the basic settings. Don't discard interests and folder choices already fetched. */
     fun updated(data: JSONObject): TGNewsSettings {
-        fun <T> list(key: String, previous: List<T>, parse: (JSONArray, Int) -> T): List<T> =
-            data.optJSONArray(key)?.let { rows -> List(rows.length()) { parse(rows, it) } } ?: previous
+        // 5.1: a malformed entry is left out. The getters threw, and an update from another client (TGStore.receive)
+        // ended the coroutine that applied it.
+        fun <T : Any> list(key: String, previous: List<T>, parse: (JSONArray, Int) -> T?): List<T> =
+            data.optJSONArray(key)?.let { rows -> (0 until rows.length()).mapNotNull { parse(rows, it) } } ?: previous
         return copy(
             expanded = data.optBoolean("expanded", expanded),
             translateTo = data.optString("translate_to", translateTo),
-            excludedLanguages = list("skip_languages", excludedLanguages.toList()) { a, i -> a.getString(i) }.toSet(),
+            excludedLanguages = list("skip_languages", excludedLanguages.toList()) { a, i -> a.optString(i).ifEmpty { null } }.toSet(),
             includeArchived = data.optBoolean("include_archived", includeArchived),
-            folderIds = list("folder_ids", folderIds.toList()) { a, i -> a.getLong(i) }.toSet(),
-            selected = list("selected", selected.toList()) { a, i -> a.getInt(i) }.toSet(),
+            folderIds = list("folder_ids", folderIds.toList()) { a, i -> a.optLong(i, Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE } }.toSet(),
+            selected = list("selected", selected.toList()) { a, i -> a.optInt(i, Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE } }.toSet(),
             categories = list("categories", categories) { array, index ->
-                val row = array.getJSONObject(index)
-                TGNewsCategory(row.getInt("id"), row.getString("title"), row.optString("emoji"), row.optString("emoji_id"))
+                val row = array.optJSONObject(index) ?: return@list null
+                val id = row.optInt("id", Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE } ?: return@list null
+                TGNewsCategory(id, row.optString("title"), row.optString("emoji"), row.optString("emoji_id"))
             },
             folders = if (data.has("folders")) TGFolder.list(data.opt("folders")) else folders,
             details = details || data.has("categories"),
@@ -329,7 +332,12 @@ class TGNews(private val store: TGStore) {
             val revision = store.state.value.revision
             try {
                 val data = api.newsSettings(account, details) as JSONObject
-                if (current() && store.state.value.revision == revision) adopt(data)
+                if (current() && store.state.value.revision == revision) {
+                    adopt(data)
+                    // 5.1: only an answer with `categories` marked the settings as detailed, so one without them
+                    // (no interests offered) left the News settings on «Cargando...» for ever.
+                    if (details && !mutable.value.settings.details) mutable.update { it.copy(settings = it.settings.copy(details = true)) }
+                }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 // A failed settings read must not stop cached posts or the normal first page.
@@ -445,7 +453,14 @@ class TGNews(private val store: TGStore) {
     fun search(query: String) {
         if (query == mutable.value.query || !current()) return
         asking.remove(SEARCH)
-        mutable.update { it.copy(query = query, pages = it.pages - SEARCH) }
+        // 5.1: the results went away at each keystroke and the list jumped to empty. They stay, as kept posts under
+        // «Cargando...», until the new search's first answer replaces them.
+        mutable.update { state ->
+            val old = state.pages[SEARCH]
+            val shown = old?.items.orEmpty()
+            state.copy(query = query, pages = if (shown.isEmpty()) state.pages - SEARCH else
+                state.pages + (SEARCH to TGNewsPage(items = shown, seen = old?.seen.orEmpty(), kept = true, status = t("Cargando..."))))
+        }
         if (visibleKey() == SEARCH) {
             store.launch {
                 delay(300)
@@ -524,6 +539,8 @@ class TGNews(private val store: TGStore) {
             var page = page(key).copy(loading = false)
             val status = value.optString("status")
             if (status != "ok") {
+                // 5.1: a search's kept results belong to the previous words; they do not stay under a failure.
+                if (key == SEARCH && page.kept) page = page.copy(items = emptyList(), seen = emptySet(), kept = false)
                 put(key, page.copy(more = false, status = t(MESSAGES[status] ?: MESSAGES.getValue("unavailable"))))
                 return
             }
@@ -532,7 +549,8 @@ class TGNews(private val store: TGStore) {
                 val ads = value.optJSONArray("sponsored")
                 val policy = value.optJSONObject("ad_policy")
                 page = page.copy(
-                    ads = (0 until (ads?.length() ?: 0)).mapNotNull { TGNewsAd.from(ads?.optJSONObject(it)) },
+                    // 5.1: one row per sponsored post; the same one twice made the feed's list crash on its key.
+                    ads = (0 until (ads?.length() ?: 0)).mapNotNull { TGNewsAd.from(ads?.optJSONObject(it)) }.distinctBy { it.id },
                     nextAd = (policy?.optInt("first_after_posts") ?: 0).coerceAtLeast(0),
                     adGap = (policy?.optInt("posts_between") ?: 1).coerceAtLeast(1),
                 )
@@ -564,7 +582,8 @@ class TGNews(private val store: TGStore) {
                 if (!current() || store.state.value.revision != revision || asking[key] != asked) return
                 return load(key, again = true, refresh = refresh)
             }
-            put(key, page(key).copy(loading = false, status = t("No se pudieron cargar las noticias."),
+            val failed = page(key).let { if (key == SEARCH && it.kept) it.copy(items = emptyList(), seen = emptySet(), kept = false) else it }
+            put(key, failed.copy(loading = false, status = t("No se pudieron cargar las noticias."),
                 detail = (error as? TGClientError.Core)?.message, action = "Reintentar"))
         } finally {
             if (asking[key] == asked && page(key).loading) {
@@ -594,10 +613,16 @@ class TGNews(private val store: TGStore) {
     /** The date and time it was posted, in the app's language. */
     fun date(post: TGNewsPost): String {
         if (post.date <= 0) return ""
-        val format = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT,
-            tgLocale(store.state.value.language))
-        return format.format(java.util.Date((post.date * 1000).toLong()))
+        // 5.1: one formatter per language; every row of the feed built its own while composing.
+        val language = store.state.value.language
+        val format = synchronized(this) {
+            dateFormat?.takeIf { it.first == language }?.second
+                ?: java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT,
+                    tgLocale(language)).also { dateFormat = language to it }
+        }
+        return synchronized(format) { format.format(java.util.Date((post.date * 1000).toLong())) }
     }
+    private var dateFormat: Pair<String, java.text.DateFormat>? = null
 
     /** Report a deliberate open, share or recommendation only for the account showing the post. */
     private suspend fun act(section: String, action: String, peer: Long = 0, id: Long = 0, quiet: Boolean = false): Boolean {
@@ -689,10 +714,11 @@ class TGNews(private val store: TGStore) {
         return try {
             val data = api.newsHidden(account, offset, query) as JSONObject
             if (!current() || store.state.value.revision != revision) return null
+            // 5.1: a malformed row is left out instead of failing the whole page.
             val rows = data.getJSONArray("channels")
-            TGNewsHidden(List(rows.length()) { index ->
-                val row = rows.getJSONObject(index)
-                TGChat(id = row.getLong("peer"), name = row.getString("channel"), kind = "channel", photo = "")
+            TGNewsHidden((0 until rows.length()).mapNotNull { index ->
+                val row = rows.optJSONObject(index)?.takeIf { it.opt("peer") is Number } ?: return@mapNotNull null
+                TGChat(id = row.optLong("peer"), name = row.optString("channel"), kind = "channel", photo = "")
             }, data.optString("next"))
         } catch (error: Exception) {
             if (error is CancellationException) throw error

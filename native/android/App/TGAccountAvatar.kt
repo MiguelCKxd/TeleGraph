@@ -19,17 +19,19 @@ import androidx.compose.ui.unit.Dp
 
 @Composable
 fun TGAccountAvatar(store: TGStore, size: Dp) {
-    val state by store.state.collectAsState()
-    val account = state.accounts.firstOrNull { it.key == state.account }
+    // 5.1: only this account (null while locked): the whole state redrew the tab bar's photo on every toast or busy change.
+    val shown by store.rememberShell { now -> if (now.locked) null else now.accounts.firstOrNull { it.key == now.account } }
     // The tab itself announces Settings. The initials are purely decorative.
     Box(Modifier.size(size).clip(CircleShape).clearAndSetSemantics {}) {
-        if (state.locked || account == null) return@Box
+        val account = shown ?: return@Box
         val peer = account.userId
         val url = peer?.let { store.client.resource("/avatar", mapOf("peer" to it.toString(), "account_key" to account.key)) }
         // Replace the remembered bitmap immediately, even while the next account's image is loading.
         key(account.key, url) {
-            val photo by produceState<ImageBitmap?>(null) {
-                if (url != null) value = fetchImage(url)
+            // 5.1: the tab bar leaves with every screen pushed and comes back with it, so the photo was fetched again
+            // each time and showed the initials meanwhile. The last one is shown at once, then refreshed (a new photo).
+            val photo by produceState<ImageBitmap?>(url?.let { mediaCache.get(it) }) {
+                if (url != null) fetchImage(url)?.let { fresh -> mediaCache.keep(url, fresh); value = fresh }
             }
             val image = photo
             if (image != null) {

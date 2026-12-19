@@ -113,14 +113,19 @@ public struct TGTextBlock: Hashable, Sendable {
     public var runs: [TGTextRun]
     public var quote = false
     public var collapsed = false
+    /// 5.1: a code block (Telegram's «pre»), and its language when the sender gave one.
+    public var code = false
+    public var language: String?
     /// Nothing to draw but the words.
-    public var plain: Bool { !quote && runs.allSatisfy { $0.styles.isEmpty && $0.link == nil } }
+    public var plain: Bool { !quote && !code && runs.allSatisfy { $0.styles.isEmpty && $0.link == nil } }
 }
 
 public enum TGRichText {
     /// The styles drawn over the words; quotes cut the text into blocks instead.
     static let inline: Set<String> = ["bold", "italic", "underline", "strike", "spoiler", "code"]
     private static let quotes: Set<String> = ["quote", "collapsed_quote"]
+    /// 5.1: what cuts the text into blocks: quotes and code blocks.
+    private static let blockStyles: Set<String> = quotes.union(["pre"])
 
     /// `text` cut into its paragraphs and runs (UTF-16). No `formats` with «Texto ASCII»; no links when
     /// `links` is off (Settings › Advanced features).
@@ -142,11 +147,13 @@ public enum TGRichText {
             if quote != nil, start < end, units[end - 1] == newline { end -= 1 }
             previousQuote = quote != nil
             guard start < end else { return }
-            blocks.append(TGTextBlock(start: start, end: end, runs: runs(start, end, spans, found, links), quote: quote != nil,
-                                      collapsed: quote?.style == "collapsed_quote"))
+            let code = quote?.style == "pre"
+            blocks.append(TGTextBlock(start: start, end: end, runs: runs(start, end, spans, found, links && !code),
+                                      quote: quote != nil && !code, collapsed: quote?.style == "collapsed_quote", code: code,
+                                      language: code ? quote.map(\.argument).flatMap { $0.isEmpty ? nil : $0 } : nil))
         }
         var at = 0
-        for quote in spans.filter({ quotes.contains($0.style) }).sorted(by: { $0.start < $1.start }) where quote.start >= at {
+        for quote in spans.filter({ blockStyles.contains($0.style) }).sorted(by: { $0.start < $1.start }) where quote.start >= at {
             add(at, quote.start, quote: nil, nextQuote: true)
             add(quote.start, quote.end, quote: quote, nextQuote: false)
             at = quote.end
@@ -308,11 +315,42 @@ final class TGParsedText {
     }
 }
 
+extension String {
+    /// 5.1: the direction of the text's first letter (Hebrew, Arabic and the scripts written like them read from the
+    /// right), or nil without letters. A message in another direction than the interface's is laid out in its own.
+    var tgWritingDirection: LayoutDirection? {
+        for scalar in unicodeScalars.prefix(400) {
+            switch scalar.value {
+            case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF, 0x10800...0x10FFF, 0x1E800...0x1EFFF:
+                return .rightToLeft
+            default:
+                if scalar.properties.isAlphabetic { return .leftToRight }
+            }
+        }
+        return nil
+    }
+}
+
+/// 5.1: room kept at the end of a message's last line for its time and ticks, drawn over it by the bubble, as in
+/// Telegram and WhatsApp (they had a line of their own under every message).
+struct TGTrailingRoom: Equatable, Sendable {
+    var words: String
+    var font: Font
+
+    var text: Text { Text(verbatim: words).font(font).foregroundColor(.clear) }
+}
+
+extension EnvironmentValues {
+    @Entry var tgTrailingRoom: TGTrailingRoom? = nil
+}
+
 /// A message's text with its formatting, links and quotes. A tap on a hidden spoiler shows them all;
 /// a collapsed quote opens with a tap. Without formatting or links it is the plain text.
 @available(iOS 17.0, *)
 struct TGRichTextView: View {
-    @ObservedObject var store: TGStore
+    /// 5.1: not observed: the toasts, the busy mark and the connection redrew every text on screen. What it reads of
+    /// the store is taken when it is made (`look`), so a change of those still draws it again.
+    let store: TGStore
     let conversation: TGConversation
     let text: String
     let formats: [TGFormat]
@@ -321,15 +359,47 @@ struct TGRichTextView: View {
     var linkColor: Color?
     var emoji: [TGDraftEmoji] = []
     var quoteStyle = TGPeerStyle()
+    private let look: TGRowLook
+
+    init(store: TGStore, conversation: TGConversation, text: String, formats: [TGFormat], font: Font, ink: Color,
+         linkColor: Color? = nil, emoji: [TGDraftEmoji] = [], quoteStyle: TGPeerStyle = TGPeerStyle()) {
+        self.store = store
+        self.conversation = conversation
+        self.text = text
+        self.formats = formats
+        self.font = font
+        self.ink = ink
+        self.linkColor = linkColor
+        self.emoji = emoji
+        self.quoteStyle = quoteStyle
+        look = TGRowLook(store)
+    }
     @State private var pictures: [String: UIImage] = [:]
     @Environment(\.tgTheme) private var theme
     @Environment(\.tgNavigate) private var navigate
     @Environment(\.openURL) private var openURL
-    @State private var revealed = false
+    @Environment(\.layoutDirection) private var direction
+    @Environment(\.tgTrailingRoom) private var room
+    /// 5.1 (C3-17): shown spoilers stay shown for the visit (the conversation keeps them): a row scrolled away and
+    /// back hid them again.
+    @State private var revealedHere = false
+    private var revealed: Bool { revealedHere || conversation.revealedSpoilers.contains(spoilerKey) }
+    private var spoilerKey: Int { text.hashValue }
+
+    private func reveal(_ animation: Animation?) {
+        conversation.revealedSpoilers.insert(spoilerKey)
+        withAnimation(animation) { revealedHere = true }
+    }
     @State private var opened: Set<Int> = []
     @State private var parsed = TGParsedText()
 
     var body: some View {
+        // 5.1: a right-to-left message in a left-to-right interface (or the other way round) starts its lines at its
+        // own side, as Telegram does (it was aligned as the interface).
+        content.environment(\.layoutDirection, text.tgWritingDirection ?? direction)
+    }
+
+    @ViewBuilder private var content: some View {
         let _ = parsed.update(text, formats: store.asciiText ? [] : formats, links: store.textLinks)
         let blocks = parsed.blocks
         if !store.asciiText, formats.isEmpty, emoji.isEmpty, text.tgSingleEmoji {
@@ -339,7 +409,11 @@ struct TGRichTextView: View {
                 } else { Text(text).font(.system(size: 36)).frame(width: 48, height: 48) }
             }
         } else if (emoji.isEmpty || store.asciiText) && blocks.allSatisfy(\.plain) {
-            Text(text).font(font).foregroundStyle(ink).tgMessageText(theme)
+            if let room {
+                (Text(text) + room.text).font(font).foregroundStyle(ink).tgMessageText(theme).accessibilityLabel(text)
+            } else {
+                Text(text).font(font).foregroundStyle(ink).tgMessageText(theme)
+            }
         } else {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
@@ -352,27 +426,56 @@ struct TGRichTextView: View {
                             .contentShape(Rectangle())
                             .onTapGesture { if block.collapsed { if open { opened.remove(index) } else { opened.insert(index) } } }
                             .accessibilityHint(block.collapsed ? store.t("Collapsed quote") : "")
+                    } else if block.code {
+                        codeBlock(block)
                     } else {
-                        words(block)
+                        words(block, last: index == blocks.count - 1)
                     }
                 }
             }
             .environment(\.openURL, OpenURLAction { url in follow(url) })
-            .tgEmojiImages(store, store.asciiText ? [] : emoji, $pictures)
+            .tgEmojiImages(store, store.asciiText ? [] : emoji, $pictures, inText: true)
         }
     }
 
     @ViewBuilder
-    private func words(_ block: TGTextBlock) -> some View {
-        let shown = inlineText(block).font(font).foregroundStyle(ink).tint(linkColor ?? ink).tgMessageText(theme)
+    private func words(_ block: TGTextBlock, last: Bool = false) -> some View {
+        let room = last ? self.room : nil
+        let shown = (inlineText(block) + (room?.text ?? Text(verbatim: ""))).font(font).foregroundStyle(ink)
+            .tint(linkColor ?? ink).tgMessageText(theme)
         if !revealed, block.runs.contains(where: \.spoiler) {
             // Phase 4b: a screen reader says «[Spoiler]» for the hidden words, not each shade, and can show them.
+            // 5.1: a tap on the text shows them (the hidden words are no longer a link of their own).
             shown
+                // 5.1 (C3-17): alongside the text's links, so a link in the same paragraph still opens.
+                .simultaneousGesture(TapGesture().onEnded { reveal(theme.reduceMotion ? nil : .easeOut(duration: 0.2)) })
                 .accessibilityLabel(spoken(block))
-                .accessibilityAction(named: store.t("Spoiler")) { withAnimation(theme.spring) { revealed = true } }
+                .accessibilityAction(named: store.t("Spoiler")) { reveal(theme.spring) }
+        } else if room != nil {
+            shown.accessibilityLabel(spoken(block))
         } else {
             shown
         }
+    }
+
+    /// 5.1: a code block as Telegram draws it: monospaced on a faint panel, its language above, long lines scrolled
+    /// sideways instead of wrapped, and a long press copies it whole.
+    private func codeBlock(_ block: TGTextBlock) -> some View {
+        let code = String(decoding: parsed.units[block.start..<block.end], as: UTF16.self)
+        return VStack(alignment: .leading, spacing: 3) {
+            if let language = block.language {
+                Text(verbatim: language).font(.caption.monospaced().bold()).foregroundStyle(linkColor ?? ink)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(verbatim: code).font(.callout.monospaced()).foregroundStyle(ink).fixedSize()
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ink.opacity(0.08), in: RoundedRectangle(cornerRadius: theme.modern ? 8 : 2, style: .continuous))
+        .environment(\.layoutDirection, .leftToRight)
+        .accessibilityElement(children: .combine)
     }
 
     private func spoken(_ block: TGTextBlock) -> String {
@@ -387,20 +490,20 @@ struct TGRichTextView: View {
         var whole = Text("")
         for run in block.runs {
             let words = String(decoding: units[run.start..<run.end], as: UTF16.self)
-            var piece: AttributedString
+            var piece = AttributedString(words)
+            var intent: InlinePresentationIntent = []
+            if run.styles.contains("bold") { intent.insert(.stronglyEmphasized) }
+            if run.styles.contains("italic") { intent.insert(.emphasized) }
+            if run.styles.contains("code") { intent.insert(.code) }
+            if run.styles.contains("strike") { intent.insert(.strikethrough) }
+            if !intent.isEmpty { piece.inlinePresentationIntent = intent }
             if run.spoiler && !revealed {
-                // Hidden: its words cannot be read (a link's colour would show them), a tap shows them.
-                piece = AttributedString(String(repeating: "▒", count: max(1, words.count)))
-                piece.link = TGLinkScheme.url("spoiler")
-                piece.swiftUI.foregroundColor = ink.opacity(0.45)
+                // 5.1: hidden in place: the same words in the same type, drawn as a shade of their own size, so showing
+                // them changes no line and the bubble keeps its size («▒» in their place were narrower or wider).
+                // No link (a link's colour would show them): a tap on the text shows them (`words`).
+                piece.swiftUI.foregroundColor = .clear
+                piece.swiftUI.backgroundColor = ink.opacity(0.3)
             } else {
-                piece = AttributedString(words)
-                var intent: InlinePresentationIntent = []
-                if run.styles.contains("bold") { intent.insert(.stronglyEmphasized) }
-                if run.styles.contains("italic") { intent.insert(.emphasized) }
-                if run.styles.contains("code") { intent.insert(.code) }
-                if run.styles.contains("strike") { intent.insert(.strikethrough) }
-                if !intent.isEmpty { piece.inlinePresentationIntent = intent }
                 if run.styles.contains("code") || run.spoiler { piece.swiftUI.backgroundColor = ink.opacity(0.1) }
                 if let link = run.link {
                     piece.link = url(link)
@@ -416,7 +519,7 @@ struct TGRichTextView: View {
                     guard let image = pictures[item.id] else { continue }
                     var before = piece
                     before.characters.replaceSubrange(before.startIndex..., with: String(decoding: units[start..<item.at], as: UTF16.self))
-                    whole = whole + Text(before) + Text(Image(uiImage: image)).accessibilityLabel(Text(item.alt)).baselineOffset(-theme.em * 0.18)
+                    whole = whole + Text(before) + TGEmojiGlyph.text(image, id: item.id, alt: item.alt, em: theme.em)
                     start = item.at + item.alt.utf16.count
                 }
             }
@@ -452,11 +555,12 @@ struct TGRichTextView: View {
         let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "value" }?.value ?? ""
         switch url.host {
         case "spoiler":
-            withAnimation(theme.spring) { revealed = true }
+            reveal(theme.spring)
         case "mention":
             Task { if let chat = await conversation.chatNamed(value) { navigate(.chat(chat)) } }
         case "hashtag":
-            conversation.tool = .search(value)
+            // 5.1.1: Telegram's search in the chat, or the sheet of 5.1 with «Búsqueda clásica en el chat».
+            conversation.findInChat(value, classic: theme.presentation.classicChatSearch)
         default:
             break
         }
@@ -644,22 +748,23 @@ struct TGChatSearchSheet: View {
     @State private var day: Date?
     @State private var found: [TGMessage] = []
     @State private var status = ""
+    @State private var searching: Task<Void, Never>?
     @State private var asked = false
     @State private var choosing = false
     @FocusState private var focused: Bool
 
     private func close() { then {} }
 
+    /// 5.1: `then` runs once the sheet has gone (its onDismiss), so the jump starts right there instead of after
+    /// 650 ms of waiting. The composer takes the keyboard back as the sheet goes: it is let go now and once more on
+    /// the next turn (in case it came back just after), so the message stays in view.
     private func go(_ message: TGMessage) {
         let conversation = conversation
         then {
-            Task {
-                // The composer takes the keyboard back as the sheet goes: without it, the message stays in view.
-                try? await Task.sleep(nanoseconds: 350_000_000)
-                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                try? await Task.sleep(nanoseconds: 300_000_000)
-                await conversation.jump(message.id)
-            }
+            let resign = { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+            _ = resign()
+            DispatchQueue.main.async { _ = resign() }
+            Task { await conversation.jump(message.id) }
         }
     }
 
@@ -667,9 +772,18 @@ struct TGChatSearchSheet: View {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty || day != nil else { return }
         status = store.t("Cargando...")
-        Task {
+        // 5.1: only the latest search answers. A slower earlier one used to overwrite newer results.
+        searching?.cancel()
+        let asked = (words, day)
+        searching = Task {
             do {
                 let messages = try await conversation.search(words, day: day)
+                guard !Task.isCancelled else { return }
+                // 5.1: the words or the day changed meanwhile: «Cargando...» no longer stays there for good.
+                guard asked.0 == text.trimmingCharacters(in: .whitespacesAndNewlines), asked.1 == day else {
+                    if status == store.t("Cargando...") { status = "" }
+                    return
+                }
                 // A day alone goes to its first message (app.js: the date's own message).
                 if words.isEmpty, let first = messages.first {
                     go(first)
@@ -678,8 +792,9 @@ struct TGChatSearchSheet: View {
                 found = messages
                 status = messages.isEmpty ? store.t("Sin resultados.") : ""
             } catch {
+                guard !Task.isCancelled else { return }
                 found = []
-                status = store.failureText(error) ?? status
+                status = store.failureText(error) ?? store.t("Sin conexion")
             }
         }
     }
@@ -695,7 +810,7 @@ struct TGChatSearchSheet: View {
         let when = message.date.map { Date(timeIntervalSince1970: $0) }
             .map { $0.formatted(Date.FormatStyle(date: .numeric, time: .shortened)) } ?? message.time
         let who = message.out ? store.t("Tú") : message.sender
-        return when + " " + (who.isEmpty ? "" : who + ": ") + message.quote
+        return when + " " + (who.isEmpty ? "" : who + ": ") + message.quote(store)
     }
 
     var body: some View {
@@ -708,6 +823,9 @@ struct TGChatSearchSheet: View {
             text = query
             if !query.isEmpty { search() } else { focused = true }
         }
+        // 5.1 (C3-K22): a search still on its way when the sheet closes answers no one: a day's search fired its jump
+        // later, when some other sheet closed.
+        .onDisappear { searching?.cancel() }
     }
 
     private var field: some View {
@@ -760,7 +878,7 @@ struct TGChatSearchSheet: View {
                         ForEach(found) { message in TGSheetItem(line(message), label: TGInlineLabel(store: store, text: line(message), emoji: message.emoji)) { go(message) } }
                     }
                 }
-                .frame(maxHeight: UIScreen.main.bounds.height * 0.4)
+                .frame(maxHeight: tgWindowHeight() * 0.4)
             }
             TGSheetItem(store.t("Cancelar"), action: close)
         }
@@ -822,7 +940,7 @@ struct TGChatSearchSheet: View {
                                              ?? message.time)
                                             .font(theme.font(.caption)).foregroundStyle(theme.muted)
                                     }
-                                    TGInlineLabel(store: store, text: message.quote, emoji: message.emoji).font(theme.font(.body)).foregroundStyle(theme.text).lineLimit(2)
+                                    TGInlineLabel(store: store, text: message.quote(store), emoji: message.emoji).font(theme.font(.body)).foregroundStyle(theme.text).lineLimit(2)
                                 }
                             }
                         }
@@ -897,13 +1015,20 @@ struct TGReplyPreview: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(name).font(theme.font(.footnote, bold: true)).foregroundStyle(accent).tgReadableLines()
                     if let original {
-                        TGInlineLabel(store: store, text: original.quote, emoji: original.emoji)
+                        TGInlineLabel(store: store, text: reply.replyQuote ?? original.quote(store),
+                                      emoji: reply.replyQuote == nil ? original.emoji : [])
                             .font(theme.font(.footnote)).foregroundStyle(textColor).tgReadableLines()
+                    } else if let line = reply.replyLine(store) {
+                        // 5.1: an original that is not loaded still says what it was.
+                        Text(line).font(theme.font(.footnote)).foregroundStyle(textColor).tgReadableLines()
                     }
                 }
             } else {
-                TGInlineLabel(store: store, text: original?.quote ?? "", emoji: original?.emoji ?? [],
-                              prefix: Text(name + (original == nil ? "" : ": ")).foregroundColor(accent))
+                // 5.1: the words it quoted (Telegram's quote reply) first; an original that is not loaded still
+                // says what it was.
+                let line = reply.replyQuote ?? original?.quote(store) ?? reply.replyLine(store)
+                TGInlineLabel(store: store, text: line ?? "", emoji: reply.replyQuote == nil ? original?.emoji ?? [] : [],
+                              prefix: Text(name + (line == nil ? "" : ": ")).foregroundColor(accent))
                     .font(theme.ems(0.82)).foregroundStyle(textColor).tgReadableLines()
             }
         }
@@ -924,30 +1049,33 @@ struct TGReplyTarget: View {
     let modern: Bool
     @Environment(\.tgTheme) private var theme
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         let style = editing ? TGPeerStyle() : store.peerPalette.apply(target.authorStyle(in: chat))
         let who = editing ? store.t("Editando mensaje") : target.who(store, chat)
         let photo = !editing && target.album != nil && target.visual
-        let quote = photo ? store.t(target.mediaLabel ?? "Foto") + " × 1" : target.quote
+        let quote = photo ? store.t(target.mediaLabel ?? "Foto") + " × 1" : target.quote(store)
         let emoji = photo ? [] : target.emoji
         TGPeerBlock(store: store, style: style, fallback: theme.strong, modern: modern) { accent in
           HStack(spacing: 8) {
             if photo {
                 TGMediaPreview(store: store, peer: chat.id, message: target, side: 38, fill: theme.panel, ink: theme.text,
-                               modern: modern, tile: CGSize(width: 38, height: 38))
+                               modern: modern, tile: CGSize(width: 38, height: 38), look: TGRowLook(store))
                     .clipShape(RoundedRectangle(cornerRadius: 5)).accessibilityHidden(true)
             }
             if modern {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(who).font(theme.font(.footnote, bold: true)).foregroundStyle(accent).tgReadableLines()
+                    // 5.1: at most three lines at the accessibility sizes (the whole message filled the screen).
                     TGInlineLabel(store: store, text: quote, emoji: emoji)
-                        .font(theme.font(.footnote)).foregroundStyle(theme.muted).tgReadableLines()
+                        .font(theme.font(.footnote)).foregroundStyle(theme.muted).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 let what = editing ? who : store.t("Respondiendo a") + " " + who
                 TGInlineLabel(store: store, text: quote, emoji: emoji, prefix: Text(what + ": ").foregroundColor(accent))
-                    .font(theme.ems(0.82)).foregroundStyle(theme.muted).tgReadableLines()
+                    .font(theme.ems(0.82)).foregroundStyle(theme.muted).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
           }
@@ -971,26 +1099,40 @@ struct TGLinkPreviewCard: View {
     var body: some View {
         let custom = !author.isEmpty
         let textColor = custom ? theme.text : ink
+        let pictured = page.photo && store.inlineMedia
+        let url = store.client.resource("/media", ["peer": String(chat.id), "id": String(message.id), "thumb": "1"])
+        // 5.1 (C3-M17): a square picture beside the words, small, as Telegram's; a wide one under them, in a box of
+        // its own proportions from the start (the core's size), so nothing resizes when it comes.
+        let side = pictured && page.sideThumbnail
         TGPeerBlock(store: store, style: author, fallback: custom ? theme.strong : fallback, modern: modern, panel: custom) { accent in
             VStack(alignment: .leading, spacing: 2) {
-                Text(page.site).foregroundStyle(accent).lineLimit(1)
-                if !page.title.isEmpty { Text(page.title).foregroundStyle(textColor).lineLimit(2) }
-                if !page.summary.isEmpty {
-                    Text(page.summary).font(modern ? theme.font(.footnote) : theme.ems(0.85))
-                        .foregroundStyle(textColor).lineLimit(4)
-                }
-                if page.photo && store.inlineMedia {
-                    let url = store.client.resource("/media", ["peer": String(chat.id), "id": String(message.id), "thumb": "1"])
-                    // A picture read before is there in the first frame; one whose proportions are known keeps its
-                    // box while it comes again, so the card does not grow under the reader.
-                    TGCachedPicture(url: url) { image in
-                        if let image {
-                            Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: 268, maxHeight: 160)
-                                .clipShape(RoundedRectangle(cornerRadius: 4)).accessibilityHidden(true)
-                        } else if let ratio = TGThumbnails.ratio(url) {
-                            Color.clear.aspectRatio(ratio, contentMode: .fit).frame(maxWidth: 268, maxHeight: 160)
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(page.site).foregroundStyle(accent).lineLimit(1)
+                        if !page.title.isEmpty { Text(page.title).foregroundStyle(textColor).lineLimit(2) }
+                        if !page.summary.isEmpty {
+                            Text(page.summary).font(modern ? theme.font(.footnote) : theme.ems(0.85))
+                                .foregroundStyle(textColor).lineLimit(4)
                         }
                     }
+                    .frame(maxWidth: side ? .infinity : nil, alignment: .leading)
+                    if side {
+                        TGCachedPicture(url: url) { image in
+                            RoundedRectangle(cornerRadius: 6).fill(textColor.opacity(0.08))
+                                .frame(width: 54, height: 54)
+                                .overlay {
+                                    if let image {
+                                        Image(uiImage: image).resizable().scaledToFill().transition(.opacity)
+                                    }
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.15), value: image != nil)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                }
+                if pictured && !side {
+                    TGLinkPicture(url: url, fill: textColor.opacity(0.08), known: page.ratio)
                 }
             }
             .font(modern ? theme.font(.footnote, bold: true) : theme.ems(0.85, bold: true))
@@ -1004,5 +1146,44 @@ struct TGLinkPreviewCard: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(store.textLinks ? .isLink : [])
+    }
+}
+
+/// A link preview's picture. One read before is there in the first frame; otherwise its box is kept from the first
+/// frame, with the picture's proportions when they are known and 16:9 (a link's usual picture) when not, so the card
+/// never grows under the reader when it comes (5.1: one never seen had no box at all). The picture fills that box and
+/// fades in (at once with Reduce Motion) instead of popping.
+@available(iOS 17.0, *)
+private struct TGLinkPicture: View {
+    let url: URL
+    let fill: Color
+    /// 5.1 (C3-M17): the proportions the core gave, before the picture is read.
+    var known: CGFloat?
+    @Environment(\.tgTheme) private var theme
+    /// The box's proportions, fixed when it first comes so a picture of other proportions does not resize the card.
+    @State private var ratio: CGFloat?
+
+    var body: some View {
+        TGCachedPicture(url: url) { image in
+            let box = ratio ?? known ?? image.map { $0.size.width / max($0.size.height, 1) } ?? TGThumbnails.ratio(url) ?? 16 / 9
+            // 5.1: a picture of other proportions than its box (a square one seen for the first time in a 16:9 box) is
+            // shown whole on the box's shade instead of losing its top and bottom (it cut faces off avatars); one close
+            // to the box fills it.
+            let own = image.map { $0.size.width / max($0.size.height, 1) }
+            let close = own.map { abs($0 - min(4, max(0.5, box))) / max($0, 0.01) < 0.2 } ?? true
+            RoundedRectangle(cornerRadius: 4).fill(image == nil || !close ? fill : .clear)
+                .aspectRatio(min(4, max(0.5, box)), contentMode: .fit)
+                .frame(maxWidth: 268, maxHeight: 160)
+                .overlay {
+                    if let image {
+                        Image(uiImage: image).resizable().aspectRatio(contentMode: close ? .fill : .fit)
+                            .transition(.opacity)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.15), value: image != nil)
+                .onAppear { if ratio == nil { ratio = box } }
+                .accessibilityHidden(true)
+        }
     }
 }

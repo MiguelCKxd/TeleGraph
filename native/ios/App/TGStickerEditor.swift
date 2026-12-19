@@ -203,23 +203,54 @@ struct TGStickerSurface: View {
         }
     }
 
-    @State private var drawing = false
+    /// 5.1: the stroke being drawn, in this view's points. Each touch sample used to change the layer's mask, and
+    /// every change rendered the whole preview again (filters and mask), so erasing and restoring lagged behind the
+    /// finger. It is drawn over the picture here and goes into the mask once, when the finger lifts; it stays
+    /// drawn (`pending`) until the picture with it rendered in arrives, so nothing flickers back meanwhile.
+    @State private var live: [CGPoint] = []
+    @State private var pending: [Mark] = []
+
+    struct Mark {
+        let points: [CGPoint]
+        let width: CGFloat
+        let erase: Bool
+
+        var path: Path {
+            Path { path in
+                guard let first = points.first else { return }
+                path.move(to: first)
+                if points.count == 1 { path.addLine(to: CGPoint(x: first.x + 0.01, y: first.y)) }
+                for point in points.dropFirst() { path.addLine(to: point) }
+            }
+        }
+
+        var style: StrokeStyle { StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round) }
+    }
+
     private var brush: some Gesture {
         DragGesture(minimumDistance: 0)
             .updating($pointer) { value, state, _ in state = value.location }
             .onChanged { value in
-                let placement = layer.placement
-                let point = value.location.applying(placement.destination(original, side: side).inverted())
-                if !drawing {
-                    checkpoint()
-                    drawing = true
-                    let width = thickness * side / placement.factor(original, side: side)
-                    layer.mask.strokes.append(TGStickerStroke(points: [point], width: width, erase: mode == .erase))
-                } else if let last = layer.mask.strokes.indices.last {
-                    layer.mask.strokes[last].points.append(point)
-                }
+                if live.last != value.location { live.append(value.location) }
             }
-            .onEnded { _ in drawing = false }
+            .onEnded { _ in commit() }
+    }
+
+    /// What is drawn over the picture: the strokes waiting for their render, then the one under the finger.
+    private var shownMarks: [Mark] {
+        live.isEmpty ? pending : pending + [Mark(points: live, width: thickness * side, erase: mode == .erase)]
+    }
+
+    /// The stroke into the mask, in the photo's pixels (moving the photo later moves its mask too).
+    private func commit() {
+        guard !live.isEmpty else { return }
+        let placement = layer.placement
+        let inverse = placement.destination(original, side: side).inverted()
+        let width = thickness * side / placement.factor(original, side: side)
+        pending.append(Mark(points: live, width: thickness * side, erase: mode == .erase))
+        checkpoint()
+        layer.mask.strokes.append(TGStickerStroke(points: live.map { $0.applying(inverse) }, width: width, erase: mode == .erase))
+        live = []
     }
 
     var body: some View {
@@ -240,6 +271,29 @@ struct TGStickerSurface: View {
                 .frame(width: image.size.width * factor, height: image.size.height * factor)
                 .rotationEffect(.radians(position.angle))
                 .position(x: position.center.x * side, y: position.center.y * side)
+                // An erase clears the picture under the finger at once.
+                .mask {
+                    let marks = shownMarks
+                    if marks.contains(where: \.erase) {
+                        Canvas { context, frame in
+                            context.fill(Path(CGRect(origin: .zero, size: frame)), with: .color(.black))
+                            for mark in marks {
+                                context.blendMode = mark.erase ? .clear : .normal
+                                context.stroke(mark.path, with: .color(.black), style: mark.style)
+                            }
+                        }
+                    } else {
+                        Color.black
+                    }
+                }
+            let restoring = shownMarks.filter { !$0.erase }
+            if !restoring.isEmpty {
+                // A restore shows where the photo comes back; its pixels follow from the render.
+                Canvas { context, _ in
+                    for mark in restoring { context.stroke(mark.path, with: .color(.white.opacity(0.35)), style: mark.style) }
+                }
+                .allowsHitTesting(false)
+            }
             if let pointer {
                 Circle().stroke(.white, lineWidth: 1.5).shadow(radius: 2)
                     .frame(width: thickness * side, height: thickness * side).position(pointer)
@@ -249,7 +303,11 @@ struct TGStickerSurface: View {
         .contentShape(Rectangle())
         .gesture(transform, isEnabled: mode == .move)
         .gesture(brush, isEnabled: mode != .move)
-        .onChange(of: pointer == nil) { if pointer == nil { drawing = false } }
+        // A touch the system cancelled (no onEnded) still keeps what was drawn.
+        .onChange(of: pointer == nil) { if pointer == nil { commit() } }
+        // The picture with the strokes rendered in (or the photo moved): what was waiting is no longer drawn here.
+        .onChange(of: ObjectIdentifier(image)) { pending = [] }
+        .onChange(of: layer.placement) { pending = [] }
     }
 }
 

@@ -52,8 +52,8 @@ data class TGAutoSaveException(val peer: Long, val name: String, val photos: Boo
 
 // ---- privacy
 
-internal suspend fun TGSettings.loadPrivacy() {
-    call { api.privacyRules(account = owner) as? JSONArray }?.getOrNull()?.let { list -> update { it.copy(privacyRules = list) } }
+internal suspend fun TGSettings.loadPrivacy(quiet: Boolean = false) {
+    ask(quiet) { api.privacyRules(account = owner) as? JSONArray }?.let { list -> update { it.copy(privacyRules = list) } }
 }
 
 internal fun TGSettings.privacyRule(key: String): TGPrivacyRule? {
@@ -80,13 +80,14 @@ internal fun TGSettings.privacySummary(rule: TGPrivacyRule): String {
 /** «Add exception» of a list: the private chats not on either list; the form comes back with the person added. */
 internal fun TGSettings.pickPerson(rule: TGPrivacyRule, allow: Boolean) {
     val taken = (rule.allow + rule.deny).map { it.id }.toSet()
-    val people = shell.chats.state.value.chats.filter { it.kind == "user" && !it.isSelf && it.id !in taken }
+    // 5.1: once per person, as the list's rows are keyed by it (a repeated key closes the app).
+    val people = shell.chats.state.value.chats.filter { it.kind == "user" && !it.isSelf && it.id !in taken }.distinctBy { it.id }
     show(TGSettingsSheet.Pick("privacy", t(if (allow) "Always allow" else "Never allow"), people.map { chat ->
         TGSettingItem(chat.name) {
             val person = TGPerson(chat.id, chat.name)
             show(TGSettingsSheet.Privacy(if (allow) rule.copy(allow = rule.allow + person) else rule.copy(deny = rule.deny + person)))
-        }
-    }))
+        }.id(chat.id)
+    }, back = TGSettingsSheet.Privacy(rule)))
 }
 
 /** «Guardar» of a privacy setting. */
@@ -115,24 +116,34 @@ internal suspend fun TGSettings.loadAutoDownload() {
     call { api.autoDownload(account = owner) as? JSONObject }?.getOrNull()?.let { data -> update { it.copy(autoDownload = data) } }
 }
 
+/** 5.1: the shape the core gives before anything is changed (exceptions.py DEFAULTS), drawn greyed until the real
+ *  settings arrive so «Datos» keeps its sections and rows from the first frame. */
+private val TG_AUTO_DOWNLOAD_SHAPE: JSONObject get() = JSONObject().put("enabled", true)
+    .put("photos", JSONObject().put("contacts", true).put("private", true).put("groups", true).put("channels", true))
+    .put("videos", JSONObject().put("contacts", true).put("private", true).put("groups", false).put("channels", false)
+        .put("max_size", 10L shl 20))
+    .put("files", JSONObject().put("contacts", true).put("private", true).put("groups", false).put("channels", false)
+        .put("max_size", 1L shl 20))
+
 internal fun TGSettings.autoDownloadSections(): List<TGSettingSection> {
-    val data = state.value.autoDownload ?: return emptyList()
+    val loaded = state.value.autoDownload
+    val waiting = loaded == null
+    val data = loaded ?: TG_AUTO_DOWNLOAD_SHAPE
     val title = t("Automatic media download")
     val on = data.optBoolean("enabled", true)
     val sections = mutableListOf(TGSettingSection(title, listOf(
-        TGSettingRow.Toggle("ad:enabled", title, on),
+        TGSettingRow.Toggle("ad:enabled", title, on, waiting = waiting),
         TGSettingRow.Button("a:auto_download_reset", t("Restablecer")),
     )))
     if (!on) return sections
     for ((media, label) in TG_AUTO_DOWNLOAD_MEDIA) {
         val own = data.optJSONObject(media)
         val rows = TG_AUTO_DOWNLOAD_PEERS.map { (peer, name) ->
-            TGSettingRow.Toggle("ad:$media|$peer", t(name), own?.optBoolean(peer) == true) as TGSettingRow
+            TGSettingRow.Toggle("ad:$media|$peer", t(name), own?.optBoolean(peer) == true, waiting = waiting) as TGSettingRow
         }.toMutableList()
         if (own != null && own.has("max_size")) {
             rows += TGSettingRow.Choice("ad:$media|max_size", t(if (media == "videos") "Maximum video size" else "Maximum file size"),
-                own.optLong("max_size").toString(), TG_AUTO_SAVE_SIZES.map { (value, text) -> TGSettingOption(value.toString(), text) },
-                numeric = true)
+                own.optLong("max_size").toString(), tgSizeOptions(own.optLong("max_size")), numeric = true, waiting = waiting)
         }
         sections += TGSettingSection("$title · ${t(label)}", rows)
     }
@@ -169,12 +180,13 @@ internal fun TGSettings.pickAutoSaveChat() {
     val exceptions = state.value.autoSave?.optJSONArray("exceptions")
     val taken = if (exceptions == null) emptySet() else (0 until exceptions.length()).mapNotNull(exceptions::optJSONObject)
         .map { it.optLong("peer") }.toSet()
-    val chats = shell.chats.state.value.chats.filter { it.id !in taken }
+    // 5.1: once per chat (the list's rows are keyed by it).
+    val chats = shell.chats.state.value.chats.filter { it.id !in taken }.distinctBy { it.id }
     show(TGSettingsSheet.Pick("auto-save", t("Add exception"), chats.map { chat ->
         TGSettingItem(chat.name) {
             show(TGSettingsSheet.AutoSaveException(TGAutoSaveException(chat.id, chat.name, photos = true, videos = true,
                 size = TG_AUTO_SAVE_DEFAULT_SIZE, existing = false)))
-        }
+        }.id(chat.id)
     }))
 }
 

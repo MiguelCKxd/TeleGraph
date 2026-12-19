@@ -66,11 +66,11 @@ private object TGImageLoader {
     private val gate = kotlinx.coroutines.sync.Semaphore(4)
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
-    suspend fun load(url: String, maxSide: Int): ImageBitmap? {
-        val key = "$maxSide|$url"
+    suspend fun load(url: String, maxSide: Int, fit: Boolean): ImageBitmap? {
+        val key = "$maxSide|$fit|$url"
         val shared = synchronized(running) {
             running.getOrPut(key) {
-                Shared(scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) { gate.withPermit { download(url, maxSide) } })
+                Shared(scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) { gate.withPermit { download(url, maxSide, fit) } })
             }.also { it.waiting++ }
         }
         try {
@@ -85,7 +85,7 @@ private object TGImageLoader {
         }
     }
 
-    private suspend fun download(url: String, maxSide: Int): ImageBitmap? = runCatching {
+    private suspend fun download(url: String, maxSide: Int, fit: Boolean): ImageBitmap? = runCatching {
         val bytes = (java.net.URI(url).toURL().openConnection() as java.net.HttpURLConnection).run {
             connectTimeout = 5_000
             readTimeout = 15_000
@@ -112,12 +112,37 @@ private object TGImageLoader {
         var sample = 1
         val side = maxOf(bounds.outWidth, bounds.outHeight)
         while (maxSide > 0 && side / (sample * 2) >= maxSide) sample *= 2
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-            ?.asImageBitmap()
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: return@runCatching null
+        // 5.1: sampling only halves, so a preview asked for at 840 px could still decode at up to 1679 px (four
+        // times the pixels) and push the other pictures out of the cache. [fit] scales it down to [maxSide].
+        val long = maxOf(decoded.width, decoded.height)
+        if (!fit || maxSide <= 0 || long <= maxSide) return@runCatching decoded.asImageBitmap()
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        val scale = maxSide.toFloat() / long
+        val scaled = android.graphics.Bitmap.createScaledBitmap(decoded, maxOf(1, (decoded.width * scale).toInt()),
+            maxOf(1, (decoded.height * scale).toInt()), true)
+        if (scaled !== decoded) decoded.recycle()
+        scaled.asImageBitmap()
     }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it else null }
 }
 
-internal suspend fun fetchImage(url: String, maxSide: Int = 2048): ImageBitmap? = TGImageLoader.load(url, maxSide)
+/** [fit]: the picture is scaled down to [maxSide] on its long side (a preview at the size it is drawn), not
+ *  only sampled down by halves. */
+internal suspend fun fetchImage(url: String, maxSide: Int = 2048, fit: Boolean = false): ImageBitmap? =
+    TGImageLoader.load(url, maxSide, fit)
+
+/** 5.1: the long side, in pixels, a preview drawn [size] across is decoded at: its drawn size, at least 480 px (a
+ *  picture first decoded for a small spot may be reused for its bubble) and at most 1280 px. */
+@Composable
+internal fun tgPreviewSide(size: androidx.compose.ui.unit.Dp): Int =
+    with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx() }.coerceIn(480, 1280)
+
+/** 5.1: android.util.LruCache drops every entry, the new one included, for an entry larger than the cache. One over
+ *  [limit] (a third of the cache unless said) is not kept at all, so one huge picture cannot empty it of the others. */
+internal fun LruCache<String, ImageBitmap>.keep(key: String, bitmap: ImageBitmap, limit: Int = maxSize() / 3) {
+    if (bitmap.asAndroidBitmap().allocationByteCount <= limit) put(key, bitmap)
+}
 
 @Composable
 internal fun rememberTGImage(cache: LruCache<String, ImageBitmap>, address: () -> String): ImageBitmap? {
@@ -126,7 +151,7 @@ internal fun rememberTGImage(cache: LruCache<String, ImageBitmap>, address: () -
     val url = remember(LocalTGResourceKey.current) { address() }
     val cached = remember { cache.get(url) }
     return cached ?: produceState<ImageBitmap?>(null, url) {
-        if (value == null) value = cache.get(url) ?: fetchImage(url)?.also { cache.put(url, it) }
+        if (value == null) value = cache.get(url) ?: fetchImage(url)?.also { cache.keep(url, it, cache.maxSize()) }
     }.value
 }
 

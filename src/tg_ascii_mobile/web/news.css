@@ -2,7 +2,7 @@
 .news-bar { justify-content: space-between; container-type: inline-size; flex-wrap: wrap; }
 .news-bar .news-tabs {
   flex-wrap: nowrap; gap: .1em; margin-inline: auto; min-width: 0;
-  background: color-mix(in srgb, var(--text) 9%, transparent);
+  background: var(--selected); background: color-mix(in srgb, var(--text) 9%, transparent);
   padding: 3px; border: 0; border-radius: 2em;
 }
 .news-tabs button, .news-layout, .news-story button:not(.btn), .news-chips button {
@@ -18,7 +18,7 @@
 }
 .news-layout {
   flex: none; display: grid; place-items: center; width: var(--bar-control); height: var(--bar-control);
-  border-radius: 50%; background: color-mix(in srgb, var(--text) 9%, transparent);
+  border-radius: 50%; background: var(--selected); background: color-mix(in srgb, var(--text) 9%, transparent);
 }
 .news-glyph, .news-glyph svg { display: block; width: 1em; height: 1em; }
 .news-layout .news-glyph { font-size: 1.45em; }
@@ -26,7 +26,7 @@
 .news-scroll { padding-top: .65em; touch-action: pan-y; overflow-anchor: none; }
 input.news-search {
   display: block; width: 100%; padding: .6em .9em; margin-bottom: .5em;
-  background: color-mix(in srgb, var(--text) 8%, transparent); border: 0; border-radius: 2em;
+  background: var(--selected); background: color-mix(in srgb, var(--text) 8%, transparent); border: 0; border-radius: 2em;
 }
 .news-search:placeholder-shown { text-align: center; }
 .news-search::placeholder { opacity: 1; color: var(--muted); }
@@ -108,12 +108,12 @@ input.news-search {
 .news-chips { display: flex; flex-wrap: wrap; gap: .5em; }
 .news-chips button {
   display: flex; align-items: center; gap: .4em; border-radius: 2em; padding: .52em .82em;
-  background: color-mix(in srgb, var(--text) 9%, transparent); border: 1px solid transparent;
+  background: var(--selected); background: color-mix(in srgb, var(--text) 9%, transparent); border: 1px solid transparent;
   overflow-wrap: anywhere;
 }
 .news-chips button[aria-pressed=true] {
   color: var(--accent,var(--strong)); border-color: currentColor;
-  background: color-mix(in srgb, var(--accent,var(--strong)) 13%, transparent);
+  background: var(--selected); background: color-mix(in srgb, var(--accent,var(--strong)) 13%, transparent);
 }
 .news-choices .btn { display: block; margin-inline-start: auto; margin-top: .4em; }
 .news-settings { overflow-wrap: anywhere; }
@@ -124,7 +124,7 @@ input.news-search {
 .news-options .item .muted { max-width: 48%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .news-options .setting select { background: var(--bg); padding: .4em; border: 0; border-radius: .5em; max-width: 65%; }
 .news-options .setting .btn:not(.toggle) { white-space: normal; }
-#sheet-layer:has(.news-popover) { align-items: center; justify-content: center; backdrop-filter: blur(12px); background: #0004; }
+#sheet-layer:has(.news-popover) { align-items: center; justify-content: center; -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); background: #0004; }
 #sheet-layer .sheet.news-popover {
   display: flex; flex-direction: column; width: min(94%, 34rem); border: 0; border-radius: var(--menu-radius,1.3em);
   padding: .9em .6em .3em; box-shadow: 0 .4em 2em #0003;

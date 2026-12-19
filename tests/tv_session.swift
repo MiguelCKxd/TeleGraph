@@ -46,15 +46,54 @@ extension Television {
         precondition(reloaded.chats.isEmpty && reloaded.chat == nil)
     }
 
+    @MainActor private static func wait(_ condition: () -> Bool) async throws {
+        for _ in 0..<250 {
+            if condition() { return }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        throw CocoaError(.coderValueNotFound)
+    }
+
+    // 5.1: the real focus engine in a window: where the focus lands, that updates keep it, and going back.
+    @MainActor private static func verifyFocus(in window: UIWindow) async throws {
+        let controller = Television(style: .plain)
+        window.rootViewController = UINavigationController(rootViewController: controller)
+        controller.loadViewIfNeeded()
+        func focused() -> TelevisionRow? {
+            controller.tableView.visibleCells.first(where: \.isFocused)
+                .flatMap { controller.tableView.indexPath(for: $0) }
+                .flatMap { controller.source.itemIdentifier(for: $0) }
+        }
+        for id in 1...3 {
+            controller.receiveSharedChat(SharedChat(id: Int64(id), topic_id: nil, title: "QA \(id)",
+                                                    messages: ["uno", "dos", "uno"], appearance: nil))
+        }
+        try await wait { focused() != nil }
+        guard let chatRow = controller.source.indexPath(for: .shared("2/")) else { throw CocoaError(.coderValueNotFound) }
+        controller.tableView(controller.tableView, didSelectRowAt: chatRow)
+        // The chat opens at its latest message; repeated texts are distinct rows.
+        try await wait { focused() == .message("uno", 1) }
+        let cell = controller.tableView.visibleCells.first(where: \.isFocused)
+        controller.receiveSharedChat(SharedChat(id: 2, topic_id: nil, title: "QA 2 bis",
+                                                messages: ["uno", "dos", "uno", "tres"], appearance: nil))
+        try await Task.sleep(nanoseconds: 400_000_000)
+        precondition(focused() == .message("uno", 1) && controller.tableView.visibleCells.first(where: \.isFocused) === cell,
+                     "An update from the iPhone keeps the focused message")
+        precondition(controller.title == "QA 2 bis", "The open chat's title follows the iPhone")
+        controller.goBack()
+        try await wait { focused() == .shared("2/") }
+        controller.remove("2/")
+        precondition(!controller.chats.contains { $0.key == "2/" } && controller.source.indexPath(for: .shared("2/")) == nil)
+        // A picker that went away without answering no longer blocks connecting again.
+        controller.pickerTask = Task<Void, Never> { }
+        controller.choosePhone()
+        precondition(controller.pickerTask == nil || controller.presentedViewController != nil, "Stale picker blocked connecting")
+        controller.clearSession()
+        window.rootViewController = UIViewController()
+    }
+
     // A real loopback Network.framework stream, no Apple ID, BLE or external peer.
     @MainActor private static func verifyCompanionActions() async throws {
-        func wait(_ condition: () -> Bool) async throws {
-            for _ in 0..<250 {
-                if condition() { return }
-                try await Task.sleep(nanoseconds: 20_000_000)
-            }
-            throw CocoaError(.coderValueNotFound)
-        }
         let tcp = NWParameters.tcp
         tcp.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let listener = try NWListener(using: tcp)
@@ -107,7 +146,7 @@ extension Television {
         try await phonePacket(["id": 88, "title": "Synthetic", "messages": ["Example"], "export_token": token.uuidString])
         try await wait { controller.chats.count == 1 }
         controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 2, section: 0))
-        precondition(controller.tableView(controller.tableView, numberOfRowsInSection: 0) == 3)
+        precondition(controller.source.snapshot().numberOfItems == 3)
         controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 2, section: 0))
         let export = try await verifyCommand(token, "")
         try await phonePacket(["export_reply": UUID().uuidString, "accepted": true])
@@ -116,7 +155,7 @@ extension Television {
         precondition(controller.feedback[token] == "Confirma la exportación en el iPhone.")
         try await phonePacket(["notice": notice.uuidString, "chat_token": token.uuidString])
         try await wait { controller.notices[token] == notice }
-        precondition(controller.tableView(controller.tableView, numberOfRowsInSection: 0) == 4)
+        precondition(controller.source.snapshot().numberOfItems == 4)
         let text = "Prueba de respuesta 🛰️"
         controller.requestAction(.reply, chat: token, grant: notice, text: text)
         let reply = try await verifyCommand(notice, text)
@@ -127,11 +166,16 @@ extension Television {
         try await phonePacket(["id": 91, "news_id": 7, "title": "Artículo", "messages": ["Synthetic"]])
         try await wait { controller.chats.count == 2 }
         precondition(controller.notices.isEmpty)
+        // 5.1: the iPhone going away is reported, not a silent reset.
+        phone.cancel()
+        try await wait { controller.connection == nil }
+        precondition(controller.status.hasPrefix("Se perdió la conexión") && controller.chats.isEmpty)
         controller.clearSession()
         precondition(controller.pendingAction == nil && controller.notices.isEmpty && controller.feedback.isEmpty)
     }
 
-    @MainActor static func verifySessionLifecycle() async throws {
+    @MainActor static func verifySessionLifecycle(in window: UIWindow) async throws {
+        try await verifyFocus(in: window)
         try await verifyCompanionActions()
         try verifySharedAppearance()
         let controller = Television(style: .plain)
@@ -179,11 +223,11 @@ extension Television {
         precondition(controller.selectionGeneration != generation, "Old endpoint must be invalidated")
         precondition(controller.chats.isEmpty && controller.selected == nil, "Clear releases shared messages")
         precondition(controller.connection == nil, "Clear disconnects")
-        let result = ["passed": 22, "duplex_actions_on_loopback": true, "appearance_restored_on_new_controller": true, "platform": "tvOS Simulator", "real_device_pairing": false] as [String: Any]
+        let result = ["passed": 29, "duplex_actions_on_loopback": true, "appearance_restored_on_new_controller": true, "platform": "tvOS Simulator", "real_device_pairing": false] as [String: Any]
         let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("tv-session-result.json")
         try JSONSerialization.data(withJSONObject: result, options: .prettyPrinted).write(to: file)
-        print("TeleGraph TV lifecycle: 22 checks passed")
+        print("TeleGraph TV lifecycle: 29 checks passed")
     }
 }
 
@@ -195,7 +239,8 @@ final class TVSessionQAScene: UIResponder, UIWindowSceneDelegate {
         window?.rootViewController = UIViewController()
         window?.makeKeyAndVisible()
         Task { @MainActor in
-            do { try await Television.verifySessionLifecycle() } catch { fatalError("TV lifecycle: \(error)") }
+            guard let window = self.window else { fatalError("TV lifecycle: no window") }
+            do { try await Television.verifySessionLifecycle(in: window) } catch { fatalError("TV lifecycle: \(error)") }
         }
     }
 }

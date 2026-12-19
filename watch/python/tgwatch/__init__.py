@@ -242,7 +242,21 @@ async def _login_wait_locked(client, timeout):
             return {'state': 'expired'}
 
 
+_connect_lock = None
+
+
 async def _ensure_client():
+    """5.1: the watch sends its requests side by side; only one of them creates and connects the client."""
+    global _connect_lock
+    if _client is not None and _client.is_connected() and _secret_mgr is not None:
+        return _client
+    if _connect_lock is None:
+        _connect_lock = asyncio.Lock()
+    async with _connect_lock:
+        return await _ensure_client_locked()
+
+
+async def _ensure_client_locked():
     global _client, _secret_mgr
     if _client is None:
         from telethon import TelegramClient
@@ -311,6 +325,11 @@ def _text(message):
         kind = type(message.media).__name__.replace('MessageMedia', '')
         text = f'[{kind}] {text}'.strip()
     return text
+
+
+def _you():
+    """The sender of your own messages when Telegram does not name it, in the watch's language."""
+    return 'Tú' if os.environ.get('TGWATCH_LANGUAGE') == 'es' else 'You'
 
 
 def _chat_preview(dialog):
@@ -460,7 +479,7 @@ async def _handle(body):
             page = await forums.forum_history(peer, topic, limit=25)
             if page:
                 await forums.forum_mark_read(peer, topic, page[-1].id)
-            return [dict(id=m.id, sender=forums.names.get(m.raw.sender_id) or ('Tú' if m.outgoing else ''),
+            return [dict(id=m.id, sender=forums.names.get(m.raw.sender_id) or (_you() if m.outgoing else ''),
                          sender_id=m.raw.sender_id, text=_text(m.raw), time=_clock(m.raw.date), out=m.outgoing,
                          date=m.raw.date.timestamp(), edited_at=m.raw.edit_date.timestamp() if m.raw.edit_date and not m.raw.edit_hide else None,
                          read=m.read, translatable=bool((m.raw.message or '').strip())) for m in page if not m.raw.action]
@@ -499,7 +518,7 @@ async def _handle(body):
             if who is None and not message.out and (message.is_group or message.is_channel):
                 who = await message.get_chat()
             sender_id = utils.get_peer_id(who) if who else message.sender_id
-            result.append({'id': message.id, 'sender': utils.get_display_name(who) if who else ('Tú' if message.out else ''),
+            result.append({'id': message.id, 'sender': utils.get_display_name(who) if who else (_you() if message.out else ''),
                            'sender_id': sender_id, 'color': getattr(getattr(who, 'color', None), 'color', None),
                            'text': _text(message), 'time': _clock(message.date), 'out': bool(message.out),
                            'date': message.date.timestamp(), 'edited_at': message.edit_date.timestamp() if message.edit_date and not message.edit_hide else None,

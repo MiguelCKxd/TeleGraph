@@ -196,6 +196,8 @@ function h(tag, attrs, ...children) {
     node.append(child instanceof Node ? child : document.createTextNode(String(child)));
   }
   if (tag === 'input' && attrs?.type === 'search') installSearchHistory(node);
+  // A class for CSS instead of .setting:has(select), which iOS before 15.4 does not know.
+  if (typeof attrs?.class === 'string' && /(^| )setting( |$)/.test(attrs.class) && node.querySelector('select')) node.classList.add('with-select');
   const role = attrs?.role;
   if ((role === 'button' || role === 'link') && attrs.onclick && tag !== 'button' && tag !== 'a') {
     if (attrs.tabindex == null) node.tabIndex = 0;
@@ -650,6 +652,9 @@ const EVENTS = {
     }
     const open = state.open;
     if (open && open.peer === peer && message && (!open.thread || (open.topic ? message.topic_id === open.topic.id : message.thread_root === open.thread.root)) && !open.messages.some((item) => item.id === message.id)) {
+      // Reading an old stretch: the newest messages come with «newer» or the down button. Something
+      // sent from here goes back to them, as in Telegram.
+      if (open.detached && !open.thread) { if (message.out) showLatest(open); else updateDownButton(); return; }
       open.messages.push(message);
       appendMessage(message);
     }
@@ -692,27 +697,7 @@ const EVENTS = {
       state.openingChat.history = update;
     }
     const open = state.open;
-    if (open && open.peer === peer && !open.thread) {
-      if (open.translate) {
-        const previous = new Map(open.messages.map((message) => [message.id, translationText(message)]));
-        for (const message of messages) {
-          if (previous.get(message.id) !== translationText(message)) delete open.translated[message.id];
-        }
-        if (open.translate === translate) Object.assign(open.translated, translated);
-      }
-      const scroll = document.getElementById('scroll');
-      const atEnd = !scroll || nearBottom(scroll) || Date.now() < (open.stickUntil || 0) || !open.historyLoaded;
-      const oldest = messages.length ? messages[0].id : null;
-      if (!atEnd && oldest !== null) {
-        // Someone reading further up keeps their place and the older pages already loaded.
-        open.messages = [...open.messages.filter((item) => item.id < oldest), ...messages];
-      } else {
-        open.messages = messages;
-        open.done = false;
-      }
-      open.historyLoaded = true;
-      drawMessages(atEnd);
-    }
+    if (open && open.peer === peer && !open.thread) receiveOpenHistory(open, update);
     for (const win of state.windows) if (win.peer === peer && !win.forumChat) {
       if (win.translate) {
         const previous = new Map(win.messages.map(message => [message.id, translationText(message)]));
@@ -725,6 +710,12 @@ const EVENTS = {
       win.historyLoaded = true;
       drawWindowMessages(win, false);
     }
+  },
+  history_error({ peer, error }) {
+    const open = state.open;
+    if (!open || open.peer !== peer || open.thread || open.historyLoaded) return;
+    open.historyFailed = error || t('Error');
+    drawMessages(false);
   },
   edit({ peer, message }) {
     for (const win of state.windows) if (win.peer === peer && message) {
@@ -762,9 +753,17 @@ const EVENTS = {
   read({ peer, max_id }) {
     const open = state.open;
     if (!open || open.peer !== peer) return;
-    for (const message of open.messages) if (message.out && message.id <= max_id && !message.read) {
-      message.read = true; replaceMessage(message);
-    }
+    // New objects (the drawn nodes are keyed by what each message holds), one redraw for a group.
+    const changed = [];
+    open.messages = open.messages.map((message) => {
+      if (!message.out || message.id > max_id || message.read) return message;
+      const read = {...message, read: true};
+      changed.push(read);
+      return read;
+    });
+    if (!changed.length) return;
+    if (open.chat?.kind === 'group') drawMessages(false);
+    else for (const message of changed) replaceMessage(message);
   },
   outbox(data) {
     if (state.open?.peer === data.peer && state.account === data.account) {
@@ -935,7 +934,7 @@ async function syncState() {
       if (open.topic) await openForumTopic(open.chat, open.topic, false);
       else if (open.forumList) await openForumList(open.chat, false, open.forumList.query);
       else if (open.thread) await loadComments(open.thread.source, open.thread.post, open.thread.channel, false);
-      else await openChat(open.peer, false, null, open.preview);
+      else await refreshOpenChat(open);
     } else if (WINDOW_CHAT !== null && !state.open) {
       await openChat(WINDOW_CHAT, true);
     }
@@ -965,7 +964,7 @@ window.tgBack = () => {
     shown.close();
     return true;
   }
-  if (state.stage === 'qr') { api('login.qr_cancel'); state.stage = 'phone'; render('back'); return true; }
+  if (state.stage === 'qr') { api('login.qr_cancel').catch(() => {}); state.stage = 'phone'; render('back'); return true; }
   if (state.stage !== 'ready' || state.view === 'chats') return false;
   back();
   return true;
@@ -1211,6 +1210,7 @@ function logo() {
   return h('img', {class: 'logo', src, alt: state.settings?.app_display_name || 'TeleGraph'});
 }
 
+let loginPhone = '';
 function loginView() {
   const wrap = h('div', { class: 'center' }, logo());
   const submit = async (method, field) => {
@@ -1221,8 +1221,10 @@ function loginView() {
     finally { state.busy = false; if (state.stage !== 'ready') render(); }
   };
   const form = (id, label, type, method, help, autocomplete) => {
+    // The number typed stays after a refused attempt (only the phone: a wrong code or password starts anew).
     const input = h('input', { id, type, autocomplete, inputmode: type === 'tel' ? 'tel' : type === 'text' ? 'numeric' : null,
-      onkeydown: (event) => { if (event.key === 'Enter') submit(method, id); } });
+      value: id === 'phone' ? loginPhone : null, oninput: id === 'phone' ? (event) => { loginPhone = event.target.value; } : null,
+      onkeydown: (event) => { if (event.key === 'Enter' && !event.isComposing) submit(method, id); } });
     return [h('div', { class: 'field' }, h('label', { for: id }, label), input, help ? h('small', { class: 'muted' }, help) : null),
       button(t('Continuar'), () => submit(method, id), 'primary')];
   };
@@ -1245,11 +1247,11 @@ function loginView() {
   } else if (state.stage === 'qr') {
     wrap.append(h('p', {}, t('Escanea este codigo desde Telegram en otro dispositivo: Ajustes > Dispositivos > Vincular dispositivo.')),
       state.qr ? h('div', { class: 'qr', html: state.qr.svg }) : h('div', { class: 'spinner' }, ''),
-      button(t('Volver'), () => { api('login.qr_cancel'); state.stage = 'phone'; render(); }));
+      button(t('Volver'), () => { api('login.qr_cancel').catch(() => {}); state.stage = 'phone'; render(); }));
   } else {
-    wrap.append(h('p', { class: 'error' }, state.error || t('Error')), button(t('Reintentar'), () => api('retry'), 'primary'));
+    wrap.append(h('p', { class: 'error' }, state.error || t('Error')), button(t('Reintentar'), () => attempt(() => api('retry')), 'primary'));
   }
-  if (state.error && state.stage !== 'error' && !state.busy) wrap.append(h('p', { class: 'error' }, state.error));
+  if (state.error && state.stage !== 'error' && !state.busy) wrap.append(h('p', { class: 'error', role: 'alert' }, state.error));
   const accounts = state.accounts.filter((item) => item.label && !item.current);
   if (accounts.length && ['phone', 'qr', 'signup'].includes(state.stage)) {
     wrap.append(h('div', { class: 'muted' }, t('Cuentas')), ...accounts.map((item) =>
@@ -1271,7 +1273,7 @@ function initials(name) {
     initialSegments ||= new Intl.Segmenter(undefined, {granularity: 'grapheme'});
     return initialSegments.segment(word)[Symbol.iterator]().next().value.segment;
   };
-  return (first(words[0]) + (words.length > 1 ? first(words.at(-1)) : '')).toLocaleUpperCase() || '?';
+  return (first(words[0]) + (words.length > 1 ? first(words[words.length - 1]) : '')).toLocaleUpperCase() || '?';
 }
 function avatarBackground(id, color) {
   const numeric = Number(id) || 0;
@@ -1462,6 +1464,10 @@ function chatRow(chat, mode, selecting, formats) {
   const label = name.firstElementChild;
   const when = h('span', {class:'when'}), preview = h('span', {class:'preview'});
   const top = h('div', {class:'top'}, name, when), bottom = h('div', {class:'bottom'}, preview);
+  // Screen readers hear the last message, its time and the unread count with the chat's name.
+  const described = 'row-' + mode + '-' + chat.id;
+  bottom.id = described + '-text'; when.id = described + '-when';
+  label.setAttribute('aria-describedby', bottom.id + ' ' + when.id);
   let activity = null, tick = null, flags = null, unread = null;
   const row = peerControl({class:'row peer-control', ...hold.events,
     onclick: () => {
@@ -1568,8 +1574,8 @@ function drawChatList() {
   if (!chats.length) {
     chatRows.rows.clear(); setChatListExpiry(0);
     const loading = !source.length && !folder && state.connection !== 'offline' && (mode !== 'archived' || state.archived === null);
-    list.replaceChildren(h('div', { class: 'empty' }, loading ? t('Cargando...') : t('No hay chats.')));
-    if (query.length >= 2 && mode === 'chats') drawGlobal(list, query);
+    const global = query.length >= 2 && mode === 'chats' ? globalSection(query) : null;
+    list.replaceChildren(h('div', { class: 'empty' }, loading ? t('Cargando...') : t('No hay chats.')), ...(global ? [global] : []));
     return;
   }
   const top = list.scrollTop;
@@ -1596,24 +1602,30 @@ function drawChatList() {
   });
   setChatListExpiry(nextExpiry);
   chatRows.rows = kept;
-  reconcile(list, rows);
+  // The results from Telegram stay mounted below the chats: a list update (typing, a new message)
+  // must not rebuild them or clamp the scroll of someone reading them.
+  const global = query.length >= 2 && mode === 'chats' ? globalSection(query) : null;
+  reconcile(list, global ? [...rows, global] : rows);
   watchImages(list);
   reviveAnimations(list);
   if (list.scrollTop !== top) list.scrollTop = top;
-  if (query.length >= 2 && mode === 'chats') drawGlobal(list, query);
 }
 
 // global search (chats, people and messages on Telegram) -----------------------------
 let globalTimer = null;
-function drawGlobal(list, query) {
+function globalSection(query) {
   const account = state.account, revision = state.accountRevision;
+  const scope = account + '|' + revision + '|' + query;
+  const existing = document.getElementById('global');
+  if (existing?.dataset.scope === scope) return existing;
   const current = () => account === state.account && revision === state.accountRevision && !state.locked &&
     listMode() === 'chats' && state.search.trim().toLowerCase() === query;
-  const section = h('div', { class: 'global', id: 'global' }, h('div', { class: 'section-title' }, t('Search in Telegram')));
-  list.append(section);
+  const section = h('div', { class: 'global', id: 'global', 'data-scope': scope }, h('div', { class: 'section-title' }, t('Search in Telegram')));
   const show = (data) => {
-    const shown = document.getElementById('global');
-    if (!shown || !current()) return;
+    // The section mounted now (a screen redrawn meanwhile has its own one for the same search).
+    const mounted = document.getElementById('global');
+    const shown = mounted?.dataset.scope === scope ? mounted : section;
+    if (!current()) return;
     const rows = [];
     for (const chat of data.chats) rows.push(peerControl({ class: 'row peer-control', onclick: () => openChat(chat.id, true, chat) },
       avatar(chat.id, chat.name), h('div', { class: 'body' }, h('div', { class: 'top' }, nameWithStatus(chat.name, chat.emoji_status, true)))));
@@ -1624,7 +1636,7 @@ function drawGlobal(list, query) {
         h('div', { class: 'bottom' }, h('span', { class: 'preview' }, (item.message && item.message.text) || '')))));
     shown.replaceChildren(shown.firstChild, ...(rows.length ? rows : [h('div', { class: 'empty' }, t('Sin resultados.'))]));
   };
-  if (state.global && state.global.query === query) { if (state.global.data) show(state.global.data); return; }
+  if (state.global && state.global.query === query) { if (state.global.data) show(state.global.data); return section; }
   section.append(h('div', { class: 'empty spinner' }, ''));
   clearTimeout(globalTimer);
   globalTimer = setTimeout(() => {
@@ -1633,8 +1645,15 @@ function drawGlobal(list, query) {
     api('search_global', { query }).then((data) => {
       if (!current() || state.global !== pending) return;
       pending.data = data; show(data);
-    }, () => {});
+    }, (error) => {
+      if (!current() || state.global !== pending) return;
+      state.global = null;  // typing again or reopening the search asks again
+      const mounted = document.getElementById('global');
+      const shown = mounted?.dataset.scope === scope ? mounted : section;
+      shown.replaceChildren(shown.firstChild, h('div', { class: 'empty' }, error.message));
+    });
   }, 600);
+  return section;
 }
 
 function chatsMenu() {
@@ -1977,9 +1996,162 @@ async function openChat(peer, navigate = true, known = null, preview = false, ne
   if (navigate && WIDE() && state.view === 'chat') navigate = false;
   state.reply = state.editing = null;
   if (!draftWrites.has(draftKey(peer)) && !failedDraftWrites.has(draftKey(peer))) state.drafts[peer] = data.draft;
+  adoptUnread(state.open, data);
   if (navigate) go('chat'); else render();
   if (state.open && state.open.translate) translatePending();
   return state.open;
+}
+
+// Back from the background or a lost connection: the open chat catches up where it is. Opening it again
+// would rebuild it at the newest message, dropping the place of someone reading back and the older pages.
+async function refreshOpenChat(open) {
+  const account = state.account, revision = state.accountRevision;
+  if (!(await saveDraft()) || state.open !== open) return;
+  let data;
+  try { data = await api('open', {peer: open.peer, read: !open.preview, window: WINDOW_CHAT === open.peer}); }
+  catch { return; }  // what is shown stays; the event stream brings the rest
+  if (state.open !== open || account !== state.account || revision !== state.accountRevision || state.locked || !data) return;
+  if (data.forum) { await openForumList(data.chat, false); return; }
+  if (data.chat) Object.assign(open.chat, data.chat);
+  open.outbox = (data.outbox?.items || []).filter(item => item.thread_root == null);
+  drawOutbox();
+  const key = draftKey(open.peer), field = document.getElementById('field');
+  if (!draftWrites.has(key) && !failedDraftWrites.has(key) && !state.editing && !open.sending) {
+    state.drafts[open.peer] = data.draft;
+    // A draft changed on another device meanwhile (its event was missed while disconnected).
+    if (field && document.activeElement !== field && field.value !== (data.draft?.text || '')) restoreComposer(field, data.draft);
+  }
+  receiveOpenHistory(open, {...data, first_unread: null, unread_above: false});
+}
+
+// The open chat's newest page (EVENTS.history).
+function receiveOpenHistory(open, update) {
+  const {messages, translate, translated} = update;
+  if (open.translate) {
+    const previous = new Map(open.messages.map((message) => [message.id, translationText(message)]));
+    for (const message of messages) {
+      if (previous.get(message.id) !== translationText(message)) delete open.translated[message.id];
+    }
+    if (open.translate === translate) Object.assign(open.translated, translated);
+  }
+  open.historyFailed = '';
+  const scroll = document.getElementById('scroll');
+  if (open.wantsLatest) {
+    // The newest messages, asked for after reading an old stretch: nothing of before stays.
+    open.wantsLatest = false; open.detached = false; open.done = false; open.olderFailed = false;
+    open.messages = messages; open.historyLoaded = true;
+    drawMessages(true);
+    return;
+  }
+  adoptUnread(open, update);
+  // Reading the messages around an old one: they stay until the newest are asked for.
+  if (open.detached) { open.historyLoaded = true; updateDownButton(); return; }
+  const atEnd = !scroll || nearBottom(scroll) || Date.now() < (open.stickUntil || 0) || !open.historyLoaded;
+  const oldest = messages.length ? messages[0].id : null;
+  const last = open.messages.length ? open.messages[open.messages.length - 1].id : null;
+  if (!atEnd && oldest !== null && last !== null && oldest > last && !messages.some(item => item.id === last)) {
+    // 5.1: the newest page no longer meets what is loaded (the app slept, the connection dropped).
+    // Someone reading back keeps their place and reads on into the missing messages (newer).
+    open.detached = true; open.historyLoaded = true; updateDownButton();
+    return;
+  }
+  if (!atEnd && oldest !== null) {
+    // Someone reading further up keeps their place and the older pages already loaded.
+    open.messages = [...open.messages.filter((item) => item.id < oldest), ...messages];
+  } else {
+    open.messages = messages;
+    open.done = false;
+  }
+  open.historyLoaded = true;
+  const placing = open.firstUnread != null && !open.unreadPlaced;
+  drawMessages(atEnd && !placing);
+  if (placing) placeUnread(open);
+}
+
+// 5.1: where reading stopped (the core's open, history and unread answers): «Unread messages» above the
+// first unread message, and the chat opens there instead of at the newest one, as in Telegram.
+function adoptUnread(open, data) {
+  if (!open || open.thread || open.unreadPlaced || !data) return;
+  if (data.unread_above && open.firstUnread == null) { openAtUnread(open); return; }
+  const first = data.first_unread;
+  if (first != null && open.messages.some(item => item.id === first)) open.firstUnread = first;
+}
+// The unread messages begin before the newest page: the page where reading stopped takes its place,
+// its newer messages come with «newer» while reading down.
+async function openAtUnread(open) {
+  if (open.unreadAsked) return;
+  open.unreadAsked = true;
+  const account = state.account, revision = state.accountRevision;
+  let page;
+  try { page = await api('unread', {peer: open.peer, account}); } catch { return; }
+  if (state.open !== open || account !== state.account || revision !== state.accountRevision || state.locked ||
+      open.unreadPlaced || open.moved || open.jumpRequest || open.wantsLatest) return;
+  const first = page.first_unread;
+  if (first == null || !page.messages.some(item => item.id === first)) return;
+  open.messages = page.messages; open.done = false; open.olderFailed = false; open.historyLoaded = true;
+  open.detached = !!page.more;
+  if (open.translate === page.translate && open.translated) Object.assign(open.translated, page.translated);
+  open.firstUnread = first;
+  drawMessages(false);
+  placeUnread(open);
+}
+// Show «Unread messages» near the top, with the newest message read just above it.
+function placeUnread(open) {
+  const scroll = document.getElementById('scroll'), mark = document.getElementById('unread-separator');
+  if (state.open !== open || !scroll || !mark || open.unreadPlaced) return;
+  open.unreadPlaced = true;
+  open.stickUntil = 0;
+  const offset = mark.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+  scroll.scrollTop = Math.max(0, scroll.scrollTop + offset - Math.min(scroll.clientHeight * .25, 80));
+  updateDownButton();
+}
+// Read on from an old stretch (a jump, the unread page): the page after the last message loaded.
+function loadNewer(open = state.open) {
+  if (!open || !open.detached || open.thread || open.newerRequest || open.wantsLatest || !open.messages.length ||
+      state.connection === 'offline' || Date.now() < (open.newerRetryAt || 0)) return;
+  const account = state.account, revision = state.accountRevision;
+  open.newerRequest = (async () => {
+    try {
+      const page = await api('newer', {peer: open.peer, after: open.messages[open.messages.length - 1].id, account});
+      if (state.open !== open || revision !== state.accountRevision || !open.detached || open.wantsLatest) return;
+      const known = new Set(open.messages.map(item => item.id));
+      const fresh = page.messages.filter(item => !known.has(item.id));
+      if (fresh.length) open.messages = [...open.messages, ...fresh];
+      if (open.translate === page.translate && open.translated) Object.assign(open.translated, page.translated);
+      if (!page.more) open.detached = false;
+      open.newerRetryAt = 0;
+      drawMessages(false);
+      updateDownButton();
+    } catch {
+      open.newerRetryAt = Date.now() + 3000;  // offline or slow: the next scroll tries again a little later
+    } finally { open.newerRequest = null; }
+  })();
+}
+// Back to the newest messages after reading an old stretch. The core answers with what it keeps and reads
+// the newest again: its «history» then replaces everything (none comes when they already end at the newest).
+async function showLatest(open = state.open) {
+  if (!open || open.thread || open.wantsLatest) return;
+  if (!open.detached) { const box = document.getElementById('scroll'); if (box) box.scrollTop = box.scrollHeight; return; }
+  const account = state.account, revision = state.accountRevision;
+  open.wantsLatest = open.fetchingLatest = true;
+  updateDownButton();
+  let data;
+  try { data = await api('open', {peer: open.peer, read: !open.preview}); }
+  catch (error) {
+    if (state.open === open) { open.wantsLatest = false; toast(error.message, 'error'); }
+    return;
+  } finally {
+    open.fetchingLatest = false;
+    if (state.open === open) updateDownButton();
+  }
+  if (state.open !== open || account !== state.account || revision !== state.accountRevision || !open.wantsLatest) return;
+  open.detached = false; open.done = false; open.olderFailed = false;
+  open.jumpRequest = (open.jumpRequest || 0) + 1;
+  if (data?.messages?.length) open.messages = data.messages;
+  drawMessages(true);
+  updateDownButton();
+  // A «history» in the next seconds is still the newest page: it replaces these.
+  setTimeout(() => { if (state.open === open) open.wantsLatest = false; }, 6000);
 }
 
 const draftWrites = new Map();
@@ -2132,13 +2304,13 @@ function chatView(kept = null) {
   const scroll = h('div', { class: 'scroll chat-scroll' + (state.settings.bubbles ? ' bubbles' : ''), id: 'scroll',
     onscroll: (event) => chatScrolled(event.target),
     // The person scrolls: stop keeping the newest message in view.
-    ontouchmove: () => { if (state.open) state.open.stickUntil = 0; },
-    onwheel: () => { if (state.open) state.open.stickUntil = 0; } },
+    ontouchmove: () => { if (state.open) { state.open.stickUntil = 0; state.open.moved = true; } },
+    onwheel: () => { if (state.open) { state.open.stickUntil = 0; state.open.moved = true; } } },
     h('div', { class: 'messages', id: 'messages' }), h('div', { class: 'messages', id: 'outbox' }));
   paintChatWallpaper(scroll, state.open.peer);
   const pinned = h('div', { class: 'pinned', id: 'pinned', hidden: true });
-  const down = h('button', { class: 'btn down', id: 'down', hidden: true, onclick: () => {
-    const box = document.getElementById('scroll'); box.scrollTop = box.scrollHeight; } }, 'v');
+  const down = h('button', { class: 'btn down', id: 'down', hidden: true, title: t('Bajar'), 'aria-label': t('Bajar'),
+    onclick: () => showLatest(state.open) }, 'v');
   loadPinned();
   const readonly = !!open.topic && !open.topic.can_send;
   const selectionBar = h('div', { class: 'selection-bar', id: 'selection-bar', hidden: true });
@@ -2166,6 +2338,8 @@ function mountChatView(kept = null) {
     box.scrollTop = Math.max(0, box.scrollHeight - box.clientHeight - place);
     open.stickUntil = 0;
   }
+  if (open.firstUnread != null && !open.unreadPlaced) placeUnread(open);
+  updateDownButton();
   drawSelection();
 }
 
@@ -2177,14 +2351,19 @@ function chatScrolled(box) {
   chatScrollFrame = requestAnimationFrame(() => {
     chatScrollFrame = 0;
     if (!box.isConnected) return;
-    if (box.scrollTop < Math.max(600, box.clientHeight * 2)) loadOlder();
+    const ahead = Math.max(600, box.clientHeight * 2);
+    if (box.scrollTop < ahead) loadOlder();
+    if (state.open?.detached && box.scrollHeight - box.scrollTop - box.clientHeight < ahead) loadNewer();
     updateDownButton();
   });
 }
 
 function updateDownButton() {
   const box = document.getElementById('scroll'), down = document.getElementById('down');
-  if (box && down) down.hidden = nearBottom(box);
+  if (!box || !down) return;
+  const hidden = nearBottom(box) && !state.open?.detached;
+  if (down.hidden !== hidden) down.hidden = hidden;
+  down.disabled = !!state.open?.fetchingLatest;
 }
 
 async function loadPinned() {
@@ -2256,11 +2435,15 @@ async function jumpTo(id) {
       open.done = !page.more;
       if (open.translate === page.translate && open.translated) Object.assign(open.translated, page.translated);
     } else {
+      // The page around it reaches the newest message only when it ends where the loaded ones ended.
+      const newest = open.detached || !open.messages.length ? Infinity : open.messages[open.messages.length - 1].id;
+      open.detached = !messages.length || messages[messages.length - 1].id < newest;
       open.messages = messages;
-      open.done = false;
+      open.done = false; open.olderFailed = false;
     }
     open.historyLoaded = true;
     drawMessages(false);
+    updateDownButton();
   }
   open.stickUntil = 0;
   const node = target();
@@ -3253,7 +3436,11 @@ async function pressButton(message, key) {
 }
 
 // links and files ------------------------------------------------------------------
-const LINK = /\b(?:https?:\/\/|t\.me\/|www\.)[^\s<>"]+[^\s<>".,;:!?)\]'»]|\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?<![\w@])@[A-Za-z][\w]{3,31}\b|(?<![\w#&])#[\p{L}\p{N}_]{1,64}/giu;
+// No lookbehind here: WebKit before iOS 16.4 rejects the whole script for one. A mention or a
+// hashtag keeps the character before it in its own group (1 or 3), the name in the next one.
+const LINK = /\b(?:https?:\/\/|t\.me\/|www\.)[^\s<>"]+[^\s<>".,;:!?)\]'»]|\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(^|[^\w@])(@[A-Za-z]\w{3,31})\b|(^|[^\w#&])(#[\p{L}\p{N}_]{1,64})/giu;
+// Only web addresses: "Open link" and the shared links must not turn a mention or an email into one.
+const WEB_LINK = /\b(?:https?:\/\/|t\.me\/|www\.)[^\s<>"]+[^\s<>".,;:!?)\]'»]/giu;
 // Text with Telegram's custom emoji drawn as images (each one replaces its fallback emoji, in order).
 // Text with its formatting (bold, italic, underline, strikethrough, spoiler, code,
 // links, quotes) and custom emoji, as Telegram shows it.
@@ -3516,8 +3703,9 @@ function linkify(text) {
   const parts = [];
   let last = 0;
   for (const match of text.matchAll(LINK)) {
-    if (match.index > last) parts.push(text.slice(last, match.index));
-    const value = match[0];
+    const value = match[2] || match[4] || match[0];
+    const start = match.index + match[0].length - value.length;
+    if (start > last) parts.push(text.slice(last, start));
     const mention = value[0] === '@';
     if (mention || value[0] === '#') {
       parts.push(h('a', {href: '#', onclick: event => {
@@ -3529,7 +3717,7 @@ function linkify(text) {
       const target = /^[\w.+-]+@[\w-]+(?:\.[\w-]+)+$/i.test(value) ? 'mailto:' + value : messageBrowserUrl(value);
       parts.push(target ? messageLink(target, value) : value);
     }
-    last = match.index + value.length;
+    last = start + value.length;
   }
   if (last < text.length) parts.push(text.slice(last));
   return parts;
@@ -3740,6 +3928,18 @@ function mediaDialog(title) {
     layer.remove();
     document.getElementById('app').inert = !document.getElementById('sheet-layer').hidden;
   } });
+  // <dialog> arrived in Safari 15.4. Before it the element is a plain one: give it the open state,
+  // show() and close() with its «close» event, so photos and videos open on iOS 15.0–15.3 too.
+  if (typeof layer.show !== 'function') {
+    Object.defineProperty(layer, 'open', {configurable: true,
+      get() { return layer.hasAttribute('open'); }, set(value) { layer.toggleAttribute('open', !!value); }});
+    layer.show = layer.showModal = () => layer.setAttribute('open', '');
+    layer.close = () => {
+      if (!layer.hasAttribute('open')) return;
+      layer.removeAttribute('open');
+      layer.dispatchEvent(new Event('close'));
+    };
+  }
   document.body.append(layer);
   return layer;
 }
@@ -3920,8 +4120,15 @@ async function avatarViewer(data) {
 function nearBottom(scroll) { return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 120; }
 
 function emptyHistory(view) {
+  if (!view.historyLoaded && view.historyFailed && view === state.open) {
+    return h('div', { class: 'empty', role: 'status' }, h('p', {}, view.historyFailed), button(t('Reintentar'), () => {
+      view.historyFailed = '';
+      drawMessages(false);
+      openChat(view.peer, false, null, view.preview);
+    }));
+  }
   const label = view.historyLoaded ? 'No hay mensajes en este chat.' : state.connection === 'offline' ? 'Sin conexion' : 'Cargando...';
-  return h('div', { class: 'empty' }, t(label));
+  return h('div', { class: 'empty', role: 'status' }, t(label));
 }
 
 // Message nodes already drawn for the open chat, reused while the message and
@@ -3932,8 +4139,16 @@ function messageContext(open) {
   return [state.language, state.rtl, !!state.selection, !!state.groupCallsAvailable, settings.inline_media, settings.photo_previews,
     settings.ascii_text, animationEnabled(), open.translate || ''].join('|');
 }
+// A message's JSON, once per object: messages are replaced, never changed in place, so a redraw of a
+// long history (a new message in a group) does not serialize all of them again.
+const messageSignatures = new WeakMap();
+function messageSignature(message) {
+  let signature = messageSignatures.get(message);
+  if (signature === undefined) { signature = JSON.stringify(message); messageSignatures.set(message, signature); }
+  return signature;
+}
 function messageKey(message, open, replied) {
-  return JSON.stringify(message) + '\u0001' + (replied ? JSON.stringify([replied.sender, replied.text, replied.custom_emojis]) : '') +
+  return messageSignature(message) + '\u0001' + (replied ? JSON.stringify([replied.sender, replied.text, replied.custom_emojis]) : '') +
     '\u0001' + (state.selection?.has(message.id) ? 1 : 0) + '\u0001' + JSON.stringify(open.translated?.[message.id] ?? null) +
     '\u0001' + (open.originals?.has(message.id) ? 1 : 0);
 }
@@ -4011,6 +4226,10 @@ function drawMessages(toBottom) {
         keptDays.set(day, node);
         nodes.push(node); lastDay = day;
       }
+    }
+    if (message.id === open.firstUnread) {
+      open.unreadNode ||= h('div', { class: 'day unread-separator', id: 'unread-separator', role: 'separator' }, t('Unread messages'));
+      nodes.push(open.unreadNode);
     }
     const node = cachedMessageNode(message, open, message.reply_to ? byId.get(message.reply_to) : null, kept);
     groupSender(node, message, open.messages[index-1], open.messages[index+1], open.chat?.kind === 'group');
@@ -4161,8 +4380,12 @@ function composer() {
       }
     },
     onkeydown: (event) => {
+      // Not while an input method is composing (Chinese, Japanese, Korean): Enter there picks the words.
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Enter' && !event.shiftKey && state.settings.enter_send && !TOUCH) {
         event.preventDefault(); send();
+      } else if (event.key === 'Escape' && (state.editing || state.reply)) {
+        event.preventDefault(); cancelComposerContext();
       }
     } });
   return h('div', { class: 'composer' }, context, h('div', { class: 'attachments', id: 'attachments' }),
@@ -4257,7 +4480,9 @@ window.addEventListener('resize', () => fitPrompt());
 function sendButton() {
   // Tap: send. Hold (or right click): send without sound / schedule.
   const hold = holdContextMenu(sendOptions, 550);
-  return h('button', {class: 'btn primary send-button', ...hold.events,
+  // The field keeps the focus (and the keyboard stays up) when the message goes, as in Telegram.
+  return h('button', {class: 'btn primary send-button', title: t('Enviar'), 'aria-label': t('Enviar'), ...hold.events,
+    onmousedown: (event) => event.preventDefault(),
     onclick: () => { if (!hold.fired) send(); }}, '>');
 }
 
@@ -4289,14 +4514,25 @@ function drawContext() {
   if (!context) return;
   const target = state.editing || state.reply;
   if (!target) { context.replaceChildren(); return; }
+  const cancel = h('button', { class: 'btn', type: 'button', title: t('Cancelar'), 'aria-label': t('Cancelar'),
+    onmousedown: (event) => event.preventDefault(), onclick: cancelComposerContext }, 'x');
   context.replaceChildren(h('span', {}, (state.editing ? t('Editando mensaje') : t('Respondiendo a') + ' ' + target.sender) + ': ' + (target.text || '').replace(/\s+/g, ' ')),
-    button('x', () => { if (state.editing) {
-        const field = document.getElementById('field');
-        field.value = '';
-        resizeComposer(field);
-      }
-      state.reply = state.editing = null;
-      drawContext(); }));
+    cancel);
+}
+// Stop replying or editing (the context's × or Escape in the field). An edit gives the field back to the
+// draft written before it; a reply that goes away is also gone from the saved draft.
+function cancelComposerContext() {
+  const field = document.getElementById('field');
+  if (state.editing) {
+    state.editing = null; state.reply = null;
+    if (field && state.open) { restoreComposer(field, state.drafts[composerPeer()]); composerMode(); }
+    else drawContext();
+    return;
+  }
+  if (!state.reply) return;
+  state.reply = null;
+  drawContext();
+  saveDraft();
 }
 
 // attachments (phase 2) --------------------------------------------------------------
@@ -4486,7 +4722,7 @@ function drawWindow(win, asColumn = false) {
   const prompt = t('Escribe un mensaje');
   const field = h('textarea', { dir: 'auto', rows: 1, placeholder: prompt, 'aria-label': prompt,
     oninput: () => saveWindowDraft(win),
-    onkeydown: (event) => { if (event.key === 'Enter' && !event.shiftKey && !TOUCH) { event.preventDefault(); sendFromWindow(win); } } });
+    onkeydown: (event) => { if (event.key === 'Enter' && !event.shiftKey && !TOUCH && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); sendFromWindow(win); } } });
   field.value = win.draft?.text || '';
   field.readOnly = !win.opened || !win.draftReady || draftSends.has(draftKey(win.peer));
   const tool = (label, title, action, attrs = {}) => h('button', { class: 'btn bare wintool', title, 'aria-label': title,
@@ -5243,9 +5479,11 @@ function selectTextSheet(message) {
 
 function messageMenu(message) {
   const isSecret = state.open && state.open.chat && state.open.chat.kind === 'secret';
+  // A photo's or video's words are its caption.
+  const words = (message.visual ? message.caption : message.text) || '';
   const items = [
     [t('Responder'), () => startReply(message)],
-    [t('Copy text'), () => copy(message.text)],
+    [t('Copy text'), () => copy(words)],
     [t('Select text'), () => selectTextSheet(message)],
   ];
   if (message.kind === 'sticker' && message.sticker_id) items.push([t('View pack'), () => packView({ id: message.sticker_id }, false)]);
@@ -5257,9 +5495,9 @@ function messageMenu(message) {
     [t('Share'), () => openFile(message, state.open.peer, 'share')]);
   if (!isSecret && message.out && !message.service) items.push([t('Editar'), () => {
     state.reply = null; state.editing = message;
-    const field = document.getElementById('field'); field.value = message.text; field.focus(); drawContext();
+    const field = document.getElementById('field'); field.value = words; resizeComposer(field); composerMode(); field.focus(); drawContext();
   }]);
-  const links = (message.text || '').match(LINK) || [];
+  const links = words.match(WEB_LINK) || [];
   if (links.length) {
     const url = /^https?:/i.test(links[0]) ? links[0] : 'https://' + links[0];
     items.push([t('Open link'), () => openUrl(url)], [t('Copy link'), () => copy(url)]);
@@ -5664,7 +5902,15 @@ function refreshProfile() {
   const profile = state.profile, account = state.account;
   if (!profile) return;
   const request = profile.request = (profile.request || 0) + 1;
-  attempt(() => api('profile', {peer: profile.id}), (data) => {
+  if (profile.error) { profile.error = null; if (state.view === 'profile') render(); }
+  attempt(() => api('profile', {peer: profile.id}).catch((error) => {
+    // A profile that can't load says so and offers to try again, instead of «Loading…» for good.
+    if (state.account === account && state.profile === profile && profile.request === request && profile.loading) {
+      profile.error = error.message;
+      if (state.view === 'profile') render();
+    }
+    throw error;
+  }), (data) => {
     if (state.account !== account || state.profile !== profile || profile.request !== request) return;
     state.profile = data;
     if (state.view === 'profile') render();
@@ -5843,7 +6089,8 @@ function profileView() {
     h('div', { class: 'profile-names' }, h('div', { class: 'name with-status' },
       h('bdi', { class: 'label', role: data.name ? 'button' : null, 'aria-label': data.name ? t('Copy') + ' · ' + data.name : null, onclick: data.name ? () => copy(data.name) : null }, data.name || ''),
       emojiStatusBadge(data.emoji_status)),
-      h('div', { class: 'muted' }, data.loading ? t('Cargando...') : data.deleted ? t('Deleted account') : (data.status || ''))));
+      h('div', { class: 'muted', role: data.error ? 'alert' : null }, data.error ? data.error : data.loading ? t('Cargando...') : data.deleted ? t('Deleted account') : (data.status || '')),
+      data.error ? button(t('Reintentar'), refreshProfile) : null));
   if (headerColors.length) {
     head.style.background = headerColors.length > 1
       ? 'linear-gradient(135deg, ' + headerColors.join(', ') + ')' : headerColors[0];
@@ -6414,7 +6661,7 @@ function sharedView() {
         h('img', { loading: 'lazy', alt: '', src: mediaUrl(shared.peer, message.id, true) }))));
   else content = h('div', {}, shared.items.map((message) => {
     const text = (message.filename || message.caption || message.text || '').replace(/\s+/g, ' ');
-    const links = shared.kind === 'links' ? (message.text || '').match(LINK) || [] : [];
+    const links = shared.kind === 'links' ? (message.text || '').match(WEB_LINK) || [] : [];
     return h('div', { class: 'row', role: 'button', onclick: () => {
       if (links.length) openUrl(/^https?:/i.test(links[0]) ? links[0] : 'https://' + links[0]);
       else openFile(message, shared.peer);

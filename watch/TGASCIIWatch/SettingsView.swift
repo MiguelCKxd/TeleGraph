@@ -10,6 +10,7 @@ struct SettingsView: View {
     @State private var needsPassword = false
     @State private var password = ""
     @State private var matrix: [[Bool]]?
+    @State private var confirmingUnlink = false
 
     var body: some View {
         ScrollViewReader { reader in
@@ -43,15 +44,13 @@ struct SettingsView: View {
             if engine.own {
                 if engine.linked {
                     Text(engine.account).font(Theme.mono(13, bold: true)).foregroundStyle(Theme.strong)
-                    Button(L("Desvincular", "Unlink"), role: .destructive) {
-                        busy = true
-                        problem = nil
-                        Task {
-                            defer { busy = false }
-                            do { try await engine.unlink() } catch { problem = error.localizedDescription }
+                    // 5.1: signing the watch out asks first, as in Telegram (one tap on the list used to do it).
+                    Button(L("Desvincular", "Unlink"), role: .destructive) { confirmingUnlink = true }
+                        .disabled(busy)
+                        .confirmationDialog(L("Desvincular", "Unlink"), isPresented: $confirmingUnlink) {
+                            Button(L("Desvincular", "Unlink"), role: .destructive) { unlink() }
+                            Button(L("Cancelar", "Cancel"), role: .cancel) {}
                         }
-                    }
-                    .disabled(busy)
                 } else if needsPassword {
                     SecureField(L("Contraseña", "Password"), text: $password).font(Theme.mono(13))
                     Button(L("Continuar", "Continue")) {
@@ -82,6 +81,7 @@ struct SettingsView: View {
                         }
                         .aspectRatio(1, contentMode: .fit)
                         .background(.white)
+                        .environment(\.layoutDirection, .leftToRight)  // never mirrored in right-to-left languages
                         .accessibilityLabel(L("Código QR de inicio de sesión", "Sign-in QR code"))
                         .id("login-qr")
                         Text(L("En Telegram, abre Ajustes, Dispositivos y Vincular dispositivo para escanear el código.",
@@ -101,6 +101,15 @@ struct SettingsView: View {
         }
         .navigationTitle(L("Ajustes", "Settings"))
         .task { await engine.refresh() }
+    }
+
+    private func unlink() {
+        busy = true
+        problem = nil
+        Task {
+            defer { busy = false }
+            do { try await engine.unlink() } catch { problem = error.localizedDescription }
+        }
     }
 
     private func beginLink(scannable: Bool) {

@@ -8,7 +8,8 @@ from tg_ascii_watch.app import TgAsciiWatch
 
 def app(**values):
     state = SimpleNamespace(navigation=3, stage='loading', active_account='a', screen=None, chats=[],
-                            show_chats=Mock(), show_note=Mock(), toast=Mock(), open_chat=Mock())
+                            show_chats=Mock(), show_note=Mock(), toast=Mock(), open_chat=Mock(),
+                            open_notification_chat=Mock())
     state.__dict__.update(values)
     state.run = Mock()
     state.show_kept_chats = lambda: TgAsciiWatch.show_kept_chats(state)

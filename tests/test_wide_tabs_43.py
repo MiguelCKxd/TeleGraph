@@ -8,7 +8,7 @@ WIDE = (ROOT / 'native/ios/App/TGWide.swift').read_text(encoding='utf-8')
 
 class DualViewUsesSystemTabs(unittest.TestCase):
     def test_list_column_uses_the_system_tab_view(self):
-        self.assertIn('systemTabView(wide: true)', WIDE)
+        self.assertIn('systemTabView(wide: router.wide)', WIDE)
         self.assertIn('private func systemTabView(wide: Bool = false)', WIDE)
         self.assertIn('wide ? $router.side : $router.path', WIDE)
 
@@ -20,7 +20,7 @@ class DualViewUsesSystemTabs(unittest.TestCase):
         self.assertIn('traitOverrides.contains(UITraitHorizontalSizeClass.self)', WIDE)
 
     def test_column_keeps_the_status_bar_inset(self):
-        self.assertIn('.safeAreaPadding(.top, tgWindowTop())', WIDE)
+        self.assertIn('.safeAreaPadding(.top, router.wide ? tgWindowTop() : 0)', WIDE)
         self.assertIn('func tgWindowTop() -> CGFloat', WIDE)
 
     def test_old_floating_bar_only_without_system_tabs(self):

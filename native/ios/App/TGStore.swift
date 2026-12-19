@@ -51,6 +51,9 @@ public enum TGStage: String, Sendable {
 public final class TGStoreStatus: ObservableObject {
     @Published public var busy = false
     @Published public var toast: String?
+    /// 5.1: forms that show their own failure inside them are waiting for an answer: the notice window keeps quiet
+    /// meanwhile (the form takes the notice), so it does not flash over the form.
+    @Published public var held = 0
 }
 
 /// 5.0.1: reads `TGStoreStatus` in a view that otherwise only holds the store.
@@ -194,7 +197,16 @@ public final class TGStore: ObservableObject {
     public func start() {
         guard events == nil else { return }
         listen()
-        Task { await synchronize(first: true) }
+        resync(first: true)
+    }
+
+    /// 5.1: one catch-up at a time, cancelled when the store stops. They used to pile up (background, foreground,
+    /// background…) and a store already stopped kept following chats and the open conversation.
+    private var syncing: Task<Void, Never>?
+
+    private func resync(first: Bool = false) {
+        syncing?.cancel()
+        syncing = Task { [weak self] in await self?.synchronize(first: first) }
     }
 
     private func listen() {
@@ -215,13 +227,16 @@ public final class TGStore: ObservableObject {
         // The stream was waiting on the old port: ask the new one now rather than at its next retry.
         events?.cancel()
         listen()
-        Task { await synchronize() }
+        resync()
     }
 
     public func stop() {
         miniApp = nil
+        syncing?.cancel()
+        syncing = nil
         events?.cancel()
         events = nil
+        TGTabModels.forget(self)
         windows.reset()
         conversation.close()
         chats.clear()
@@ -231,8 +246,10 @@ public final class TGStore: ObservableObject {
     /// The whole state again: at start, after a reconnection and when the lock opens.
     public func synchronize(first: Bool = false) async {
         for attempt in 0..<(first ? 50 : 3) {
+            if Task.isCancelled { return }
             do {
                 let snapshot = try await client.state(locale: .string(Locale.preferredLanguages.first ?? ""))
+                if Task.isCancelled { return }
                 adopt(snapshot)
                 wallpapers.update(snapshot["appearance"])
                 windows.follow(snapshot["appearance"], reconnect: !first)
@@ -240,6 +257,7 @@ public final class TGStore: ObservableObject {
                 async let look: Void = loadLook()
                 if strings.isEmpty || first { await loadStrings() }
                 await look
+                if Task.isCancelled { return }
                 started = true
                 chats.follow()
                 conversation.follow()
@@ -293,11 +311,21 @@ public final class TGStore: ObservableObject {
             revision += 1
             miniApp = nil
         }
-        if newLocked || newAccount != account { notices.clear(); peerPalette = TGPeerPalette() }
+        if newLocked || newAccount != account {
+            notices.clear(); peerPalette = TGPeerPalette(); TGTabModels.forget()
+            // 5.1: a folder link asked about by one account is not left over the lock or another account's screens.
+            if folderLink != nil { folderLink = nil }
+        }
         // 5.0: each assignment of a published value redraws every screen that observes the store, and this runs
         // at every reconnection (each return to the foreground): only what changed is assigned.
         func update<Value: Equatable>(_ path: ReferenceWritableKeyPath<TGStore, Value>, _ value: Value) {
             if self[keyPath: path] != value { self[keyPath: path] = value }
+        }
+        // 5.1: the chosen account is let go once its opening ends one way or another: ready, an error, the lock, back
+        // to the chooser, or another account.
+        if chosen != nil, newLocked || (newStage != .loading && newStage != .chooseAccount)
+            || (newStage == .chooseAccount && stage == .loading) || (newAccount != nil && newAccount != chosen && newStage == .loading) {
+            chosen = nil
         }
         update(\.stage, newStage)
         update(\.locked, newLocked)
@@ -318,10 +346,15 @@ public final class TGStore: ObservableObject {
         windows.receive(event)
         switch event.type {
         case "stage":
+            let before = account
             adopt(event.data)
             windows.follow(event.data["appearance"])
             wallpapers.update(event.data["appearance"])
-            failure = nil
+            // 5.1: each account keeps its own look (bubbles, accent, text size): switching kept the previous one's
+            // until something else reloaded it.
+            if account != before, account != nil { await loadLook() }
+            // 5.1: every unchanged assignment of a @Published redraws the ~180 views that watch the store.
+            if failure != nil { failure = nil }
             chats.follow()
             conversation.follow()
             downloads.follow()
@@ -338,18 +371,22 @@ public final class TGStore: ObservableObject {
             guard value != locked else { return }
             revision += 1
             miniApp = nil
+            if value { chosen = nil; folderLink = nil }
             locked = value
             windows.follow()
             if value {
+                TGTabModels.forget()
                 qr = nil; toast = nil; notices.clear(); conversation.close(); chats.clear(); downloads.follow(); contacts.follow(); sharing.follow(); forums.follow()
                 secrets.follow(); exports.follow(); wallpapers.follow(); notifications.follow(); calls.follow()
             } else {
+                chats.follow()
                 await synchronize()
             }
         case "accounts":
-            accounts = event.data.array?.map(TGAccount.init) ?? []
+            let list = event.data.array?.map(TGAccount.init) ?? []
+            if list != accounts { accounts = list }
         case "settings":
-            settings = event.data
+            if settings != event.data { settings = event.data }
             chats.follow()
             conversation.follow()
             await loadLook()
@@ -362,7 +399,8 @@ public final class TGStore: ObservableObject {
             TGNews.feed(self).receiveSettings(event.data)
         case "connection":
             let was = connection
-            connection = event.data.string ?? ""
+            let now = event.data.string ?? ""
+            if now != connection { connection = now }
             // 5.0.1: back online, a News section whose first page failed asks again by itself.
             if was != connection, connection == "online" { TGNews.resume(self) }
         case "qr":
@@ -422,14 +460,22 @@ public final class TGStore: ObservableObject {
 
     // MARK: actions
 
+    private var running = 0
+
     /// Runs one step against the core: busy while it lasts, its error under the form, a tap of
     /// the haptic engine when it fails. The answer is dropped if the account changed meanwhile.
     @discardableResult
     public func perform(_ work: @escaping () async throws -> JSONValue) async -> JSONValue? {
         let started = revision
-        busy = true
-        failure = nil
-        defer { busy = false }
+        // 5.1: counted, so the first of two overlapping steps to finish does not clear the mark (and re-enable the
+        // buttons it guards) while the other one is still running.
+        running += 1
+        if !busy { busy = true }
+        if failure != nil { failure = nil }
+        defer {
+            running -= 1
+            if running == 0 && busy { busy = false }
+        }
         do {
             let result = try await work()
             return revision == started || stage != .ready ? result : nil
@@ -453,22 +499,37 @@ public final class TGStore: ObservableObject {
         if await perform({ try await self.client.loginQr() }) != nil { stage = .qr }
     }
     public func cancelQR() async {
+        // 5.1: back to the phone only if the QR step is still the one on show: a scan that already moved the core on
+        // (password, ready) is not undone on screen.
         _ = try? await client.loginQrCancel()
-        stage = .phone
+        if stage == .qr { stage = .phone }
     }
     public func signupHelp() async { await perform { try await self.client.loginSignupHelp() } }
     public func signupBack() async { await perform { try await self.client.loginBack() } }
     public func retry() async { await perform { try await self.client.retry() } }
     public func select(_ account: TGAccount) async { await perform { try await self.client.accountSelect(key: .string(account.key)) } }
+    /// 5.1: the account chosen on the account chooser, while the core opens it: the chooser stays on screen with that
+    /// row spinning until the list can show (saved chats or ready), instead of crossing through «Conectando...» and
+    /// two blank frames between the screens.
+    @Published public private(set) var chosen: String?
+
     public func choose(_ account: TGAccount, ask: Bool) async {
+        guard chosen == nil else { return }
+        chosen = account.key
         if await perform({ try await self.client.chooseAccount(key: .string(account.key), ask: .bool(ask)) }) != nil {
-            stage = .loading
+            // 5.1: only if no stage event came first (a «ready» or an error that arrived before this answer stays).
+            if stage == .chooseAccount { stage = .loading }
+        } else if stage == .chooseAccount {
+            chosen = nil
         }
     }
     public func unlock(pin: String) async {
         if await perform({ try await self.client.unlock(pin: .string(pin)) }) != nil {
             TGHaptics.success()
             locked = false
+            // 5.1: the list asks for its rows now, not after the whole state is read again: every unlock showed
+            // «Cargando…» meanwhile.
+            chats.follow()
             await synchronize()
         }
     }
@@ -476,6 +537,9 @@ public final class TGStore: ObservableObject {
         if await perform({ try await self.client.unlockBiometric() }) != nil {
             TGHaptics.success()
             locked = false
+            // 5.1: the list asks for its rows now, not after the whole state is read again: every unlock showed
+            // «Cargando…» meanwhile.
+            chats.follow()
             await synchronize()
         }
     }
@@ -874,7 +938,21 @@ public final class TGStore: ObservableObject {
         "sending a file…", "choosing a sticker…", "playing a game…", "sending a location…", "choosing a contact…",
         "sending media…", "Folder tags in the chat list", "Bottom tabs", "Transparent mode (Modern)",
         // 5.0.1: the top of a chat.
-        "Loading earlier messages…", "Beginning of the conversation", "Compact chat list",
+        "Loading earlier messages…", "Beginning of the conversation", "Compact chat list", "Reload", "Retry",
+        // 5.1: the chat list's spoken labels.
+        "Secret chat", "1 unread message", "%d unread messages", "Unread mentions", "Unread reactions",
+        // 5.1: why a chat has no composer (send_rules.py).
+        "Only admins can post in this channel.", "Sending messages is not allowed in this group.",
+        "The admins of this group restricted you from writing here.", "You cannot send messages to this chat.",
+        // 5.1: where a chat opens when it has unread messages.
+        "Unread messages",
+        // 5.1: a bot's reply keyboard under the composer.
+        "Bot keyboard",
+        // 5.1.1: «Tamaño de los chats» and the margin bands.
+        "Chat size (%)", "Margin bands", "No bands", "Top", "Bottom", "Top and bottom",
+        // 5.1.1: Telegram's search in the chat and the option that keeps the old one.
+        "Classic in-chat search", "{current} of {total}", "No results", "Previous result", "Next result",
+        "Show results as a list", "Show results in the chat", "Jump to date",
     ]
 }
 

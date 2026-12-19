@@ -99,7 +99,8 @@ public struct TGStorySeer: Identifiable, Hashable, Sendable {
 struct TGStorySection: Identifiable {
     let key: String
     var items: [Int]
-    var id: String { key + String(items.first ?? 0) }
+    /// 5.1: one section per heading now, so the heading is its identity (rows move between them with animation).
+    var id: String { key }
 }
 
 /// Where the viewer is: which group and which of its stories.
@@ -157,6 +158,9 @@ final class TGStories: ObservableObject {
     @Published private(set) var position = TGStoryPosition(group: 0, story: 0)
     /// While the cube turns to another person, the one it leaves.
     @Published private(set) var leaving: TGStoryLeaving?
+    /// 5.1: the viewer is asked to go with its own fade (it watches this). Closing on its own (the last story ended,
+    /// a swipe past the last person, Share, Open chat, Hide stories, the last story deleted) used the system's slide down.
+    @Published private(set) var closeRequest = 0
     /// The system's picker for «Publish story», and the upload after it.
     @Published var picking = false
     @Published private(set) var uploading = false
@@ -208,7 +212,9 @@ final class TGStories: ObservableObject {
         do {
             let value = try await api.stories(account: .string(account), hidden: .bool(wanted))
             guard current(), feed == asked else { return }
-            groups = value.array?.compactMap(TGStoryGroup.init) ?? []
+            let fresh = value.array?.compactMap(TGStoryGroup.init) ?? []
+            // 5.1: a list asked for again moves its rows with the theme's spring instead of jumping.
+            if groups != nil, !viewing { withAnimation(motion ? store.theme.spring : nil) { groups = fresh } } else { groups = fresh }
         } catch {
             guard current(), feed == asked, !(error is CancellationError) else { return }
             problem = store.failureText(error) ?? t("Error")
@@ -217,14 +223,20 @@ final class TGStories: ObservableObject {
     }
 
     /// The groups by heading: yours, then «New» and «Seen» (or «Hidden stories»).
+    /// 5.1: in that order whatever the list's order, each keeping its own. Someone watched here turns «seen» in
+    /// place, and the list split into «Seen / New / Seen» sections.
     var sections: [TGStorySection] {
-        var result: [TGStorySection] = []
+        let order = ["own", "new", "seen", "hidden"]
+        var buckets: [String: [Int]] = [:]
         for (index, group) in (groups ?? []).enumerated() {
             let key = group.own ? "own" : hidden ? "hidden" : group.unread ? "new" : "seen"
-            if result.last?.key == key { result[result.count - 1].items.append(index) } else { result.append(TGStorySection(key: key, items: [index])) }
+            buckets[key, default: []].append(index)
         }
-        return result
+        return order.compactMap { key in buckets[key].map { TGStorySection(key: key, items: $0) } }
     }
+
+    /// Movement is allowed by the app's setting and by the system's «Reduce Motion».
+    private var motion: Bool { !store.theme.reduceMotion && !UIAccessibility.isReduceMotionEnabled }
 
     func heading(_ key: String) -> String? {
         switch key {
@@ -312,18 +324,25 @@ final class TGStories: ObservableObject {
         viewing = true
     }
 
+    /// Closes at once (the viewer's own fade has run, or the account changed or locked).
     func close() {
         viewing = false
         leaving = nil
     }
 
+    /// 5.1: the viewer closes by itself, with its fade.
+    func finish() {
+        guard viewing else { return }
+        closeRequest += 1
+    }
+
     /// The next or previous story: past the last one of someone, the next person's (or the viewer closes).
     func move(_ step: Int) {
-        guard let groups, groups.indices.contains(position.group) else { return close() }
+        guard let groups, groups.indices.contains(position.group) else { return finish() }
         var next = position
         next.story += step
         if next.story >= groups[next.group].stories.count {
-            guard next.group + 1 < groups.count else { return close() }
+            guard next.group + 1 < groups.count else { return finish() }
             return go(TGStoryPosition(group: next.group + 1, story: 0), forward: true)
         }
         if next.story < 0 {
@@ -337,14 +356,15 @@ final class TGStories: ObservableObject {
     func moveGroup(_ step: Int) {
         guard let groups else { return }
         let index = position.group + step
-        if index >= groups.count { return close() }
+        if index >= groups.count { return finish() }
         guard index >= 0, !groups[index].stories.isEmpty else { return }
         go(TGStoryPosition(group: index, story: step > 0 ? groups[index].start : 0), forward: step > 0)
     }
 
     /// Another person: the cube turns from the one showing (unless motion is reduced).
     private func go(_ next: TGStoryPosition, forward: Bool) {
-        if !store.theme.reduceMotion, let group = currentGroup {
+        // 5.1: the system's «Reduce Motion» too, not only the app's own setting.
+        if motion, let group = currentGroup {
             turns += 1
             leaving = TGStoryLeaving(peer: group.peer, story: position.story, forward: forward, serial: turns)
         } else {
@@ -408,7 +428,7 @@ final class TGStories: ObservableObject {
     /// «Share»: the viewer closes and the chats to send it to come up.
     func share() {
         guard let group = currentGroup, let story = currentStory, !story.noforwards else { return }
-        close()
+        finish()
         store.sharing.showSoon(.story(peer: group.peer, id: story.id))
     }
 
@@ -466,7 +486,7 @@ final class TGStories: ObservableObject {
             guard let (g, s) = self.locate(group.peer, story.id) else { return }
             self.groups?[g].stories.remove(at: s)
             if self.groups?[g].stories.isEmpty != false || !self.viewing {
-                self.close()
+                if self.viewing { self.finish() } else { self.close() }
                 await self.refresh()
             } else if self.position.group == g {
                 self.position.story = min(self.position.story, (self.groups?[g].stories.count ?? 1) - 1)
