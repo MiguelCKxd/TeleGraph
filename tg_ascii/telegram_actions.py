@@ -17,7 +17,16 @@ def activity_text(status, seconds=False):
 def peer_activity(entity, seconds=False):
     """Only people have presence. Privacy buckets never become exact dates."""
     if isinstance(entity, types.User):
-        return tr('Bot') if entity.bot else activity_text(entity.status, seconds)
+        if not entity.bot:
+            return activity_text(entity.status, seconds)
+        users = getattr(entity, 'bot_active_users', None)
+        if not isinstance(users, int) or users <= 0:
+            return tr('Bot')
+        from .i18n import get_language
+        language = get_language().split('-')[0]
+        separator = '.' if language in ('es', 'ca', 'it', 'pt', 'de') else ','
+        amount = format(users, ',').replace(',', separator)
+        return tr('{count} usuarios al mes').format(count=amount)
     if isinstance(entity, types.Channel):
         return tr('Group') if entity.megagroup else tr('Channel')
     return tr('Group') if isinstance(entity, types.Chat) else ''

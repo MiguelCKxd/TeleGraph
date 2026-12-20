@@ -245,6 +245,8 @@ TRANSLATIONS.update(V30_ALIASES)
 for key in V30_KEYS:
     TRANSLATIONS.setdefault(key, key)
 
+TRANSLATIONS['{count} usuarios al mes'] = '{count} monthly users'
+
 # Preserve the first spelling when several legacy Spanish keys share a label.
 _SPANISH_FALLBACK = {}
 for _source, _english in TRANSLATIONS.items():
