@@ -5,7 +5,9 @@ import SwiftUI
 extension View {
     /// Only gradient bubbles track position, locally. Scrolling never changes the conversation's state.
     @ViewBuilder func tgChatBubble<S: Shape>(_ theme: TGTheme, out: Bool, fill: Color, shape: S) -> some View {
-        if out && theme.bubbles && theme.outgoingGradient.count > 1 {
+        if theme.bubbles, fill != .clear, let paint = out ? theme.outgoingPaint : theme.incomingPaint {
+            background(paint.style, in: shape)
+        } else if out && theme.bubbles && theme.outgoingGradient.count > 1 {
             background {
                 // The window-tall gradient overflows the bubble: the bubble's own box clips it, and it takes no touches.
                 Color.clear

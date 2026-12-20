@@ -26,6 +26,24 @@ html[dir=rtl] [data-ui-icon="<"] .control-icon svg { transform: scaleX(-1); }
 .bar .title, .row .name { color: var(--ui-title, var(--strong)); font-weight: var(--ui-title-weight, 700); }
 .btn:not(.danger), .sheet .item:not(.danger) { color: var(--ui-control, var(--text)); }
 .btn.primary { color: var(--ui-control, var(--strong)); }
+/* Optional local fills remain separate from the wallpaper and Telegram palette. */
+html[data-accent-gradient] .btn.primary:not(.danger),
+html[data-accent-gradient] .library-option .library-badge,
+html[data-accent-gradient] #chatlist .row-open-app {
+  background: var(--accent-gradient);
+  color: var(--accent-gradient-ink);
+}
+html[data-accent-gradient] .btn.primary:not(.danger):is(:active,:focus-visible) {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+html[data-accent-gradient] .btn.primary:not(.danger)::before,
+html[data-accent-gradient] .btn.primary:not(.danger)::after { color: inherit; }
+html[data-accent-gradient] input[data-color=accent_end_color] { background:var(--accent-gradient); }
+html[data-bubble-in-gradient] input[data-color=bubble_in_end_color] { background:var(--bubble-in); }
+html[data-bubble-out-gradient] input[data-color=bubble_out_end_color] { background:var(--bubble-out); }
+html[data-bubble-in-gradient] .bubbles .msg:not(.out,.bare-art,.service) > .text,
+html[data-bubble-out-gradient] .bubbles .msg.out:not(.bare-art,.service) > .text { color: inherit; }
 html[data-plain-headings] .section h4::before,
 html[data-plain-headings] .sheet h3::before, html[data-plain-headings] .sheet h3::after,
 html[data-plain-headings] .sheet .item::before { content: none; }
@@ -33,7 +51,8 @@ html[data-plain-headings] .sheet .item::before { content: none; }
 .row .preview, .row .when, .bar .sub, .status { color: var(--ui-secondary, var(--muted)); }
 #chatlist .row { min-height: var(--ui-row-height, 0); border-bottom: 0; position: relative; }
 #chatlist .row::after { content: ''; position: absolute; bottom: 0; inset-inline-start: var(--ui-separator-inset, var(--list-text-start)); inset-inline-end: 0;
-  border-bottom: 1px dashed var(--ui-line, var(--line)); pointer-events: none; }
+  border-bottom: 1px dotted var(--chat-separator-color, var(--chat-separator-base));
+  opacity: var(--chat-separator-opacity, .1); pointer-events: none; }
 html[data-separators=solid] #chatlist .row::after { border-bottom-style: solid; }
 html[data-separators=none] #chatlist .row::after { display: none; }
 #chatlist .row .avatar { width: var(--ui-avatar-size, 2.6em); height: var(--ui-avatar-size, 2.6em); }
@@ -152,6 +171,8 @@ html[data-folder-tags] #chatlist .preview { --ui-preview-lines:var(--ui-message-
 html[data-theme=light] { --pin-rgb:247,247,247; }
 #chatlist .tg-pinned:not(.on):not(.selected):not(:active) { background-color:rgb(var(--pin-rgb)); }
 .chat-list-header { background-image:linear-gradient(rgba(var(--pin-rgb),var(--pin-coverage,0)),rgba(var(--pin-rgb),var(--pin-coverage,0))); }
+html[data-chat-gradient] .bar.conversation-header {
+  background:linear-gradient(var(--ui-panel, var(--panel)), transparent); }
 html[data-list-gradient] #chatlist::before, html[data-list-blur] #chatlist::before {
   content:''; display:block; position:sticky; top:0; z-index:3; height:.85em; margin-bottom:-.85em;
   pointer-events:none; mask-image:linear-gradient(black,transparent); -webkit-mask-image:linear-gradient(black,transparent); }

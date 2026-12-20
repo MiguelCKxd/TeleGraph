@@ -207,6 +207,22 @@ NATIVE_CHAT_KEYS += ('Chat list header buttons',
  'Remove overlapping formatting first.',
  'None', 'Archive')
 # end 5.2.1
+NATIVE_CHAT_KEYS += ('Default video quality',
+ 'Default photo quality',
+ 'Media quality',
+ 'Next reaction',
+ 'Mark all reactions as read',
+ 'Accent gradient end',
+ 'Incoming bubble gradient end',
+ 'Outgoing bubble gradient end',
+ 'Chat separator intensity (%)',
+ 'App name',
+ 'Account name',
+ 'Custom text',
+ 'Show my emoji status in the chat list header',
+ 'Chat header gradient',
+ 'Add music',
+ 'Search music in your chats')
 NATIVE_ACCESSIBILITY_KEYS = ("Move to next corner",)
 
 # 4.0.1: what a chat is doing in the chat list, and the options of points 4–6.
@@ -731,4 +747,6 @@ def install():
     translations_mobile_52.install(CATALOGUES)
     from . import translations_mobile_521
     translations_mobile_521.install(CATALOGUES)
+    from . import translations_mobile_53
+    translations_mobile_53.install(CATALOGUES)
     _installed = True

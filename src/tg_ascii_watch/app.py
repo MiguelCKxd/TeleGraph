@@ -94,9 +94,17 @@ def spoken(text):
     offline = words.endswith('  ○')
     if offline:
         words = words[:-3]
+    pending = []
+    for token, label in (('♡', 'Unread reactions'), ('@', 'Unread mentions')):
+        head, separator, number = words.rpartition('  ' + token)
+        if separator and number.isdecimal():
+            pending.insert(0, number + ' ' + tr(label))
+            words = head
     count = re.fullmatch(r'(.*)  \[(.+)\]', words, re.S)
     if count:
         words = count.group(1) + ', ' + ('' if count.group(2) == '•' else count.group(2) + ' ') + tr('unread')
+    if pending:
+        words += ', ' + ', '.join(pending)
     if words.startswith('< '):
         words = tr('Volver') + ', ' + words[2:]
     elif words.startswith('↻ '):
@@ -126,6 +134,30 @@ _WATCH_EMOJI = re.compile(
     r'(?:\u200d[\U0001f000-\U0001faff\u2600-\u27bf]\ufe0f?[\U0001f3fb-\U0001f3ff]?)*)')
 
 
+def watch_gradient(surface, paint, labels=()):
+    """Use one native drawable per visible surface, with no wallpaper or bitmap transfer."""
+    if not paint:
+        return
+    try:
+        from android.graphics import Color
+        from android.graphics.drawable import GradientDrawable
+        from java import jarray
+        colors = jarray('I')([Color.parseColor(paint[key]) for key in ('start', 'end')])
+        drawable = GradientDrawable(GradientDrawable.Orientation.TL_BR, colors)
+        ink = Color.parseColor(paint['ink'])
+        native = surface._impl.native
+        children = [label._impl.native for label in labels]
+        native.setBackground(drawable)
+        if not children:
+            native.setTextColor(ink)
+        for label in children:
+            label.setBackgroundColor(Color.TRANSPARENT)
+            label.setTextColor(ink)
+    except (ImportError, AttributeError, KeyError, TypeError, ValueError):
+        # Standalone tests and older Toga backends keep their own flat surface.
+        return
+
+
 def watch_emoji_size(message, look=None):
     if look and look.get('large_emoji') is False:
         return 0
@@ -152,6 +184,17 @@ def message_clock(message, look):
         return fallback
 
 
+def pending_badges(row):
+    """Use the chat or forum response as-is. No per-chat queries or read receipts."""
+    mentions, reactions = row.get('mentions'), row.get('unread_reactions', row.get('reactions'))
+    text = ''
+    if type(mentions) is int and mentions > 0:
+        text += f'  @{mentions}'
+    if type(reactions) is int and reactions > 0:
+        text += f'  ♡{reactions}'
+    return text
+
+
 def chat_rows(chats):
     rows = []
     for chat in chats[:40]:
@@ -161,7 +204,8 @@ def chat_rows(chats):
         if audience := bot_audience(chat):
             title += ' · ' + audience
         title += f'  [{unread}]' if unread else ''
-        rows.append((chat['id'], title, bool(unread)))
+        badges = pending_badges(chat)
+        rows.append((chat['id'], title + badges, bool(unread or badges)))
     return rows
 
 
@@ -824,7 +868,9 @@ class TgAsciiWatch(toga.App):
             try:
                 # toga.Button drops everything after a line break, and Wear OS's button style
                 # shows one line: set the wrapped caption natively and let Toga measure it again.
-                widget._impl.native.setMaxLines(4)  # 5.1: a long word on a small watch takes a fourth line.
+                # Give badges room on the smallest round screens at larger font sizes.
+                lines = max(4, caption.count('\n') + 1) if re.search(r'  [♡@]\d+$', text) else 4
+                widget._impl.native.setMaxLines(lines)
                 widget._impl.native.setText(caption)
                 widget.refresh()
             except Exception:
@@ -982,6 +1028,8 @@ class TgAsciiWatch(toga.App):
         context = self.chat_list_context()
         offline = context[1]
         heading = self.label(self.display_name + ('  ○' if offline else ''), 13, STRONG, True, text_align='center')
+        if getattr(self, 'look', {}).get('gradients') and not (self.core.prefs and self.core.prefs.values.get('accent_color')):
+            watch_gradient(heading, self.look['gradients'].get('accent'))
         if offline:
             describe(heading, spoken(self.display_name + '  ○'))
         children = [self.logo_row(), heading,
@@ -1405,9 +1453,10 @@ class TgAsciiWatch(toga.App):
                 children.append(self.button(tr('Linked discussion / channel'), lambda: self.open_linked(chat)))
             for topic in self.topic_rows:
                 unread = topic.get('unread_count', 0)
-                label = topic['title'] + (f' [{unread}]' if unread else '')
+                label = topic['title']
                 if topic.get('closed'):
                     label += ' · ' + tr('Tema cerrado')
+                label += (f'  [{unread}]' if unread else '') + pending_badges(topic)
                 children.append(self.button(label, lambda item=topic: self.open_chat(chat, item)))
             if error:
                 children += [self.label(error, 10, MUTED), self.button(tr('Reintentar'), lambda: self.open_topics(chat, cursor))]
@@ -1811,6 +1860,11 @@ class TgAsciiWatch(toga.App):
                 pieces.append(describe(self.label(clock, 9, MUTED), ', '.join(status_words)))
             background = self.colour(PANEL if bubbles and not large else BG)
             column = toga.Box(children=pieces, style=Pack(direction='column', flex=1, background_color=background, padding=4))
+            if bubbles and not large and not message.get('service') and message.get('kind') != 'sticker':
+                role = 'bubble_out' if message.get('out') else 'bubble_in'
+                paint = self.look.get('gradients', {}).get(role)
+                if paint:
+                    watch_gradient(column, paint, pieces[:-1] if show_details else pieces)
             if self.open_kind == 'group' and not message.get('out') and last and message.get('sender_id') is not None:
                 children.append(toga.Box(children=[self.sender_picture(message, pictures), column], style=Pack(
                     direction='row', align_items='end', background_color=background, margin_bottom=3)))

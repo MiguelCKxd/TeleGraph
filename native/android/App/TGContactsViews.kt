@@ -481,7 +481,7 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                         }
                     }
                     TGModernPrimaryButton({ model.newGroup() }, Modifier.fillMaxWidth(), enabled = chosen.isNotEmpty()) {
-                        Text(store.t("Nuevo grupo con seleccionados"), style = theme.style(TGTextStyle.HEADLINE, color = theme.background))
+                        Text(store.t("Nuevo grupo con seleccionados"), style = theme.style(TGTextStyle.HEADLINE, color = theme.accentInk))
                     }
                     TextButton({
                         store.sharing.show(TGShareRequest.Contacts(chosen.sorted()))
@@ -649,8 +649,8 @@ internal fun TGContactFormSheet(store: TGStore, form: TGContactForm, modern: Boo
                     }
                     problem?.let { Text(it, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.danger)) }
                     TGModernPrimaryButton(submit, Modifier.fillMaxWidth(), enabled = ready) {
-                        if (busy) CircularProgressIndicator(color = theme.background, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
-                        else Text(action, style = theme.style(TGTextStyle.HEADLINE, color = theme.background))
+                        if (busy) CircularProgressIndicator(color = theme.accentInk, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                        else Text(action, style = theme.style(TGTextStyle.HEADLINE, color = theme.accentInk))
                     }
                 }
             }

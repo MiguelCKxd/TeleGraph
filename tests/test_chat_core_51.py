@@ -402,7 +402,7 @@ class ChatList(IsolatedAsyncioTestCase):
         core.remember_preview(-1005, message(7))
         self.assertEqual(core.chat_json(group)['author'], 'Ana')  # the converted sender's name without facts
 
-    async def test_reading_a_chat_clears_its_badges_and_each_account_keeps_its_own(self):
+    async def test_reading_history_clears_mentions_but_not_unseen_reactions(self):
         core = self.core
         core.chats = [Chat(-1005, 'Club', unread=3, kind='group', entity=channel(megagroup=True))]
         core.dialog_badges()[-1005] = (1, 4)
@@ -416,7 +416,7 @@ class ChatList(IsolatedAsyncioTestCase):
             await core.api_open(-1005, read=False)
             self.assertEqual(core.dialog_badges(), {-1005: (1, 4)})  # a preview reads nothing
             await core.api_read(-1005)
-        self.assertEqual(core.dialog_badges(), {})
+        self.assertEqual(core.dialog_badges(), {-1005: (0, 4)})
 
     def test_the_archive_summary_follows_the_list(self):
         core = self.core

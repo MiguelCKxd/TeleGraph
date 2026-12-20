@@ -60,6 +60,8 @@ data class TGPresentation(
     /** The list's header action: the menu «≡», or «✎» for a new chat beside «⋯». */
     val primaryAction: String = "menu",
     val listTitle: String = "",
+    val listTitleMode: String = "app",
+    val listStatus: Boolean = true,
     val headerAlignment: String = "left",
     val showOnline: Boolean = true,
     /** «+-- Title --+», «> item» and «## Section»; off, the plain words. */
@@ -67,6 +69,7 @@ data class TGPresentation(
     /** dashed, solid or none. */
     val separators: String = "dashed",
     val separatorInset: Int = 0,
+    val separatorIntensity: Int = 10,
     val rowHeight: Int = 0,
     val avatarSize: Int = 0,
     val previewLines: Int = 2,
@@ -83,6 +86,7 @@ data class TGPresentation(
     val classicChatSearch: Boolean = false,
     val formatPosition: String = "below",
     val formatVisibility: String = "selection",
+    val chatTopGradient: Boolean = false,
     val topGradient: Boolean = false,
     val pinnedBackground: Boolean = false,
     val telegramBlur: Boolean = false,
@@ -129,9 +133,12 @@ data class TGPresentation(
             fun color(key: String) = (lookup(source, key) as? String)?.takeIf { it.length == 7 }?.let(TGTheme::hex)
             return TGPresentation(
                 controls = string("controls", base.controls), primaryAction = string("primary_action", base.primaryAction),
+                listTitleMode = string("list_title_mode", if (string("list_title", "").isEmpty()) "app" else "custom"),
+                listStatus = flag("list_status", true),
                 listTitle = string("list_title", ""), headerAlignment = string("header_alignment", base.headerAlignment),
                 showOnline = flag("show_online", true), textDecoration = flag("text_decoration", true),
                 separators = string("separators", base.separators), separatorInset = number("separator_inset", 0),
+                separatorIntensity = number("separator_intensity", 10).coerceIn(0, 100),
                 rowHeight = number("row_height", 0), avatarSize = number("avatar_size", 0),
                 previewLines = number("preview_lines", 2).coerceIn(1, 4), listAvatars = flag("list_avatars", true),
                 listTimes = flag("list_times", true), listBadges = flag("list_badges", true),
@@ -147,6 +154,7 @@ data class TGPresentation(
                 classicChatSearch = flag("classic_chat_search", false),
                 formatPosition = string("format_position", base.formatPosition),
                 formatVisibility = string("format_visibility", base.formatVisibility),
+                chatTopGradient = flag("chat_top_gradient", false),
                 topGradient = flag("top_gradient", false), pinnedBackground = flag("pinned_background", false),
                 telegramBlur = flag("telegram_blur", false), peerColors = flag("peer_colors", true),
                 tabStyle = string("tab_style", "current"), tabOrder = string("tab_order", ""),
@@ -173,6 +181,9 @@ internal fun lookup(source: Any?, key: String): Any? = when (source) {
     is org.json.JSONObject -> source.opt(key).takeUnless { it == org.json.JSONObject.NULL }
     else -> null
 }
+
+internal fun Modifier.tgAccentFill(theme: TGTheme, fallback: Color = theme.strong): Modifier =
+    theme.accentPaint?.let { background(it.brush) } ?: background(fallback)
 
 internal fun Color.readableOver(fill: Color): Boolean {
     val a = luminance() + 0.05f
@@ -225,6 +236,9 @@ data class TGTheme(
     /** «Color de burbujas recibidas / enviadas», or null for the design's own. */
     val bubbleIn: Color? = null,
     val bubbleOut: Color? = null,
+    val accentPaint: LocalGradient? = null,
+    val incomingPaint: LocalGradient? = null,
+    val outgoingPaint: LocalGradient? = null,
     // The native designs' own options (native_ui.NATIVE_OPTIONS).
     val translucent: Boolean = false,
     val closePicker: Boolean = true,
@@ -261,10 +275,19 @@ data class TGTheme(
     val title: Color get() = presentation.titleColor ?: strong
     val secondary: Color get() = presentation.secondaryColor ?: muted
     val bar: Color get() = presentation.panelColor ?: panel
-    val separator: Color get() = presentation.separatorColor ?: line
+    val separator: Color get() = line
+    val chatSeparatorColor: Color get() = presentation.separatorColor ?: if (dark) Color.White else Color.Black
     val badge: Color get() = presentation.badgeColor ?: text
     val control: Color get() = presentation.controlColor ?: text
     val controlStrong: Color get() = presentation.controlColor ?: strong
+    val accentInk: Color get() = accentPaint?.ink ?: background
+
+    /** Store the brush with the theme. Scrolling and recomposition do not allocate stops. */
+    data class LocalGradient(val start: Color, val end: Color, val ink: Color) {
+        val brush = Brush.linearGradient(listOf(start, end))
+    }
+
+    fun bubblePaint(out: Boolean): LocalGradient? = if (out) outgoingPaint else incomingPaint
     val decorated: Boolean get() = presentation.textDecoration
 
     /** One «em» of the interface's text (the web's --size), for sizes the web gives in em. */
@@ -310,6 +333,7 @@ data class TGTheme(
 
     /** The text over a chosen bubble colour: black or white by its luminance, as app.js's --bubble-*-ink. */
     fun bubbleInk(out: Boolean): Color? {
+        bubblePaint(out)?.let { return it.ink }
         if (out) chatColors?.outgoingInk?.let { return it }
         return (if (out) bubbleOut else bubbleIn)?.let { if (it.luminance() > 0.179f) Color.Black else Color.White }
     }
@@ -332,6 +356,14 @@ data class TGTheme(
 
         fun from(look: Map<String, Any?>): TGTheme {
             val base = TGTheme()
+            fun paint(role: String): LocalGradient? {
+                val item = lookup(look["gradients"], role) ?: return null
+                fun stop(key: String) = (lookup(item, key) as? String)
+                    ?.takeIf { it.length == 7 && it.startsWith("#") && it.drop(1).toIntOrNull(16) != null }?.let(::hex)
+                return LocalGradient(stop("start") ?: return null, stop("end") ?: return null, stop("ink") ?: return null)
+            }
+            val incoming = paint("bubble_in")
+            val outgoing = paint("bubble_out")
             fun color(key: String, fallback: Color) = (look[key] as? String)?.let(::hex) ?: fallback
             return TGTheme(
                 background = color("bg", base.background),
@@ -364,8 +396,9 @@ data class TGTheme(
                 design = look["design"] as? String ?: "classic",
                 effects = TGEffects.from(look["effects"]),
                 bubbles = look["bubbles"] as? Boolean ?: false,
-                bubbleIn = (look["bubble_in"] as? String)?.takeIf { it.length == 7 }?.let(::hex),
-                bubbleOut = (look["bubble_out"] as? String)?.takeIf { it.length == 7 }?.let(::hex),
+                accentPaint = paint("accent"), incomingPaint = incoming, outgoingPaint = outgoing,
+                bubbleIn = incoming?.start ?: (look["bubble_in"] as? String)?.takeIf { it.length == 7 }?.let(::hex),
+                bubbleOut = outgoing?.start ?: (look["bubble_out"] as? String)?.takeIf { it.length == 7 }?.let(::hex),
                 translucent = lookup(look["native"], "material") == "translucent",
                 closePicker = lookup(look["native"], "close_picker") as? Boolean ?: true,
                 folderTags = lookup(look["native"], "folder_tags") as? Boolean ?: false,

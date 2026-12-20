@@ -359,7 +359,7 @@ internal fun TGProfileTab(store: TGStore, model: TGProfileModel, kind: String, m
         } finally { page.busy = false }
     }
     // 5.1: only when the page has nothing yet (it comes back from the model when the row scrolls into view again).
-    LaunchedEffect(model, kind) { if (!page.tried) load() }
+    LaunchedEffect(model, kind, page.tried) { if (!page.tried) load() }
     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items.forEach { row ->
             fun text(key: String) = if (row.isNull(key)) "" else row.optString(key)
@@ -542,6 +542,7 @@ internal fun TGCardHead(store: TGStore, chat: TGChat, profile: TGProfile?, name:
             }
             if (status.isNotBlank()) Text(status, style = theme.small(0.9f, ink.copy(alpha = 0.8f)))
             profile?.savedMusic?.let { song -> TGTrackRow(store, song, color = ink) { tools.model.playingMusic = song } }
+            if (profile?.isSelf == true) TGAddProfileMusic(tools.model, modern)
             if (profile?.mainApp == true || chat.mainApp) TGMainAppShortcut(store, chat, modern)
             if (modern && !profile?.badges.isNullOrEmpty()) Text(profile!!.badges.joinToString(" · ") { store.t(it) }, style = theme.small(0.85f, ink))
         }

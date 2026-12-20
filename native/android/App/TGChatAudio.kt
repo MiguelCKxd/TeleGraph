@@ -42,6 +42,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -302,11 +303,20 @@ internal class TGChatAudio(private val context: Context? = null, private val wor
         publish()
     }
 
-    suspend fun observe() {
+    suspend fun observe(onStarted: (Track) -> Unit = {}) {
+        var reported: Track? = null
         while (track != null) {
             val current = player
             if (current != null && ready && playing) {
-                updatePlayer(current) { elapsed = currentPosition / 1000f }
+                updatePlayer(current) {
+                    elapsed = currentPosition / 1000f
+                    val item = track
+                    if (item != null && item != reported && message?.voice == true && message?.mediaUnread == true &&
+                        !waiting && isPlaying && elapsed > 0) {
+                        reported = item
+                        onStarted(item)
+                    }
+                }
             }
             delay(200)
         }
@@ -401,7 +411,10 @@ internal fun TGChatAudioProvider(store: TGStore, content: @Composable () -> Unit
         }
     }
     LaunchedEffect(audio, active) { if (!active) audio.stop() }
-    LaunchedEffect(audio, audio.track) { audio.observe() }
+    LaunchedEffect(audio, audio.track) {
+        val account = shell.account
+        audio.observe { item -> store.conversation.played(item.peer, item.message, account) }
+    }
     CompositionLocalProvider(LocalTGChatAudio provides audio, content = content)
 }
 
@@ -448,11 +461,22 @@ internal fun TGChatAudioControls(store: TGStore, peer: Long, message: TGMessage,
         }
         val text = if (failed) store.t("Media unavailable.")
             else audioTime(elapsed) + if (duration > 0) " / " + audioTime(duration) else ""
-        Text(text, style = theme.small(0.85f, ink).copy(fontFamily = FontFamily.Monospace))
+        Text(text + if (message.voice && message.mediaUnread) " •" else "",
+            style = theme.small(0.85f, ink).copy(fontFamily = FontFamily.Monospace))
         if (message.voice || message.round) {
             if (!(active && !failed && duration > 0)) Spacer(Modifier.weight(1f))
             TGTranscribeButton(store, message, ink, modern)
         }
+    }
+    if (active && message.profileSong && store.chats.state.value.chat(peer)?.kind != "secret") {
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        var saving by remember(track) { mutableStateOf(false) }
+        TextButton({
+            if (!saving) {
+                saving = true
+                scope.launch { try { store.saveProfileSong(peer, message) } finally { saving = false } }
+            }
+        }, enabled = !saving) { Text(store.t("Add to profile"), style = theme.small(.9f, ink)) }
     }
     AnimatedVisibility(message.transcriptOpen) { TGTranscript(store, message, ink) }
     }

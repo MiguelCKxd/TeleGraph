@@ -19,6 +19,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import org.json.JSONObject
 
+private val TGState.headingAccount: TGAccount?
+    get() = if (locked) null else accounts.firstOrNull { it.current && it.key == account }
+
+internal fun TGState.listHeading(store: TGStore, theme: TGTheme): String =
+    when (theme.presentation.listTitleMode) {
+        "chats" -> store.t("Chats")
+        "account" -> headingAccount?.takeIf { it.alias.isNotEmpty() || it.label.isNotEmpty() }?.title ?: theme.name
+        "custom" -> theme.presentation.listTitle.ifEmpty { theme.name }
+        else -> theme.name
+    }
+
+internal fun TGState.listHeadingStatus(theme: TGTheme): TGEmojiStatus? =
+    if (theme.presentation.listStatus) headingAccount?.emojiStatus else null
+
 internal enum class TGHeaderAction(val label: String, val icon: ImageVector) {
     Edit("Editar", TGModernIcons.Checklist),
     Stories("Stories", TGModernIcons.Stories),

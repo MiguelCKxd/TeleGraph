@@ -905,7 +905,7 @@ private fun TGScheduleSheet(
                     }
                     TGModernPrimaryButton(go, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp).heightIn(min = 48.dp),
                         enabled = ready) {
-                        Text(action, style = theme.style(TGTextStyle.HEADLINE, color = theme.background))
+                        Text(action, style = theme.style(TGTextStyle.HEADLINE, color = theme.accentInk))
                     }
                 }
             }

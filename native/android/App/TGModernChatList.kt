@@ -244,7 +244,6 @@ internal val TGTheme.modernSheetShape: Shape @Composable
     get() = if (menuRadius > 0) RoundedCornerShape(topStart = menuRadius.dp, topEnd = menuRadius.dp) else BottomSheetDefaults.ExpandedShape
 internal val TGTheme.modernBubbleShape get() = RoundedCornerShape(if (bubbleRadius > 0) bubbleRadius.dp else 18.dp)
 /** The list title: «List title» or the app's name. */
-private val TGTheme.listTitle get() = presentation.listTitle.ifEmpty { name }
 /** Badges: «Badge colour», or the accent. */
 internal val TGTheme.modernBadge get() = presentation.badgeColor ?: strong
 /** A row's height: «Row height» when taller, and room for «Preview lines». 5.0.1.1: «Lista de chats compacta»
@@ -801,7 +800,9 @@ private fun TGModernListBar(
                     } else Spacer(Modifier.size(12.dp))
                     val connecting = state.connection.isNotEmpty() && state.connection != "online"
                     Column(Modifier.weight(1f), horizontalAlignment = if (centred) Alignment.CenterHorizontally else Alignment.Start) {
-                        Text(if (archive) store.t("Archivados") else theme.listTitle, modifier = Modifier.semantics { heading() },
+                        TGInlineLabel(store, if (archive) store.t("Archivados") else state.listHeading(store, theme),
+                            status = if (archive) null else state.listHeadingStatus(theme), account = state.account,
+                            modifier = Modifier.semantics { heading() },
                             style = theme.style(TGTextStyle.TITLE3, color = theme.title).copy(fontWeight = theme.titleWeight)
                                 .let { if (theme.presentation.headerFontSize > 0) it.copy(fontSize = theme.presentation.headerFontSize.sp) else it },
                             maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
@@ -1285,7 +1286,7 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
                 shadowElevation = 12.dp.toPx() * lift
             }
             .background(if (selected) theme.selected else if (lifted) theme.panel else Color.Transparent)
-            .then(if (lifted) Modifier else Modifier.tgSeparator(theme, if (look.separators == "none") "none" else "solid",
+            .then(if (lifted) Modifier else Modifier.tgChatSeparator(theme,
                 if (look.separatorInset > 0) look.separatorInset.dp else if (look.listAvatars) avatar + 24.dp else 12.dp))
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1437,7 +1438,7 @@ private fun TGModernArchiveRow(store: TGStore, summary: TGArchiveSummary, modifi
         modifier
             .fillMaxWidth()
             .heightIn(min = theme.modernRowHeight)
-            .tgSeparator(theme, if (look.separators == "none") "none" else "solid",
+            .tgChatSeparator(theme,
                 if (look.separatorInset > 0) look.separatorInset.dp else if (look.listAvatars) avatar + 24.dp else 12.dp)
             .padding(horizontal = 12.dp)
             .semantics(mergeDescendants = true) { role = Role.Button },
@@ -1717,8 +1718,8 @@ private fun TGModernNewChatSheet(store: TGStore, onDismiss: () -> Unit, open: (T
                 )
                 Text(store.t("Introduce un @usuario o telefono internacional."), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.muted))
                 TGModernPrimaryButton(go, enabled = ready) {
-                    if (busy) CircularProgressIndicator(color = theme.background, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
-                    else Text(store.t("Continuar"), style = theme.style(TGTextStyle.HEADLINE, color = theme.background))
+                    if (busy) CircularProgressIndicator(color = theme.accentInk, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                    else Text(store.t("Continuar"), style = theme.style(TGTextStyle.HEADLINE, color = theme.accentInk))
                 }
             }
         }
@@ -1765,7 +1766,7 @@ private fun TGModernFloatingButton(icon: ImageVector, label: String, moveLabel: 
                 .shadow(if (lifted) 16.dp else 8.dp, CircleShape)
                 .tgButtonEffects(theme, CircleShape)
                 .clip(CircleShape)
-                .background(theme.controlStrong)
+                .tgAccentFill(theme, theme.controlStrong)
                 .clickable(enabled = visible, role = Role.Button, onClickLabel = label) { action() }
                 // 5.1: the corners are counted from the start side and the button is placed mirrored in right-to-left
                 // layouts, so it moved against the finger there; the finger's sideways move is mirrored too.
@@ -1804,7 +1805,7 @@ private fun TGModernFloatingButton(icon: ImageVector, label: String, moveLabel: 
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, null, tint = theme.background, modifier = Modifier.size(24.dp))
+            Icon(icon, null, tint = theme.accentInk, modifier = Modifier.size(24.dp))
         }
     }
 }

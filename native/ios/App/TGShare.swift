@@ -30,6 +30,7 @@ public struct TGForumTopic: Identifiable, Hashable, Sendable {
     public var title: String
     public var closed = false, hidden = false, pinned = false
     public var unread = 0
+    public var reactions = 0
     /// Its colour (0xRRGGBB) and, when it has one, the custom emoji it shows instead of «#».
     public var iconColor: Int?
     public var iconEmoji: String?
@@ -50,6 +51,7 @@ public struct TGForumTopic: Identifiable, Hashable, Sendable {
         hidden = flag("hidden")
         pinned = flag("pinned")
         unread = Int(value?["unread_count"]?.int ?? 0)
+        reactions = max(0, Int(value?["reactions"]?.int ?? 0))
         iconColor = value?["icon_color"]?.int.map { Int($0) }
         iconEmoji = value?["icon_document"]?.string ?? value?["icon_emoji_id"]?.string ?? value?["icon_emoji_id"]?.int.map(String.init)
         canSend = value?["can_send"]?.bool ?? true

@@ -35,7 +35,7 @@ struct CMTime {
     var seconds: Double
     var preferredTimescale: Int = 1000
 }
-enum Status { case readyToPlay, failed, paused, waitingToPlayAtSpecifiedRate }
+enum Status { case readyToPlay, failed, paused, playing, waitingToPlayAtSpecifiedRate }
 final class AVPlayerItem {
     var duration = CMTime(seconds: 30)
     var forwardPlaybackEndTime = CMTime.zero
@@ -126,6 +126,13 @@ audio.toggle(first, url: path, duration: 30) // voice message
 precondition(audio.playing && audio.floatingNote(inline: nil) == nil)
 audio.stop()
 precondition(audio.player == nil && audio.floatingNote(inline: nil) == nil)
+audio.toggle(second, url: path, duration: 90, song: "Song", canAddSong: true)
+precondition(audio.canAddSong && audio.player?.rate == 1 && audio.rate == 1)
+audio.nextSpeed()
+precondition(audio.rate == 1)
+audio.toggle(first, url: path, duration: 30)
+precondition(!audio.canAddSong && audio.song == nil && audio.player?.rate == 1.5)
+audio.stop()
 
 var corner = TGNoteDock(right: true)
 let chat = CGRect(x: 70, y: 120, width: 220, height: 330)

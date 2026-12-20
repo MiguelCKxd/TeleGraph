@@ -374,7 +374,7 @@ internal fun TGVoiceSheet(store: TGStore, conversation: TGConversationState, mod
                                     Text(store.t("Stop"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
                                 }
                                 TGModernPrimaryButton(sendNow, Modifier.weight(1f)) {
-                                    Text(store.t("Enviar"), style = theme.style(TGTextStyle.HEADLINE, color = theme.background))
+                                    Text(store.t("Enviar"), style = theme.style(TGTextStyle.HEADLINE, color = theme.accentInk))
                                 }
                             }
                             TGVoicePhase.RECORDED -> {
@@ -382,7 +382,7 @@ internal fun TGVoiceSheet(store: TGStore, conversation: TGConversationState, mod
                                     Text(store.t("Record again"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
                                 }
                                 TGModernPrimaryButton(sendNow, Modifier.weight(1f)) {
-                                    Text(store.t("Enviar"), style = theme.style(TGTextStyle.HEADLINE, color = theme.background))
+                                    Text(store.t("Enviar"), style = theme.style(TGTextStyle.HEADLINE, color = theme.accentInk))
                                 }
                             }
                             TGVoicePhase.SAVING, TGVoicePhase.SENDING ->

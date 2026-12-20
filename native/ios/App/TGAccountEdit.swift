@@ -252,6 +252,7 @@ struct TGAccountEditScreen: View {
                         }
                     }
                     channelRow
+                    TGAddProfileMusic(store: store) {}
                     Button { automation = true } label: {
                         row("wand.and.stars", .purple, t("Chat automation"),
                             value: model.details?["automation"]?["name"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? t("Off"))

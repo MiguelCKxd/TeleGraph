@@ -221,6 +221,9 @@ internal fun TGForumScreen(store: TGStore, chats: TGChatsState, seed: TGChat, op
                                     Text("⌖", style = theme.small(1f, theme.muted),
                                         modifier = Modifier.semantics { contentDescription = store.t("Fijar") })
                                 }
+                                if (topic.reactions > 0) {
+                                    Text("♡" + topic.reactions, style = theme.small(0.85f, theme.controlStrong))
+                                }
                                 if (topic.unread > 0) {
                                     Text(topic.unread.toString(), style = theme.small(0.85f, theme.background).copy(fontWeight = FontWeight.Bold),
                                         modifier = Modifier.background(theme.strong).padding(horizontal = theme.emDp(0.4f)))
@@ -358,6 +361,9 @@ internal fun TGModernForumScreen(store: TGStore, chats: TGChatsState, seed: TGCh
                                     }
                                     if (topic.pinned) {
                                         Icon(TGModernIcons.Pin, store.t("Fijar"), tint = theme.secondary, modifier = Modifier.size(16.dp))
+                                    }
+                                    if (topic.reactions > 0) {
+                                        Text("♡" + topic.reactions, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.controlStrong))
                                     }
                                     if (topic.unread > 0) {
                                         Text(topic.unread.toString(), style = theme.style(TGTextStyle.FOOTNOTE, bold = true, color = theme.background),
@@ -510,8 +516,8 @@ internal fun TGTopicPromptSheet(store: TGStore, prompt: TGTopicPrompt, modern: B
                     }
                     problem?.let { Text(it, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.danger)) }
                     TGModernPrimaryButton(submit, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = ready) {
-                        if (busy) CircularProgressIndicator(color = theme.background, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
-                        else Text(store.t(if (deleting) "Eliminar tema" else "Save"), style = theme.style(TGTextStyle.HEADLINE, color = theme.background))
+                        if (busy) CircularProgressIndicator(color = theme.accentInk, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                        else Text(store.t(if (deleting) "Eliminar tema" else "Save"), style = theme.style(TGTextStyle.HEADLINE, color = theme.accentInk))
                     }
                 }
             }

@@ -57,6 +57,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
@@ -124,6 +126,24 @@ fun Modifier.tgSeparator(theme: TGTheme, style: String = theme.presentation.sepa
             pathEffect = if (style == "dashed") PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx())) else null)
     }
 
+/** Local to the chat list. Draw on the last pixel without adding a component or intercepting touches. */
+fun Modifier.tgChatSeparator(theme: TGTheme, inset: Dp): Modifier {
+    val look = theme.presentation
+    if (look.separators == "none" || look.separatorIntensity == 0) return this
+    val color = theme.chatSeparatorColor.copy(alpha = look.separatorIntensity / 100f)
+    return drawWithCache {
+        val rtl = layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl
+        val y = size.height - 0.5f
+        val margin = inset.toPx().coerceIn(0f, size.width)
+        val start = Offset(if (rtl) size.width - margin else margin, y)
+        val end = Offset(if (rtl) 0f else size.width, y)
+        val dots = if (look.separators == "dashed") PathEffect.dashPathEffect(floatArrayOf(0.01f, 2.dp.toPx())) else null
+        onDrawBehind {
+            if (margin < size.width) drawLine(color, start, end, strokeWidth = 1f, cap = StrokeCap.Round, pathEffect = dots)
+        }
+    }
+}
+
 /** A solid 1 px line along the top edge (sheets, composer, section titles). */
 fun Modifier.tgTopLine(color: Color): Modifier = drawBehind {
     drawLine(color, Offset(0f, 0.5.dp.toPx()), Offset(size.width, 0.5.dp.toPx()), strokeWidth = 1.dp.toPx())
@@ -145,10 +165,11 @@ fun TGControlFace(text: String, color: Color, symbol: String? = null, bold: Bool
         theme.presentation.controls == "brackets" -> {
             // Symbol buttons ([≡], [<]) sit tight; words get the space of «[ Text ]».
             val gap = if (symbol != null && text == symbol) "" else " "
+            val bracket = if (bold && color == theme.accentPaint?.ink) color else theme.muted
             Text(buildAnnotatedString {
-                withStyle(SpanStyle(color = theme.muted, fontWeight = FontWeight.Normal)) { append("[$gap") }
+                withStyle(SpanStyle(color = bracket, fontWeight = FontWeight.Normal)) { append("[$gap") }
                 append(text)
-                withStyle(SpanStyle(color = theme.muted, fontWeight = FontWeight.Normal)) { append("$gap]") }
+                withStyle(SpanStyle(color = bracket, fontWeight = FontWeight.Normal)) { append("$gap]") }
             }, style = style, maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
         }
         else -> Text(text, style = style, maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
@@ -175,13 +196,15 @@ fun TGButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val press by animateFloatAsState(if (pressed) 1f else 0f, theme.spring(), label = "press")
+    val paint = theme.accentPaint?.takeIf { primary && !danger }
     Box(
         modifier
             .defaultMinSize(minWidth = theme.presentation.buttonHeight.dp, minHeight = theme.presentation.buttonHeight.dp)
             .alpha(if (enabled) 1f else 0.45f)
             .tgButtonEffects(theme, theme.buttonShape)
             .clip(theme.buttonShape)
-            .background(theme.selected.copy(alpha = press))
+            .then(if (paint != null) Modifier.background(paint.brush).background(paint.ink.copy(alpha = 0.1f * press))
+                else Modifier.background(theme.selected.copy(alpha = press)))
             .then(if (onLongClick == null) Modifier.clickable(interaction, indication = null, enabled = enabled, role = Role.Button,
                 onClickLabel = label, onClick = onClick)
             else Modifier.combinedClickable(interaction, indication = null, enabled = enabled, onClickLabel = label, role = Role.Button,
@@ -192,7 +215,7 @@ fun TGButton(
     ) {
         TGControlFace(text, when {
             danger -> theme.danger
-            primary -> theme.controlStrong
+            primary -> paint?.ink ?: theme.controlStrong
             else -> theme.control
         }, symbol, bold = primary)
     }
@@ -223,13 +246,18 @@ fun TGToggle(checked: Boolean, label: String, enabled: Boolean = true, onChange:
 // ---- bars
 
 /** A bar (`.bar`): the panel colour (or «Panel colour»), a line underneath, «[<] Title … [≡]». */
+internal fun Modifier.tgChatHeaderShade(theme: TGTheme): Modifier =
+    background(androidx.compose.ui.graphics.Brush.verticalGradient(
+        listOf(theme.bar.copy(alpha = 0.94f), theme.bar.copy(alpha = 0.72f), theme.bar.copy(alpha = 0f))))
+
 @Composable
-fun TGBar(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+fun TGBar(modifier: Modifier = Modifier, chat: Boolean = false, content: @Composable RowScope.() -> Unit) {
     val theme = LocalTGTheme.current
     Row(
         modifier
             .fillMaxWidth()
-            .background(theme.fill(theme.bar))
+            .then(if (chat && theme.presentation.chatTopGradient) Modifier.tgChatHeaderShade(theme)
+                  else Modifier.background(theme.fill(theme.bar)))
             .tgSeparator(theme, "solid", color = theme.line)
             .heightIn(min = theme.emDp(3f).coerceAtLeast(48.dp))
             .padding(horizontal = theme.emDp(0.6f), vertical = theme.emDp(0.2f)),
@@ -242,7 +270,7 @@ fun TGBar(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Uni
 /** A bar's title: «Title colour», «Title weight», «Header size» and «Header alignment». */
 @Composable
 fun RowScope.TGBarTitle(text: String, sub: String? = null, subColor: Color? = null, modifier: Modifier = Modifier,
-                        labelStore: TGStore? = null, chat: TGChat? = null, titleColor: Color? = null, leading: (@Composable () -> Unit)? = null) {
+                        labelStore: TGStore? = null, chat: TGChat? = null, titleColor: Color? = null, status: TGEmojiStatus? = null, leading: (@Composable () -> Unit)? = null) {
     val theme = LocalTGTheme.current
     val center = theme.presentation.headerAlignment == "center"
     Row(Modifier.weight(1f).then(modifier).semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically,
@@ -254,7 +282,7 @@ fun RowScope.TGBarTitle(text: String, sub: String? = null, subColor: Color? = nu
         Column(horizontalAlignment = if (center) Alignment.CenterHorizontally else Alignment.Start) {
             Row(verticalAlignment = Alignment.CenterVertically) {
             if (labelStore != null) TGVerificationIcon(labelStore, chat?.verificationIcon)
-            TGInlineLabel(labelStore, text, chat?.nameEmoji.orEmpty(), chat?.emojiStatus, style = theme.style(TGTextStyle.BODY, color = titleColor ?: theme.title).copy(fontWeight = theme.titleWeight,
+            TGInlineLabel(labelStore, text, chat?.nameEmoji.orEmpty(), chat?.emojiStatus ?: status, style = theme.style(TGTextStyle.BODY, color = titleColor ?: theme.title).copy(fontWeight = theme.titleWeight,
                 fontSize = theme.sized(theme.presentation.headerFontSize, theme.barEm.sp)),
                 maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
             }

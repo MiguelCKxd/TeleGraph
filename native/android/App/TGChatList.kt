@@ -581,7 +581,8 @@ private fun TGChatListScreen(
                 TGBar {
                     if (close != null) TGSymbolButton("<", store.t("Volver"), close)
                     if (controls != null && !selection.active) TGHeaderButtons(store, controls, leading = true)
-                    TGBarTitle(if (archive) store.t("Archivados") else theme.presentation.listTitle.ifEmpty { theme.name })
+                    TGBarTitle(if (archive) store.t("Archivados") else state.listHeading(store, theme),
+                        labelStore = store, status = if (archive) null else state.listHeadingStatus(theme))
                     if (!archive) {
                         TGConnectionStatus(store, state.connection) { scope.launch { store.chats.reconnect() } }
                         if (controls != null && !selection.active) TGHeaderButtons(store, controls, leading = false)
@@ -806,7 +807,7 @@ private fun TGListMenu(store: TGStore, open: (TGRoute) -> Unit, compose: () -> U
         store.launch(work)
     }
     var choosingDesign by remember { mutableStateOf(false) }
-    TGSheet(onDismiss, sheet, theme.presentation.listTitle.ifEmpty { theme.name }) {
+    TGSheet(onDismiss, sheet, store.state.value.listHeading(store, theme)) {
         if (choosingDesign) {
             TGDesign.BUILTIN.forEach { design ->
                 TGSheetItem((if (design.id == theme.design) "[x] " else "[ ] ") + store.t(design.name)) {
@@ -1163,7 +1164,7 @@ fun TGChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier: Modif
                 shadowElevation = 10.dp.toPx() * lift
             }
             .background(if (lifted || pressed) theme.selected else Color.Transparent)
-            .tgSeparator(theme, look.separators, if (look.separatorInset > 0) look.separatorInset.dp
+            .tgChatSeparator(theme, if (look.separatorInset > 0) look.separatorInset.dp
                 else if (look.listAvatars) avatarSize + theme.emDp(1.3f) else theme.emDp(0.7f))
             .padding(horizontal = theme.emDp(0.7f), vertical = 2.dp * look.listScale),
         horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.6f)),
@@ -1311,7 +1312,7 @@ private fun TGArchiveRow(store: TGStore, summary: TGArchiveSummary, modifier: Mo
         modifier
             .fillMaxWidth()
             .heightIn(min = theme.modernRowHeight)
-            .tgSeparator(theme, look.separators, if (look.separatorInset > 0) look.separatorInset.dp
+            .tgChatSeparator(theme, if (look.separatorInset > 0) look.separatorInset.dp
                 else if (look.listAvatars) avatarSize + theme.emDp(1.3f) else theme.emDp(0.7f))
             .padding(horizontal = theme.emDp(0.7f), vertical = 2.dp * look.listScale)
             .semantics(mergeDescendants = true) { role = Role.Button },

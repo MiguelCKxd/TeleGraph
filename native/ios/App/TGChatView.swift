@@ -185,6 +185,7 @@ private struct TGDownButton: View {
     let busy: Bool
     /// 5.1: messages that came in below while reading history, on the button as Telegram's.
     var count = 0
+    var reaction = false
     let action: () -> Void
     @Environment(\.tgTheme) private var theme
 
@@ -195,9 +196,9 @@ private struct TGDownButton: View {
                     Text(verbatim: count > 999 ? "999+" : "\(count)")
                         .font(theme.modern ? .system(size: 12, weight: .semibold) : theme.ems(0.75, bold: true))
                         .monospacedDigit()
-                        .foregroundStyle(theme.background)
+                        .foregroundStyle(reaction ? Color.white : theme.background)
                         .padding(.horizontal, 6).frame(minWidth: 20, minHeight: 20)
-                        .background(theme.strong, in: Capsule())
+                        .background(reaction ? Color.blue : theme.strong, in: Capsule())
                         .offset(y: theme.modern ? 2 : 0)
                         .allowsHitTesting(false)
                         .transition(.scale.combined(with: .opacity))
@@ -214,7 +215,7 @@ private struct TGDownButton: View {
                     if busy {
                         ProgressView().tint(theme.controlStrong)
                     } else {
-                        Image(systemName: "chevron.down").font(.system(size: 16, weight: .semibold))
+                        Image(systemName: reaction ? "heart" : "chevron.down").font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(theme.controlStrong)
                     }
                 }
@@ -227,12 +228,183 @@ private struct TGDownButton: View {
             .padding(12)
             .accessibilityLabel(label)
         } else {
-            TGButton("v", label: label, action: action)
+            TGButton(reaction ? "♡" : "v", label: label, action: action)
                 .opacity(busy ? 0 : 1)
                 .overlay { if busy { TGSpinner(color: theme.muted, size: 0.85) } }
                 .background(theme.bar)
                 .padding(theme.emLength(0.6))
         }
+    }
+}
+
+/// Only unread reaction chips participate in visibility tracking. A lazy row's
+/// appearance is not proof that the reaction at the end of the row is on screen.
+@available(iOS 17.0, *)
+@MainActor private final class TGReactionViewport: ObservableObject {
+    @Published private(set) var exposed: Set<Int64> = []
+    @Published private(set) var busy = false
+    private var sources: [UUID: Int64] = [:]
+    private var request: Task<Void, Never>?
+    private var token = UUID()
+    private var attempted: Set<Int64> = []
+
+    func update(_ key: UUID, _ id: Int64?) {
+        guard sources[key] != id else { return }
+        sources[key] = id
+        let now = Set(sources.values)
+        if now != exposed {
+            attempted.formIntersection(now)
+            exposed = now
+        }
+    }
+
+    func submit(_ action: TGConversation.ReactionRead, to conversation: TGConversation) {
+        guard !busy else { return }
+        let ids = exposed.subtracting(attempted)
+        if action == .seen {
+            guard !ids.isEmpty else { return }
+            // No retry loop if the connection drops. A fresh exposure retries.
+            attempted.formUnion(ids)
+        } else {
+            attempted.removeAll()
+        }
+        let key = UUID()
+        token = key
+        busy = true
+        request = Task { [weak self, weak conversation] in
+            await conversation?.readReactions(action, ids: ids)
+            guard let self, self.token == key else { return }
+            self.request = nil
+            self.busy = false
+        }
+    }
+
+    func stop() {
+        token = UUID()
+        request?.cancel()
+        request = nil
+        attempted.removeAll()
+        busy = false
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGReactionViewportKey: EnvironmentKey {
+    static let defaultValue: TGReactionViewport? = nil
+}
+
+@available(iOS 17.0, *)
+private extension EnvironmentValues {
+    var tgReactionViewport: TGReactionViewport? {
+        get { self[TGReactionViewportKey.self] }
+        set { self[TGReactionViewportKey.self] = newValue }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGReactionMarker: View {
+    let id: Int64
+    @Environment(\.tgReactionViewport) private var viewport
+    @State private var key = UUID()
+
+    var body: some View {
+        Color.clear
+            .onGeometryChange(for: Bool.self) { proxy in
+                guard let visible = proxy.bounds(of: .scrollView), proxy.size.height > 0 else { return false }
+                let rect = CGRect(origin: .zero, size: proxy.size)
+                return rect.intersection(visible).height >= min(18, rect.height * 0.6)
+            } action: { shown in viewport?.update(key, shown ? id : nil) }
+            .onDisappear { viewport?.update(key, nil) }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGReactionExposure: ViewModifier {
+    let id: Int64
+    let unseen: Bool
+    @Environment(\.tgTheme) private var theme
+    @Environment(\.tgMenuPreview) private var preview
+    @State private var pulse = false
+
+    init(message: TGMessage) {
+        id = message.id
+        unseen = message.unseenReaction
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .background { if unseen && !preview { TGReactionMarker(id: id).id(id) } }
+            .scaleEffect(pulse ? 1.14 : 1)
+            .onChange(of: unseen) { before, after in
+                guard before, !after, !preview, !theme.reduceMotion else { return }
+                withAnimation(.easeOut(duration: 0.14)) { pulse = true }
+                completion: { withAnimation(.easeInOut(duration: 0.21)) { pulse = false } }
+            }
+    }
+}
+
+/// Keep scene phase, badge updates and exposure changes local to the floating
+/// buttons. They never invalidate the conversation list while it scrolls.
+@available(iOS 17.0, *)
+private struct TGReactionNavigation: View {
+    @ObservedObject var conversation: TGConversation
+    @ObservedObject var chats: TGChatList
+    @ObservedObject var viewport: TGReactionViewport
+    let settled: Bool
+    @State private var phase: ScenePhase = .inactive
+    @Environment(\.tgTheme) private var theme
+
+    private struct Batch: Equatable {
+        let account: String?
+        let peer: Int64?
+        let topic: Int64?
+        let revision: Int
+        let ids: Set<Int64>
+    }
+
+    var body: some View {
+        let store = conversation.store
+        let count = conversation.unreadReactionCount
+        let enabled = count > 0 && !conversation.loading && !conversation.finding && phase == .active
+        let ready = enabled && settled && !viewport.busy
+        let batch = Batch(account: conversation.account, peer: conversation.peer, topic: conversation.topic?.id,
+                          revision: conversation.focusRevision, ids: ready ? viewport.exposed : [])
+        ZStack {
+            if count > 0 && !conversation.finding {
+                TGDownButton(label: store.t("Next reaction"), busy: viewport.busy, count: count, reaction: true) {
+                    if enabled { viewport.submit(.next, to: conversation) }
+                }
+                .accessibilityHint(store.t("Unread reactions"))
+                .contextMenu {
+                    Button {
+                        viewport.submit(.all, to: conversation)
+                    } label: { Label(store.t("Mark all reactions as read"), systemImage: "checkmark.circle") }
+                }
+                .accessibilityAction(named: store.t("Mark all reactions as read")) {
+                    if enabled { viewport.submit(.all, to: conversation) }
+                }
+                .disabled(!enabled || viewport.busy)
+                .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .animation(theme.reduceMotion ? nil : theme.spring, value: count > 0)
+        .task(id: batch) {
+            guard !batch.ids.isEmpty else { return }
+            do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
+            guard !Task.isCancelled, batch.ids == viewport.exposed,
+                  conversation.focusRevision == batch.revision else { return }
+            viewport.submit(.seen, to: conversation)
+        }
+        .tgOnScenePhase(initial: true) { next in
+            phase = next
+            if phase != .active { viewport.stop() }
+        }
+        .onChange(of: conversation.peer) { viewport.stop() }
+        .onChange(of: conversation.account) { viewport.stop() }
+        .onChange(of: conversation.threadRoot) { viewport.stop() }
+        .onDisappear { viewport.stop() }
     }
 }
 
@@ -280,6 +452,7 @@ struct TGConversationList<Row: View>: View {
     /// 5.1: the day of the top message in view, shown over the list while the reader scrolls (iOS 18).
     @State private var motion = TGHistoryMotion()
     @State private var visible = TGVisibleRows()
+    @State private var reactionViewport = TGReactionViewport()
     @State private var topDay: String?
     @State private var showsDay = false
 
@@ -476,7 +649,16 @@ struct TGConversationList<Row: View>: View {
                                     .accessibilityAddTraits(.isHeader)
                                     .frame(maxWidth: .infinity).padding(.vertical, 6)
                             }
-                            row(lines.line(item))
+                            let line = lines.line(item)
+                            row(line)
+                                .background {
+                                    // Some old pages lack reaction chips, even when
+                                    // Telegram identifies a message as the next target.
+                                    if case .message(let message) = line,
+                                       message.unseenReaction, message.albumReactor.reactions.isEmpty {
+                                        TGReactionMarker(id: message.id)
+                                    }
+                                }
                                 .background(highlighted == item.id ? theme.selected : .clear)
                         }
                             .id(item.id)
@@ -496,6 +678,7 @@ struct TGConversationList<Row: View>: View {
                 .padding(padding)
                 .background { if #unavailable(iOS 18.0) { TGScrollProbe(box: probe) } }
             }
+            .environment(\.tgReactionViewport, reactionViewport)
             .id(rebuilt)
             .modifier(TGBottomAnchor(follow: sizeAnchor, legacy: legacyAnchor))
             .onAppear {
@@ -539,7 +722,9 @@ struct TGConversationList<Row: View>: View {
             }
             .overlay(alignment: .bottomTrailing) {
                 // Only the button springs: animating the whole list on the jump moved every message with it.
-                ZStack {
+                VStack(spacing: 0) {
+                    TGReactionNavigation(conversation: conversation, chats: conversation.store.chats,
+                        viewport: reactionViewport, settled: settled && !moving && !gliding && !going && !fetchingLatest)
                     if (far || conversation.detached), !conversation.rowsEmpty {
                         TGDownButton(label: conversation.store.t("Bajar"), busy: fetchingLatest, count: unseenBelow) { down(proxy) }
                             .transition(.scale.combined(with: .opacity))
@@ -1271,7 +1456,7 @@ struct TGChatScreen: View {
             : mine && !conversation.status.isEmpty ? conversation.status : chat.online ? store.t("Online")
             : whole.isSelf || !(conversation.statusPending || !mine) ? nil : " "
         VStack(spacing: 0) {
-            TGBar {
+            TGBar(chat: true) {
               if searching {
                 // 5.1.1: while searching, the search field and «Cancelar» stand in the header (Telegram's).
                 TGChatFinderField(store: store, finder: conversation.finder, modern: false)
@@ -1766,6 +1951,7 @@ struct TGChatMessageView: View, Equatable {
                 TGReactionsRow(store: store, reactions: reactions, react: react, look: look) { value in
                     store.conversation.showReactors(message.albumReactor, value: value)
                 }
+                .modifier(TGReactionExposure(message: message.albumReactor))
             }
           }
           .environment(\.tgTrailingRoom, inline ? room : nil)
@@ -2869,10 +3055,13 @@ final class TGChatAudio {
     private(set) var duration: Double = 0
     private(set) var player: AVPlayer?
     private(set) var round = false
+    private(set) var song: String?
+    private(set) var canAddSong = false
     /// 5.1: the speed chosen stays for the next voice message and the next launch, as in Telegram (it went back to
     /// 1× after each one).
-    private(set) var rate: Float = TGChatAudio.savedRate {
-        didSet { UserDefaults.standard.set(rate, forKey: "voice_rate") }
+    var rate: Float { song == nil ? voiceRate : 1 }
+    private var voiceRate: Float = TGChatAudio.savedRate {
+        didSet { UserDefaults.standard.set(voiceRate, forKey: "voice_rate") }
     }
 
     private static var savedRate: Float {
@@ -2895,14 +3084,18 @@ final class TGChatAudio {
     private func route() { TGAudioRoute.chat(playing: playing, round: round) }
 
     func nextSpeed() {
-        rate = rate == 1 ? 1.5 : rate == 1.5 ? 2 : rate == 2 ? 0.5 : 1
+        guard song == nil else { return }
+        voiceRate = rate == 1 ? 1.5 : rate == 1.5 ? 2 : rate == 2 ? 0.5 : 1
         if playing { player?.rate = rate }
     }
 
-    func toggle(_ track: Track, url: URL, duration: Int?, round: Bool = false) {
+    func toggle(_ track: Track, url: URL, duration: Int?, round: Bool = false,
+                song: String? = nil, canAddSong: Bool = false) {
         if self.track != track || failed {
             stop()
             self.duration = Double(duration ?? 0)
+            self.song = song
+            self.canAddSong = song != nil && canAddSong
             self.track = track
             if round != self.round { self.round = round }
             player = AVPlayer(url: url)
@@ -2933,7 +3126,8 @@ final class TGChatAudio {
         player?.seek(to: CMTime(seconds: seconds, preferredTimescale: 1000))
     }
 
-    func observe() async {
+    func observe(onStarted: (Track) -> Void) async {
+        var reported: Track?
         while !Task.isCancelled, let player, let item = player.currentItem {
             if item.status == .failed || player.status == .failed {
                 failed = true
@@ -2945,6 +3139,10 @@ final class TGChatAudio {
             }
             // 5.1: written only when they change, and checked once a second while paused. Every write redrew
             // the voice rows five times a second even with nothing playing.
+            if playing, song == nil, let track, track != reported, player.timeControlStatus == .playing {
+                reported = track
+                onStarted(track)
+            }
             let length = item.duration.seconds
             if length.isFinite && length > 0 && length != duration { duration = length }
             let time = player.currentTime().seconds
@@ -2988,6 +3186,8 @@ final class TGChatAudio {
         player?.pause()
         player = nil
         track = nil
+        song = nil
+        canAddSong = false
         if round { round = false }
         generation = nil
         playing = false
@@ -3013,13 +3213,13 @@ struct TGChatAudioScope: ViewModifier {
             .accessibilityHidden(video.active)
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
-                    if audio.round {
+                    if audio.round || audio.song != nil {
                         TGNotePlaybackBar(store: store, audio: audio).transition(.move(edge: .top).combined(with: .opacity))
                     }
                 }
                 .clipped()
                 // 5.1: the round note's bar slides in and out, and the list under it with it (it jumped).
-                .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.9), value: audio.round)
+                .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.9), value: audio.round || audio.song != nil)
             }
             .overlay { if video.active { TGNoteOverlay(store: store, note: video) } }
             .environment(video)
@@ -3028,7 +3228,12 @@ struct TGChatAudioScope: ViewModifier {
             .onChange(of: revision) { video.cancel() }
             .onDisappear { video.cancel() }
             .environment(audio)
-            .task(id: audio.generation) { await audio.observe() }
+            .task(id: audio.generation) {
+                await audio.observe { track in
+                    guard !store.locked, store.revision == revision else { return }
+                    store.conversation.played((track.peer, track.message))
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime).receive(on: RunLoop.main)) {
                 audio.finish($0.object as? AVPlayerItem)
             }
@@ -3043,10 +3248,6 @@ struct TGChatAudioScope: ViewModifier {
                 if audio.round { audio.stop() }
             }
             .onAppear { audio.following = { [store] in Self.next(after: $0, store) } }
-            // 5.1 (B16): a message that starts playing (by a tap or after the one before) is played: its dot goes.
-            .onChange(of: audio.track) { _, track in
-                if let track { store.conversation.played((track.peer, track.message)) }
-            }
             .onDisappear { audio.stop() }
     }
 
@@ -3174,7 +3375,12 @@ struct TGChatAudioControls: View {
                     "peer": String(peer), "id": String(message.id), "thumb": "0",
                     "window_account": account, "play": "caf",
                 ])
-                audio.toggle(track, url: url, duration: message.duration)
+                let music = message.kind == "audio" && !message.voice
+                let title = [message.performer, message.title].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " – ")
+                audio.toggle(track, url: url, duration: message.duration,
+                             song: music ? (title.isEmpty ? message.filename ?? store.t("Music") : title) : nil,
+                             canAddSong: music && !message.protected && !message.service
+                                && store.chats.chat(peer)?.kind != "secret")
             } label: {
                 Image(systemName: playing ? "pause.fill" : "play.fill")
                     .frame(minWidth: 44, minHeight: 44)
