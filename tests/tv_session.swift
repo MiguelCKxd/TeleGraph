@@ -18,6 +18,7 @@ extension Television {
         var second = first
         second.name = "Segundo estilo"
         second.logo = nil
+        second.large_emoji = false
 
         func share(_ appearance: TelevisionLook, _ title: String) {
             controller.receiveSharedChat(SharedChat(id: 91, topic_id: nil, news_id: 7, title: title,
@@ -41,9 +42,11 @@ extension Television {
         share(second, "Sin logotipo")
         let secondOnDisk = try persisted()
         precondition(secondOnDisk == second && controller.navigationItem.leftBarButtonItem == nil)
+        precondition(controller.emojiFont("👩‍🎤", base: base) == nil)
         share(first, "Estilo restaurado")
         let restored = try persisted()
         precondition(restored == first && controller.navigationItem.leftBarButtonItem != nil)
+        precondition(controller.emojiFont("👩‍🎤", base: base)?.pointSize == single?.pointSize)
         precondition(controller.chat?.key == "news/91/7" && controller.title == "Estilo restaurado")
         let reloaded = Television(style: .plain)
         reloaded.loadViewIfNeeded()
@@ -110,7 +113,8 @@ extension Television {
         }
         listener.start(queue: .main)
         defer { remote?.cancel(); listener.cancel() }
-        try await wait { listener.port != nil }
+        // With a required local endpoint, .any can appear briefly as port zero.
+        try await wait { (listener.port?.rawValue ?? 0) > 0 }
         let controller = Television(style: .plain)
         controller.loadViewIfNeeded()
         let link = NWConnection(host: "127.0.0.1", port: listener.port!, using: .tcp)
@@ -230,11 +234,13 @@ extension Television {
         precondition(controller.selectionGeneration != generation, "Old endpoint must be invalidated")
         precondition(controller.chats.isEmpty && controller.selected == nil, "Clear releases shared messages")
         precondition(controller.connection == nil, "Clear disconnects")
-        let result = ["passed": 29, "large_emoji_sizing": true, "duplex_actions_on_loopback": true, "appearance_restored_on_new_controller": true, "platform": "tvOS Simulator", "real_device_pairing": false] as [String: Any]
+        let result = ["passed": 31, "large_emoji_sizing": true, "large_emoji_preference": true,
+                      "duplex_actions_on_loopback": true, "appearance_restored_on_new_controller": true,
+                      "platform": "tvOS Simulator", "real_device_pairing": false] as [String: Any]
         let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("tv-session-result.json")
         try JSONSerialization.data(withJSONObject: result, options: .prettyPrinted).write(to: file, options: .atomic)
-        print("TeleGraph TV lifecycle: 29 checks passed")
+        print("TeleGraph TV lifecycle: 31 checks passed")
     }
 }
 

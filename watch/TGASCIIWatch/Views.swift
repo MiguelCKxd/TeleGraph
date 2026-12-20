@@ -392,7 +392,8 @@ struct ChatView: View {
                 }
                 ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                     let group = chat.kind == "group" && !message.out
-                    let size = translations[String(message.id)] == nil ? message.emojiSize : nil
+                    let size = appearance.look.large_emoji != false && translations[String(message.id)] == nil
+                        ? message.emojiSize : nil
                     let clock = message.clock(seconds: appearance.look.show_seconds)
                     let first = !group || !message.joins(index > 0 ? messages[index - 1] : nil)
                     let last = group && (index == messages.count - 1 || !messages[index + 1].joins(message))

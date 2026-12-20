@@ -165,6 +165,7 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
     public var words: String?
     /// 4.3: it waits for the other person to come online («Send when online»), not for a time.
     public var whenOnline = false
+    public var reminderPeriod = 0, reminderSilent = false
     /// Phase 3i: its formatting (UTF-16, as the core sends it).
     public var formats: [TGFormat] = []
     public var emoji: [TGDraftEmoji] = []
@@ -321,6 +322,8 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
         } ?? []
         poll = TGPoll(value["poll"])
         scheduled = value["scheduled"]?.double
+        reminderPeriod = Int(value["repeat_period"]?.int ?? 0)
+        reminderSilent = value["silent"]?.bool == true
         words = value["words"]?.string
         editText = value["edit_text"]?.string
         editMedia = value["edit_media"]?.string
@@ -1042,6 +1045,79 @@ public final class TGConversation: ObservableObject {
     // The core clears its active peer on close. A rapid reopen must follow
     // that peer's final draft and close, without delaying unrelated opens.
     private var closing: [Int64: (session: UUID, task: Task<Void, Never>)] = [:]
+    // Final draft writes can outlive the chat when the local server is down.
+    // Retain just the payload, in memory, for this unlocked account and thread.
+    private struct DraftKey: Hashable {
+        let account: String
+        let peer: Int64
+        let root: Int64?
+    }
+
+    private struct ClosingDraft {
+        let id = UUID()
+        let key: DraftKey
+        let revision: Int
+        let text: String
+        let reply: Int64?
+        let files: [String]
+        let quality: String
+        let custom: JSONValue
+        let formats: JSONValue
+
+        /// The draft endpoint is idempotent. A rejected request must never be replayed.
+        func needsRetry(using api: TGClient) async -> Bool {
+            do {
+                _ = try await api.draft(peer: .number(Double(key.peer)), account: .string(key.account), text: .string(text),
+                    formats: formats, custom: custom, reply: reply.map { .number(Double($0)) } ?? .null,
+                    files: .array(files.map(JSONValue.string)), threadRoot: key.root.map { .number(Double($0)) },
+                    photoQuality: files.isEmpty ? nil : .string(quality))
+            } catch TGClientError.reconnecting {
+                return true
+            } catch {}
+            return false
+        }
+    }
+
+    private var interruptedDrafts: [DraftKey: ClosingDraft] = [:]
+
+    private func discardStaleDrafts() {
+        guard !interruptedDrafts.isEmpty else { return }
+        interruptedDrafts = interruptedDrafts.filter { key, item in
+            !store.locked && store.stage == .ready && key.account == store.account && item.revision == store.revision
+        }
+    }
+
+    private func supersedeDraft() {
+        guard !interruptedDrafts.isEmpty, let peer, let account else { return }
+        interruptedDrafts[DraftKey(account: account, peer: peer, root: threadRoot)] = nil
+    }
+
+    /// The store has verified the owner. Keep writes ordered with open, close and submit.
+    func recoverDrafts() {
+        discardStaleDrafts()
+        for (key, item) in interruptedDrafts {
+            let previous = writing, api = api
+            let task = Task { [weak self] in
+                await previous?.value
+                guard let self else { return }
+                defer {
+                    if closing[key.peer]?.session == item.id { closing[key.peer] = nil }
+                }
+                discardStaleDrafts()
+                guard interruptedDrafts[key]?.id == item.id else { return }
+                let retry = await item.needsRetry(using: api)
+                if !retry, interruptedDrafts[key]?.id == item.id { interruptedDrafts[key] = nil }
+            }
+            writing = task
+            closing[key.peer] = (item.id, task)
+        }
+        if peer != nil, editing == nil, uploading == 0, !store.locked, store.account == account,
+           composerText != draft || replyTo != draftReply || composerEmoji != draftEmoji || composerFormats != draftFormats ||
+           attachments.map(\.key) != draftFiles || (!attachments.isEmpty && photoQuality != draftQuality) {
+            saveDraftSoon()
+        }
+    }
+
     private var draftTask: Task<Void, Never>?
     /// Drafts and sends reach the core one at a time, in order: a draft still on its way is never
     /// saved after the message went (it would come back into the composer and stay as the draft).
@@ -1153,6 +1229,7 @@ public final class TGConversation: ObservableObject {
 
     /// Follows the store: another account, the lock or signing out closes the chat.
     func follow() {
+        discardStaleDrafts()
         // Locked or signed out: nothing of the chats stays in memory to be shown again.
         if store.locked || store.stage != .ready { forgetSnapshots() }
         guard peer != nil else { return }
@@ -1547,6 +1624,7 @@ public final class TGConversation: ObservableObject {
     }
 
     public func close() {
+        discardStaleDrafts()
         guard let peer else { return }
         if editing != nil { cancelEditing() }
         keepSnapshot()
@@ -1561,15 +1639,24 @@ public final class TGConversation: ObservableObject {
         let unsaved = editing == nil && uploading == 0 && (text != draft || reply != draftReply || files != draftFiles
                                                            || composerEmoji != draftEmoji || composerFormats != draftFormats
                                                            || (!files.isEmpty && quality != draftQuality))
-        let account = self.account, previous = writing, api = api, thread = thread
+        let previous = writing, api = api
+        let finalDraft: ClosingDraft?
+        if unsaved, let account {
+            let key = DraftKey(account: account, peer: peer, root: threadRoot)
+            let item = ClosingDraft(key: key, revision: store.revision, text: text, reply: reply, files: files,
+                                    quality: quality, custom: custom, formats: formats)
+            if !store.locked, store.account == account, store.stage == .ready { interruptedDrafts[key] = item }
+            finalDraft = item
+        } else {
+            finalDraft = nil
+        }
         let peers = Set([peer, discussion?.source ?? peer]), session = composeSession
         reset()
         let task = Task { [weak self] in
             await previous?.value
-            if unsaved, let account {
-                _ = try? await api.draft(peer: Self.number(peer), account: .string(account), text: .string(text), formats: formats,
-                                         custom: custom, reply: reply.map(Self.number) ?? .null, files: .array(files.map(JSONValue.string)),
-                                         threadRoot: thread, photoQuality: files.isEmpty ? nil : .string(quality))
+            if let item = finalDraft {
+                let retry = await item.needsRetry(using: api)
+                if !retry, self?.interruptedDrafts[item.key]?.id == item.id { self?.interruptedDrafts[item.key] = nil }
             }
             _ = try? await api.close(peer: Self.number(peer))
             for key in peers where self?.closing[key]?.session == session {
@@ -1773,6 +1860,7 @@ public final class TGConversation: ObservableObject {
         }
         composerText = text
         guard editing == nil else { return }
+        supersedeDraft()
         if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, Date().timeIntervalSince(typingSent) > 5 {
             typingSent = Date()
             Task { _ = try? await api.typing(peer: Self.number(peer)) }
@@ -1802,6 +1890,7 @@ public final class TGConversation: ObservableObject {
             let quality = suspended ? self.qualityBeforeEdit : self.photoQuality
             guard text != self.draft || reply != self.draftReply || files != self.draftFiles || emoji != self.draftEmoji || formats != self.draftFormats
                     || (!files.isEmpty && quality != self.draftQuality) else { return }
+            self.supersedeDraft()
             self.echoes.append((text, reply))
             if self.echoes.count > 8 { self.echoes.removeFirst() }  // the core says nothing when the draft did not change
             let saved = (try? await self.api.draft(peer: Self.number(peer), account: .string(account), text: .string(text),
@@ -2069,7 +2158,7 @@ public final class TGConversation: ObservableObject {
     /// Sends the composer's text (or saves the edit). False when nothing was done. Phase 3f: `silent`
     /// sends it without sound; `schedule` («YYYY-MM-DDTHH:MM», local time) sends it then.
     @discardableResult
-    public func submit(silent: Bool = false, schedule: String? = nil) async -> Bool {
+    public func submit(silent: Bool = false, schedule: String? = nil, reminder: Date? = nil, repeatPeriod: Int = 0) async -> Bool {
         guard let peer, uploading == 0 else { return false }
         let account = self.account
         var text = composerText
@@ -2103,7 +2192,7 @@ public final class TGConversation: ObservableObject {
         }
         // 5.1: only a new message pulls the list down (an edit, a no-op or a failure left the flag set, and a
         // message of one's own from another device later yanked a reader out of the history).
-        if schedule == nil, editing == nil {
+        if schedule == nil, reminder == nil, editing == nil {
             // 5.1: slow mode: the core would refuse it; the composer shows the wait instead.
             guard slowLeft() == 0 else { return false }
             justSent = true
@@ -2122,6 +2211,7 @@ public final class TGConversation: ObservableObject {
         // What the composer holds now: a failure puts the message back only if nothing was typed since.
         let left = (composerText, replyTo, attachments, composerEmoji, composerFormats)
         if editing == nil {
+            supersedeDraft()
             composerEmoji = []
             composerFormats = []
             draft = ""
@@ -2138,6 +2228,10 @@ public final class TGConversation: ObservableObject {
                 if let editing {
                     try await self.api.edit(peer: Self.number(peer), id: Self.number(editing), text: .string(text), custom: custom,
                                             media: files.first.map { .string($0.key) }, formats: spans)
+                } else if let reminder, let account, files.isEmpty {
+                    try await self.api.noteReminder(account: .string(account), peer: Self.number(peer), text: .string(text),
+                        when: .string(String(Int(reminder.timeIntervalSince1970))), repeatPeriod: .number(Double(repeatPeriod)),
+                        silent: .bool(silent), spans: spans, custom: custom, replyTo: reply.map(Self.number), clearDraft: .bool(true))
                 } else if !files.isEmpty {
                     try await self.api.sendFiles(peer: Self.number(peer), keys: .array(files.map { .string($0.key) }), caption: .string(text),
                                                  replyTo: reply.map(Self.number) ?? .null, silent: silent ? .bool(true) : nil,
@@ -2188,7 +2282,9 @@ public final class TGConversation: ObservableObject {
         }
         if done {
             TGHaptics.success()
-            if let schedule, current(peer, account) {
+            if reminder != nil, current(peer, account) {
+                store.toast = store.t("You created a reminder in Saved Messages.")
+            } else if let schedule, current(peer, account) {
                 store.toast = store.t(schedule == "online" ? "Send when online" : "Schedule message") + " ✓"
             }
         }
@@ -2845,6 +2941,17 @@ public final class TGConversation: ObservableObject {
         changed(text, emoji: emoji)
         composerRevision += 1
         if focus { composerFocus += 1 }
+    }
+
+    func useSuggestedEmoji(_ alt: String, id: String, at start: Int) {
+        let end = start + alt.utf16.count
+        guard peer != nil, start >= 0, end <= composerText.utf16.count,
+              (composerText as NSString).substring(with: NSRange(location: start, length: end - start)) == alt else { return }
+        var entries = composerEmoji.filter { $0.at + $0.alt.utf16.count <= start || $0.at >= end }
+        entries.append(TGDraftEmoji(id: id, alt: alt, at: start))
+        changed(composerText, emoji: entries.sorted { $0.at < $1.at })
+        composerRevision += 1
+        composerFocus += 1
     }
 
     func deleteLastCharacter() {

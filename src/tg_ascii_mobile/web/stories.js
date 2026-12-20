@@ -284,11 +284,11 @@ function storyReport(story, group, option = '', message = '') {
   });
 }
 
-function composeStory() {
-  const account = state.account, revision = state.accountRevision;
-  chooseFiles('media', {limit: 1, accept: 'image/jpeg,image/png,video/mp4', receive: ([file]) => {
+function composeStory(camera = false) {
+  const account = state.account, revision = state.accountRevision, origin = state.view;
+  chooseFiles(camera === true ? 'camera' : 'media', {limit: 1, accept: 'image/jpeg,image/png,video/mp4', receive: ([file]) => {
     if (!file) return;
-    if (state.accountRevision !== revision || state.view !== 'stories') {
+    if (state.accountRevision !== revision || state.view !== origin) {
       api('discard_files', {keys: [file.key]}).catch(() => {});
       return;
     }
@@ -309,9 +309,9 @@ function composeStory() {
         if (!panel.isConnected) api('discard_files', {keys: [file.key]}).catch(() => {});
         return false;
       }
-      if (revision === state.accountRevision && state.view === 'stories') {
+      if (revision === state.accountRevision && state.view === origin) {
         toast(t('Story published.'));
-        refreshStories();
+        if (state.view === 'stories') refreshStories();
       }
       return panel === currentSheetPanel;
     });

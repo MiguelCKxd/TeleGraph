@@ -96,12 +96,48 @@ public struct TGTextLink: Hashable, Sendable {
     }
 }
 
+/// A bare timestamp turns the selected words into a date link. Telegram's optional mask
+/// replaces those words with the reader's local date. Keep the original text for editing.
+struct TGFormattedDate: Hashable, Identifiable, Sendable {
+    let date: Date
+    let flags: Int
+    var id: String { String(Int(date.timeIntervalSince1970)) + ":" + String(flags) }
+    static var latest: Date { Date().addingTimeInterval(1098 * 86400) }
+
+    init?(_ argument: String) {
+        let parts = argument.split(separator: ":", omittingEmptySubsequences: false)
+        guard (1...2).contains(parts.count), let seconds = Int32(parts[0]), seconds >= 0 else { return nil }
+        let mask = parts.count == 2 ? Int(parts[1]) ?? -1 : 0
+        guard (0...63).contains(mask), mask == 1 || mask & 1 == 0,
+              mask & 6 != 6, mask & 24 != 24 else { return nil }
+        date = Date(timeIntervalSince1970: TimeInterval(seconds))
+        flags = mask
+    }
+
+    func display(_ locale: Locale, full: Bool = false) -> String? {
+        if full { return date.formatted(Date.FormatStyle(date: .long, time: .shortened).locale(locale)) }
+        let mode = flags
+        if mode == 0 { return nil }
+        if mode == 1 { return date.formatted(Date.RelativeFormatStyle().locale(locale)) }
+        var pieces: [String] = []
+        if mode & 32 != 0 { pieces.append(date.formatted(.dateTime.weekday(.wide).locale(locale))) }
+        if mode & 6 != 0 {
+            pieces.append(date.formatted(Date.FormatStyle(date: .omitted, time: mode & 2 != 0 ? .shortened : .standard).locale(locale)))
+        }
+        if mode & 24 != 0 {
+            pieces.append(date.formatted(Date.FormatStyle(date: mode & 8 != 0 ? .numeric : .long, time: .omitted).locale(locale)))
+        }
+        return pieces.joined(separator: " ")
+    }
+}
+
 /// A stretch of a text with one formatting (app.js formatText's parts); `link`: where a tap on it goes.
 public struct TGTextRun: Hashable, Sendable {
     public var start: Int
     public var end: Int
     public var styles: Set<String> = []
     public var link: TGTextLink?
+    var date: TGFormattedDate?
     public var spoiler: Bool { styles.contains("spoiler") }
 }
 
@@ -117,7 +153,7 @@ public struct TGTextBlock: Hashable, Sendable {
     public var code = false
     public var language: String?
     /// Nothing to draw but the words.
-    public var plain: Bool { !quote && !code && runs.allSatisfy { $0.styles.isEmpty && $0.link == nil } }
+    public var plain: Bool { !quote && !code && runs.allSatisfy { $0.styles.isEmpty && $0.link == nil && $0.date == nil } }
 }
 
 public enum TGRichText {
@@ -135,7 +171,11 @@ public enum TGRichText {
         let spans = formats.map { TGFormat(start: min(max($0.start, 0), length), end: min(max($0.end, 0), length),
                                            style: $0.style, argument: $0.argument) }
             .filter { $0.end > $0.start }
-        let found = links ? TGTextLink.find(text) : []
+        // The text underlying a formatted date is its fallback in older clients. It must not
+        // create a clickable URL or split the displayed date if it happens to contain a link.
+        let found = links ? TGTextLink.find(text).filter { item in
+            !spans.contains { $0.style == "date" && item.range.overlaps($0.start..<$0.end) }
+        } : []
         var blocks: [TGTextBlock] = []
         var previousQuote = false
         let newline = UInt16(UInt8(ascii: "\n"))
@@ -186,7 +226,9 @@ public enum TGRichText {
             } else {
                 link = found.first { $0.range.lowerBound <= a && $0.range.upperBound >= b }?.link
             }
-            return TGTextRun(start: a, end: b, styles: styles, link: link)
+            let date = covering.first { $0.style == "date" && $0.start == a && $0.end == b }
+                .flatMap { TGFormattedDate($0.argument) }
+            return TGTextRun(start: a, end: b, styles: styles, link: link, date: date)
         }
     }
 }
@@ -202,9 +244,9 @@ public struct TGDraftFormat: Hashable, Sendable {
 
     /// The composer's styles and their names (app.js FORMAT_BUTTONS), then «Clear formatting».
     static let styles: [(style: String, key: String)] = [
-        ("bold", "Bold"), ("italic", "Italic"), ("underline", "Underline"), ("strike", "Strikethrough"), ("spoiler", "Spoiler"),
-        ("code", "Monospace"), ("link", "Link"), ("quote", "Quote"), ("collapsed_quote", "Collapsed quote"),
-        ("clear", "Clear formatting"),
+        ("quote", "Quote"), ("spoiler", "Spoiler"), ("bold", "Bold"), ("italic", "Italic"),
+        ("code", "Mono"), ("link", "Link"), ("date", "Date"), ("strike", "Strikethrough"),
+        ("underline", "Underline"), ("pre", "Code"), ("collapsed_quote", "Collapsed quote"), ("clear", "Clear formatting"),
     ]
     /// What a link's address may be (app.js applyFormat).
     static let address = try! NSRegularExpression(pattern: #"^(https?|tg)://\S+$"#, options: [.caseInsensitive])
@@ -223,6 +265,10 @@ public struct TGDraftFormat: Hashable, Sendable {
         guard start >= 0, end <= text.utf16.count, start < end else { return list }
         if let same = list.firstIndex(where: { $0.start == start && $0.end == end && $0.style == style }) {
             var left = list
+            if left[same].argument != argument {
+                left[same].argument = argument
+                return left
+            }
             left.remove(at: same)
             return left
         }
@@ -360,9 +406,11 @@ struct TGRichTextView: View {
     var emoji: [TGDraftEmoji] = []
     var quoteStyle = TGPeerStyle()
     private let look: TGRowLook
+    private let messageID: Int64?
+    @State private var dateMenu: TGFormattedDate?
 
     init(store: TGStore, conversation: TGConversation, text: String, formats: [TGFormat], font: Font, ink: Color,
-         linkColor: Color? = nil, emoji: [TGDraftEmoji] = [], quoteStyle: TGPeerStyle = TGPeerStyle()) {
+         linkColor: Color? = nil, emoji: [TGDraftEmoji] = [], quoteStyle: TGPeerStyle = TGPeerStyle(), messageID: Int64? = nil) {
         self.store = store
         self.conversation = conversation
         self.text = text
@@ -372,6 +420,7 @@ struct TGRichTextView: View {
         self.linkColor = linkColor
         self.emoji = emoji
         self.quoteStyle = quoteStyle
+        self.messageID = messageID
         look = TGRowLook(store)
     }
     @State private var pictures: [String: UIImage] = [:]
@@ -396,13 +445,23 @@ struct TGRichTextView: View {
     var body: some View {
         // 5.1: a right-to-left message in a left-to-right interface (or the other way round) starts its lines at its
         // own side, as Telegram does (it was aligned as the interface).
-        content.environment(\.layoutDirection, text.tgWritingDirection ?? direction)
+        Group {
+            if let messageID, formats.contains(where: { $0.style == "date" }) {
+                content.popover(item: $dateMenu) { value in
+                    TGMessageDateActions(store: store, conversation: conversation, messageID: messageID, value: value)
+                        .presentationCompactAdaptation(.popover)
+                }
+            } else {
+                content
+            }
+        }
+        .environment(\.layoutDirection, text.tgWritingDirection ?? direction)
     }
 
     @ViewBuilder private var content: some View {
         let _ = parsed.update(text, formats: store.asciiText ? [] : formats, links: store.textLinks)
         let blocks = parsed.blocks
-        if !store.asciiText, formats.isEmpty, emoji.isEmpty, text.tgSingleEmoji {
+        if theme.presentation.largeEmoji, !store.asciiText, formats.isEmpty, emoji.isEmpty, text.tgSingleEmoji {
             TGStickerFrames(url: store.animationURL(emoji: text), size: 128) { frame in
                 if let frame {
                     Image(uiImage: frame).resizable().frame(width: 48, height: 48).accessibilityLabel(text)
@@ -440,6 +499,14 @@ struct TGRichTextView: View {
 
     @ViewBuilder
     private func words(_ block: TGTextBlock, last: Bool = false) -> some View {
+        if block.runs.contains(where: { $0.date?.flags == 1 }) {
+            TimelineView(.periodic(from: .now, by: 60)) { _ in rendered(block, last: last) }
+        } else {
+            rendered(block, last: last)
+        }
+    }
+
+    @ViewBuilder private func rendered(_ block: TGTextBlock, last: Bool) -> some View {
         let room = last ? self.room : nil
         let shown = (inlineText(block) + (room?.text ?? Text(verbatim: ""))).font(font).foregroundStyle(ink)
             .tint(linkColor ?? ink).tgMessageText(theme)
@@ -463,12 +530,27 @@ struct TGRichTextView: View {
     private func codeBlock(_ block: TGTextBlock) -> some View {
         let code = String(decoding: parsed.units[block.start..<block.end], as: UTF16.self)
         return VStack(alignment: .leading, spacing: 3) {
-            if let language = block.language {
-                Text(verbatim: language).font(.caption.monospaced().bold()).foregroundStyle(linkColor ?? ink)
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(verbatim: code).font(.callout.monospaced()).foregroundStyle(ink).fixedSize()
-                    .textSelection(.enabled)
+            HStack(alignment: .top, spacing: 4) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let language = block.language {
+                        Text(verbatim: language).font(.caption.monospaced().bold()).foregroundStyle(linkColor ?? ink)
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Text(verbatim: code).font(.callout.monospaced()).foregroundStyle(ink).fixedSize()
+                            .textSelection(.enabled)
+                    }
+                }
+                if let messageID, conversation.message(messageID)?.protected == false {
+                    Button {
+                        guard conversation.message(messageID)?.protected == false else { return }
+                        UIPasteboard.general.string = code
+                        store.toast = store.t("Copiado.")
+                    } label: {
+                        Image(systemName: "doc.on.doc").font(.caption).frame(width: 32, height: 32)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(store.t("Copy text"))
+                }
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
@@ -478,10 +560,16 @@ struct TGRichTextView: View {
         .accessibilityElement(children: .combine)
     }
 
+    private func words(in run: TGTextRun) -> String {
+        if let date = run.date, let display = date.display(store.language.isEmpty ? .current : Locale(identifier: store.language)) {
+            return display
+        }
+        return String(decoding: parsed.units[run.start..<run.end], as: UTF16.self)
+    }
+
     private func spoken(_ block: TGTextBlock) -> String {
-        let units = parsed.units
         return block.runs.map { run in
-            run.spoiler ? "[\(store.t("Spoiler"))]" : String(decoding: units[run.start..<run.end], as: UTF16.self)
+            run.spoiler ? "[\(store.t("Spoiler"))]" : words(in: run)
         }.joined()
     }
 
@@ -489,8 +577,7 @@ struct TGRichTextView: View {
         let units = parsed.units
         var whole = Text("")
         for run in block.runs {
-            let words = String(decoding: units[run.start..<run.end], as: UTF16.self)
-            var piece = AttributedString(words)
+            var piece = AttributedString(words(in: run))
             var intent: InlinePresentationIntent = []
             if run.styles.contains("bold") { intent.insert(.stronglyEmphasized) }
             if run.styles.contains("italic") { intent.insert(.emphasized) }
@@ -505,7 +592,11 @@ struct TGRichTextView: View {
                 piece.swiftUI.backgroundColor = ink.opacity(0.3)
             } else {
                 if run.styles.contains("code") || run.spoiler { piece.swiftUI.backgroundColor = ink.opacity(0.1) }
-                if let link = run.link {
+                if let date = run.date {
+                    if messageID != nil { piece.link = TGLinkScheme.url("date", date.id) }
+                    piece.swiftUI.underlineStyle = .single
+                    piece.swiftUI.foregroundColor = linkColor ?? ink
+                } else if let link = run.link {
                     piece.link = url(link)
                     piece.swiftUI.underlineStyle = .single
                 } else if run.styles.contains("underline") {
@@ -514,7 +605,7 @@ struct TGRichTextView: View {
             }
             // Never replace a hidden spoiler. Split inside this run, preserving links and formatting.
             var start = run.start
-            if !store.asciiText && (revealed || !run.spoiler) {
+            if run.date == nil && !store.asciiText && (revealed || !run.spoiler) {
                 for item in emoji where item.at >= start && item.at + item.alt.utf16.count <= run.end {
                     guard let image = pictures[item.id] else { continue }
                     var before = piece
@@ -554,6 +645,8 @@ struct TGRichTextView: View {
         }
         let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "value" }?.value ?? ""
         switch url.host {
+        case "date":
+            if messageID != nil { dateMenu = TGFormattedDate(value) }
         case "spoiler":
             reveal(theme.spring)
         case "mention":
@@ -592,46 +685,96 @@ struct TGComposerPreview: View {
     }
 }
 
-/// The composer's chosen words, as UTF-16 [start, end) (iOS 18 tells where they are).
+/// Selection inside the message field. TextKit and Telegram entities use UTF-16 offsets.
 struct TGComposerChoice: Equatable {
     var start = 0
     var end = 0
     var collapsed: Bool { start >= end }
 }
 
-/// The format bar (app.js FORMAT_BUTTONS): over the chosen words, or (iOS 17, which does not tell
-/// what is chosen) over all of them. «Link» asks for its address in a sheet.
-@available(iOS 17.0, *)
-struct TGFormatBar: View {
-    @ObservedObject var store: TGStore
-    @ObservedObject var conversation: TGConversation
-    let choice: TGComposerChoice?
-    let modern: Bool
-    let focused: Bool
-    /// The cursor after the formatted words (iOS 18).
-    let place: (Int) -> Void
-    @Environment(\.tgTheme) private var theme
+extension TGPresentation {
+    /// Only the focus of this composer matters, never the keyboard of a search field or sheet.
+    func showsFormatBar(focused: Bool, hasText: Bool, selected: Bool) -> Bool {
+        guard formatPosition != "menu" else { return false }
+        switch formatVisibility {
+        case "always": return true
+        case "keyboard": return focused
+        case "typing": return hasText
+        default: return focused && hasText && selected
+        }
+    }
+}
 
-    private static let faces: [String: (classic: String, symbol: String)] = [
+/// The system's selection menu and the optional toolbar must format the very same span.
+/// A link continues in its own sheet. All other commands leave the caret after the selection.
+@available(iOS 17.0, *)
+@MainActor struct TGComposerFormatting {
+    let store: TGStore
+    let conversation: TGConversation
+    let place: (Int) -> Void
+
+    static let faces: [String: (classic: String, symbol: String)] = [
         "bold": ("B", "bold"), "italic": ("I", "italic"), "underline": ("U", "underline"), "strike": ("S", "strikethrough"),
         "spoiler": ("▒", "eye.slash"), "code": ("</>", "chevron.left.forwardslash.chevron.right"), "link": ("🔗", "link"),
+        "date": ("📅", "calendar"), "pre": ("{}", "curlybraces"),
         "quote": ("❝", "text.quote"), "collapsed_quote": ("❝…", "text.append"), "clear": ("✕", "xmark"),
     ]
 
-    private var visible: Bool {
-        guard !store.asciiText else { return false }
-        if let choice { return !choice.collapsed || !conversation.composerFormats.isEmpty }
-        return focused && !conversation.composerText.isEmpty || !conversation.composerFormats.isEmpty
+    func apply(_ style: String, to choice: TGComposerChoice?) {
+        guard !store.asciiText else { return }
+        let start = choice?.start ?? 0, end = choice?.end ?? 0
+        TGHaptics.tap()
+        guard start >= 0, end <= conversation.composerText.utf16.count, start < end || style == "clear" else {
+            store.toast = store.t("Select the text to format first.")
+            return
+        }
+        let exclusive = ["code", "pre", "date"]
+        if style != "clear" {
+            let conflict = conversation.composerFormats.contains { span in
+                guard start < span.end && end > span.start else { return false }
+                if start == span.start && end == span.end && style == span.style { return false }
+                if exclusive.contains(style) || exclusive.contains(span.style) { return true }
+                let quotes = ["quote", "collapsed_quote"]
+                return quotes.contains(style) && quotes.contains(span.style) || style == "link" && span.style == "link" ||
+                    !(start <= span.start && end >= span.end || span.start <= start && span.end >= end)
+            }
+            let overlapsEmoji = exclusive.contains(style) && conversation.composerEmoji.contains {
+                start < $0.at + $0.alt.utf16.count && end > $0.at
+            }
+            guard !conflict && !overlapsEmoji else {
+                store.toast = store.t("Remove overlapping formatting first.")
+                return
+            }
+        }
+        switch style {
+        case "link": conversation.tool = .formatLink(start: start, end: end)
+        case "date" where end - start > 127: store.toast = store.t("Select up to 127 characters for a date.")
+        case "date": conversation.tool = .formatDate(start: start, end: end)
+        default:
+            if conversation.format(style, start: start, end: end, caret: false), start < end { place(end) }
+        }
     }
+}
+
+@available(iOS 17.0, *)
+struct TGFormatBar: View {
+    @ObservedObject var store: TGStore
+    let formatting: TGComposerFormatting
+    let choice: TGComposerChoice?
+    let modern: Bool
+    let focused: Bool
+    let hasText: Bool
+    @Environment(\.tgTheme) private var theme
 
     var body: some View {
-        if visible {
+        if !store.asciiText && theme.presentation.showsFormatBar(focused: focused, hasText: hasText,
+                                                                  selected: choice?.collapsed == false) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: modern ? 6 : theme.emLength(0.3)) {
                     ForEach(TGDraftFormat.styles, id: \.style) { item in
-                        let face = Self.faces[item.style] ?? (item.style, "textformat")
+                        let face = TGComposerFormatting.faces[item.style] ?? (item.style, "textformat")
                         if modern {
-                            Button { use(item.style) } label: {
+                            Button { formatting.apply(item.style, to: choice) } label: {
                                 Image(systemName: face.symbol).font(.system(size: 15, weight: .semibold))
                                     .foregroundStyle(theme.text).frame(width: 40, height: 34)
                                     .background(theme.text.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -639,7 +782,7 @@ struct TGFormatBar: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel(store.t(item.key))
                         } else {
-                            TGButton(face.classic, label: store.t(item.key)) { use(item.style) }
+                            TGButton(face.classic, label: store.t(item.key)) { formatting.apply(item.style, to: choice) }
                         }
                     }
                 }
@@ -649,122 +792,42 @@ struct TGFormatBar: View {
             .transition(.opacity.animation(theme.reduceMotion ? nil : .easeOut(duration: 0.18)))
         }
     }
-
-    private func use(_ style: String) {
-        let length = conversation.composerText.utf16.count
-        // iOS 17: what is chosen is not known, so the bar formats the whole text.
-        let start = choice?.start ?? 0, end = choice?.end ?? length
-        TGHaptics.tap()
-        if start >= end && style != "clear" {
-            store.toast = store.t("Select the text to format first.")
-        } else if style == "link" {
-            conversation.tool = .formatLink(start: start, end: end)
-        } else if conversation.format(style, start: start, end: end, caret: choice == nil) {
-            if choice != nil { place(end) }
-        }
-    }
 }
 
-/// The composer's field: iOS 18 tells which words are chosen (for the format bar); iOS 17 does not.
+/// Use a single native editor even before the first custom emoji. Switching text controls
+/// mid-draft otherwise loses the selection, keyboard and undo stack.
 @available(iOS 17.0, *)
 struct TGComposerField: View {
     @Binding var text: String
     @Binding var choice: TGComposerChoice?
-    /// A cursor to put at this UTF-16 place, set once by the format bar.
     @Binding var caret: Int?
     let prompt: Text
     let focus: Binding<Bool>
-    @FocusState private var plainFocus: Bool
-    let store: TGStore
+    let formatting: TGComposerFormatting
     let emoji: [TGDraftEmoji]
-    /// 5.1.1: what Return does on a Mac (send, as Telegram for macOS); ⇧↩ and ⌥↩ add a line there. Elsewhere Return
-    /// adds a line as before, and ⌘↩ sends everywhere (the send button's `TGSendKey`).
+    /// Return sends on a Mac. Elsewhere it adds a line, and ⌘↩ sends on all platforms.
     var send: (() -> Void)?
     @Environment(\.tgTheme) private var theme
     @State private var pictures: [String: UIImage] = [:]
 
     var body: some View {
-        if !emoji.isEmpty && !store.asciiText {
-            TGEmojiField(text: $text, choice: $choice, caret: $caret, focus: focus, theme: theme,
-                         emoji: emoji, pictures: pictures, send: TGMac.running ? send : nil)
-                .tgEmojiImages(store, emoji, $pictures)
-        } else {
-            // SwiftUI owns focus only for its own text fields. UIKit manages the decorated field.
-            Group {
-                if #available(iOS 18.0, *) {
-                    TGSelectingField(text: $text, choice: $choice, caret: $caret, prompt: prompt, focus: $plainFocus)
-                } else {
-                    TextField("", text: $text, prompt: prompt, axis: .vertical).focused($plainFocus)
+        let marks = formatting.store.asciiText ? [] : emoji
+        TGEmojiField(text: $text, choice: $choice, caret: $caret, focus: focus, theme: theme,
+                     emoji: marks, pictures: pictures, formatting: formatting, send: TGMac.running ? send : nil)
+            .tgEmojiImages(formatting.store, marks, $pictures)
+            .overlay(alignment: .leading) {
+                if text.isEmpty {
+                    prompt.lineLimit(1).allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-            .modifier(TGReturnSends(send: TGMac.running ? send : nil))
-            .onChange(of: focus.wrappedValue, initial: true) { _, value in plainFocus = value }
-            .onChange(of: plainFocus) { _, value in focus.wrappedValue = value }
-        }
+            .accessibilityLabel(prompt)
     }
 }
 
-/// 5.1.1: Return sends from a Mac's keyboard (TGComposerField's `send`). With a modifier (⇧, ⌥, ⌃) it adds a line, ⌘↩ is
-/// left to the send button, and a word still being composed (Japanese, Chinese, accents) takes Return as its own.
-@available(iOS 17.0, *)
-struct TGReturnSends: ViewModifier {
-    let send: (() -> Void)?
-
-    func body(content: Content) -> some View {
-        if let send {
-            content.onKeyPress(.return, phases: .down) { press in
-                guard TGReturnKey.sends(press.modifiers), !TGFirstResponder.composing() else { return .ignored }
-                send()
-                return .handled
-            }
-        } else {
-            content
-        }
-    }
-}
-
-/// 5.1.1: which Return sends on a Mac: the bare key (Caps Lock and the keypad's Enter count as bare).
+/// Bare Return on a Mac, including Caps Lock and the keypad's Enter.
 enum TGReturnKey {
-    static func sends(_ modifiers: EventModifiers) -> Bool {
-        modifiers.subtracting([.capsLock, .numericPad, .function]).isEmpty
-    }
-
     static func sends(_ flags: UIKeyModifierFlags) -> Bool {
         flags.subtracting([.alphaShift, .numericPad]).isEmpty
-    }
-}
-
-@available(iOS 18.0, *)
-private struct TGSelectingField: View {
-    @Binding var text: String
-    @Binding var choice: TGComposerChoice?
-    @Binding var caret: Int?
-    let prompt: Text
-    var focus: FocusState<Bool>.Binding
-    @State private var selection: TextSelection?
-
-    var body: some View {
-        TextField("", text: $text, selection: $selection, prompt: prompt, axis: .vertical)
-            .focused(focus)
-            .onAppear { choice = TGComposerChoice() }
-            .onChange(of: selection) { _, value in choice = Self.choice(value, in: text) }
-            .onChange(of: text) { _, value in choice = Self.choice(selection, in: value) }
-            .onChange(of: caret) { _, value in
-                guard let value else { return }
-                caret = nil
-                let units = text.utf16
-                if let index = units.index(units.startIndex, offsetBy: min(value, units.count), limitedBy: units.endIndex) {
-                    selection = TextSelection(insertionPoint: index)
-                }
-            }
-    }
-
-    static func choice(_ selection: TextSelection?, in text: String) -> TGComposerChoice {
-        guard let selection, case .selection(let range) = selection.indices,
-              range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex else { return TGComposerChoice() }
-        let length = text.utf16.count
-        return TGComposerChoice(start: min(range.lowerBound.utf16Offset(in: text), length),
-                                end: min(range.upperBound.utf16Offset(in: text), length))
     }
 }
 

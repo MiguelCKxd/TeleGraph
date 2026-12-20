@@ -40,7 +40,7 @@ const server = http.createServer(async (req, res) => {
       contentType:'text/html', body:'<body><p>Fixture</p></body>'
     }));
     await page.goto('http://127.0.0.1:' + server.address().port + '/?t=qa&platform=iOS');
-    await page.waitForFunction(() => state.stage === 'ready');
+    await page.waitForFunction(() => state.stage === 'ready' && state.started);
     await page.evaluate(() => openBotApp({id:42, name:'Fixture', bot_username:'fixture_bot', bot_has_main_app:true}));
     await page.locator('#sheet-layer .primary').click();
     const frame = page.frameLocator('.bot-app iframe');

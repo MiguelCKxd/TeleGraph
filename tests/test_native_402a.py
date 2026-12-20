@@ -173,10 +173,13 @@ class SystemTabBar(unittest.TestCase):
 
     def test_the_system_tab_view(self):
         wide = read(IOS / 'TGWide.swift')
-        self.assertIn('TabView(selection: Binding(get: { router.tab }', wide)
-        self.assertIn('Tab(value: tab) {', wide)
-        # The Mac keeps its TabView when the separate search control takes over the bottom bar.
-        self.assertIn('private var systemTabs: Bool { systemHost && !store.listOptions.tabSearch }', wide)
+        self.assertIn('TabView(selection: Binding<TGSystemTab>(get: {', wide)
+        self.assertIn('Tab(value: TGSystemTab.destination(tab)) {', wide)
+        # 5.2.1: Search occupies a system slot, separate from the main pill.
+        self.assertIn('Tab(value: TGSystemTab.search, role: .search)', wide)
+        self.assertIn('.tabViewSearchActivation(.searchTabSelection)', wide)
+        self.assertIn('count + (search ? 1 : 0) > systemRoom', wide)
+        self.assertIn('systemHost && (!overflow || store.listOptions.tabOverflow == "more")', wide)
         self.assertIn('.toolbar(!systemTabs || barHidden || !router.atRoot ? .hidden : .visible, for: .tabBar)', wide)
         self.assertIn('if #available(iOS 26.0, *), systemTabs { return false }', wide)  # 4.3: dual view too
 
@@ -342,7 +345,10 @@ class ListSmoothness(unittest.TestCase):
         # A failed download or an error status gives no picture (the initials stay) and is not kept.
         self.assertIn('guard let (data, response) = try? await URLSession.shared.data(from: url)', rows)
         self.assertIn('statusCode ?? 200) < 400', rows)
-        self.assertIn('if let image { pictures.setObject(image, forKey: name) }', rows)
+        # Account for the decoded bitmap's actual footprint, including any padding in each row.
+        self.assertIn('if let image { pictures.setObject(image, forKey: name, cost: '
+                      'image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0) }', rows)
+        self.assertIn('cache.totalCostLimit = ProcessInfo.processInfo.physicalMemory', rows)
         # Two rows asking for one photo at the same time share one download.
         self.assertIn('if let running = loading[name] { return await running.value }', rows)
 

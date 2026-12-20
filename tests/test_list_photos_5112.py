@@ -39,7 +39,7 @@ class PhotoSize(unittest.TestCase):
         self.assertNotIn("number('avatar_size'", web)
         self.assertIn("if (p[key] && !(key === 'avatar_size' && photo !== 1))", web)
         self.assertIn('--list-avatar', web)
-        self.assertIn('2.3 * scale * photo / text', web)
+        self.assertIn('Math.round((android ? 54 : 49) * scale * photo)', web)
 
     def test_android_photo_follows_both_sizes_and_the_row_grows_with_it(self):
         theme = read(ANDROID / 'TGTheme.kt')
@@ -49,7 +49,13 @@ class PhotoSize(unittest.TestCase):
         self.assertIn('if (presentation.listAvatars) modernListAvatar + 8.dp else 0.dp', modern)
         classic = read(ANDROID / 'TGChatList.kt')
         self.assertIn('else emDp(2.3f * presentation.listScale * presentation.avatarScale)', classic)
-        self.assertEqual(classic.count('base.classicListAvatar'), 2)
+        # 5.2.1: only compact pickers use em. Chats and the archive use Telegram's
+        # row and avatar dimensions in both designs, even with folder tags.
+        self.assertIn('if (compact) base.classicListAvatar else base.modernListAvatar', classic)
+        self.assertEqual(classic.count('base.modernListAvatar'), 2)
+        self.assertEqual(classic.count('theme.modernRowHeight'), 2)
+        self.assertEqual(classic.count('matchEmojiSize = true'), 2)
+        self.assertIn('style.fontSize.toDp()', read(ANDROID / 'TGInlineEmoji.kt'))
         # The folder labels grow and shrink with the row's text, as on iOS.
         self.assertIn('copy(fontSize = (11 * k).sp)', classic)
         self.assertIn('.padding(horizontal = 5.dp * k, vertical = 1.dp * k)', classic)
@@ -87,9 +93,8 @@ class ArchiveRow(unittest.TestCase):
         for path in (IOS / 'TGChatListView.swift', IOS / 'TGModern.swift'):
             source = read(path)
             self.assertIn('chats.archiveSummary.shown && theme.presentation.archiveRow', source, path)
-            self.assertIn('.swipeActions(edge: .trailing, allowsFullSwipe: true) {\n'
-                          '                            Button { store.showArchiveRow(false) }', source, path)
-            self.assertIn('.contextMenu {\n                            Button { store.showArchiveRow(false) }', source, path)
+            for trigger in ('.swipeActions(edge: .trailing, allowsFullSwipe: true)', '.contextMenu'):
+                self.assertIn(trigger + ' { Button { store.showArchiveRow(false) }', ' '.join(source.split()), path)
             self.assertIn('if !theme.presentation.archiveRow {', source, path)
             self.assertIn('store.showArchiveRow(true)', source, path)
         self.assertIn('archiveRow = flag("archive_row")', read(IOS / 'TGTheme.swift'))

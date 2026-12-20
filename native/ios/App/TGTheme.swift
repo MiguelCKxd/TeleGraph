@@ -14,6 +14,7 @@ public struct TGPresentation: Equatable, Sendable {
     public var primaryAction = "menu"
     public var listTitle = ""
     public var headerAlignment = "left"
+    public var dynamicPackOrder = false
     public var showOnline = true
     /// «+-- Title --+», «> item» and «## Section»; off, the plain words.
     public var textDecoration = true
@@ -42,6 +43,9 @@ public struct TGPresentation: Equatable, Sendable {
     public var bandTop = false, bandBottom = false
     /// 5.1.1: «Búsqueda clásica en el chat»: the search sheet of 5.1 instead of Telegram's search in the chat itself.
     public var classicChatSearch = false
+    public var formatPosition = "below", formatVisibility = "selection"
+    public var largeEmoji = true, suggestAnimatedEmoji = true
+    public var stickerSuggestions = "all"
     public var titleColor: Color?, secondaryColor: Color?, panelColor: Color?
     public var separatorColor: Color?, badgeColor: Color?, controlColor: Color?
     public var messageFontSize: CGFloat = 0
@@ -62,6 +66,7 @@ public struct TGPresentation: Equatable, Sendable {
         primaryAction = string("primary_action", primaryAction)
         listTitle = string("list_title", "")
         headerAlignment = string("header_alignment", headerAlignment)
+        dynamicPackOrder = value["dynamic_pack_order"]?.bool == true
         showOnline = flag("show_online")
         textDecoration = flag("text_decoration")
         separators = string("separators", separators)
@@ -88,6 +93,11 @@ public struct TGPresentation: Equatable, Sendable {
         bandTop = bands == "top" || bands == "both"
         bandBottom = bands == "bottom" || bands == "both"
         classicChatSearch = value["classic_chat_search"]?.bool ?? false
+        formatPosition = string("format_position", formatPosition)
+        formatVisibility = string("format_visibility", formatVisibility)
+        largeEmoji = flag("large_emoji")
+        suggestAnimatedEmoji = flag("suggest_animated_emoji")
+        stickerSuggestions = string("sticker_suggestions", stickerSuggestions)
         titleColor = color("title_color")
         secondaryColor = color("secondary_color")
         panelColor = color("panel_color")
@@ -531,8 +541,9 @@ extension TGTheme {
         let look = presentation
         if look.avatarSize > 0 && look.avatarScale == 1 { return look.avatarSize }
         let side = (Self.telegramAvatar * look.listScale * look.avatarScale).rounded()
-        if modern { return side }
-        return min(listBase.emLength(2.1 * look.listScale * look.avatarScale), side)
+        // The list and photo percentages are device settings. Terminal fonts and
+        // dynamic type must not silently replace the requested photo diameter.
+        return side
     }
 
     /// 5.1.1 (2): the height of a chat list row for «Tamaño de los chats», Telegram's at 100 %; a bigger photo makes the
@@ -553,8 +564,14 @@ extension TGTheme {
     /// 100 %, none at the smallest, more as the rows grow.
     func listPadding(modern: Bool) -> CGFloat {
         let grown = presentation.listScale - 1
-        if modern { return max(0, (grown * 8).rounded()) }
-        return min(listBase.emLength(max(0.05, 0.3 + grown)), max(1, (7 + grown * 22).rounded()))
+        if modern {
+            // Reserve the padding inside the row, including at 150% and with large photos.
+            let room = presentation.listAvatars ? (listRowHeight(modern: true) - listAvatar(modern: true) - 4) / 2 : 4
+            return max(0, min(room, (grown * 8).rounded()))
+        }
+        let desired = min(listBase.emLength(max(0.05, 0.3 + grown)), max(1, (7 + grown * 22).rounded()))
+        guard presentation.listAvatars else { return desired }
+        return min(desired, (listRowHeight(modern: false) - listAvatar(modern: false)) / 2)
     }
 
     /// 5.1.1 (2): how much a row's text grows or shrinks so the name, the message lines and the folder tags (when they

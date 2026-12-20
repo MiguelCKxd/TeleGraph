@@ -1082,7 +1082,7 @@ struct TGChatScreen: View {
                     }
                     // 4.3: «Scheduled messages» left «Enviar»'s sheet for the chat's own menu.
                     if chat.kind != "secret" {
-                        TGSheetItem(store.t("Scheduled messages")) { choose { conversation.showScheduled(chat) } }
+                        TGSheetItem(store.t(chat.isSelf ? "Reminders" : "Scheduled messages")) { choose { conversation.showScheduled(chat) } }
                     }
                     if comments == nil {
                         if topic == nil {
@@ -1423,7 +1423,7 @@ struct TGChatScreen: View {
         let id = message.id
         let open: @MainActor @Sendable () -> Void = { @MainActor @Sendable in host.open(id) }
         let menu = selecting ? nil : open
-        let link: TGMenuLink? = selecting ? nil : TGMenuLink(host: messageMenu, id: message.id, modern: false) {
+        let link: TGMenuLink? = selecting ? nil : TGMenuLink(host: messageMenu, message: message, modern: false) {
             let commands = TGMenuCommands(store: store, conversation: conversation, chat: chat) {
                 stickerPhoto = $0
             }
@@ -1645,7 +1645,7 @@ struct TGChatMessageView: View, Equatable {
         let ink = theme.bubbles && !message.round ? theme.bubbleInk(out: message.out) : nil
         let shape = RoundedRectangle(cornerRadius: theme.bubbleRadius, style: .continuous)
         let fill = (message.out ? theme.bubbleOut : theme.bubbleIn) ?? (message.out ? theme.selected : theme.panel)
-        let big = message.bigEmoji(store, translated: translation != nil)
+        let big = theme.presentation.largeEmoji ? message.bigEmoji(store, translated: translation != nil) : nil
         // 5.1: a sticker on its own goes without a filled bubble, as in Moderno and Telegram.
         let boxed = theme.bubbles && !message.round && !message.bareEmoji(big)
             && !(message.kind == "sticker" && message.body.isEmpty && message.replyTo == nil && message.forwarded == nil)
@@ -2592,6 +2592,15 @@ struct TGChatComposer: View {
     @State private var choice: TGComposerChoice?
     @State private var showWriter = false
     @State private var caret: Int?
+
+    private var formatting: TGComposerFormatting {
+        TGComposerFormatting(store: store, conversation: conversation) { caret = $0 }
+    }
+
+    private var formatBar: some View {
+        TGFormatBar(store: store, formatting: formatting, choice: choice,
+                    modern: false, focused: focused, hasText: !text.isEmpty)
+    }
     @Environment(\.dynamicTypeSize) private var typeSize
 
     /// «+» and «☺» (not while editing).
@@ -2631,7 +2640,7 @@ struct TGChatComposer: View {
     private var field: some View {
         TGComposerField(text: menu.draft($text), choice: $choice, caret: $caret,
                         prompt: TGPrompt(conversation.composerPrompt(store.t("Escribe un mensaje")), theme),
-                        focus: $focused, store: store, emoji: conversation.visibleEmoji(in: text), send: returnSends)
+                        focus: $focused, formatting: formatting, emoji: conversation.visibleEmoji(in: text), send: returnSends)
             .modifier(TGComposerLineLimit())
             .modifier(TGAIWriterMeasure(visible: $showWriter))
             .textInputAutocapitalization(.sentences)
@@ -2719,6 +2728,8 @@ struct TGChatComposer: View {
         VStack(spacing: theme.emLength(0.3)) {
             if conversation.composesAttachments { TGAttachmentsBar(store: store, conversation: conversation) }
             TGComposerPreview(store: store, conversation: conversation, modern: false)
+            TGStickerSuggestions(store: store, conversation: conversation, focused: focused,
+                                 text: text, choice: choice, caret: $caret)
             if chat.kind == "bot", conversation.editing == nil { TGMiniAppMenu(store: store, chat: chat) }
             if let target {
                 HStack {
@@ -2730,6 +2741,7 @@ struct TGChatComposer: View {
                 // Only this line fades: animating the whole composer fought the keyboard rising with it.
                 .transition(.opacity.animation(theme.spring))
             }
+            if theme.presentation.formatPosition == "above" { formatBar }
             // Phase 4b: with the accessibility text sizes the field takes the whole width and its buttons go under it,
             // as large as a bar's at most («Es…» and a «[ > ]» in two lines left no room to write).
             if typeSize.isAccessibilitySize {
@@ -2737,6 +2749,12 @@ struct TGChatComposer: View {
                     field
                     HStack(alignment: .bottom, spacing: theme.emLength(0.3)) {
                         tools
+                        if chat.isSelf && text.isEmpty && conversation.editing == nil {
+                            Button { conversation.showScheduled(chat) } label: {
+                                Image(systemName: "clock.arrow.circlepath").font(.system(size: 19))
+                                    .frame(width: 36, height: 44).foregroundStyle(theme.muted)
+                            }.accessibilityLabel(store.t("Reminders"))
+                        }
                         TGReplyKeyboardToggle(store: store, conversation: conversation, modern: false, focused: $focused)
                         Spacer(minLength: 0)
                         TGSlowWait(store: store, conversation: conversation, modern: false) { send }
@@ -2746,13 +2764,18 @@ struct TGChatComposer: View {
             } else {
                 HStack(alignment: .bottom, spacing: theme.emLength(0.3)) {
                     tools
+                    if chat.isSelf && text.isEmpty && conversation.editing == nil {
+                        Button { conversation.showScheduled(chat) } label: {
+                            Image(systemName: "clock.arrow.circlepath").font(.system(size: 19))
+                                .frame(width: 36, height: 44).foregroundStyle(theme.muted)
+                        }.accessibilityLabel(store.t("Reminders"))
+                    }
                     TGReplyKeyboardToggle(store: store, conversation: conversation, modern: false, focused: $focused)
                     field
                     TGSlowWait(store: store, conversation: conversation, modern: false) { send }
                 }
             }
-            // Phase 3i: the format bar, under the field (the system's menu goes over the chosen words).
-            TGFormatBar(store: store, conversation: conversation, choice: choice, modern: false, focused: focused) { caret = $0 }
+            if theme.presentation.formatPosition == "below" { formatBar }
             TGReplyKeyboardPanel(store: store, conversation: conversation, modern: false)
         }
         .modifier(TGReplyKeyboardFollow(conversation: conversation, focused: $focused))

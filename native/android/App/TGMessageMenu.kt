@@ -71,7 +71,9 @@ internal class TGMessageLift(
             conversation.threadRoot != now.threadRoot) return false
         return message.albumItems.ifEmpty { listOf(message) }.all { original ->
             val item = now.message(original.id) ?: return false
-            item.editedAt == original.editedAt && item.protected == original.protected && item.album == original.album
+            item.editedAt == original.editedAt && item.protected == original.protected && item.album == original.album &&
+                item.text == original.text && item.caption == original.caption && item.formats == original.formats &&
+                item.emoji == original.emoji
         }
     }
 
@@ -103,7 +105,16 @@ internal class TGMessageAnchor(val menu: TGMessageMenuState) {
         val at = bubble.positionInRoot()
         val relative = at - root.positionInRoot()
         val source = TGMenuRect(relative.x.roundToInt(), relative.y.roundToInt(), bubble.size.width, bubble.size.height)
-        menu.lifted = TGMessageLift(this, chat, message, conversation, picture, source, bubble.boundsInRoot().translate(-at))
+        // The row may have been edited between pointer down and long press. Resolve the
+        // latest revision while keeping the anchor and recognizers of the visible bubble.
+        val current = conversation.message(message.id) ?: return
+        val latest = if (message.albumItems.isEmpty()) current else {
+            val items = message.albumItems.map { previous ->
+                conversation.message(previous.id)?.takeIf { it.album == previous.album } ?: return
+            }
+            current.copy(albumItems = items)
+        }
+        menu.lifted = TGMessageLift(this, chat, latest, conversation, picture, source, bubble.boundsInRoot().translate(-at))
     }
 }
 

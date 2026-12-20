@@ -474,16 +474,8 @@ function createAIWriter() {
         // Reuse the app's custom emoji picker. A cancelled pick must not lose
         // the name, instructions or attribution already entered in this form.
         panel.onDismiss = null;
-        stickerPicker(true, item => { emoji = item.id; setIcon(); refresh(); });
-        const pickerPanel = currentSheetPanel;
-        if (!pickerPanel || pickerPanel === panel) return;
-        const dismissed = pickerPanel.onDismiss;
-        pickerPanel.onDismiss = () => {
-          dismissed?.();
-          queueMicrotask(() => {
-            if (current() && layer.hidden && !currentSheetPanel) present();
-          });
-        };
+        stickerPicker(true, item => { emoji = item.id; setIcon(); refresh(); }, false, false,
+          () => { if (current()) present(); });
       });
       const submit = button(tone ? t('Save tone') : t('Create'),
         () => toneAction(tone ? 'update' : 'create', tone?.key || '',

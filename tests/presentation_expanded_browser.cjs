@@ -30,7 +30,7 @@ const server = http.createServer(async (req, res) => {
 (async () => {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const browser = await chromium.launch({headless:true, executablePath:process.env.CHROME || undefined});
-  const page = await browser.newPage({viewport:{width:390, height:844}});
+  const page = await browser.newPage({viewport:{width:390, height:844},hasTouch:true});
   const errors = [], checks = [], measured = {};
   page.on('pageerror', error => errors.push(error.message));
   async function settings() {
@@ -212,10 +212,104 @@ const server = http.createServer(async (req, res) => {
     const alignments = await page.locator('#chatlist .row').evaluateAll(nodes => nodes.slice(0,4).map(row =>
       Math.abs(parseFloat(getComputedStyle(row,'::after').insetInlineStart) - (row.querySelector('.body').getBoundingClientRect().left - row.getBoundingClientRect().left))));
     assert.ok(alignments.every(offset => offset < 1), JSON.stringify(alignments));
-    await page.evaluate(() => { document.getElementById('chatlist').scrollTop = 500; });
+    await page.evaluate(() => { document.getElementById('chatlist').parentElement.scrollTop = 500; });
     await page.waitForFunction(() => document.querySelector('#chatlist')?.pinFraction === 0);
     if (process.env.QA_LIST) await page.screenshot({path:process.env.QA_LIST});
     checks.push('custom tabs, separate search, pinned header, folder tags, bookmark, bot actions and aligned separators');
+    // 5.2.1: configure through the real menu and verify its saved order after returning.
+    await settings();
+    await (await field('header_left')).locator('select').selectOption('edit'); await settle();
+    await (await field('header_left')).locator('select').selectOption('search'); await settle();
+    await (await field('header_left-search')).getByRole('button',{name:/Subir/}).click(); await settle();
+    assert.equal(snapshot.appearance.presentation.header_left, 'search,edit');
+    await (await field('header_left-search')).getByRole('button',{name:/Quitar/}).click(); await settle();
+    await page.locator('.header-editor').getByRole('button',{name:'Telegram'}).click(); await settle();
+    assert.equal(snapshot.appearance.presentation.header_left, 'edit');
+    assert.equal(snapshot.appearance.presentation.header_right, 'camera,compose');
+    await page.evaluate(() => { state.appearance.presentation.avatar_size = 27; });
+    await number('list_avatar_size', 95); await number('list_avatar_size', 100);
+    assert.equal(snapshot.appearance.presentation.avatar_size, 0);
+    await page.route('**/sticker?*', route => route.fulfill({contentType:'image/svg+xml',
+      body:'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="31" fill="gold"/></svg>'}));
+    await page.evaluate(() => {
+      state.folders = [{...state.folders[0], emojis:[['901','🎈']], still:true}];
+      Object.assign(state.chats[1], {emoji_status:'902', preview:'🎈 hello', emojis:[['903','🎈']]});
+      state.settings.font_size = 10;
+      applySettings(); go('chats', {search:''});
+    });
+    const row = page.locator('#chatlist .row').first();
+    await row.locator('.folder-tag .custom-emoji').waitFor();
+    assert.equal(await page.locator('.custom-chat-header [data-header-action]:visible').count(), 3);
+    await page.locator('[data-header-action=edit]').click();
+    assert.equal(await page.locator('#chat-selection-bar .primary').isDisabled(), true);
+    await row.click();
+    assert.equal(await page.locator('#chatlist .row.selected').count(), 1);
+    await page.locator('#chat-selection-bar [aria-label="Cancelar"]').click();
+    assert.equal(await page.locator('#chat-selection-bar').isVisible(), false);
+    await page.evaluate(() => {
+      window.chooseFiles = (kind, {limit}) => { window.pickRequest = {kind, limit}; };
+    });
+    await page.locator('[data-header-action=camera]').click();
+    assert.deepEqual(await page.evaluate(() => window.pickRequest), {kind:'camera', limit:1});
+    await page.setViewportSize({width:320,height:844});
+    const more = page.locator('.chat-header-actions.pair [aria-haspopup]');
+    await more.click();
+    await page.locator('#sheet-layer').getByText('Nuevo chat', {exact:true}).waitFor();
+    await page.evaluate(() => closeSheet());
+    await page.setViewportSize({width:390,height:844});
+    checks.push('optional header actions, ordering, selection, camera entry, compact overflow and legacy avatar reset');
+    measured.chatSizes = [];
+    for (const [size, photo] of [[70,100],[100,70],[150,100],[100,100]]) {
+      const actual = await row.evaluate((node, [size, photo]) => {
+        Object.assign(state.appearance.presentation, {list_size:size, list_avatar_size:photo});
+        tgPresentation.apply();
+        const rect = selector => node.querySelector(selector).getBoundingClientRect();
+        return {size, photo, avatar:rect('.avatar').width, height:node.getBoundingClientRect().height,
+          next:node.nextElementSibling.getBoundingClientRect().height, glyph:rect('.folder-tag .custom-emoji').width,
+          font:parseFloat(getComputedStyle(node.querySelector('.folder-tag')).fontSize)};
+      }, [size,photo]);
+      measured.chatSizes.push(actual);
+      assert.equal(actual.avatar, Math.round(49*size/100*photo/100));
+      assert.ok(Math.abs(actual.font - actual.glyph) < .02, JSON.stringify(actual));
+      assert.equal(actual.height, Math.round(56*size/100), JSON.stringify(actual));
+      assert.equal(actual.next, actual.height);
+    }
+    const surfaces = top => page.evaluate(async top => {
+      const list = document.querySelector('#chatlist'), scroll = list.parentElement;
+      scroll.scrollTop = top;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      return {search:rect('.chat-list-scroll .search').top, tabs:rect('#tabs').top,
+        edge:rect('#tabs').bottom, row:rect('#chatlist .row').top, gray:list.pinFraction, origin:scroll.getBoundingClientRect().top};
+    }, top);
+    const start = await surfaces(0), part = await surfaces(15), docked = await surfaces(105);
+    assert.equal(start.gray, 1);
+    assert.equal(docked.gray, 1);
+    assert.equal(start.search - part.search, 15);
+    assert.equal(start.tabs - part.tabs, 15);
+    assert.equal(start.row - part.row, 15);
+    assert.equal(start.edge, start.row);
+    assert.equal(docked.tabs, docked.origin);
+    assert.equal((await surfaces(400)).gray, 0);
+    await page.locator('.tab-search').click();
+    assert.ok(await page.evaluate(() => document.activeElement?.dataset.searchScope === 'chats'));
+    assert.equal(await page.locator('.chat-list-scroll').evaluate(node => node.scrollTop), 0);
+    if (process.env.QA_HEADER) await page.screenshot({path:process.env.QA_HEADER});
+    checks.push('mobile dimensions, tag emoji sizing, synchronized scroll, sticky folders and pin boundary');
+    for (const width of [320,390,980]) {
+      await page.setViewportSize({width,height:844});
+      await page.evaluate(() => {
+        state.settings.font_size = 40;
+        Object.assign(state.appearance.presentation, {header_alignment:'center', primary_action:'compose',
+          header_left:'edit,search', header_right:'camera,settings'});
+        applySettings(); render();
+      });
+      const bar = page.locator('.custom-chat-header');
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const layout = await bar.evaluate(node => ({width:node.clientWidth, extent:node.scrollWidth, title:node.querySelector('.title').clientWidth}));
+      assert.ok(layout.extent <= layout.width && layout.title > 0, JSON.stringify({width,layout}));
+    }
+    checks.push('custom actions fit narrow phones and the sidebar with maximum text size');
     assert.deepEqual(errors, []);
     assert.ok(writes.length >= 20);
     console.log(JSON.stringify({passed:checks.length, checks, measured, savedThroughUserControls:writes.length}, null, 2));

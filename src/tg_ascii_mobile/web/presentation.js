@@ -1,6 +1,7 @@
 // User-facing appearance options. Defaults preserve the existing interface.
 (() => {
-  const labels = ['Top gradient', 'Gray background for pinned chats', 'Telegram blur', 'Show peer colors',
+  const labels = ['Chat list header buttons', 'The main menu stays available. Extra buttons are grouped when space is limited.',
+    'Top gradient', 'Gray background for pinned chats', 'Telegram blur', 'Show peer colors',
     'Bottom bar style', 'Custom', 'Search bubble', 'Show tab labels', 'Tab color', 'Tab order',
     'Folder tags in the chat list', 'Estilo de controles', 'Entre corchetes', 'Sin corchetes', 'Iconos', 'Navegación', 'Menú',
     'Pestañas inferiores', 'Alineación de cabecera', 'Izquierda', 'Centrada', 'Separadores de chats',
@@ -12,12 +13,19 @@
     'Relleno horizontal de mensajes (px)', 'Relleno vertical de mensajes (px)', 'Altura mínima de botones (px)',
     'Líneas de previsualización', 'Alineación de burbujas', 'Fotos en la lista de chats', 'Horas en la lista de chats',
     'Contadores en la lista de chats', 'Texto de mensajes recibidos', 'Texto de mensajes enviados',
-    'Metadatos de mensajes recibidos', 'Metadatos de mensajes enviados'];
+    'Metadatos de mensajes recibidos', 'Metadatos de mensajes enviados',
+    'Formatting', 'Format bar position', 'Selection menu only', 'Above the message field', 'Below the message field',
+    'Show format bar', 'Always', 'When the message field has focus', 'From the first character', 'Only when selecting text'];
   const paths = {
     '<': '<path d="m15 5-7 7 7 7"/>',
     '≡': '<path d="M5 6h14M5 12h14M5 18h14"/>',
     '⋯': '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
     '+': '<path d="m9 17 8-8a3 3 0 0 0-4-4L5 13a5 5 0 0 0 7 7l8-8"/>',
+    'edit': '<path d="M5 5h14v14H5zM8 12l3 3 6-7"/>',
+    'camera': '<circle cx="12" cy="12" r="9" stroke-dasharray="14 3"/><path d="M8 12h8M12 8v8"/>',
+    'saved': '<path d="M6 3h12v18l-6-4-6 4z"/>',
+    'archive': '<path d="M3 4h18v4H3zM5 8v12h14V8M10 12h4"/>',
+    'downloads': '<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>',
     'stories': '<circle cx="12" cy="12" r="9" stroke-dasharray="14 3"/><path d="M10 8v8l6-4z"/>',
     'search': '<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>',
     'contacts': '<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',
@@ -43,7 +51,11 @@
         const size = node.getBoundingClientRect().width;
         return total + (size ? size + gap : 0);
       }, 0);
-      const difference = centered ? width(children.slice(index + 1)) - width(children.slice(0, index)) : 0;
+      let difference = centered ? width(children.slice(index + 1)) - width(children.slice(0, index)) : 0;
+      if (centered && bar.classList.contains('custom-chat-header')) {
+        const spare = Math.max(0, title.getBoundingClientRect().width - 72);
+        difference = Math.min(spare, Math.max(-spare, difference));
+      }
       return {title, difference};
     });
     for (const entry of updates) if (entry) {
@@ -88,8 +100,10 @@
       : Math.min(Math.max(scale * 3.15 / (1.15 + lines), 0.5), 1.6);
     style.setProperty('--ui-message-lines-with-tags', Math.max(1, lines - 1));
     style.setProperty('--list-text', text.toFixed(3));
-    style.setProperty('--list-avatar', `${(2.3 * scale * photo / text).toFixed(3)}em`);
-    style.setProperty('--list-pad', `${(Math.max(0.05, 0.3 + scale - 1) / text).toFixed(3)}em`);
+    // Match the native row and photo without tying either to the tag font.
+    const android = PLATFORM === 'Android';
+    style.setProperty('--list-row', Math.round((android ? 76 : 56) * scale) + 'px');
+    style.setProperty('--list-avatar', Math.round((android ? 54 : 49) * scale * photo) + 'px');
     html.toggleAttribute('data-message-gap', !!p.message_gap);
     html.dataset.bubbleAlignment = p.bubble_alignment || 'direction';
     for (const [key, variable] of [['title_color','--ui-title'], ['secondary_color','--ui-secondary'],
@@ -147,6 +161,97 @@
         shown ? symbolButton('↓', t('Bajar') + ' · ' + title, () => move(1), index === order.length - 1) : null);
     }), p.tab_order ? button(t('Restablecer'), () => save({tab_order:''})) : null);
   }
+  // Optional actions are stored in the same order as in both native apps.
+  const headerActions = {
+    edit: ['Editar', '☑'], stories: ['Stories', '◌', 'stories'], camera: ['Publish story', '⊕', 'stories'],
+    compose: ['Nuevo chat', '✎'], search: ['Buscar', '⌕'], saved: ['Saved Messages', '⚑'],
+    archive: ['Archivados', '▤'], contacts: ['Contactos', '♙'], calls: ['Calls', '☎', 'call_history'],
+    news: ['Noticias', '▥'], downloads: ['Descargas', '↓'], settings: ['Ajustes', '⚙'],
+  };
+  labels.push('Derecha', 'Add', 'Bajar', ...Object.values(headerActions).map(([name]) => name));
+  const enabled = key => !headerActions[key][2] || feature(headerActions[key][2]);
+  const headerName = key => t(headerActions[key][0]);
+  function headerSides(p) {
+    const seen = new Set();
+    const parse = keys => (keys || '').split(',').filter(key => {
+      if (!Object.hasOwnProperty.call(headerActions, key) || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    return {left:parse(p.header_left), right:parse(p.header_right)};
+  }
+  function headerEditor(p, save) {
+    const {left, right} = headerSides(p);
+    const available = Object.keys(headerActions).filter(key => !left.includes(key) && !right.includes(key) && enabled(key));
+    function side(name, label, order) {
+      const field = 'header_' + name;
+      const change = values => save({[field]:values.join(',')});
+      return h('div', {class:'header-editor-side'}, h('h5', {}, t(label)), order.map((key, index) => {
+        const title = headerName(key);
+        const move = delta => {
+          const next = order.slice();
+          next.splice(index, 1);
+          next.splice(index + delta, 0, key);
+          change(next);
+        };
+        return h('div', {class:'tab-choice', 'data-presentation-key':field + '-' + key},
+          h('span', {}, title),
+          symbolButton('↑', t('Subir') + ' · ' + title, () => move(-1), index === 0),
+          symbolButton('↓', t('Bajar') + ' · ' + title, () => move(1), index === order.length - 1),
+          symbolButton('×', t('Quitar') + ' · ' + title, () => change(order.filter(item => key !== item))));
+      }), available.length ? h('label', {class:'setting', 'data-presentation-key':field}, h('span', {}, t('Add')),
+        h('select', {'aria-label':t('Add') + ' · ' + t(label), onchange:event => change([...order,event.target.value])},
+          h('option', {value:'', disabled:true, selected:true}, '＋'),
+          available.map(key => h('option', {value:key}, headerName(key))))) : null);
+    }
+    return h('div', {class:'header-editor'}, h('h5', {}, t('Chat list header buttons')),
+      side('left', 'Izquierda', left), side('right', 'Derecha', right),
+      button('Telegram', () => save({header_left:'edit', header_right:['camera','compose'].filter(enabled).join(',')})),
+      left.length || right.length ? button(t('Restablecer'), () => save({header_left:'', header_right:''})) : null,
+      h('p', {class:'muted small'}, t('The main menu stays available. Extra buttons are grouped when space is limited.')));
+  }
+  function listHeader(search) {
+    const p = options();
+    if (!p.header_left && !p.header_right) return null;
+    const {left, right} = headerSides(p);
+    const actions = {
+      edit: () => { state.chatSelection = state.chatSelection ? null : new Set(); drawChatSelection(); drawChatList(); },
+      camera: () => composeStory(true), compose: newChat, stories: openStories, search,
+      saved: () => {
+        const account = state.accountRevision;
+        return attempt(() => api('saved_messages'), me => {
+          if (account === state.accountRevision && !state.locked) openChat(me.id, true, {id:me.id, name:t('Saved Messages')});
+        });
+      },
+      archive: () => go('archived', {archived:null, search:''}),
+      contacts: () => go('contacts', {contacts:null, search:''}),
+      calls: () => callsView(false), news: tgNews.open,
+      downloads: () => downloads.show(), settings: () => go('settings'),
+    };
+    function side(order, label) {
+      const keys = order.filter(enabled);
+      if (!keys.length) return null;
+      const group = h('div', {class:'chat-header-actions'});
+      if (keys.length <= 2) for (const key of keys) {
+        const control = symbolButton(headerActions[key][1], headerName(key), actions[key]);
+        if (key !== 'compose') iconize(control, key);
+        control.dataset.headerAction = key;
+        control.title = headerName(key);
+        group.append(control);
+      }
+      if (keys.length > 1) {
+        const title = t('Chat list header buttons') + ' · ' + t(label);
+        const more = symbolButton('⋯', title, () => sheet(title, keys.map(key => [headerName(key), actions[key]])));
+        more.setAttribute('aria-haspopup', 'menu');
+        if (keys.length === 2) group.classList.add('pair');
+        group.append(more);
+      }
+      return group;
+    }
+    const leading = side(left, 'Izquierda'), trailing = side(right, 'Derecha');
+    if (!leading && !trailing) return null;
+    return {left:leading, right:trailing, compose:left.includes('compose') || right.includes('compose')};
+  }
   function mount() {
     const p = options();
     headerSizes.disconnect();
@@ -179,6 +284,8 @@
     const search = p.tab_search ? h('button', {type:'button', class:'tab-search', 'data-native-symbol':'magnifyingglass', 'aria-label':t('Buscar'), html:icon('search'),
       onclick:() => {
         if (listMode() !== 'chats' || !root.querySelector('[data-search-scope="chats"]')) go('chats', {search:''});
+        const scroll = root.querySelector('.chat-list-scroll');
+        if (scroll) scroll.scrollTop = 0;
         root.querySelector('[data-search-scope="chats"]')?.focus();
       }}) : null;
     const navigation = h('nav', {class:'app-navigation', 'data-style':p.tab_style || 'current',
@@ -264,6 +371,7 @@
     const save = value => {
       const focused = document.activeElement, field = focused?.closest('[data-presentation-key]');
       const key = field?.dataset.presentationKey, tag = focused?.tagName.toLowerCase(), type = focused?.type;
+      if ('list_avatar_size' in value) value = {...value, avatar_size:0};
       return saveLook(current => ({presentation:{...current.presentation, ...value}})).then(() => {
         // Keyboard users can keep stepping a slider after the common settings
         // renderer replaces the controls. Never steal focus from another input.
@@ -316,6 +424,7 @@
           h('input', {type:'text', maxlength:80, 'aria-label':t('Título de la lista de chats'), value:p.list_title || '',
             placeholder:state.settings.app_display_name || 'TeleGraph', onchange:event => save({list_title:event.target.value})})),
         choose('primary_action','Acción de cabecera',[['menu','Menú'],['compose','Nuevo chat']], 'menu'),
+        headerEditor(p, save),
         choose('header_alignment','Alineación de cabecera',[['left','Izquierda'],['center','Centrada']], 'left'),
         number('button_height','Altura mínima de botones (px)',44,44,80),
         toggle('show_online','Mostrar estado en línea de la conexión'), toggle('text_decoration','Decoración de títulos y menús')),
@@ -342,6 +451,12 @@
         number('message_padding_y','Relleno vertical de mensajes (px)',0,0,32),
         toggle('private_sender_names','Nombres de remitentes en chats privados'), toggle('bubble_border','Bordes de burbujas'),
         toggle('classic_chat_search','Classic in-chat search')),
+      group('formatting','Formatting',
+        choose('format_position','Format bar position', [['menu','Selection menu only'], ['above','Above the message field'],
+          ['below','Below the message field']], 'below'),
+        p.format_position === 'menu' ? null : choose('format_visibility','Show format bar',
+          [['always','Always'], ['keyboard','When the message field has focus'], ['typing','From the first character'],
+            ['selection','Only when selecting text']], 'selection')),
       group('colors','Colores de interfaz y mensajes',
         color('title_color','Color de títulos','--strong'), color('secondary_color','Color secundario','--muted'),
         color('panel_color','Color de paneles','--panel'), color('separator_color','Color de separadores','--line'),
@@ -354,5 +469,5 @@
       h('p', {class:'muted small'}, t('Cero mantiene el tamaño habitual. Estas opciones solo cambian el aspecto en este dispositivo.')),
       button(t('Restablecer composición'), () => saveLook({presentation:{}})));
   }
-  window.tgPresentation = {apply, mount, settings, iconize, labels};
+  window.tgPresentation = {apply, mount, settings, iconize, listHeader, labels};
 })();

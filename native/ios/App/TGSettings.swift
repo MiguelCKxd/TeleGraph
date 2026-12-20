@@ -204,6 +204,7 @@ public enum TGSettingsSheet: Identifiable {
     /// 4.2 (point 3): Telegram's «Chat folders».
     case folders
     case tabOrder
+    case listHeader
     case newsSettings
     /// 4.3 (punto 21): a chat or person to add as an exception, with a search field.
     case pick(name: String, title: String, items: [TGSettingItem])
@@ -231,6 +232,7 @@ public enum TGSettingsSheet: Identifiable {
         case .profileStyle(let field): "profile-style-" + field
         case .folders: "folders"
         case .tabOrder: "tab-order"
+        case .listHeader: "list-header"
         case .newsSettings: "news-settings"
         case .pick(let name, _, _): "pick-" + name
         case .privacy(let rule): "privacy-" + rule.key
@@ -278,9 +280,11 @@ private let tgPresentationDefaults: [String: JSONValue] = [
     "bubble_alignment": .string("direction"), "list_avatars": .bool(true), "list_times": .bool(true), "list_badges": .bool(true), "compact_list": .bool(false),
     "list_size": .number(100), "margin_bands": .string("none"),
     "classic_chat_search": .bool(false),
+    "format_position": .string("below"), "format_visibility": .string("selection"),
+    "large_emoji": .bool(true), "suggest_animated_emoji": .bool(true), "sticker_suggestions": .string("all"),
     "top_gradient": .bool(false), "pinned_background": .bool(false), "telegram_blur": .bool(false),
     "peer_colors": .bool(true), "tab_style": .string("current"), "tab_order": .string(""),
-    "tab_labels": .bool(true), "tab_search": .bool(false),
+    "tab_labels": .bool(true), "tab_search": .bool(false), "tab_overflow": .string("custom"),
 ]
 
 /// The words of a search, without case or accents (app.js searchText).
@@ -554,6 +558,15 @@ public final class TGSettings: ObservableObject {
     }
 
     /// «Composición de la interfaz» (presentation.js settings), group by group.
+    private func overflowChoices(warning: Bool) -> TGSettingRow {
+        .choice(key: "p:tab_overflow", label: t(warning ? TGTab.overflowNotice : "When tabs do not fit"),
+                value: store.listOptions.tabOverflow, options: [
+                    TGSettingOption(value: "custom", label: t(TGTab.customOption)),
+                    TGSettingOption(value: "more", label: t(TGTab.moreOption)),
+                    TGSettingOption(value: "choose", label: t(TGTab.chooseOption))
+                ])
+    }
+
     private func composition() -> [TGSettingSection] {
         func choose(_ key: String, _ label: String, _ values: [(String, String)]) -> TGSettingRow {
             .choice(key: "p:" + key, label: t(label), value: tgDescribe(shown(key)), options: values.map { TGSettingOption(value: $0.0, label: t($0.1)) })
@@ -586,6 +599,8 @@ public final class TGSettings: ObservableObject {
                 choose("tab_style", "Bottom bar style", [("current", "TeleGraph"), ("telegram", "Telegram"), ("custom", "Custom")]),
                 .link(key: "a:tab_order", label: t("Tab order"), value: ""),
                 toggle("tab_search", "Search bubble"),
+            ] + (TGTab.usesSystemBar(store.theme) ? [overflowChoices(warning: false)] : []) + [
+                .link(key: "a:list_header", label: t("Chat list header buttons"), value: ""),
                 .field(key: "p:list_title", label: t("Título de la lista de chats"), value: tgDescribe(shown("list_title")),
                        placeholder: name.isEmpty ? "TeleGraph" : name, limit: 80),
                 choose("primary_action", "Acción de cabecera", [("menu", "Menú"), ("compose", "Nuevo chat")]),
@@ -629,6 +644,16 @@ public final class TGSettings: ObservableObject {
                 // 5.1.1: the search the app had until 5.1 (a sheet) instead of Telegram's, in the chat itself.
                 toggle("classic_chat_search", "Classic in-chat search"),
             ]),
+            TGSettingSection(title: t("Formatting"), rows: [
+                choose("format_position", "Format bar position", [
+                    ("menu", "Selection menu only"), ("above", "Above the message field"), ("below", "Below the message field"),
+                ]),
+            ] + (shown("format_position").string == "menu" ? [] : [
+                choose("format_visibility", "Show format bar", [
+                    ("always", "Always"), ("keyboard", "When the message field has focus"),
+                    ("typing", "From the first character"), ("selection", "Only when selecting text"),
+                ]),
+            ])),
             TGSettingSection(title: t("Colores de interfaz y mensajes"), rows: [
                 colour("title_color", "Color de títulos", "strong"),
                 colour("secondary_color", "Color secundario", "muted"),
@@ -807,7 +832,15 @@ public final class TGSettings: ObservableObject {
             // second undid the first when both were tapped before the first answer.
             for (other, shown) in pending where other.hasPrefix("p:") { merged[String(other.dropFirst(2))] = shown }
             merged[name] = value
-            return await saveLook(.object(["presentation_changes": .object(merged)]))
+            // An explicit percentage supersedes the older pixel override, also when returning to 100%.
+            if merged["list_avatar_size"] != nil { merged["avatar_size"] = .number(0) }
+            let saved = await saveLook(.object(["presentation_changes": .object(merged)]))
+            if saved, ["tab_search", "tab_style", "navigation"].contains(name),
+               TGTab.usesSystemBar(store.theme),
+               TGTab.overflows(TGTab.shown(store, store.theme).count, search: store.listOptions.tabSearch) {
+                show(.choose(overflowChoices(warning: true)))
+            }
+            return saved
         case "m": return await saveProfile(name, value.string ?? "")
         case "k": return await lockOption(name, value)
         case "g": return await privacy(name, value.bool ?? false)
@@ -868,6 +901,7 @@ public final class TGSettings: ObservableObject {
     /// A list's choice.
     func choose(_ row: TGSettingRow, _ option: TGSettingOption) async {
         guard case .choice(let key, _, let value, _, let numeric) = row, option.value != value else { return }
+        if key == "p:tab_overflow", option.value == "choose" { show(.tabOrder); return }
         await set(key, numeric ? .number(Double(Int(option.value) ?? 0)) : .string(option.value))
     }
 
@@ -920,7 +954,15 @@ public final class TGSettings: ObservableObject {
     /// A colour chosen, or "" back at the theme's.
     @discardableResult
     func colour(_ row: TGSettingRow, _ chosen: String) async -> Bool {
-        guard case .colour(let key, _, let value, _) = row else { return false }
+        guard current(), case .colour(let key, _, _, _) = row else { return false }
+        // The picker can stay open across saves. Its original row is a stale snapshot.
+        let name = String(key.dropFirst(2))
+        let value: String
+        switch key.prefix(2) {
+        case "p:": value = presentation[name]?.string ?? ""
+        case "e:": value = look["effects"]?[name]?.string ?? ""
+        default: value = text(name)
+        }
         let colour = chosen.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !colour.isEmpty, colour.range(of: "^#[0-9a-f]{6}$", options: .regularExpression) == nil { return false }
         return colour == value.lowercased() ? true : await set(key, .string(colour))
@@ -938,6 +980,7 @@ public final class TGSettings: ObservableObject {
         case "a:default_reaction": await reactions()
         case "a:chat_folders": show(.folders)
         case "a:tab_order": show(.tabOrder)
+        case "a:list_header": show(.listHeader)
         case "a:news_settings": show(.newsSettings)
         case "a:check_notifications": await checkNotifications()
         case "a:notification_history": await history("notifications")

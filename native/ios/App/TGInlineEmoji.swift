@@ -259,6 +259,8 @@ struct TGEmojiField: UIViewRepresentable {
     let theme: TGTheme
     let emoji: [TGDraftEmoji]
     let pictures: [String: UIImage]
+    /// Only message drafts have a format menu. The photo editor uses this view for captions too.
+    var formatting: TGComposerFormatting?
     /// 5.1.1: on a Mac, what Return sends (TGComposerField); nil elsewhere, where Return adds a line.
     var send: (() -> Void)?
 
@@ -295,7 +297,7 @@ struct TGEmojiField: UIViewRepresentable {
         var decoratedText: String?
         var decoratedEmoji: [TGDraftEmoji] = []
         var decoratedIDs: Set<String> = []
-        var decoratedSize: CGFloat?
+        var decoratedFont: UIFont?
         var ink: UIColor?
         override func layoutSubviews() {
             super.layoutSubviews()
@@ -310,17 +312,106 @@ struct TGEmojiField: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate {
+    @MainActor final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate, @MainActor UIEditMenuInteractionDelegate {
         var parent: TGEmojiField
         var updating = false
+        private var selectionTask: Task<Void, Never>?
+        private var menuRange: NSRange?
+        private lazy var selectionMenu = UIEditMenuInteraction(delegate: self)
         init(_ parent: TGEmojiField) { self.parent = parent }
         func textViewDidChange(_ view: UITextView) {
             if !updating { parent.text = view.text }
         }
         func textViewDidChangeSelection(_ view: UITextView) {
-            if !updating {
-                parent.choice = TGComposerChoice(start: view.selectedRange.location, end: NSMaxRange(view.selectedRange))
+            guard !updating, view.selectedRange.location != NSNotFound else { return }
+            let choice = TGComposerChoice(start: view.selectedRange.location, end: NSMaxRange(view.selectedRange))
+            selectionTask?.cancel()
+            guard choice != parent.choice else { return }
+            if !choice.collapsed, parent.formatting != nil, parent.theme.presentation.formatPosition == "below",
+               parent.theme.presentation.formatVisibility == "selection", parent.choice?.collapsed != false {
+                // A spell check or double tap can select a word before the third tap. Raising the
+                // field by a toolbar height at that instant would put the next touch outside it.
+                selectionTask = Task { [weak self, weak view] in
+                    do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                    guard let self, let view, view.selectedRange.location == choice.start,
+                          NSMaxRange(view.selectedRange) == choice.end else { return }
+                    self.parent.choice = choice
+                }
+            } else {
+                parent.choice = choice
             }
+        }
+
+        // TextKit selects a paragraph on the third tap. Let native gestures finish first, then
+        // extend the selection to every paragraph. Single and double taps keep their native timing.
+        @objc func selectDraft(_ tap: UITapGestureRecognizer) {
+            guard let view = tap.view as? UITextView, view.markedTextRange == nil else { return }
+            DispatchQueue.main.async { [weak view] in
+                guard let view, view.isFirstResponder, view.markedTextRange == nil, view.hasText else { return }
+                self.menuRange = nil
+                view.selectAll(nil)
+                self.ensureSelectionMenu(view)
+            }
+        }
+
+        /// A tap on an underlined word can keep a spelling-only popup above the new selection.
+        /// Let TextKit show the ordinary menu first. Request it explicitly only if missing.
+        private func ensureSelectionMenu(_ view: UITextView) {
+            let full = view.selectedRange
+            guard full.location == 0, full.length == view.textStorage.length,
+                  parent.formatting?.store.asciiText == false else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self, weak view] in
+                guard let self, let view, view.isFirstResponder, view.markedTextRange == nil,
+                      view.selectedRange == full, self.menuRange != full else { return }
+                if self.selectionMenu.view == nil { view.addInteraction(self.selectionMenu) }
+                let point = CGPoint(x: view.bounds.midX, y: view.bounds.minY)
+                self.selectionMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
+            }
+        }
+
+        func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+                                 suggestedActions: [UIMenuElement]) -> UIMenu? {
+            guard let view = interaction.view as? UITextView else { return nil }
+            return textView(view, editMenuForTextIn: view.selectedRange, suggestedActions: suggestedActions)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        @available(iOS 26.0, *)
+        func textView(_ view: UITextView, editMenuForTextInRanges ranges: [NSValue],
+                      suggestedActions: [UIMenuElement]) -> UIMenu? {
+            guard ranges.count == 1, let range = ranges.first?.rangeValue else { return nil }
+            return textView(view, editMenuForTextIn: range, suggestedActions: suggestedActions)
+        }
+
+        func textView(_ view: UITextView, editMenuForTextIn range: NSRange,
+                      suggestedActions: [UIMenuElement]) -> UIMenu? {
+            guard let formatting = parent.formatting, !formatting.store.asciiText,
+                  view.markedTextRange == nil, range.location != NSNotFound, range.length > 0,
+                  NSMaxRange(range) <= view.textStorage.length else { return nil }
+            menuRange = range
+            let selection = TGComposerChoice(start: range.location, end: NSMaxRange(range))
+            let draft = view.text ?? ""
+            let peer = formatting.conversation.peer, thread = formatting.conversation.threadRoot
+            let commands = TGDraftFormat.styles.map { item in
+                UIAction(title: formatting.store.t(item.key)) { [weak view] _ in
+                    // UIKit can move first responder to the menu. Check the original draft and
+                    // chat instead, including replacements from a cloud draft while it was open.
+                    guard let view, view.window != nil, view.markedTextRange == nil,
+                          formatting.conversation.peer == peer, formatting.conversation.threadRoot == thread,
+                          view.text == draft, formatting.conversation.composerText == draft else { return }
+                    formatting.apply(item.style, to: selection)
+                }
+            }
+            // Keep Cut, Copy, Paste and the other system commands and extensions intact.
+            let format = UIMenu(title: formatting.store.t("Format"), children: commands)
+            var actions = suggestedActions
+            let standard = actions.firstIndex { ($0 as? UIMenu)?.identifier == .standardEdit }
+            actions.insert(format, at: standard.map { $0 + 1 } ?? min(1, actions.count))
+            return UIMenu(children: actions)
         }
         func textViewDidBeginEditing(_ view: UITextView) { parent.focus.wrappedValue = true }
         func textViewDidEndEditing(_ view: UITextView) { parent.focus.wrappedValue = false }
@@ -334,6 +425,14 @@ struct TGEmojiField: UIViewRepresentable {
         view.textContainer.lineFragmentPadding = 0
         view.textContainerInset = .zero
         view.delegate = context.coordinator
+        if formatting != nil {
+            let triple = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.selectDraft(_:)))
+            triple.numberOfTapsRequired = 3
+            triple.cancelsTouchesInView = false
+            triple.delaysTouchesEnded = false
+            triple.delegate = context.coordinator
+            view.addGestureRecognizer(triple)
+        }
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return view
     }
@@ -342,11 +441,12 @@ struct TGEmojiField: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.parent = self
         view.send = send
+        view.isUserInteractionEnabled = context.environment.isEnabled
         guard view.markedTextRange == nil else { return }
         coordinator.updating = true
         defer { coordinator.updating = false }
         let color = UIColor(theme.text)
-        let font = UIFont.systemFont(ofSize: theme.em)
+        let font = formatting == nil ? UIFont.systemFont(ofSize: theme.em) : theme.uiFont(1)
         view.tintColor = UIColor(theme.strong)
         let replacing = view.text != text
         if replacing {
@@ -354,8 +454,16 @@ struct TGEmojiField: UIViewRepresentable {
             view.selectedRange = NSRange(location: text.utf16.count, length: 0)
         }
         if let caret {
-            view.selectedRange = NSRange(location: min(caret, text.utf16.count), length: 0)
-            DispatchQueue.main.async { self.caret = nil }
+            view.selectedRange = NSRange(location: min(max(0, caret), text.utf16.count), length: 0)
+        }
+        if replacing || caret != nil {
+            // Programmatic cursor moves skip the delegate while SwiftUI is applying this update.
+            // Sync its actual position once, after the update, without overwriting a newer request.
+            DispatchQueue.main.async { [weak view, weak coordinator] in
+                guard let view, let coordinator, coordinator.parent.caret == caret else { return }
+                if caret != nil { coordinator.parent.caret = nil }
+                coordinator.textViewDidChangeSelection(view)
+            }
         }
         if emoji.isEmpty && view.decoratedEmoji.isEmpty {
             // TextKit already applies typing attributes. Rewriting the entire
@@ -363,11 +471,11 @@ struct TGEmojiField: UIViewRepresentable {
             if view.font != font { view.font = font }
             if view.textColor != color { view.textColor = color }
         } else if replacing || view.decoratedText != text || view.decoratedEmoji != emoji
-            || view.decoratedIDs != Set(pictures.keys) || view.ink != color || view.decoratedSize != font.pointSize {
+            || view.decoratedIDs != Set(pictures.keys) || view.ink != color || view.decoratedFont != font {
             view.decoratedText = text
             view.decoratedEmoji = emoji
             view.decoratedIDs = Set(pictures.keys)
-            view.decoratedSize = font.pointSize
+            view.decoratedFont = font
             view.ink = color
             decorate(view, font: font, color: color)
         } else {
@@ -413,7 +521,7 @@ struct TGEmojiField: UIViewRepresentable {
         guard let width = proposal.width, width > 0 else { return nil }
         let height = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         let lines = tgComposerLines(context.environment.verticalSizeClass, context.environment.dynamicTypeSize)
-        return CGSize(width: width, height: min(height, ceil(UIFont.systemFont(ofSize: theme.em).lineHeight * CGFloat(lines))))
+        return CGSize(width: width, height: min(height, ceil((uiView.font ?? theme.uiFont(1)).lineHeight * CGFloat(lines))))
     }
 }
 
@@ -508,7 +616,7 @@ private struct TGStatusBadge: View {
             }
         }
         .frame(width: side, height: side)
-        .alignmentGuide(.firstTextBaseline) { $0[.bottom] - theme.em * 0.18 }
+        .alignmentGuide(.firstTextBaseline) { [em = theme.em] in $0[.bottom] - em * 0.18 }
         .accessibilityHidden(true)
         .task(id: "\(id)|\(account ?? "")") {
             still = await TGEmojiArt.image(client.resource("/sticker", ["id": id]), side: side)

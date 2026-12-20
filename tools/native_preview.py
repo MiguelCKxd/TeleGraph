@@ -2647,13 +2647,40 @@ class PreviewCore:
             return {'id': ident, 'emoji': self.document_emoji(ident), 'animated': False, 'video': False}
 
         def pack_json(pack):
-            return {'id': pack['id'], 'title': pack['title'], 'count': len(pack['documents']), 'emoji': pack['emoji']}
+            docs = pack['documents']
+            return {'id': pack['id'], 'title': pack['title'], 'count': len(docs), 'emoji': pack['emoji'],
+                    'cover': docs[0][0] if docs else '', 'hash': '1', 'short_name': 'Preview' + str(pack['id']),
+                    'installed': pack['installed'], 'previews': [document(i) for i, _ in docs[:5]]}
 
         def find(ident):
             pack = next((item for item in self.packs if item['id'] == str(ident)), None)
             if pack is None:
                 raise LookupError('pack')
             return pack
+        if name == 'sticker_library':
+            section = params.get('section', 'installed')
+            if section == 'settings':
+                return {'current': self.settings_snapshot().get('quick_reaction', '👍')}
+            packs = [pack_json(p) for p in self.packs if p['emoji'] == bool(params.get('custom'))
+                     and (section == 'featured' or (p['installed'] if section == 'installed' else p.get('archived')))
+                     and params.get('query', '').casefold() in p['title'].casefold()]
+            return {'packs': packs, 'count': len(packs), 'unread': 0, 'next': None}
+        if name == 'sticker_suggestions':
+            return [document(i) for p in self.packs if p['emoji'] == bool(params.get('custom'))
+                    and (not params.get('installed') or p['installed']) for i, _ in p['documents']][:8]
+        if name == 'sticker_manage':
+            action = params['action']
+            items = [find(i) for i in params.get('ids', [])]
+            if action == 'reorder':
+                self.packs = items + [p for p in self.packs if p not in items]
+            elif action == 'clear_recent':
+                if not params.get('custom'):
+                    self.recent_stickers = []
+            elif action != 'read':
+                for p in items:
+                    p['installed'] = action in ('install', 'unarchive')
+                    p['archived'] = action == 'archive'
+            return {'ok': True}
         if name == 'sticker_packs':
             custom = bool(params.get('custom'))
             return [pack_json(pack) for pack in self.packs if pack['installed'] and pack['emoji'] == custom]
@@ -4198,6 +4225,19 @@ class PreviewCore:
                 raise ValueError('article')
             text = message.get('_source') or (message['text'] + '\n\n' + '\n\n'.join(CHATTER[:4]))
             return {'text': text, 'photos': 0 if message.get('_source') else 2, 'own': message['out']}
+        if name in ('date_reminder', 'note_reminder'):
+            from tg_ascii_mobile.reminders import schedule_options
+            schedule_options(params['when'], params.get('repeat_period', 0), params.get('silent', False))
+            if params['account'] != self.account or name == 'note_reminder' and peer != 900:
+                raise ValueError('account')
+            item = (copy.deepcopy(self.message(peer, int(params['message']))) if name == 'date_reminder'
+                    else dict(text=params['text'], kind='text', out=True))
+            self.next_id += 1
+            item.update(id=self.next_id, scheduled=int(params['when']), date=int(params['when']),
+                        repeat_period=params.get('repeat_period', 0), silent=params.get('silent', False))
+            self.scheduled.setdefault(900, []).append(item)
+            self.scheduled[900].sort(key=lambda row: row['scheduled'])
+            return {'ok': True, 'id': self.next_id}
         if name == 'scheduled':
             return self.scheduled_list(peer, thread)
         if name == 'scheduled_edit':

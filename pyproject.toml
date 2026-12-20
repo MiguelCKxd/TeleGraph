@@ -1,7 +1,7 @@
 [tool.briefcase]
 project_name = "TeleGraph"
 bundle = "org.tgas"
-version = "5.2.0"
+version = "5.2.1"
 url = "https://github.com/MiguelCKxd/TeleGraph"
 license.file = "LICENSE"
 author = "TeleGraph"

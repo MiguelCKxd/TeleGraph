@@ -63,6 +63,7 @@ val TG_METHODS: List<String> = listOf(
     "context",
     "create_community",
     "create_group",
+    "date_reminder",
     "default_reaction_choices",
     "delete",
     "delete_all",
@@ -189,6 +190,7 @@ val TG_METHODS: List<String> = listOf(
     "news_preview",
     "news_settings",
     "news_update",
+    "note_reminder",
     "notification_history",
     "notification_history_clear",
     "notification_history_delete",
@@ -308,10 +310,13 @@ val TG_METHODS: List<String> = listOf(
     "sticker_create",
     "sticker_cutout",
     "sticker_documents",
+    "sticker_library",
+    "sticker_manage",
     "sticker_owned",
     "sticker_pack_of",
     "sticker_packs",
     "sticker_search",
+    "sticker_suggestions",
     "stories",
     "story_delete",
     "story_hide",
@@ -579,6 +584,11 @@ class TGApi(private val client: TGClient) {
         client.call("create_community", params("title" to title, "about" to about, "channel" to channel, "account" to account, "forum" to forum))
     suspend fun createGroup(title: Any?, people: Any?): Any? =
         client.call("create_group", params("title" to title, "people" to people))
+    /**
+     * Forward exactly the selected message, never to any other destination.
+     */
+    suspend fun dateReminder(account: Any?, peer: Any?, message: Any?, `when`: Any?, repeatPeriod: Any? = Unset, silent: Any? = Unset): Any? =
+        client.call("date_reminder", params("account" to account, "peer" to peer, "message" to message, "when" to `when`, "repeat_period" to repeatPeriod, "silent" to silent))
     /**
      * Standard reactions and recently used custom emoji (desktop: Reactions picker).
      */
@@ -1001,6 +1011,11 @@ class TGApi(private val client: TGClient) {
      */
     suspend fun newsUpdate(account: Any?, changes: Any?): Any? =
         client.call("news_update", params("account" to account, "changes" to changes))
+    /**
+     * A new note composed in the Reminders screen, independent of the current draft.
+     */
+    suspend fun noteReminder(account: Any?, peer: Any?, text: Any?, `when`: Any?, repeatPeriod: Any? = Unset, silent: Any? = Unset, spans: Any? = Unset, custom: Any? = Unset, replyTo: Any? = Unset, clearDraft: Any? = Unset): Any? =
+        client.call("note_reminder", params("account" to account, "peer" to peer, "text" to text, "when" to `when`, "repeat_period" to repeatPeriod, "silent" to silent, "spans" to spans, "custom" to custom, "reply_to" to replyTo, "clear_draft" to clearDraft))
     suspend fun notificationHistory(account: Any? = Unset): Any? =
         client.call("notification_history", params("account" to account))
     suspend fun notificationHistoryClear(account: Any? = Unset): Any? =
@@ -1403,6 +1418,10 @@ class TGApi(private val client: TGClient) {
      */
     suspend fun stickerDocuments(pack: Any? = Unset): Any? =
         client.call("sticker_documents", params("pack" to pack))
+    suspend fun stickerLibrary(account: Any?, section: Any? = Unset, custom: Any? = Unset, query: Any? = Unset, offset: Any? = Unset): Any? =
+        client.call("sticker_library", params("account" to account, "section" to section, "custom" to custom, "query" to query, "offset" to offset))
+    suspend fun stickerManage(action: Any?, account: Any?, custom: Any? = Unset, ids: Any? = Unset): Any? =
+        client.call("sticker_manage", params("action" to action, "account" to account, "custom" to custom, "ids" to ids))
     /**
      * Only normal sticker sets created by the active account, including uninstalled sets.
      */
@@ -1417,6 +1436,8 @@ class TGApi(private val client: TGClient) {
         client.call("sticker_packs", params("custom" to custom))
     suspend fun stickerSearch(query: Any?, custom: Any? = Unset, offset: Any? = Unset): Any? =
         client.call("sticker_search", params("query" to query, "custom" to custom, "offset" to offset))
+    suspend fun stickerSuggestions(account: Any?, emoji: Any?, custom: Any? = Unset, installed: Any? = Unset): Any? =
+        client.call("sticker_suggestions", params("account" to account, "emoji" to emoji, "custom" to custom, "installed" to installed))
     suspend fun stories(account: Any?, hidden: Any? = Unset): Any? =
         client.call("stories", params("account" to account, "hidden" to hidden))
     suspend fun storyDelete(account: Any?, id: Any?): Any? =
