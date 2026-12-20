@@ -11,6 +11,57 @@ def is_secret_peer(peer_id) -> bool:
     return isinstance(peer_id, int) and not isinstance(peer_id, bool) and peer_id < SECRET_PEER_OFFSET
 
 
+def music_document(message, chat, restriction=None):
+    """Only Telegram music that the source chat allows the user to share."""
+    media = getattr(message, 'media', None)
+    if (not chat or not isinstance(media, t.MessageMediaDocument)
+            or getattr(message, 'noforwards', False) or getattr(chat, 'noforwards', False)
+            or getattr(message, 'ttl_period', None) or getattr(media, 'ttl_seconds', None)
+            or getattr(media, 'spoiler', False) or getattr(media, 'video', False)
+            or restriction is not None and restriction(message, chat) is not None):
+        return None
+    document = media.document
+    if isinstance(document, t.Document) and any(
+            isinstance(a, t.DocumentAttributeAudio) and not a.voice for a in document.attributes):
+        return document
+    return None
+
+
+async def profile_music_search(client, query='', restriction=None):
+    """One filtered, metadata-only request. Do not fetch any media or individual chat details."""
+    if not isinstance(query, str) or len(query) > 160:
+        raise ValueError(tr('Error'))
+    query = query.strip()
+    results = await client.get_messages(None, limit=50, search=query, filter=t.InputMessagesFilterMusic())
+    tracks, seen = [], set()
+    for message in results:
+        chat = getattr(message, 'chat', None)
+        doc = music_document(message, chat, restriction)
+        peer = getattr(message, 'chat_id', None)
+        if not doc or doc.id in seen or not peer or is_secret_peer(peer) or not message.id:
+            continue
+        seen.add(doc.id)
+        attr = next(a for a in doc.attributes if isinstance(a, t.DocumentAttributeAudio) and not a.voice)
+        name = next((a.file_name for a in doc.attributes if isinstance(a, t.DocumentAttributeFilename)), '')
+        tracks.append(dict(id=str(doc.id), peer=peer, message=message.id, title=attr.title or name,
+                           performer=attr.performer or '', duration=max(0, int(attr.duration or 0))))
+    return tracks
+
+
+async def profile_music_source(backend, peer, message_id, expected=None, restriction=None):
+    """Validate the live message again. An edited song must not replace the user's selection."""
+    if not peer or is_secret_peer(peer) or not 0 < message_id < 2 ** 31:
+        raise ValueError(tr('Media unavailable.'))
+    message = await backend.checked_message(peer, message_id)
+    chat = getattr(message, 'chat', None) or await message.get_chat()
+    document = music_document(message, chat, restriction)
+    if document is None:
+        raise PermissionError(tr('Protected content'))
+    if expected is not None and str(document.id) != str(expected):
+        raise LookupError(tr('Media unavailable.'))
+    return document
+
+
 MUTE_PRESETS = ((3600, 'Silenciar 1 hora'), (28800, 'Silenciar 8 horas'),
                 (172800, 'Silenciar 2 días'), (-1, 'Silenciar para siempre'))
 

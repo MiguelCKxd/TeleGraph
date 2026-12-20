@@ -57,6 +57,7 @@ class Chat:
     entity: object = field(default=None, repr=False, compare=False)
     forum: bool = False
     has_link: bool = False
+    unread_reactions: int = 0
 
 
 class _MessageExtras:
@@ -101,6 +102,7 @@ class Message(_MessageExtras):
     ttl_period: int = 0
     # 5.1.1 (2): «Forwarded from <name>»; '' when the message is not forwarded (forward_origin.py).
     forward_from: str = ''
+    unseen_reaction: bool = False
 
 
 class DemoBackend(DemoFeatures):
@@ -334,6 +336,8 @@ class TelegramBackend(ForumTopics, CommunityManagement, AdvancedMessagingMixin, 
                        media if file or advanced_kind or rich is not None else None, kind,
                        getattr(file, 'name', None) or '', getattr(file, 'size', 0) or 0, tuple(custom_emojis), text if advanced_kind or rich is not None else msg.raw_text or '', () if advanced_kind or rich is not None else tuple(getattr(msg, 'entities', None) or []),
                        getattr(getattr(msg, 'reply_to', None), 'reply_to_msg_id', None),
+                       unseen_reaction=any(getattr(r, 'unread', False) for r in
+                                           (getattr(getattr(msg, 'reactions', None), 'recent_reactions', None) or ())),
                        reactions=tuple((reaction_id(r.reaction),r.count,r.chosen_order is not None) for r in getattr(getattr(msg,'reactions',None),'results',[]) if reaction_id(r.reaction) is not None),
                        sender_id=sender_id,
                        sender_color=sender_style[0], reply_icon_id=sender_style[1],
@@ -384,6 +388,7 @@ class TelegramBackend(ForumTopics, CommunityManagement, AdvancedMessagingMixin, 
                               bool(getattr(d.entity, 'contact', False)), bool(d.archived), muted, getattr(getattr(d.entity,'emoji_status',None),'document_id',None),bool(getattr(d.dialog,'unread_mark',False)),
                               member=not bool(getattr(d.entity,'left',False) or getattr(d.entity,'kicked',False)) if kind in ('group','channel') else None,
                               entity=d.entity, forum=bool(getattr(d.entity, 'forum', False)),
+                              unread_reactions=getattr(d.dialog, 'unread_reactions_count', 0) or 0,
                               has_link=bool(getattr(d.entity, 'has_link', False))))
         self.chat_previews = {**getattr(self, 'chat_previews', {}), **previews}
         return chats

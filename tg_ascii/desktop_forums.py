@@ -41,7 +41,9 @@ def topic_label(row):
     marks = ''.join(mark for flag, mark in (('pinned', '📌'), ('closed', '🔒'), ('hidden', '🙈')) if row.get(flag))
     title = row.get('title') or (caption('General', 'General') if row.get('id') == GENERAL else '#' + str(row.get('id')))
     unread = row.get('unread_count') or 0
-    return (marks + ' ' if marks else '') + title, (str(unread) if unread else '')
+    new_reactions = row.get('unread_reactions') or 0
+    badge = ' '.join(s for s in (str(unread) if unread else '', f'♡{new_reactions}' if new_reactions else '') if s)
+    return (marks + ' ' if marks else '') + title, badge
 
 
 def sort_topics(rows):

@@ -91,6 +91,7 @@ def _topic_row(entity, topic, own_deletable=False):
                                      or topic.my and (topic.top_message == topic.id or own_deletable))
     return dict(id=topic.id, title=topic.title, icon_color=topic.icon_color, icon_emoji_id=topic.icon_emoji_id,
                 closed=bool(topic.closed), hidden=bool(topic.hidden), pinned=bool(topic.pinned),
+                unread_reactions=getattr(topic, 'unread_reactions_count', 0) or 0,
                 unread_count=topic.unread_count, top_message=topic.top_message, general=general,
                 read_inbox_max_id=topic.read_inbox_max_id, read_outbox_max_id=topic.read_outbox_max_id,
                 can_edit=edit, can_hide=general and manage, can_delete=not general and delete,
@@ -472,7 +473,7 @@ class ForumTopics:
 
     @tracked_transfer
     async def forum_send(self, peer, topic_id, text='', spans=(), emojis=(), *, paths=(), reply_to=None,
-                         progress=None, silent=False, schedule=None, as_photo=False, voice=False, duration=0, photo_quality=None):
+                         progress=None, silent=False, schedule=None, as_photo=False, voice=False, duration=0, photo_quality=None, video_quality=None):
         from .backend import attachment_path
         from .emoji_usage import note
         from .message_tools import formatted_entities
@@ -501,7 +502,7 @@ class ForumTopics:
                            'send_audios' if utils.is_audio(str(path)) else 'send_docs')
             if not _allowed(entity, 'send_media', media_right):
                 raise _denied()
-        async with photo_paths(paths,photo_quality,photos=media_files) as paths:
+        async with photo_paths(paths,photo_quality,photos=media_files,video_quality=video_quality if media_files else None) as paths:
             with ExitStack() as stack:
                 streams = [stack.enter_context(path.open('rb')) for path in paths]
                 async with transfer_timeout(progress) as report:

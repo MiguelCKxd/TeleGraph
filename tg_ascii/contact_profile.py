@@ -289,6 +289,10 @@ class ContactProfile:
         self.extra_panes={}
         self.media=MediaPages([key for key in self.order if key not in ('info','settings',*PROFILE_TABS)])
         self.notebook.bind('<<NotebookTabChanged>>',self.changed)
+        if profile.get('is_self') and 'profile_music' in self.pages and not app.demo:
+            from .profile_tabs import choose_profile_music
+            ttk.Button(self.reacts, text=tr('Add music'), command=lambda: choose_profile_music(
+                app, self.account, self.backend, self.valid, self.refresh)).pack(side='right')
         if profile.get('saved_music') and 'profile_music' in self.pages:
             song = profile['saved_music']
             audio = next((a for a in song.attributes if hasattr(a, 'performer')), None)
