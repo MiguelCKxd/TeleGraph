@@ -560,7 +560,7 @@ internal fun TGChatSearchResults(store: TGStore, finder: TGChatFinder, modern: B
                     .padding(horizontal = 16.dp, vertical = 10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(who, style = theme.style(TGTextStyle.SUBHEADLINE, bold = true,
-                            color = message.peerStyle.nameColor(theme.dark) ?: theme.strong), maxLines = tgReadableLines(),
+                            color = theme.peer(message.peerStyle).nameColor(theme.dark) ?: theme.strong), maxLines = tgReadableLines(),
                             overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         Spacer(Modifier.width(8.dp))
                         Text(stamp(message), style = theme.style(TGTextStyle.CAPTION, color = theme.secondary))

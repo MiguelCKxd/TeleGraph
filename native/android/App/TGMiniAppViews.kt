@@ -28,6 +28,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
@@ -153,21 +157,34 @@ private fun TGMiniSheet(page: TGMiniPage) {
                 .background(page.background ?: theme.background)) {
                 // 5.1: expanded, the header's colour goes under the status bar, as in Telegram, instead of a dimmed
                 // strip of the chat above the app.
-                Box(Modifier.fillMaxWidth().background(headerColor)
+                if (!page.fullscreen) Box(Modifier.fillMaxWidth().background(headerColor)
                     .then(if (page.expanded) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
                         else Modifier)) {
                     TGMiniHeader(page)
                 }
-                Box(Modifier.fillMaxWidth().weight(1f)) {
+                val hasActions = page.main != null || page.secondary != null
+                val safeBottom = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                Box(Modifier.fillMaxWidth().weight(1f).then(if (hasActions) Modifier else safeBottom)) {
                     TGMiniBrowser(page, Modifier.fillMaxSize())
+                    if (page.fullscreen) {
+                        val density = LocalDensity.current
+                        val status = WindowInsets.safeDrawing.getTop(density)
+                        var height by remember { mutableIntStateOf(0) }
+                        LaunchedEffect(status, height, density) {
+                            page.insets((status / density.density).toInt(), (height / density.density).toInt())
+                        }
+                        Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                            .onSizeChanged { height = it.height }) { TGMiniHeader(page) }
+                    }
                     if (page.loading || page.sending) {
                         LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter), color = theme.controlStrong)
                     }
                 }
-                TGMiniActions(page)
-                // The navigation bar and, while typing, the keyboard: the page ends above them.
-                Spacer(Modifier.fillMaxWidth().background(page.bottom ?: theme.bar)
-                    .windowInsetsBottomHeight(WindowInsets.safeDrawing))
+                if (hasActions) {
+                    Column(Modifier.fillMaxWidth().background(page.bottom ?: theme.bar).then(safeBottom)) {
+                        TGMiniActions(page)
+                    }
+                }
             }
         }
         if (page.confirmClose) {
@@ -231,31 +248,35 @@ private fun TGMiniPopup(page: TGMiniPage, data: JSONObject) {
 private fun TGMiniHeader(page: TGMiniPage) {
     val store = page.apps.store
     val theme = LocalTGTheme.current
-    val ink = page.header?.let { TGTheme.gradientInk(listOf(it)) }
+    val ink = if (page.fullscreen) Color.White else page.header?.let { TGTheme.gradientInk(listOf(it)) }
+    val pill = if (page.fullscreen) Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.72f)) else Modifier
     var more by remember(page) { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().background(page.header ?: theme.bar).heightIn(min = 54.dp).padding(horizontal = 4.dp),
+    Row(Modifier.fillMaxWidth().background(if (page.fullscreen) Color.Transparent else page.header ?: theme.bar)
+        .heightIn(min = 54.dp).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        TextButton(page::goBack, Modifier.widthIn(max = 132.dp)) {
+        TextButton(page::goBack, pill.widthIn(max = 132.dp)) {
             if (page.back) Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.padding(end = 4.dp).size(20.dp),
                 tint = ink ?: theme.controlStrong)
             Text(store.t(if (page.back) "Back" else "Close"), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = theme.style(TGTextStyle.BODY, color = ink ?: theme.controlStrong))
         }
-        Column(Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.weight(1f).then(pill).padding(horizontal = 8.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(page.title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = ink ?: theme.strong),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(page.origin.removePrefix("https://"), style = theme.style(TGTextStyle.CAPTION, color = ink ?: theme.secondary),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Box {
+        Box(pill) {
             IconButton({ more = true }) { Icon(Icons.Filled.MoreVert, store.t("More options"), tint = ink ?: theme.controlStrong) }
             TGPlainDropdown(more, { more = false }) {
                 if (page.settings) item(store.t("Settings"), Icons.Filled.Settings) { page.pressed("settings_button_pressed") }
                 item(store.t("Reload"), Icons.Filled.Refresh, action = page::reload)
+                if (page.fullscreen) item(store.t("Minimize"), Icons.Filled.KeyboardArrowDown) { page.fullscreen(false) }
+                else item(store.t("Full screen"), Icons.Filled.KeyboardArrowUp) { page.fullscreen(true) }
                 if (!page.expanded) item(store.t("Expand"), Icons.Filled.KeyboardArrowUp) {
                     page.expanded = true
                     page.viewport()
-                } else item(store.t("Minimize"), Icons.Filled.KeyboardArrowDown) {
+                } else if (!page.fullscreen) item(store.t("Minimize"), Icons.Filled.KeyboardArrowDown) {
                     page.expanded = false
                     page.viewport()
                 }
@@ -273,26 +294,60 @@ private fun TGMiniActions(page: TGMiniPage) {
     if (main == null && secondary == null) return
     val theme = LocalTGTheme.current
     @Composable fun action(button: TGMiniButton, event: String, modifier: Modifier) {
-        val ink = button.foreground?.let { TGTheme.hex(it) } ?: theme.background
         val fill = button.background?.let { TGTheme.hex(it) } ?: theme.controlStrong
+        val ink = button.foreground?.let(TGTheme::hex)?.takeIf {
+            val a = it.luminance() + 0.05f
+            val b = fill.luminance() + 0.05f
+            maxOf(a, b) / minOf(a, b) >= 4.5f
+        } ?: TGTheme.gradientInk(listOf(fill))
         Row(modifier.clip(RoundedCornerShape(if (theme.modern) 14.dp else theme.buttonRadius.dp))
             .alpha(if (button.enabled) 1f else 0.55f).background(fill)
-            .clickable(enabled = button.enabled && !page.sending, role = Role.Button) { page.pressed(event) }
+            .clickable(enabled = button.enabled && !page.sending, role = Role.Button) { page.pressAction(event, button) }
             .heightIn(min = 46.dp).padding(horizontal = 10.dp), horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically) {
             if (button.progress) CircularProgressIndicator(Modifier.padding(end = 8.dp).size(18.dp), color = ink, strokeWidth = 2.dp)
             Text(button.text, style = theme.style(TGTextStyle.BODY, bold = true, color = ink),
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
     }
     val actions = listOfNotNull(main?.let { it to "main_button_pressed" }, secondary?.let { it to "secondary_button_pressed" })
         .let { if (secondary?.position == "top" || secondary?.position == "left") it.reversed() else it }
     val modifier = Modifier.fillMaxWidth().background(page.bottom ?: theme.bar).padding(8.dp)
-    if (secondary?.position == "top" || secondary?.position == "bottom") {
+    if (secondary?.position == "top" || secondary?.position == "bottom" ||
+        actions.size > 1 && (LocalDensity.current.fontScale > 1.2f || actions.any { it.first.text.length > 16 })) {
         Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             actions.forEach { (button, event) -> action(button, event, Modifier.fillMaxWidth()) }
         }
     } else Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         actions.forEach { (button, event) -> action(button, event, Modifier.weight(1f)) }
+    }
+}
+
+internal fun TGStore.botAudience(count: Long): String =
+    java.text.NumberFormat.getIntegerInstance(tgLocale(state.value.language)).format(count) + " " + t("monthly users")
+
+/** Telegram's third-party marks precede the name. Never substitute the official checkmark. */
+@Composable
+internal fun TGVerificationIcon(store: TGStore, document: String?) {
+    if (document == null) return
+    Box(Modifier.padding(end = 4.dp).semantics(mergeDescendants = true) {
+        contentDescription = store.t("Third-party verification")
+    }) { TGStickerImage(store, document, "◆", 18.dp) }
+}
+
+@Composable
+internal fun TGMainAppShortcut(store: TGStore, chat: TGChat, modern: Boolean) {
+    val apps = LocalTGMiniApps.current ?: return
+    val theme = LocalTGTheme.current
+    val action = store.t("Open app")
+    val open = { apps.ask(TGMiniRequest(chat.name, peer = chat.id, main = true)) }
+    val shape = if (modern) CircleShape else theme.buttonShape
+    val fill = theme.controlStrong
+    Box(Modifier.padding(horizontal = 4.dp).widthIn(max = 112.dp).heightIn(min = 34.dp)
+        .clickable(role = Role.Button, onClickLabel = action, onClick = open), contentAlignment = Alignment.Center) {
+        Text(if (modern) store.t("Open").uppercase(tgLocale(store.state.value.language)) else "[" + store.t("Open") + "]",
+            style = theme.style(TGTextStyle.CAPTION, bold = true, color = TGTheme.gradientInk(listOf(fill))),
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clip(shape).background(fill)
+                .padding(horizontal = 10.dp, vertical = 5.dp))
     }
 }

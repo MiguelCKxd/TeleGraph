@@ -287,7 +287,7 @@ private fun TGContactRow(store: TGStore, contact: TGContact, chat: TGChat, chose
             modifier = Modifier.clearAndSetSemantics {})
         if (theme.presentation.listAvatars) TGChatAvatar(store, chat, theme.emDp(2.4f))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(theme.emDp(0.15f))) {
-            TGInlineLabel(store, contact.name, contact.nameEmoji, contact.emojiStatus, style = theme.style(TGTextStyle.BODY, color = store.peerPalette.apply(contact.peerStyle).nameColor(theme.dark) ?: theme.title).copy(fontWeight = theme.titleWeight),
+            TGInlineLabel(store, contact.name, contact.nameEmoji, contact.emojiStatus, style = theme.style(TGTextStyle.BODY, color = theme.peer(store.peerPalette.apply(contact.peerStyle)).nameColor(theme.dark) ?: theme.title).copy(fontWeight = theme.titleWeight),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (contact.detail.isNotEmpty()) {
                 Text(contact.detail, style = theme.small(0.9f, theme.secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -427,7 +427,7 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                                     // 4.2: the card grows from the photo (Miguel: «que la tarjeta de contacto se abra desde donde está la foto»).
                                     Box(Modifier.tgHeroSource(hero, contact.id)) { TGModernChatAvatar(store, chatOf(contact), 42.dp) }
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        TGInlineLabel(store, contact.name, contact.nameEmoji, contact.emojiStatus, style = theme.style(TGTextStyle.BODY, bold = true, color = store.peerPalette.apply(contact.peerStyle).nameColor(theme.dark) ?: theme.title),
+                                        TGInlineLabel(store, contact.name, contact.nameEmoji, contact.emojiStatus, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.peer(store.peerPalette.apply(contact.peerStyle)).nameColor(theme.dark) ?: theme.title),
                                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         if (contact.detail.isNotEmpty()) {
                                             Text(contact.detail, style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary),

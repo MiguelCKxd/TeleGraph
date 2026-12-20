@@ -28,6 +28,7 @@ from tg_ascii.media_cache import has_expiry
 
 from .siri_vocabulary import SiriVocabulary, suspend_vocabulary
 from .gallery import ProfileGallery
+from .profile_content import ProfileContent
 from .forward_origin import ForwardOrigins
 from .download_manager import MobileDownloads
 from .chat_export import MobileChatExports
@@ -210,14 +211,14 @@ from .forums import MobileForums
 from .news import MobileNews
 from .transcripts import MobileTranscripts
 from .sticker_editor import StickerEditor
-from .mini_apps import MiniApps
+from .mini_apps import MiniApps, public_bot_username
 from .ai_writer import AIWriter
-from . import message_extras, send_rules, store_restrictions
+from . import chat_media, message_extras, send_rules, store_restrictions
 from .native_ui import NativeInterface, legacy_navigation, native_options, qr_matrix
 from .peer_style import PeerStyles
 
 
-class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, MobileChatExports, MobileStories, ChatWallpapers, ProfileGallery, ForwardOrigins, MobileForums, AccountEditor, FolderEditor, QrCards, StickerEditor, MiniApps, AIWriter):
+class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, MobileChatExports, MobileStories, ChatWallpapers, ProfileGallery, ProfileContent, ForwardOrigins, MobileForums, AccountEditor, FolderEditor, QrCards, StickerEditor, MiniApps, AIWriter):
     def __init__(self, data_dir, system, locale=''):
         self.root = Path(data_dir)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -763,6 +764,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         self.peer_styles.reset()
         self._clear_online_timers()
         self.chats, self.histories, self.previews, self.folder_records = [], {}, {}, []
+        self.__dict__.pop('sticker_store', None)
+        self.__dict__.pop('pack_store', None)
         self._snapshot_owner = self.account
         self._snapshot_identity = getattr(self.accounts, 'identities', {}).get(self.account)
         if self.prefs and not self.prefs.values.get('offline_copy', True):
@@ -935,9 +938,13 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 'forum': bool(getattr(chat, 'forum', False) or getattr(chat.entity, 'forum', False)),
                 'has_link': bool(getattr(chat, 'has_link', False) or getattr(chat.entity, 'has_link', False)),
                 'color': getattr(getattr(chat.entity, 'color', None), 'color', None),
+                'bot_username': public_bot_username(chat.entity) if hidden is None and getattr(chat.entity, 'bot_has_main_app', False) else None,
+                'bot_has_main_app': hidden is None and bool(getattr(chat.entity, 'bot_has_main_app', False)),
+                'bot_active_users': getattr(chat.entity, 'bot_active_users', None),
                 'protected': bool(getattr(chat.entity, 'noforwards', False)),
                 'username': getattr(chat.entity, 'username', None),
                 **name_art(chat.name, chat.entity), **self.peer_styles.entity(chat.entity),
+                'bot_verification_icon': verification_icon(chat.entity),
                 'emoji_status': emoji_status_id(chat.entity),
                 'emoji_status_until': emoji_status_expiry(getattr(chat.entity, 'emoji_status', None)),
                 'photo': str(photo) if photo is not None else None,
@@ -987,7 +994,14 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             audio['media_unread'] = bool(message_extras.of(message).get('media_unread'))
         # A voice message shows its player, not "[File] voice.ogg (size)".
         text = message.raw_text or '' if audio.get('voice') else message.text
+        editable = chat_media.edit_policy(getattr(self, 'backend', None), message)
+        if editable['edit_text'] is not None and not visual and text != editable['edit_text']:
+            editable['edit_formats'] = formats_json(message, message.raw_text, True)
+            editable['edit_custom'] = message_emoji_spans(message, message.raw_text, True)
         return {'id': message.id, 'sender': self.text(message.sender), 'text': self.text(text),
+                **editable,
+                'sticker_effect': bool(message.media_kind == 'sticker' and chat_media.premium_thumb(
+                    getattr(message.media, 'document', None))),
                 'caption': self.text(message.raw_text or '') if visual else None, 'visual': visual,
                 'w': width, 'h': height, 'album': str(message.grouped_id) if message.grouped_id is not None else None,
                 'time': clock, 'date': stamp, 'out': message.outgoing, 'kind': message.media_kind,
@@ -1947,7 +1961,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 'text': text, 'time': message.get('time') or '', 'out': bool(message.get('out')),
                 'translatable': bool(message.get('translatable')), 'sender_id': message.get('sender_id'),
                 'date': message.get('date'), 'edited_at': message.get('edited_at'), 'read': message.get('read'),
-                'color': message.get('color')}
+                'color': message.get('color'),
+                'editable': bool(message.get('out') and message.get('edit_text') is not None and not message.get('protected')),
+                'edit_caption': message.get('edit_text') if message.get('kind') and not message.get('protected') else None,
+                'ordinary_text': bool(message.get('kind') or message.get('formats')),
+                'preview_kind': message.get('kind') if message.get('visual') and not message.get('protected') else None}
 
     def client_for(self, key=None):
         service = self.accounts.services.get(key or self.account) if self.accounts else None
@@ -2051,7 +2069,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                       photo_previews=values.get('photo_previews', True),
                       brand_logo=appearance['brand_logo'], icon=appearance['icon'], scale=max(0.8, min(1.6, int(values.get('font_size') or 10) / 12)),
                       bold=bool(effects.get('text_bold')), italic=bool(effects.get('text_italic')),
-                      font=appearance['font'], bubbles=bool(values.get('bubbles')),
+                      font=appearance['font'], bubbles=bool(values.get('bubbles')), show_seconds=bool(values.get('show_seconds')),
                       reduce_animations=bool(values.get('reduce_animations')))
         from tg_ascii.i18n import get_language
         result['language'] = get_language()  # 3.5.1: the watch shows its texts in the app's language
@@ -2116,6 +2134,38 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             return {'image': base64.b64encode(path.read_bytes()).decode('ascii')}
         if op == 'contact_facts':
             return await self.api_contact_facts(self.account, request['peer'])
+        if op == 'news_options':
+            from .watch_news import news_options
+            backend, owner = self.backend, self.account
+            return await news_options(backend.client, owner, request,
+                                      lambda: self.check_backend_context(owner, backend), mobile=self)
+        if op in ('message_thumbnail', 'message_edit', 'greeting', 'send_greeting', 'bot_link'):
+            from .watch_messages import perform, greeting, bot_link
+            from .store_restrictions import restriction, ignored_reasons
+            backend, owner = self.backend, self.account
+            if not request.get('account') or request.get('account') != owner:
+                raise ValueError('The active account changed.')
+            def valid():
+                self.check_backend_context(owner, backend)
+                if self.locked:
+                    raise PermissionError(tr('Unlock your messages'))
+            ignored = ignored_reasons(getattr(backend, '_capability_config', None) or {})
+            def restricted(item):
+                return restriction(item, getattr(item, 'chat', None), ignored=ignored) is not None
+            if op == 'bot_link':
+                return await bot_link(backend.client, request.get('peer'), valid, restricted)
+            if op in ('greeting', 'send_greeting'):
+                async def send(peer, document):
+                    valid()
+                    self.remember_documents([document])
+                    await self.api_send_sticker(peer, document.id, account=owner)
+                prefs = getattr(self, 'prefs', None)
+                preview = request.get('thumbnail', True) is True and (not prefs or prefs.values.get('photo_previews', True))
+                return await greeting(backend.client, request, valid, restricted, send=send, preview=preview)
+            result = await perform(backend.client, request, valid, restricted)
+            if op == 'message_edit' and result.get('ok'):
+                await self.watch_reload(int(request['peer']))
+            return result
         if op == 'message_dates':
             return await self.api_message_read_details(self.account, int(request['peer']), int(request['id']),
                                                        bool(request.get('group')))
@@ -2125,6 +2175,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if op == 'chats':
             return [{'pinned': chat.get('pinned', False), 'id': chat['id'], 'name': chat['name'], 'unread': int(chat.get('unread') or 0),
                      'preview': chat.get('preview') or '', 'kind': chat.get('kind') or 'user',
+                     'bot_active_users': chat.get('bot_active_users') if chat.get('kind') == 'bot' else None,
+                     'bot_has_main_app': bool(chat.get('bot_has_main_app')),
                      'forum': bool(chat.get('forum')), 'has_link': bool(chat.get('has_link')), 'account': self.account} for chat in (await self.api_chats())[:60]]
         if op == 'linked_discussion':
             self.check_active_account(request.get('account'))
@@ -2540,6 +2592,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
 
     async def api_sticker_documents(self, pack=None):
         """A pack's stickers / emoji, or the recent stickers (pack None)."""
+        if pack == 'gifs':
+            return await chat_media.gifs(self)
         if pack == 'recent_emoji':
             # Like Telegram: its default emoji, reordered by use, with the custom ones used.
             from tg_ascii.emoji_usage import recent_items
@@ -2558,7 +2612,17 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             raise LookupError('pack')
         return self.remember_documents(await asyncio.wait_for(self.backend.sticker_documents(target), 30))
 
+    async def api_message_packs(self, ids):
+        """Sticker sets used in this message, in first appearance order."""
+        return await asyncio.wait_for(chat_media.packs(self, ids), 40)
+
+    async def api_message_effect(self, emoji='', sticker=None):
+        """Effect document for a single emoji or a Premium sticker."""
+        return await chat_media.effect(self, emoji, sticker)
+
     async def api_sticker_search(self, query, custom=False, offset=0):
+        if custom == 'gifs':
+            return await chat_media.gifs(self, query, offset)
         from tg_ascii.i18n import get_language
         from tg_ascii.sticker_search import search
         result = await asyncio.wait_for(search(self.backend, str(query), bool(custom), get_language(), int(offset or 0)), 30)
@@ -2638,9 +2702,10 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         still = folder / f'{ident}.webp'
         lottie = folder / f'{ident}-anim.json'
         video = folder / f'{ident}-anim.webm'
+        mp4 = folder / f'{ident}-anim.mp4'
         marker = folder / f'{ident}-anim.none'
         def cached():
-            for candidate in ((lottie, video) if animated else (still,)):
+            for candidate in ((lottie, video, mp4) if animated else (still,)):
                 try:
                     if candidate.stat().st_size:
                         return candidate
@@ -2665,7 +2730,12 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 if backend is None:
                     raise ConnectionError('offline')
                 store = self.__dict__.setdefault('sticker_store', {})
-                document = store.get(ident)
+                premium = animated and ident < 0
+                document = store.get(-ident if premium else ident)
+                if premium:
+                    thumb = chat_media.premium_thumb(document)
+                    if thumb is None:
+                        return None
                 if document is None:
                     self.remember_documents(await backend.custom_emoji_documents([ident]))
                     document = store.get(ident)
@@ -2674,10 +2744,12 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 folder.mkdir(parents=True, exist_ok=True, mode=0o700)
                 mime = getattr(document, 'mime_type', '') or ''
                 if animated:
-                    if mime not in ('video/webm', 'application/x-tgsticker') or getattr(document, 'size', 0) > 4 * 1024 * 1024:
+                    if premium:
+                        mime = 'application/x-tgsticker'
+                    if mime not in ('video/webm', 'video/mp4', 'application/x-tgsticker') or getattr(document, 'size', 0) > 4 * 1024 * 1024:
                         marker.touch()
                         return None
-                    path = video if mime == 'video/webm' else lottie
+                    path = video if mime == 'video/webm' else mp4 if mime == 'video/mp4' else lottie
                 else:
                     if mime != 'image/webp' and not _picture_thumbs(document):
                         # 4.3: an animated emoji with no still picture: its outline, so patterns and pickers show it.
@@ -2700,7 +2772,14 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                     temp = Path(stream.name)
                     try:
                         if path == lottie:
-                            data = await backend.client.download_media(document, file=bytes)
+                            if premium:
+                                from telethon import types
+                                location = types.InputDocumentFileLocation(
+                                    document.id, document.access_hash, document.file_reference, 'f')
+                                data = await backend.client.download_file(location, file=bytes,
+                                                                          file_size=thumb.size, dc_id=document.dc_id)
+                            else:
+                                data = await backend.client.download_media(document, file=bytes)
                             if data:
                                 def unpack():
                                     import io
@@ -4056,6 +4135,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 'about_emojis': custom_emoji_spans(about_text, getattr(about, 'entities', None)
                                                   or data.get('about_entities'), limit=200),
                 'card': validated_contact(self.prefs.values if self.prefs else {}),
+                'bot_verification_icon': verification_icon(data.get('entity')),
                 'emoji_status': emoji_status_id(data.get('entity')),
                 'phone': data.get('phone', '') or '', 'about': self.text(about_text),
                 'status': self.text(status or ''), 'members': members if isinstance(members, int) else None,
@@ -4068,6 +4148,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 # Desktop contact card: Telegram ID, birthday, badges, note, admins/online.
                 'telegram_id': data.get('id') if data.get('is_user') else None,
                 'birthday': birthday_text(data.get('birthday')), 'bot': bool(data.get('bot')),
+                'bot_username': public_bot_username(data.get('entity')) if getattr(data.get('entity'), 'bot_has_main_app', False) else None,
+                'bot_has_main_app': bool(getattr(data.get('entity'), 'bot_has_main_app', False)),
+                'bot_active_users': getattr(data.get('entity'), 'bot_active_users', None),
                 # 4.0: when they joined Telegram, the month Telegram sent or an estimate from the ID.
                 'joined': joined_telegram(data),
                 'mutual_contact': data.get('mutual_contact'),
@@ -4112,7 +4195,10 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if isinstance(sticker, types.Document):
             self.remember_documents([sticker])
         verification = data.get('bot_verification')
+        music = data.get('saved_music')
+        songs = self.remember_music(self.account, self.backend, [music]) if music else []
         return {
+            'saved_music': songs[0] if songs else None,
             'address': self.text(getattr(data.get('location'), 'address', '') or ''),
             'work_hours': {'timezone': hours.timezone_id, 'periods': schedule} if hours and schedule else None,
             'linked_peer': channel_peer(data.get('linked_chat_id')),
@@ -4201,13 +4287,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                      for story in page['items'] if hasattr(story, 'id')]
             return {'items': items, 'next': page['next'] if page['more'] else None}
         if kind == 'profile_music':
+            account = self.account
             page = await asyncio.wait_for(backend.profile_music(peer, int(offset or 0)), 30)
-            items = []
-            for document in page['items']:
-                audio = next((a for a in getattr(document, 'attributes', ()) if type(a).__name__ == 'DocumentAttributeAudio'), None)
-                items.append({'id': str(document.id), 'title': self.text(getattr(audio, 'title', '') or ''),
-                              'performer': self.text(getattr(audio, 'performer', '') or ''),
-                              'duration': int(getattr(audio, 'duration', 0) or 0)})
+            items = self.remember_music(account, backend, page['items'])
             return {'items': items, 'next': page['next'] if page['more'] else None}
         if kind == 'gifts':
             result = await asyncio.wait_for(backend.profile_gifts(peer, str(offset or '')), 30)
@@ -5446,7 +5528,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                     raise ValueError('The active account changed.')
                 # Only the active account can save its windows.
                 current['windows'] = window_layout(values['windows'], account)
-            if values.get('icon') in self.ICONS and values['icon'] != current['icon']:
+            mac_logo = bool(getattr(self, 'ios_on_mac', False) and values.get('apply_native_logo'))
+            if values.get('icon') in self.ICONS and (values['icon'] != current['icon'] or mac_logo):
+                ok = not mac_logo
                 if self.native_icon is not None:
                     original = self.appearance()
                     future = self.loop.create_future()
@@ -5455,11 +5539,18 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                     # iOS finishes only when the user dismisses the system's
                     # confirmation, which can stay open for any length of time.
                     ok = await future if self.system == 'iOS' else await asyncio.wait_for(future, 30)
-                    if not ok:
+                    if not ok and not mac_logo:
                         raise RuntimeError('icon')
                     changed = {k: v for k, v in current.items() if v != original[k]}
                     current = {**self.appearance(), **changed}
-                current['icon'] = values['icon']
+                if ok:
+                    current['icon'] = values['icon']
+                else:
+                    from tg_ascii.i18n import get_language
+                    explanation = ('Logo aplicado en TeleGraph. macOS conserva el icono del sistema.'
+                                   if get_language().startswith('es') else
+                                   'Logo applied in TeleGraph. macOS kept the system icon.')
+                    self.emit('toast', {'text': explanation})
             if 'windows' in values and account != self.account:
                 raise ValueError('The active account changed.')
             self.save_appearance(current)
@@ -8048,6 +8139,14 @@ def name_art(name, entity):
     if not name or not entities:
         return {}
     return {'name_emojis': custom_emoji_spans(name, entities, limit=200)}
+
+
+def verification_icon(entity):
+    """Telegram assigns this *before* the name. Never infer it from verified or an emoji status.
+    Decimal strings keep the full document id across JavaScript and JSON number conversions.
+    """
+    value = getattr(entity, 'bot_verification_icon', None)
+    return str(value) if type(value) is int and 0 < value < 2 ** 63 else None
 
 
 def emoji_status_expiry(status):

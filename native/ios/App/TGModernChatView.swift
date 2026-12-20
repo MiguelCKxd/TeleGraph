@@ -231,12 +231,11 @@ struct TGModernChatScreen: View {
                 // where the list draws it, instead of a spinner over the whole screen.
                 TGOpeningList(store: store)
             } else if conversation.rowsEmpty && !conversation.loading {
-                Text(store.t("No hay mensajes en este chat.")).font(theme.font(.subheadline)).foregroundStyle(theme.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                TGGreeting(store: store, chat: chat, conversation: conversation)
             } else {
                 let look = TGRowLook(store)
                 // 5.1: 2 points inside a run of one author's messages, 8 between runs (TGChatRows.run).
-                TGConversationList(conversation: conversation, spacing: 2,
+                TGConversationList(conversation: conversation, menuHost: messageMenu, spacing: 2,
                                    padding: EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10)) { line in
                     switch line {
                     case .message(let message):
@@ -493,7 +492,7 @@ struct TGModernChatScreen: View {
                     .font(theme.ems(1, px: 15 * theme.barFontScale)).accessibilityAddTraits(.isHeader)
                     .fontWeight(TGTheme.weight(theme.presentation.titleWeight))
                     .foregroundStyle(topic == nil && comments == nil && !whole.isSelf
-                                     ? whole.peerStyle.nameColor(dark: theme.dark) ?? theme.title : theme.title).lineLimit(1)
+                                     ? whole.peerStyle.nameColor(dark: theme.dark, enabled: theme.presentation.peerColors) ?? theme.title : theme.title).lineLimit(1)
                 let typing = watch.typing && topic == nil && comments == nil
                 // In a topic, under its name: the group's; in a post's comments, the channel's.
                 // 5.1: until the chat says its status, a blank line holds its place (except in «Saved Messages», which
@@ -590,6 +589,8 @@ private struct TGModernRowActions: View, Equatable {
 /// A message: a bubble (or the web's plain line without «Burbujas»), a centred note for services.
 @available(iOS 17.0, *)
 struct TGModernMessageView: View, Equatable {
+    @Environment(\.horizontalSizeClass) private var widthClass
+    private var photoWidth: CGFloat { widthClass == .regular ? 440 : 300 }
     // Only the interactive bubble is equatable. Menu and accessibility actions
     // stay outside, as their availability depends on the conversation as well.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -719,7 +720,7 @@ struct TGModernMessageView: View, Equatable {
           VStack(alignment: .leading, spacing: 3) {
             if top && (!theme.bubbles || (!message.out && chat.kind == "group")) {
                 (Text(message.who(store, chat)).font(theme.font(.subheadline, bold: true))
-                    .foregroundColor(author.nameColor(dark: theme.dark) ?? theme.strong)
+                    .foregroundColor(author.nameColor(dark: theme.dark, enabled: theme.presentation.peerColors) ?? theme.strong)
                  // 5.1: sent with an inline bot («via @gif»), as Telegram says it.
                  + Text(verbatim: message.viaBot.map { " via @" + $0 } ?? "").font(theme.font(.subheadline)).foregroundColor(quiet))
                     .tgReadableLines()
@@ -745,15 +746,15 @@ struct TGModernMessageView: View, Equatable {
             } else if message.visualAlbum || message.visual {
                 Group {
                     if message.visualAlbum {
-                        TGAlbumGrid(store: store, peer: chat.id, items: message.albumItems, side: 280, radius: mediaRadius,
+                        TGAlbumGrid(store: store, peer: chat.id, items: message.albumItems, side: photoWidth, radius: mediaRadius,
                                     fill: ink.opacity(0.08), ink: quiet, modern: true, open: { viewItem?($0) },
                                     picked: picked, pick: pick, look: look)
                     } else {
                         TGMediaPreview(store: store, peer: chat.id, message: message,
-                                       side: message.kind == "sticker" ? 150 : 280,
+                                       side: message.kind == "sticker" ? 150 : photoWidth,
                                        shape: AnyShape(RoundedRectangle(cornerRadius: mediaRadius, style: .continuous)),
                                        fill: ink.opacity(0.08), ink: quiet, modern: true, look: look)
-                            .onTapGesture { if message.viewable || message.stickerID != nil { view?() } }
+                            .onTapGesture { if !message.stickerEffect && (message.viewable || message.stickerID != nil) { view?() } }
                             .accessibilityAddTraits(message.viewable || message.stickerID != nil ? .isButton : [])
                     }
                 }
@@ -772,7 +773,7 @@ struct TGModernMessageView: View, Equatable {
             if let poll = message.poll {
                 TGPollBox(store: store, peer: chat.id, message: message, poll: poll, modern: true, ink: ink, quiet: quiet, look: look)
             } else if let big {
-                TGBigEmoji(store: store, marks: big)
+                TGBigEmoji(store: store, marks: big, out: message.out)
             } else if !shown.body.isEmpty {
                 // Phase 3i: its formatting, links and quotes.
                 // Phase 3l: or its translation, while the chat is translated.
@@ -825,6 +826,7 @@ struct TGModernMessageView: View, Equatable {
           .overlay(alignment: .bottomTrailing) { if inline { footer } }
             if !inline && !mediaOnly { footer }
         }
+        .frame(maxWidth: pictured && !message.photoFitsAlone ? photoWidth - 20 : nil, alignment: .leading)
         .padding(.horizontal, 12).padding(.vertical, 7)
         .tgChatBubble(theme, out: message.out && !bare, fill: fill, shape: shape)
         .overlay(alignment: .leading) { if message.out && !theme.bubbles && !bare { Capsule().fill(theme.line).frame(width: 3) } }
@@ -894,7 +896,7 @@ struct TGModernPendingView: View {
                     let author = conversation.messages.last(where: { $0.out && !$0.service })
                         .map { store.peerPalette.apply($0.authorStyle(in: chat)) }
                     Text(store.t("Tú")).font(theme.font(.subheadline, bold: true))
-                        .foregroundStyle(author?.nameColor(dark: theme.dark) ?? theme.strong).tgReadableLines()
+                        .foregroundStyle(author?.nameColor(dark: theme.dark, enabled: theme.presentation.peerColors) ?? theme.strong).tgReadableLines()
                 }
                 if pictured {
                     TGPendingMediaBox(store: store, conversation: conversation, pending: pending, side: 280, radius: 14,
@@ -936,9 +938,28 @@ struct TGModernComposer: View {
     /// 5.1: the keyboard's height the screen keeps while the sticker panel stands in for it (TGKeyboardHold).
     @Binding var hold: CGFloat
     @State private var keyboardLift: CGFloat = 0
+    @State private var stickerHeight: CGFloat?
+    @Environment(\.verticalSizeClass) private var stickerVertical
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.tgTheme) private var theme
     @State private var text = ""
     @State private var focused = false
+    private func toggleStickers() {
+        if stickerHeight != nil {
+            stickerHeight = nil
+            focused = true
+        } else if let size = TGStickerDock.preferredHeight(lift: keyboardLift, compact: stickerVertical == .compact,
+                                                           accessible: typeSize.isAccessibilitySize, window: tgWindowHeight()) {
+            conversation.botKeysShown = false
+            focused = false
+            stickerHeight = size
+        } else {
+            if focused { hold = keyboardLift }
+            conversation.tool = .stickers(custom: true, reactTo: nil)
+            if !theme.closePicker { focused = false }
+        }
+    }
+
     /// Phase 3d: the picker «Adjuntar» raised.
     @State private var attaching: TGAttachKind?
     /// Phase 3f: the sheet the send button's menu raised.
@@ -1015,13 +1036,11 @@ struct TGModernComposer: View {
                         .accessibilityLabel(store.t("Escribe un mensaje"))
                     TGReplyKeyboardToggle(store: store, conversation: conversation, modern: true, focused: $focused)
                     // Phase 3h: stickers and custom emoji (app.js stickerPicker, custom emoji first).
-                    if conversation.composesAttachments {
+                    if conversation.composesAttachments || conversation.editsSent {
                         Button {
-                            if focused { hold = keyboardLift }
-                            conversation.tool = .stickers(custom: true, reactTo: nil)
-                            if !theme.closePicker { focused = false }
+                            toggleStickers()
                         } label: {
-                            Image(systemName: "face.smiling").font(.system(size: 20)).foregroundStyle(theme.muted)
+                            Image(systemName: stickerHeight == nil ? "face.smiling" : "keyboard").font(.system(size: 20)).foregroundStyle(theme.muted)
                                 .frame(width: 44, height: 44)
                         }
                         .accessibilityLabel(store.t("Custom emoji") + " / " + store.t("Stickers"))
@@ -1067,8 +1086,10 @@ struct TGModernComposer: View {
         .padding(.horizontal, 8).padding(.vertical, 6)
         .background(theme.glassBars ? AnyShapeStyle(Color.clear) : theme.fill(theme.bar))
         .modifier(TGComposerText(conversation: conversation, text: $text, focus: $focused))
-        .modifier(TGKeyboardDismiss(store: store, focused: $focused, modern: true))
+        .modifier(TGKeyboardDismiss(store: store, focused: $focused, peer: chat.id, modern: true))
         .modifier(TGKeyboardHold(toolOpen: conversation.tool != nil, lift: $keyboardLift, hold: $hold))
+        .modifier(TGStickerDock(store: store, conversation: conversation, modern: true,
+                                height: $stickerHeight, focused: $focused, lift: keyboardLift))
         .tgAttachPickers(store, conversation, kind: $attaching, modern: true)
         .background { Color.clear.tgSendSheets(store, conversation, chat: chat, modern: true, sheet: $sending) }
     }

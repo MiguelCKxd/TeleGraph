@@ -202,6 +202,7 @@ fun TGRoot(store: TGStore) {
         LocalTGResourceKey provides state.resourceKey,
         LocalTGMiniApps provides miniApps,
         LocalTGTheme provides theme,
+        LocalTGSeconds provides state.showSeconds,
         // «Vibración» off: the screens' haptic taps go nowhere.
         LocalHapticFeedback provides if (theme.haptics) systemHaptics else TGQuietHaptics,
         LocalLayoutDirection provides if (state.rtl) LayoutDirection.Rtl else LayoutDirection.Ltr,

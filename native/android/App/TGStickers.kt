@@ -151,6 +151,7 @@ data class TGDraftEmoji(val id: String, val alt: String, val at: Int) {
 sealed class TGStickerChoice {
     data object Results : TGStickerChoice()
     data object Recent : TGStickerChoice()
+    data object Gifs : TGStickerChoice()
     data object Favourites : TGStickerChoice()
     data object Reactions : TGStickerChoice()
     data object RecentEmoji : TGStickerChoice()
@@ -160,6 +161,7 @@ sealed class TGStickerChoice {
     val request: Any
         get() = when (this) {
             Results, Reactions, Recent -> Unset
+            Gifs -> "gifs"
             Favourites -> "favourites"
             RecentEmoji -> "recent_emoji"
             is Pack -> pack.id
@@ -169,6 +171,7 @@ sealed class TGStickerChoice {
         Reactions -> store.t("Reactions")
         Results -> store.t("Search results")
         Recent, RecentEmoji -> store.t("Recent")
+        Gifs -> "GIF"
         Favourites -> store.t("Favorites")
         is Pack -> pack.title
     }
@@ -177,6 +180,7 @@ sealed class TGStickerChoice {
 data class TGStickerPickerState(
     /** «Custom emoji» (true) or «Stickers». */
     val custom: Boolean,
+    val gifs: Boolean = false,
     val choices: List<TGStickerChoice> = emptyList(),
     val chosen: Int = 0,
     val documents: List<TGStickerDoc> = emptyList(),
@@ -198,7 +202,7 @@ class TGStickerPicker(private val store: TGStore, custom: Boolean, private val s
     val state: StateFlow<TGStickerPickerState> = mutable.asStateFlow()
     private var packs: List<TGStickerPack> = emptyList()
     private var results: List<TGStickerDoc> = emptyList()
-    private var next: Int? = null
+    private var next: Any? = null
     private var packsLoaded = false
     /** Each request's number: an answer that is not the latest one changes nothing. */
     private val version = AtomicInteger()
@@ -210,6 +214,12 @@ class TGStickerPicker(private val store: TGStore, custom: Boolean, private val s
     suspend fun start() {
         val mine = version.incrementAndGet()
         val custom = mutable.value.custom
+        if (mutable.value.gifs) {
+            packsLoaded = true
+            packs = emptyList()
+            options(packs, searching = false)
+            return change()
+        }
         packsLoaded = false
         mutable.update { it.copy(status = store.t("Cargando..."), failed = false) }
         if (reactions != null) {
@@ -229,12 +239,12 @@ class TGStickerPicker(private val store: TGStore, custom: Boolean, private val s
     }
 
     /** «Custom emoji» or «Stickers»: the other tab, from its start. */
-    suspend fun show(custom: Boolean) {
-        if (custom == mutable.value.custom) return
+    suspend fun show(custom: Boolean, gifs: Boolean = false) {
+        if (custom == mutable.value.custom && gifs == mutable.value.gifs) return
         timer?.cancel()
         results = emptyList()
         next = null
-        mutable.update { TGStickerPickerState(custom, status = store.t("Cargando...")) }
+        mutable.update { TGStickerPickerState(custom, gifs = gifs, status = store.t("Cargando...")) }
         start()
     }
 
@@ -242,6 +252,7 @@ class TGStickerPicker(private val store: TGStore, custom: Boolean, private val s
         val custom = mutable.value.custom
         val first = when {
             searching -> listOf(TGStickerChoice.Results)
+            mutable.value.gifs -> listOf(TGStickerChoice.Gifs)
             reactions != null -> listOf(TGStickerChoice.Reactions, TGStickerChoice.RecentEmoji)
             custom -> listOf(TGStickerChoice.RecentEmoji)
             else -> listOf(TGStickerChoice.Recent, TGStickerChoice.Favourites)
@@ -251,7 +262,7 @@ class TGStickerPicker(private val store: TGStore, custom: Boolean, private val s
 
     private fun display(docs: List<TGStickerDoc>, more: Boolean = false) = mutable.update {
         val values = if (reactions == null) docs else docs.filter { !it.standard || it in reactions }
-        val key = if (reactions != null) "Reactions" else if (it.custom) "Custom emoji" else "Stickers"
+        val key = if (it.gifs) "GIF" else if (reactions != null) "Reactions" else if (it.custom) "Custom emoji" else "Stickers"
         it.copy(documents = values, more = more, status = values.size.toString() + " · " + store.t(key), failed = false)
     }
 
@@ -299,7 +310,8 @@ class TGStickerPicker(private val store: TGStore, custom: Boolean, private val s
     /** The search field changed: it searches once typing pauses (app.js: 350 ms). */
     fun search(text: String) {
         if (text == mutable.value.query) return
-        mutable.update { it.copy(query = text) }
+        version.incrementAndGet()
+        mutable.update { it.copy(query = text, more = false) }
         timer?.cancel()
         timer = scope.launch {
             delay(350)
@@ -319,7 +331,8 @@ class TGStickerPicker(private val store: TGStore, custom: Boolean, private val s
         val mine = version.incrementAndGet()
         mutable.update { it.copy(status = store.t("Cargando..."), failed = false) }
         val found = runCatching {
-            api.stickerSearch(query = value, custom = mutable.value.custom, offset = if (page) next ?: 0 else 0) as? JSONObject
+            api.stickerSearch(query = value, custom = if (mutable.value.gifs) "gifs" else mutable.value.custom,
+                offset = if (page) next ?: 0 else if (mutable.value.gifs) "" else 0) as? JSONObject
         }.getOrElse {
             if (it is kotlinx.coroutines.CancellationException) throw it
             null
@@ -327,8 +340,8 @@ class TGStickerPicker(private val store: TGStore, custom: Boolean, private val s
         if (mine != version.get()) return
         if (found == null) return mutable.update { it.copy(status = store.t("Search failed."), failed = true) }
         val docs = TGStickerDoc.list(found.opt("documents"))
-        results = if (page) results + docs else docs
-        next = if (found.isNull("next") || !found.has("next")) null else found.optInt("next")
+        results = if (page) (results + docs).distinctBy { it.docId ?: it.emoji } else docs
+        next = found.opt("next")?.takeIf { it is Number || it is String && it.isNotBlank() }
         if (!page) options(TGStickerPack.list(found.opt("packs")), searching = true)
         display(results, more = next != null)
     }

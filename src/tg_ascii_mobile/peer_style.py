@@ -79,8 +79,8 @@ class PeerStyles:
     def prepare(self, core):
         """Start one independent read per catalogue. Never hold up opening a conversation."""
         backend = core.backend
-        if (core.connection != 'online' or core.locked or not callable(getattr(backend, 'client', None))
-                or not core.native_interface_enabled()):
+        # Web also consumes the public palettes. Reply lookups stay native-only below.
+        if core.connection != 'online' or core.locked or not callable(getattr(backend, 'client', None)):
             return
         epoch = getattr(backend, '_config_epoch', 0)
         if self.palettes is not None or (self.epoch == epoch and time.monotonic() < self.retry_at):

@@ -136,6 +136,8 @@ public struct TGChat: Identifiable, Hashable, Sendable {
     public var mentions = 0
     public var reactions = 0
     /// 5.1: Telegram's marks after the name.
+    public var botHasMainApp = false
+    public var verificationIcon: String?
     public var verified = false
     public var scam = false
     public var fake = false
@@ -154,6 +156,14 @@ public struct TGChat: Identifiable, Hashable, Sendable {
         if let color, TGChat.palette.indices.contains(color) { return color }
         let raw = id <= -1_000_000_000_000 ? -id - 1_000_000_000_000 : abs(id)
         return Int(raw % Int64(TGChat.palette.count))
+    }
+
+    func avatarColors(peerColors: Bool) -> (String, String) {
+        if isSelf { return ("#72d5fd", "#2a9ef1") }
+        if peerColors { return Self.palette[paletteIndex] }
+        var uncolored = self
+        uncolored.color = nil
+        return Self.palette[uncolored.paletteIndex]
     }
 
     public static let palette: [(String, String)] = [
@@ -199,6 +209,8 @@ public struct TGChat: Identifiable, Hashable, Sendable {
         author = value["author"]?.string.flatMap { $0.isEmpty ? nil : $0 }
         mentions = Int(value["mentions"]?.int ?? 0)
         reactions = Int(value["reactions"]?.int ?? 0)
+        botHasMainApp = value["bot_has_main_app"]?.bool == true
+        verificationIcon = value["bot_verification_icon"]?.string
         verified = value["verified"]?.bool ?? false
         scam = value["scam"]?.bool ?? false
         fake = value["fake"]?.bool ?? false
@@ -229,12 +241,8 @@ public struct TGFolder: Identifiable, Hashable, Sendable {
     /// 4.0.1: the tag colours (red, orange, violet, green, cyan, blue, pink), as Telegram draws folder tags.
     public static let tagColors: [UInt32] = [0xE15052, 0xE0802B, 0xA05FF3, 0x27A910, 0x27ACCE, 0x3391D4, 0xDD4371]
 
-    /// The tag's short name: the title without its emoji, cut to a few letters.
-    public var tag: String {
-        let name = title.unicodeScalars.filter { !$0.properties.isEmojiPresentation && $0.value != 0xFE0F }
-        let text = String(String.UnicodeScalarView(name)).trimmingCharacters(in: .whitespaces)
-        return text.count > 12 ? String(text.prefix(11)) + "…" : text
-    }
+    /// Keep UTF-16 offsets intact for custom emojis. The row handles truncation at display time.
+    public var tag: String { title }
 
     static func list(_ value: JSONValue?) -> [TGFolder] {
         value?.array?.compactMap { item in

@@ -84,6 +84,33 @@ fun main() {
     val button = checkNotNull(TGMiniButton.from(event.data))
     check(!button.enabled && button.progress && button.foreground == null && button.background == "#11AAFF")
     check(TGMiniButton.from(JSONObject().put("is_visible", false).put("text", "hidden")) == null)
+    for (flag in listOf("true", "TRUE", 1, JSONObject.NULL, false)) {
+        check(TGMiniButton.from(JSONObject().put("is_visible", flag).put("text", "Confirmar")) == null)
+    }
+    for (label in listOf("", " ", "\t\n", "\u200B\u200D\uFEFF\u2800", "\u200c".repeat(64) + "a",
+        "\u2067\u2069\uFE0F", 77, JSONObject.NULL)) {
+        check(TGMiniButton.from(JSONObject().put("is_visible", true).put("text", label)) == null)
+    }
+    for (label in listOf("Cancelar", "Confirmar", "👩‍💻", "بله")) {
+        check(TGMiniButton.from(JSONObject().put("is_visible", true).put("text", label))?.text == label)
+    }
+    check(TGMiniButton.from(JSONObject().put("text", "Cancelar")) == null)
+    check(TGMiniEvent.read(raw + "trailing") == null)
+    check(TGMiniEvent.read(raw.replace("web_app_", "invalid_")) == null)
+    val document = TGMiniDocument<Any>()
+    val old = Any()
+    val next = Any()
+    val secondary = raw.replace("main_button", "secondary_button")
+    check(document.accept(old, raw) == null)
+    document.accept(old, TGMiniDocument.START)
+    check(document.accept(old, raw) != null && document.accept(old, secondary) != null)
+    document.reset()
+    document.accept(old, TGMiniDocument.START)
+    check(document.accept(old, raw) == null)
+    document.accept(next, TGMiniDocument.START)
+    check(document.accept(old, secondary) == null && document.accept(next, secondary) != null)
+    document.reset()
+    check(document.current == null)
     check(TGMiniEvent.read("{}") == null && TGMiniEvent.read(raw.repeat(2000)) == null)
     check(TGMiniEvent.read("""{"eventType":"web_app_close","eventData":"{}"}""") == null)
     val js = TGMiniEvent.script("https://test.example", "viewport_changed",
@@ -111,6 +138,25 @@ fun main() {
         # 5.1: the bridge goes in (through listen) before the page loads, and again after a redirect at launch.
         self.assertLess(web.index('    listen(web)\n'), web.index('web.loadUrl(url)'))
         self.assertIn('request.isRedirect && page.firstLoad', web)
+
+    def test_buttons_reset_with_document_and_only_occupy_space_when_requested(self):
+        web = (APP / 'TGMiniAppWeb.kt').read_text('utf-8')
+        page = (APP / 'TGMiniAppPage.kt').read_text('utf-8')
+        views = (APP / 'TGMiniAppViews.kt').read_text('utf-8')
+        apps = (APP / 'TGMiniApps.kt').read_text('utf-8')
+        self.assertIn('TGMiniDocument.bootstrap', web)
+        self.assertIn('document.accept(proxy, it)', web)
+        self.assertIn('page.resetControls()', web.split('override fun onPageStarted', 1)[1].split('override fun onPageFinished', 1)[0])
+        self.assertNotIn('resetControls()', web.split('override fun shouldOverrideUrlLoading', 1)[1].split('override fun shouldInterceptRequest', 1)[0])
+        self.assertIn('resetControls()', page.split('fun reload()', 1)[1].split('web.reload()', 1)[0])
+        reset = page.split('fun resetControls()', 1)[1].split('fun receive(', 1)[0]
+        for fragment in ('document.reset()', 'main = null', 'secondary = null', 'bottom = null'):
+            self.assertIn(fragment, reset)
+        for action in ('close', 'fail'):
+            self.assertIn('previous?.resetControls()', apps.split(f'fun {action}()', 1)[1].split('page = null', 1)[0])
+        self.assertIn('val hasActions = page.main != null || page.secondary != null', views)
+        self.assertIn('TGMiniActions(page)', views.split('if (hasActions) {', 1)[1].split('}', 1)[0])
+        self.assertNotIn('windowInsetsBottomHeight', views)
 
     def test_external_filters_and_reserved_telegram_routes(self):
         source = (ROOT / 'tools/patch_ids.py').read_text('utf-8')

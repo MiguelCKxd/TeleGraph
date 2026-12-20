@@ -44,7 +44,7 @@ POINT_WIDTH = 0.6 * 96 / 72
 # Unknown (0) until the app has started: the characters per line then follow the font size alone.
 SCREEN = {'width': 0, 'font_scale': 1.0}
 # The chat and the screens opened from it: they keep following the chat's messages.
-CHAT_SCREENS = ('chat', 'message_dates', 'contact_card', 'secret_info', 'voice')
+CHAT_SCREENS = ('chat', 'message_dates', 'contact_card', 'secret_info', 'voice', 'bot_link', 'edit_message')
 # How close to the end a reader must be for a new message to scroll the chat (dp, the composer's height).
 FOLLOW_DISTANCE = 260
 
@@ -106,11 +106,59 @@ def spoken(text):
     return None if words == text else words
 
 
+# Wear has no WebView. Hand off only the public main-app link after showing its destination.
+def bot_link(chat):
+    username = chat.get('bot_username')
+    if (chat.get('bot_has_main_app') and chat.get('kind') == 'bot' and isinstance(username, str)
+            and re.fullmatch('[a-zA-Z0-9_]{1,32}', username)):
+        return f'https://t.me/{username}?startapp'
+
+
+def bot_audience(chat):
+    users = chat.get('bot_active_users')
+    return f"{users:,} {tr('monthly users')}" if chat.get('kind') == 'bot' and type(users) is int and users > 0 else ''
+
+
+# Count emoji clusters instead of UTF-16 units. A family, a flag and a keycap each take one slot.
+_WATCH_EMOJI = re.compile(
+    r'(?:[0-9#*]\ufe0f?\u20e3|[\U0001f1e6-\U0001f1ff]{2}|'
+    r'[\U0001f000-\U0001faff\u2600-\u27bf\u00a9\u00ae]\ufe0f?[\U0001f3fb-\U0001f3ff]?'
+    r'(?:\u200d[\U0001f000-\U0001faff\u2600-\u27bf]\ufe0f?[\U0001f3fb-\U0001f3ff]?)*)')
+
+
+def watch_emoji_size(message):
+    if message.get('service') or message.get('kind') or message.get('formats'):
+        return 0
+    text = (message.get('text') or '').strip()
+    if not text or _WATCH_EMOJI.sub('', text).strip():
+        return 0
+    lines = text.splitlines()
+    count = max(len(lines), *(len(_WATCH_EMOJI.findall(line)) for line in lines))
+    return max(11, min(48, int(94 * (1, .84, .69, .53, .46, .38, .32, .27, .24, .21)[min(10, count) - 1]),
+                       (SCREEN['width'] - 2 * SIDE if SCREEN['width'] else 160) // (2 * count)))
+
+
+def message_clock(message, look):
+    """Use the original timestamp when a companion changes how times are displayed."""
+    fallback = message.get('time') or ''
+    seconds, stamp = look.get('show_seconds'), message.get('date')
+    if type(seconds) is not bool or type(stamp) not in (int, float):
+        return fallback
+    try:
+        return datetime.fromtimestamp(stamp).strftime('%H:%M:%S' if seconds else '%H:%M')
+    except (OSError, OverflowError, ValueError):
+        return fallback
+
+
 def chat_rows(chats):
     rows = []
     for chat in chats[:40]:
         unread = chat.get('unread') or ('•' if chat.get('unread_mark') else '')
-        title = chat['name'][:26] + (f'  [{unread}]' if unread else '')
+        badge = '✓ ' if chat.get('verified') else ''
+        title = badge + chat['name'][:26]
+        if audience := bot_audience(chat):
+            title += ' · ' + audience
+        title += f'  [{unread}]' if unread else ''
         rows.append((chat['id'], title, bool(unread)))
     return rows
 
@@ -332,7 +380,7 @@ class TgAsciiWatch(toga.App):
         if self.screen == 'chats':
             self.show_chats()
         elif self.screen == 'chat':
-            self.show_chat()
+            self.show_chat(scroll_to_latest=False)
         elif self.screen == 'logos':
             self.show_logos()
         elif self.stage == 'phone':
@@ -343,8 +391,14 @@ class TgAsciiWatch(toga.App):
             self.effective_icon = None
 
     def receive_wear_look(self, result):
-        if result and result[0] >= self.phone_revision and result != (self.phone_revision, self.phone_look):
-            self.phone_revision, self.phone_look = result
+        if not result or result[0] < self.phone_revision:
+            return
+        revision, look = result
+        previous = self.phone_look or {}
+        if 'show_seconds' not in look and 'show_seconds' in previous:
+            look = dict(look, show_seconds=previous['show_seconds'])
+        if (revision, look) != (self.phone_revision, self.phone_look):
+            self.phone_revision, self.phone_look = revision, look
             self.save_wear_look()
             if self.use_phone_style:
                 self.apply_wear_look()
@@ -1037,7 +1091,8 @@ class TgAsciiWatch(toga.App):
         self.navigation += 1
         self.screen = 'news'
         data = self.news_page_data
-        widgets = [self.news_button('↻ ' + tr('Actualizar'), self.refresh_news)]
+        widgets = [self.news_button('⚙ ' + tr('Ajustes'), self.news_preferences),
+                   self.news_button('↻ ' + tr('Actualizar'), self.refresh_news)]
         ad = data.get('ad')
         if ad:
             attribution = 'Recomendado' if ad.get('recommended') else 'Patrocinado'
@@ -1063,6 +1118,38 @@ class TgAsciiWatch(toga.App):
         self.page(*widgets)
         if ad:
             self.loop.create_task(self.watch_ad_if_visible(label, ad, self.navigation))
+
+    def news_preferences(self):
+        self.navigation += 1
+        self.screen = 'news_settings'
+        visit, owner = self.navigation, self.active_account
+        back = self.news_button('< ' + tr('Noticias'), self.refresh_news)
+
+        def display(data):
+            if self.navigation != visit or owner != self.active_account or self.screen != 'news_settings':
+                return
+            widgets = [back]
+            def change(key, value):
+                if visit == self.navigation and owner == self.active_account:
+                    self.page(back, self.news_label(tr('Cargando...')))
+                    self.run('news_update', account=owner, changes={key: value},
+                             done=lambda result: display({**data, **result}), failed=error)
+            archived = data.get('include_archived', True)
+            widgets.append(self.news_button(('✓ ' if archived else '') + tr('Include archived channels'),
+                                             lambda: change('include_archived', not archived)))
+            selected = set(data.get('selected') or [])
+            for category in data.get('categories') or []:
+                ident = category.get('id')
+                if isinstance(ident, int):
+                    widgets.append(self.news_button(('✓ ' if ident in selected else '') + category['title'],
+                        lambda current=ident: change('selected', sorted(selected ^ {current}))))
+            self.page(*widgets)
+
+        def error(text):
+            if self.navigation == visit and owner == self.active_account:
+                self.page(back, self.news_label(text), self.news_button(tr('Reintentar'), self.news_preferences))
+        self.page(back, self.news_label(tr('Cargando...')))
+        self.run('news_settings', account=owner, details=True, done=display, failed=error)
 
     async def watch_ad_if_visible(self, label, ad, navigation):
         # Wait for the newly mounted native label to be laid out before recording its impression.
@@ -1355,6 +1442,7 @@ class TgAsciiWatch(toga.App):
         self.forum_chat, self.topic = (chat if topic else None), topic
         self.open_peer, self.open_name, self.messages = chat['id'], topic['title'] if topic else chat['name'], []
         self.open_kind = chat.get('kind')
+        self._intro, self._intro_image, self._intro_requested, self._intro_busy = None, None, False, False
         self.chat_draft, self.translations, self.outbox = '', {}, []
         self.chat_ready = self.translating = False
         self.history_loaded, self.chat_error, self.loading_older, self.no_older = False, '', False, False
@@ -1380,7 +1468,12 @@ class TgAsciiWatch(toga.App):
                 self.open_name = data['chat']['name']  # Opened from a notification: the name it has now.
             if data.get('topic'):
                 self.topic = data['topic']
-            self.messages = (data.get('messages') or [])[-KEEP:]
+            # A history or live message may already have arrived while opening. The cache
+            # must never replace a fresh page or an incoming message with an empty list.
+            if not self.history_loaded:
+                by_id = {m['id']: m for m in data.get('messages') or []}
+                by_id.update((m['id'], m) for m in self.messages)
+                self.messages = [by_id[mid] for mid in sorted(by_id)[-KEEP:]]
             if isinstance(data.get('outbox'), dict):
                 self.set_outbox(data['outbox'].get('items') or [])
             if topic:
@@ -1399,6 +1492,65 @@ class TgAsciiWatch(toga.App):
                      account=self.active_account)
         else:
             self.run('open', done=opened, failed=failed, peer=chat['id'])
+
+    def open_bot_link(self, chat):
+        url = bot_link(chat)
+        if not url or chat.get('id') != self.open_peer:
+            return
+        visit, owner = self.navigation, self.active_account
+        self.screen = 'bot_link'
+        def launch():
+            if self.navigation != visit or self.active_account != owner or self.screen != 'bot_link':
+                return
+            from android.content import Intent
+            from android.net import Uri
+            try:
+                self._impl.native.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            except Exception:
+                self.toast(tr('No disponible'))
+            self.show_chat(scroll_to_latest=False)
+        self.page(self.button('< ' + tr('Volver'), lambda: self.show_chat(scroll_to_latest=False)),
+                  self.label(url), self.button(tr('Open'), launch))
+
+    def watch_greeting(self):
+        owner, peer, visit = self.active_account, self.open_peer, self.navigation
+        self._intro_requested = True
+
+        def current():
+            return (self.navigation == visit and self.open_peer == peer and self.active_account == owner
+                    and self.screen in CHAT_SCREENS and not self.messages and not self.outbox)
+
+        async def fetch():
+            try:
+                intro = await self.call('greeting', account=owner, peer=peer)
+                if not current() or not intro:
+                    return
+                self._intro = intro
+                if self.screen == 'chat':
+                    self.show_chat()
+                ident = (intro.get('sticker') or {}).get('id')
+                if ident and current():
+                    photo = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(
+                        self.core.sticker_file(ident), self.core.loop))
+                    if photo and current():
+                        self._intro_image = toga.Image(str(photo))
+                        if self.screen == 'chat':
+                            self.show_chat()
+            except (ValueError, OSError, RuntimeError, LookupError, TimeoutError):
+                return
+        self.loop.create_task(fetch())
+
+    def send_greeting(self, owner, peer, visit, sticker):
+        if (self.navigation != visit or owner != self.active_account or peer != self.open_peer or self.screen != 'chat'
+                or self.messages or self.outbox or self._intro_busy or not self.chat_ready):
+            return
+        self._intro_busy = True
+
+        def failed(message):
+            if self.navigation == visit and self.active_account == owner:
+                self._intro_busy = False
+                self.toast(message)
+        self.run('send_sticker', peer=peer, account=owner, id=sticker, failed=failed)
 
     def message_text(self, message):
         if message.get('service'):
@@ -1452,10 +1604,54 @@ class TgAsciiWatch(toga.App):
             if message.get('edited_at'):
                 rows.append(self.label(tr('Edited') + ' · ' + datetime.fromtimestamp(message['edited_at']).strftime('%x %X'), 10, MUTED))
             rows.append(self.label(self.message_text(message)))
+            # The watch text field only edits plain messages. Never drop formatted entities.
+            if (isinstance(message.get('edit_text'), str) and not message.get('edit_formats', message.get('formats'))
+                    and not message.get('edit_custom', message.get('custom_spans')) and not message.get('custom_emojis')):
+                rows.append(self.button(tr('Editar'), lambda: self.edit_message(message)))
+            if message.get('kind') == 'audio' and not message.get('voice') and not message.get('protected'):
+                rows.append(self.button(tr('Add to profile'), lambda: self.run('profile_music_save',
+                    account=owner, id=str(message['id']), peer=peer, done=lambda _: self.toast(tr('Saved.')))))
+
             self.page(*rows)
         display({})
         if message.get('out'):
             self.run('message_read_details', done=display, account=owner, peer=peer, id=message['id'], group=self.open_kind == 'group')
+
+    def edit_message(self, message):
+        visit, owner, peer = self.navigation, self.active_account, self.open_peer
+        if self.open_kind == 'secret' or message not in self.messages:
+            return
+        self.screen = 'edit_message'
+        busy = False
+        def current():
+            return self.screen == 'edit_message' and visit == self.navigation and owner == self.active_account and peer == self.open_peer
+        def back(result=None):
+            if current():
+                self.show_chat(scroll_to_latest=False)
+        def failed(error):
+            nonlocal busy
+            busy = False
+            if current():
+                self.toast(error)
+        def submit():
+            nonlocal busy
+            if busy or not current():
+                return
+            if (message not in self.messages or (message.get('edit_until') and
+                    message['edit_until'] <= datetime.now().timestamp())):
+                back()
+                return
+            text = field.value or ''
+            if not text.strip() and message.get('kind') in (None, '', 'webpage'):
+                return
+            if text == message['edit_text']:
+                back()
+                return
+            busy = True
+            self.run('edit', peer=peer, id=message['id'], text=text, formats=[], custom=[], done=back, failed=failed)
+        field = self.text_input(value=message['edit_text'], placeholder=tr('Escribe un mensaje'),
+                                on_confirm=lambda _: submit(), size=11, margin_bottom=5)
+        self.page(self.button('< ' + tr('Volver'), back), field, self.button(tr('Save'), submit))
 
     def chat_title(self):
         offline = self.core.connection in ('offline', 'reconnecting')
@@ -1524,6 +1720,10 @@ class TgAsciiWatch(toga.App):
         chat = next((c for c in self.chats if c['id'] == self.open_peer), {})
         if getattr(self, 'open_kind', None) in ('user', 'secret') and not chat.get('self'):
             children.append(self.button(tr('Contact card'), self.show_contact_card))
+        if not self.topic and (audience := bot_audience(chat)):
+            children.append(self.label(audience, 10, MUTED))
+        if not self.topic and bot_link(chat):
+            children.append(self.button(tr('Open'), lambda: self.open_bot_link(chat), color=STRONG))
         if chat.get('has_link') and not self.topic:
             children.append(self.button(tr('Linked discussion / channel'), lambda: self.open_linked(chat)))
         if chat.get('pinned') and not is_secret:
@@ -1544,7 +1744,24 @@ class TgAsciiWatch(toga.App):
                     'id': self.open_peer, 'name': self.open_name, 'kind': self.open_kind}
                 children.append(self.button(tr('Reintentar'), lambda: self.open_chat(chat_row, self.topic)))
             elif getattr(self, 'history_loaded', False):
-                children.append(self.label(tr('No messages in this chat.'), 10, MUTED))
+                if (self.chat_ready and self.open_kind == 'user' and not self.topic and not chat.get('self')
+                        and not self.outbox and getattr(self, '_intro_requested', None) is False):
+                    self.watch_greeting()
+                intro = getattr(self, '_intro', None) if not self.outbox else None
+                if intro:
+                    if intro.get('title') or not intro.get('business'):
+                        children.append(self.label(intro.get('title') or tr('No messages yet'), 12, STRONG, True))
+                    if intro.get('description') or not intro.get('business'):
+                        children.append(self.label(intro.get('description') or tr('Send a message or tap the sticker'), 10))
+                    sticker = intro.get('sticker') or {}
+                    if sticker.get('id'):
+                        if self._intro_image:
+                            children.append(decorative(toga.ImageView(image=self._intro_image, style=Pack(height=88))))
+                        target = self.active_account, self.open_peer, self.navigation, sticker['id']
+                        children.append(self.button((sticker.get('emoji') or '👋') + ' ' + tr('Enviar'),
+                                                    lambda: self.send_greeting(*target)))
+                else:
+                    children.append(self.label(tr('No messages in this chat.'), 10, MUTED))
             else:
                 children.append(self.label(tr('Cargando...'), 10, MUTED))
         elif not self.topic and not is_secret and not getattr(self, 'no_older', False):
@@ -1567,19 +1784,20 @@ class TgAsciiWatch(toga.App):
             who = tr('Tu') if message.get('out') else (message.get('sender') or '')
             first = index == 0 or not join(visible[index-1], message)
             last = index == len(visible)-1 or not join(message, visible[index+1])
-            clock = message.get('time', '')
+            clock = message_clock(message, self.look)
             pieces = []
             if first and who:
                 pieces.append(self.label(who, 9, MUTED))
             if not bubbles:
                 pieces.append(self.label(clock, 9, MUTED))
+            large = watch_emoji_size(message) if ident not in self.translations else 0
             pieces.append(self.label(self.translations.get(ident) or self.message_text(message),
-                                     11, STRONG if message.get('out') else FG))
+                                     large or 11, STRONG if message.get('out') else FG))
             status_words = [clock] if bubbles else []
             if bubbles and message.get('out'):
                 clock += '  ✓✓' if message.get('read') else '  ✓'
                 status_words.append(tr('Read') if message.get('read') else tr('Sent'))
-            show_details = not is_secret and (message.get('out') or message.get('edited_at'))
+            show_details = not is_secret and (message.get('out') or message.get('edited_at') or message.get('kind') == 'audio')
             if show_details:
                 details = self.button((clock + '  ' if bubbles else '') + 'ⓘ',
                                       lambda row=message: self.show_dates(row), size=9, color=MUTED)
@@ -1588,7 +1806,7 @@ class TgAsciiWatch(toga.App):
                 pieces.append(details)
             elif bubbles:
                 pieces.append(describe(self.label(clock, 9, MUTED), ', '.join(status_words)))
-            background = self.colour(PANEL if bubbles else BG)
+            background = self.colour(PANEL if bubbles and not large else BG)
             column = toga.Box(children=pieces, style=Pack(direction='column', flex=1, background_color=background, padding=4))
             if self.open_kind == 'group' and not message.get('out') and last and message.get('sender_id') is not None:
                 children.append(toga.Box(children=[self.sender_picture(message, pictures), column], style=Pack(

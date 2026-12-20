@@ -397,21 +397,52 @@ private struct TGCloudThemeEditor: View {
         } catch { if !Task.isCancelled { problem = store.failureText(error) } }
     }
 
-    private var sample: some View {
-        let corners = draft.colors.count >= 3 && draft.pattern.isEmpty
-        let bubble = RoundedRectangle(cornerRadius: modern ? 15 : theme.bubbleRadius)
-        return ZStack {
+    @State private var field: CGImage?
+
+    @ViewBuilder private func patternFill(_ values: [UInt32]) -> some View {
+        Group {
+            if let field, values.count >= 3 {
+                Image(decorative: field, scale: 1).resizable().interpolation(.high)
+            } else {
+                TGThemeBackground(colors: draft.colors.map { Color(hex: $0) }, corners: false,
+                                  degrees: turn + Double(draft.rotation))
+            }
+        }
+        .task(id: values) {
+            guard values.count >= 3 else { field = nil; return }
+            let image = await Task.detached(priority: .userInitiated) { TGPattern.colorField(values) }.value
+            if !Task.isCancelled { field = image }
+        }
+    }
+
+    @ViewBuilder private var backdrop: some View {
+        if let preview, !draft.pattern.isEmpty {
+            let values = draft.colors.compactMap { UInt32($0.dropFirst(), radix: 16) }
+            let intensity = Double(abs(draft.intensity)) / 100
+            let mask = TGWallpaperPicture(url: store.wallpaperURL(preview, preview: true), vector: preview.hasSuffix(".svg"), motion: false)
+                .id(preview).colorInvert().luminanceToAlpha()
+            if draft.intensity < 0 {
+                Color.black.overlay { patternFill(values).opacity(intensity).mask(mask) }
+            } else {
+                let brightness = TGPattern.brightness(values)
+                patternFill(values)
+                    .overlay {
+                        (brightness > 0.30 ? Color.black : Color.white).mask(mask).opacity(intensity)
+                            .blendMode(brightness > 0.01 ? .softLight : .normal)
+                    }
+                    .compositingGroup()
+            }
+        } else {
+            let corners = draft.colors.count >= 3 && draft.pattern.isEmpty
             TGThemeBackground(colors: draft.colors.map { Color(hex: $0) }, corners: corners,
                               degrees: turn + (corners ? 0 : Double(draft.rotation)))
-            if let preview {
-                // A single mask per pattern. Colour and intensity drags are local to the preview.
-                TGWallpaperPicture(url: store.wallpaperURL(preview, preview: true), vector: preview.hasSuffix(".svg"), motion: false)
-                    .id(preview)
-                    .colorInvert().luminanceToAlpha()
-                    .overlay { (draft.intensity < 0 ? Color.white : .black).blendMode(.sourceAtop) }
-                    .compositingGroup()
-                    .opacity(Double(abs(draft.intensity)) / 100)
-            }
+        }
+    }
+
+    private var sample: some View {
+        let bubble = RoundedRectangle(cornerRadius: modern ? 15 : theme.bubbleRadius)
+        return ZStack {
+            backdrop
             VStack(spacing: 7) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -514,6 +545,9 @@ private struct TGCloudThemeEditor: View {
                     }
                 }
                 if !draft.pattern.isEmpty {
+                    TGComposeToggle(label: store.t("Colored silhouettes"), isOn: Binding(get: { draft.intensity < 0 }, set: { on in
+                        draft.intensity = (on ? -1 : 1) * (draft.intensity == 0 ? 50 : abs(draft.intensity))
+                    }), modern: modern)
                     Slider(value: Binding(get: { Double(draft.intensity) }, set: { draft.intensity = Int($0) }), in: -100...100, step: 1) {
                         Text(store.t("Intensity"))
                     }

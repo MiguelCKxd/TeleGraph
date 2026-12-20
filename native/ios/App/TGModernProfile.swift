@@ -42,7 +42,7 @@ struct TGModernProfileScreen: View {
     private var card: TGCardAppearance { model.profile?.card ?? TGCardAppearance() }
 
     var body: some View {
-        let band = TGProfileBand(profile: model.profile, chat: chat, palette: store.peerPalette, dark: theme.dark)
+        let band = TGProfileBand(profile: model.profile, chat: chat, palette: store.peerPalette, dark: theme.dark, peerColors: theme.presentation.peerColors)
         let colors = band.colors
         List {
             Section { header(band) }
@@ -52,6 +52,7 @@ struct TGModernProfileScreen: View {
                 Section { actions(profile) }
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
+                TGProfileHighlights(model: model, profile: profile)
                 Section { TGProfileSections(model: model, profile: profile, section: $section) { shared = $0 } }
                     .listRowBackground(theme.panel)
                 if section == "info" && model.visibleSections(profile).contains("info") { info(profile) }
@@ -221,6 +222,9 @@ struct TGModernProfileScreen: View {
             // 4.3 (point 17): the emoji status apart from the name, so a tap on it opens its pack.
             let badge = model.profile?.emojiStatus ?? chat.emojiStatus
             HStack(spacing: 6) {
+                if let icon = model.profile.map({ $0.verificationIcon }) ?? chat.verificationIcon {
+                    TGVerificationIcon(store: store, id: icon)
+                }
                 TGInlineLabel(store: store, text: name, emoji: model.profile?.nameEmoji ?? chat.nameEmoji,
                               status: TGStatusPackButton.live(badge, store) == nil ? badge : nil)
                     .font(theme.font(.title2, bold: true)).foregroundStyle(ink ?? theme.title)

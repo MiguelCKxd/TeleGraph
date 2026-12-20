@@ -11,7 +11,7 @@ main=$here
 common=$(git -C "$here" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
 if [ ! -e "$here/../beeware-venv" ] && [ -n "$common" ]; then main=$(dirname "$common"); fi
 python=${PYTHON:-$main/../beeware-venv/bin/python}
-core=${CORE:-$main/../../nucleo-3.6}
+core=${CORE:-$main/../../nucleo-5.2}
 packages="$here/build/test-packages"
 pinned=$(sed -n 's/^requires = \["\(Telethon @ [^"]*\)".*/\1/p' "$here/pyproject.toml" | head -1)
 profiles=$(sed -n 's/^requires = .*"\(langdetect @ [^"]*\)".*/\1/p' "$here/pyproject.toml" | head -1)

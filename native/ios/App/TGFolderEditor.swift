@@ -87,7 +87,8 @@ final class TGFolderManager: ObservableObject {
         }
         do {
             let value = try await work()
-            return current ? value : nil
+            guard current else { return .none }
+            return value
         } catch {
             // 5.1: a screen closed while it loaded is no error (failureText is nil for a cancelled call).
             if current, let message = store.failureText(error) { store.toast = message }

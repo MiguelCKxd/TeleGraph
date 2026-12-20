@@ -89,6 +89,7 @@ class RestrictionRules(unittest.TestCase):
 
     def test_hidden_message_keeps_only_telegrams_text(self):
         hidden = store_restrictions.hide(message(), 'Not available on iOS.')
+        self.assertTrue(hidden._uneditable)
         self.assertEqual((hidden.text, hidden.raw_text), ('Not available on iOS.',) * 2)
         self.assertEqual((hidden.media, hidden.media_kind, hidden.filename, hidden.size), (None, '', '', 0))
         self.assertEqual((hidden.custom_emojis, hidden.entities, hidden.webpage, hidden.reply_markup, hidden.grouped_id),

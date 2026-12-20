@@ -26,6 +26,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -84,6 +86,10 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -160,10 +166,17 @@ private suspend fun AwaitPointerEventScope.stickerReleased(down: PointerInputCha
     }
 }
 
-/** One cell of a grid of stickers or emoji: a tap uses it, holding it opens its pack. */
+private object StickerPreviewPosition : PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: androidx.compose.ui.unit.IntRect, windowSize: androidx.compose.ui.unit.IntSize,
+                                   layoutDirection: androidx.compose.ui.unit.LayoutDirection, popupContentSize: androidx.compose.ui.unit.IntSize) =
+        IntOffset((windowSize.width - popupContentSize.width) / 2, (windowSize.height - popupContentSize.height) / 3)
+}
+
+/** A hold previews without sending. Sliding up from the preview opens the set. */
 @Composable
 private fun TGStickerCell(store: TGStore, doc: TGStickerDoc, side: Dp, use: () -> Unit, hold: (() -> Unit)?) {
     val haptic = LocalHapticFeedback.current
+    var preview by remember(doc) { mutableStateOf(false) }
     val currentUse by rememberUpdatedState(use)
     val currentHold by rememberUpdatedState(hold)
     val touch = Modifier
@@ -182,15 +195,42 @@ private fun TGStickerCell(store: TGStore, doc: TGStickerDoc, side: Dp, use: () -
         .pointerInput(doc, hold != null) {
             awaitEachGesture {
                 val down = awaitFirstDown(pass = PointerEventPass.Final)
-                val tap = if (currentHold == null) stickerReleased(down)
-                    else withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { stickerReleased(down) }
+                val tap = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { stickerReleased(down) }
                 if (tap == true) currentUse()
-                if (tap == null) currentHold?.let { open ->
+                if (tap == null) currentHold.let { open ->
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    open()
+                    preview = true
+                    try {
+                        while (true) {
+                            val finger = awaitPointerEvent(PointerEventPass.Final).changes.singleOrNull() ?: break
+                            if (finger.id != down.id) break
+                            if (!finger.pressed) {
+                                if (down.position.y - finger.position.y > 64.dp.toPx()) open?.invoke()
+                                break
+                            }
+                        }
+                    } finally {
+                        preview = false
+                    }
                 }
             }
         }
+    if (preview) Popup(StickerPreviewPosition, properties = PopupProperties(focusable = false)) {
+        val theme = LocalTGTheme.current
+        Column(Modifier.clip(RoundedCornerShape(24.dp)).background(theme.panel).padding(18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            val size = minOf(200.dp, LocalConfiguration.current.screenHeightDp.dp * .36f)
+            if (doc.standard || doc.docId == null) TGReactionEmoji(store, doc.emoji,
+                theme.style(TGTextStyle.BODY).copy(fontSize = with(LocalDensity.current) { (size * .72f).toSp() }), size)
+            else TGStickerImage(store, doc.docId, doc.emoji, size)
+            if (doc.emoji.isNotBlank() && doc.emoji != "◆") {
+                val font = with(LocalDensity.current) { 28.dp.toSp() }
+                Text(doc.emoji, style = theme.style(TGTextStyle.BODY).copy(fontSize = font, lineHeight = font * 1.25f),
+                    modifier = Modifier.padding(vertical = 5.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (hold != null) Text("↑ " + store.t("View pack"), style = theme.small(0.9f, theme.controlStrong))
+        }
+    }
     val id = doc.docId
     if (doc.standard || id == null) {
         val size = with(LocalDensity.current) { (side * 0.7f).toSp() }
@@ -274,7 +314,7 @@ internal fun TGStickerSheet(
     val scope = rememberCoroutineScope()
     // Only custom emoji count when reacting, or choosing one; choosing from the stickers (4.1, a profile photo) keeps them.
     // 4.3: and while a message for later is edited: only custom emoji go into its words (a sticker is a new message).
-    val only = tool.reactTo != null || pick != null || pickEmoji != null || store.conversation.state.value.scheduledEditing != null
+    val only = tool.reactTo != null || pick != null || pickEmoji != null || store.conversation.state.value.editing != null
     val picker = remember {
         val docs = reactions?.let { row ->
             row.custom.map { TGStickerDoc(it, "◆") } + row.values.map { TGStickerDoc(null, it, true) }
@@ -288,8 +328,8 @@ internal fun TGStickerSheet(
     DisposableEffect(Unit) { onDispose { picker.stop() } }
     val chosen = tool.reactTo?.let { store.conversation.state.value.message(it)?.reactions }
         ?.filter { it.chosen }?.map { it.value }?.toSet().orEmpty()
-    val side = if (state.custom) 44.dp else 72.dp
-    val title = pickTitle ?: store.t(if (state.custom) "Custom emoji" else "Stickers")
+    val side = if (state.custom) 44.dp else if (state.gifs) 104.dp else 84.dp
+    val title = pickTitle ?: if (state.gifs) "GIF" else store.t(if (state.custom) "Custom emoji" else "Stickers")
     // 5.1: the sheet takes a moment to go; a second tap meanwhile sent the sticker twice or took the reaction back.
     var leaving by remember { mutableStateOf(false) }
     val leave: (() -> Unit) -> Unit = { after ->
@@ -322,7 +362,7 @@ internal fun TGStickerSheet(
             else -> choose { run { store.conversation.sendSticker(id) } }
         }
     }
-    val hold: ((TGStickerDoc) -> Unit)? = if (only) null else { doc ->
+    val hold: ((TGStickerDoc) -> Unit)? = if (only || state.gifs) null else { doc ->
         doc.docId?.let { id ->
             picker.stop()
             val custom = state.custom
@@ -333,23 +373,19 @@ internal fun TGStickerSheet(
         text = value
         picker.search(value)
     }
-    val tab: (Boolean) -> Unit = { custom ->
-        text = ""
-        scope.launch { picker.show(custom) }
+    val tabs = listOf("GIF", store.t("Stickers"), store.t("Emoji"))
+    val tab = if (state.gifs) 0 else if (state.custom) 2 else 1
+    val changeTab: (Int) -> Unit = { index ->
+        if (index != tab) {
+            text = ""
+            scope.launch { picker.show(index == 2, gifs = index == 0) }
+        }
     }
     if (!modern) {
         TGSheet(gone, sheet, if (only) title else null) {
-            Column(Modifier.padding(horizontal = theme.emDp(0.4f)), verticalArrangement = Arrangement.spacedBy(theme.emDp(0.4f))) {
-                if (!only) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.3f))) {
-                        TGButton(store.t("Custom emoji"), { tab(true) }, primary = state.custom,
-                            modifier = Modifier.semantics { selected = state.custom })
-                        TGButton(store.t("Stickers"), { tab(false) }, primary = !state.custom,
-                            modifier = Modifier.semantics { selected = !state.custom })
-                    }
-                }
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = theme.emDp(0.4f)), verticalArrangement = Arrangement.spacedBy(theme.emDp(0.4f))) {
                 TGStickerSearchField(store, text, search, modern = false)
-                Box {
+                if (!state.gifs) Box {
                     Row(Modifier.fillMaxWidth().clip(theme.buttonShape).border(1.dp, theme.line, theme.buttonShape)
                         .clickable(enabled = state.choices.isNotEmpty(), role = Role.DropdownList) { choosing = true }
                         .padding(horizontal = theme.emDp(0.6f), vertical = theme.emDp(0.35f)),
@@ -378,28 +414,19 @@ internal fun TGStickerSheet(
                 TGStickerGrid(store, state.documents, side, 0.36f, use, hold, chosen)
                 if (state.more) TGButton(store.t("More"), { scope.launch { picker.runSearch(page = true) } })
                 if (state.custom) Text(store.t("Some emoji require Telegram Premium."), style = theme.small(0.82f, theme.muted))
+                if (!only) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    tabs.forEachIndexed { index, label ->
+                        TGButton(label, { changeTab(index) }, primary = index == tab,
+                            modifier = Modifier.weight(1f).semantics { selected = index == tab })
+                    }
+                }
             }
             Box(Modifier.padding(top = theme.emDp(0.3f))) { TGSheetItem(store.t("Cancelar"), onClick = close) }
         }
     } else {
         TGToolModernSheet(sheet, title, store.t("Cancelar"), close, gone) {
-            Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (!only) {
-                    // A segmented control: «Custom emoji» | «Stickers».
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(theme.text.copy(alpha = 0.08f)).padding(2.dp)) {
-                        listOf(true to "Custom emoji", false to "Stickers").forEach { (custom, label) ->
-                            val on = state.custom == custom
-                            Text(store.t(label), style = theme.style(TGTextStyle.SUBHEADLINE, bold = on, color = theme.text), maxLines = 1,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
-                                    .background(if (on) theme.fill(theme.panel) else Color.Transparent)
-                                    .clickable(role = Role.Tab) { tab(custom) }.semantics { selected = on }
-                                    .padding(vertical = 6.dp))
-                        }
-                    }
-                }
-                TGStickerSearchField(store, text, search, modern = true)
-                LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (!state.gifs) LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     itemsIndexed(state.choices) { index, choice ->
                         val on = index == state.chosen
                         Text(choice.label(store), style = theme.style(TGTextStyle.SUBHEADLINE, bold = on,
@@ -409,22 +436,61 @@ internal fun TGStickerSheet(
                                 .padding(horizontal = 12.dp, vertical = 6.dp))
                     }
                 }
-                Text(state.status, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.muted))
+                TGStickerSearchField(store, text, search, modern = true)
+                if (state.documents.isEmpty() || state.failed) Text(state.status, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.muted))
                 if (state.failed) {
                     TextButton({ scope.launch { picker.retry() } }, Modifier.fillMaxWidth()) {
                         Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
                     }
                 }
-                TGStickerGrid(store, state.documents, side, 0.5f, use, hold, chosen)
+                TGStickerGrid(store, state.documents, side, if (only) 0.5f else 0.39f, use, hold, chosen)
                 if (state.more) {
                     TextButton({ scope.launch { picker.runSearch(page = true) } }, Modifier.fillMaxWidth()) {
                         Text(store.t("More"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
                     }
                 }
                 if (state.custom) Text(store.t("Some emoji require Telegram Premium."), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.muted))
+                if (!only) Row(Modifier.fillMaxWidth().clip(CircleShape).background(theme.text.copy(alpha = 0.08f)).padding(3.dp)) {
+                    tabs.forEachIndexed { index, label ->
+                        val on = index == tab
+                        Text(label, style = theme.style(TGTextStyle.SUBHEADLINE, bold = on, color = theme.text), maxLines = 1,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.weight(1f).clip(CircleShape)
+                                .background(if (on) theme.fill(theme.panel) else Color.Transparent)
+                                .clickable(role = Role.Tab) { changeTab(index) }.semantics { selected = on }
+                                .padding(vertical = 10.dp))
+                    }
+                }
             }
         }
     }
+}
+
+/** Only a visible message menu resolves packs. Do not fetch a set for every row in history. */
+@Composable
+internal fun tgMessagePacks(store: TGStore, message: TGMessage): TGMessageTool.Pack? {
+    val ids = remember(message) {
+        (message.albumItems.ifEmpty { listOf(message) }).flatMap { item ->
+            if (item.kind == "sticker") listOfNotNull(item.stickerId) else (item.emoji + item.editEmoji).map { it.id }
+        }.distinct()
+    }
+    if (ids.isEmpty()) return null
+    var loaded by remember(ids) { mutableStateOf(emptyList<TGPackInfo>()) }
+    LaunchedEffect(ids) {
+        try {
+            loaded = store.conversation.messagePacks(ids)
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            // The sheet retries when the user explicitly opens it.
+        }
+    }
+    return TGMessageTool.Pack(ids.first(), custom = message.kind != "sticker", ids = ids, loaded = loaded)
+}
+
+internal fun TGMessageTool.Pack.actionLabel(store: TGStore): String = when {
+    loaded.size > 1 -> store.t("View {count} packs").replace("{count}", loaded.size.toString())
+    loaded.size == 1 -> loaded.single().pack.title
+    else -> store.t("View pack")
 }
 
 /** «View pack» (app.js packView): the pack a sticker or custom emoji belongs to; a tap sends the sticker or
@@ -436,7 +502,9 @@ internal fun TGPackSheet(
     then: (() -> Unit) -> Unit, run: (suspend () -> Unit) -> Unit, gone: () -> Unit,
 ) {
     val theme = LocalTGTheme.current
-    var info by remember { mutableStateOf<TGPackInfo?>(null) }
+    var packs by remember(tool.ids) { mutableStateOf(tool.loaded) }
+    var selectedPack by remember(tool.ids) { mutableStateOf(0) }
+    val info = packs.getOrNull(selectedPack)
     var status by remember { mutableStateOf(store.t("Cargando...")) }
     var saving by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -447,9 +515,9 @@ internal fun TGPackSheet(
         failed = false
         status = store.t("Cargando...")
         try {
-            val found = store.conversation.packOf(tool.id)
-            info = found
-            status = found.pack.title + " · ${found.documents.size} · " + store.t(if (found.pack.emoji) "Custom emoji" else "Stickers")
+            if (packs.isEmpty()) packs = if (tool.ids.size == 1) listOf(store.conversation.packOf(tool.id))
+                else store.conversation.messagePacks(tool.ids)
+            if (packs.isEmpty()) throw TGClientError.Core(store.t("Pack unavailable."))
         } catch (error: Exception) {
             if (error is kotlinx.coroutines.CancellationException) throw error
             status = (error as? TGClientError.Core)?.message ?: store.t("Pack unavailable.")
@@ -487,7 +555,7 @@ internal fun TGPackSheet(
         run {
             try {
                 val archived = store.conversation.installPack(pack.id)
-                info = info?.copy(installed = true)
+                packs = packs.map { if (it.pack.id == pack.id) it.copy(installed = true) else it }
                 if (archived) notice = store.t("Telegram archived older packs to make room for this pack.")
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
@@ -498,10 +566,23 @@ internal fun TGPackSheet(
         }
     }
     val label = store.t(if (installed) "Pack saved" else "Save pack")
+    val packHeader: @Composable () -> Unit = {
+        if (packs.size > 1) LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            itemsIndexed(packs) { index, item ->
+                val on = index == selectedPack
+                Text(item.pack.title, style = theme.small(0.95f, if (on) theme.background else theme.text, bold = on), maxLines = 1,
+                    modifier = Modifier.clip(theme.buttonShape).background(if (on) theme.strong else theme.text.copy(alpha = .08f))
+                        .clickable(enabled = !saving, role = Role.Tab) { selectedPack = index; notice = null }
+                        .semantics { selected = on }.padding(horizontal = 12.dp, vertical = 10.dp))
+            }
+        }
+        Text(info?.let { it.pack.title + " · ${it.documents.size} · " + store.t(if (emoji) "Custom emoji" else "Stickers") }
+            ?: status, style = theme.small(0.9f, theme.muted))
+    }
     if (!modern) {
         TGSheet(gone, sheet, store.t("View pack")) {
             Column(Modifier.padding(horizontal = theme.emDp(0.4f)), verticalArrangement = Arrangement.spacedBy(theme.emDp(0.4f))) {
-                Text(status, style = theme.small(0.82f, theme.muted))
+                packHeader()
                 if (failed && info == null) TGButton(store.t("Reintentar"), { attempt++ })
                 TGStickerGrid(store, info?.documents.orEmpty(), side, 0.4f, use, null)
                 if (info != null) TGButton(label, save, primary = true, enabled = !installed && !saving)
@@ -512,7 +593,7 @@ internal fun TGPackSheet(
     } else {
         TGToolModernSheet(sheet, info?.pack?.title ?: store.t("View pack"), store.t("Cancelar"), close, gone) {
             Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(status, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.muted))
+                packHeader()
                 if (failed && info == null) {
                     TextButton({ attempt++ }, Modifier.fillMaxWidth()) {
                         Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))

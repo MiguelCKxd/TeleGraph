@@ -70,6 +70,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -487,9 +488,13 @@ private fun TGNewsBar(store: TGStore, news: TGNews, state: TGNews.State, modern:
     val label = store.t(if (expanded) "Compact" else "Expanded")
     Row(Modifier.fillMaxWidth().background(theme.fill(theme.bar)).heightIn(min = 58.dp).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        if (LocalTGTabRoot.current) Spacer(Modifier.size(48.dp))
-        else if (modern) IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
-        else TGSymbolButton("<", store.t("Volver"), close)
+        if (!LocalTGTabRoot.current) {
+            if (modern) IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
+            else TGSymbolButton("<", store.t("Volver"), close)
+        }
+        if (modern) IconButton({ news.showSettings(true) }) {
+            Icon(Icons.Filled.Settings, store.t("News settings"), tint = theme.controlStrong)
+        } else TGSymbolButton("⚙", store.t("News settings"), { news.showSettings(true) })
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             if (modern) {
                 SingleChoiceSegmentedButtonRow(Modifier.widthIn(max = 288.dp).fillMaxWidth()) {

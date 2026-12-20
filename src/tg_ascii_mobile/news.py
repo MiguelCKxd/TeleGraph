@@ -168,11 +168,24 @@ class MobileNews:
 
         try:
             if head:
-                result = await reader.shared(key, read)
+                try:
+                    result = await reader.shared(key, read)
+                except PermissionError:
+                    # Changed account, feed edition or visibility is never an offline hit.
+                    raise
+                except (OSError, errors.ServerError, errors.TimedOutError):
+                    reader.check_page(token, section, edition)
+                    if prefetch:
+                        raise
+                    kept = await self.api_news_kept(account, section)
+                    reader.check_page(token, section, edition)
+                    if not kept['rows']:
+                        raise
+                    result = dict(status='ok', rows=kept['rows'], cached=True, more=False, cursor=None)
             else:
                 result = await read()
             reader.check(token)
-            if ads is not None and result.get('status') == 'ok':
+            if ads is not None and result.get('status') == 'ok' and not result.get('cached'):
                 done, _ = await asyncio.wait({ads}, timeout=self.NEWS_ADS_GRACE)
                 reader.check(token)
                 sponsored, policy = [], {}
@@ -214,7 +227,18 @@ class MobileNews:
         # platform. Follow at most two advancing cursors, without an unbounded scan or a new timeout.
         async with asyncio.timeout(45):
             for _ in range(3):
-                result = await news_page(reader.client, section, cursor, limit, False, **options)
+                try:
+                    result = await news_page(reader.client, section, cursor, limit, False, **options)
+                except (TimeoutError, errors.TimedOutError):
+                    # On slow connections a full batch can exhaust all transport retries.
+                    # Only reduce an initial, unfiltered batch. Never replay a refresh or a mutation.
+                    if not head or refresh or limit <= 8 or cursor is not None:
+                        raise
+                    reader.check_page(token, section, edition)
+                    kept.clear()
+                    metadata.clear()
+                    limit = 8
+                    result = await news_page(reader.client, section, cursor, limit, False, **options)
                 reader.check_page(token, section, edition)
                 if result.get('status') != 'ok':
                     return result

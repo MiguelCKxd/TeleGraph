@@ -252,9 +252,12 @@ fun RowScope.TGBarTitle(text: String, sub: String? = null, subColor: Color? = nu
             Spacer(Modifier.size(theme.emDp(0.55f)))
         }
         Column(horizontalAlignment = if (center) Alignment.CenterHorizontally else Alignment.Start) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+            if (labelStore != null) TGVerificationIcon(labelStore, chat?.verificationIcon)
             TGInlineLabel(labelStore, text, chat?.nameEmoji.orEmpty(), chat?.emojiStatus, style = theme.style(TGTextStyle.BODY, color = titleColor ?: theme.title).copy(fontWeight = theme.titleWeight,
                 fontSize = theme.sized(theme.presentation.headerFontSize, theme.barEm.sp)),
                 maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
+            }
             if (!sub.isNullOrEmpty()) {
                 Text(sub, style = theme.style(TGTextStyle.BODY, color = subColor ?: theme.secondary)
                     .copy(fontSize = theme.sized(theme.presentation.metadataFontSize, (theme.barEm * 0.75f).sp)), maxLines = tgReadableLines())

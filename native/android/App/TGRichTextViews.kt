@@ -311,7 +311,7 @@ private val FORMAT_FACES = mapOf("bold" to "B", "italic" to "I", "underline" to 
 internal fun TGFormatBar(store: TGStore, conversation: TGConversationState, field: androidx.compose.ui.text.input.TextFieldValue,
                          modern: Boolean, onField: (androidx.compose.ui.text.input.TextFieldValue) -> Unit) {
     val theme = LocalTGTheme.current
-    val shown = conversation.editing == null && (!field.selection.collapsed || conversation.composerFormats.isNotEmpty())
+    val shown = !conversation.savingEdit && (!field.selection.collapsed || conversation.composerFormats.isNotEmpty())
     AnimatedVisibility(shown) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = if (modern) 6.dp else 0.dp),
             horizontalArrangement = Arrangement.spacedBy(if (modern) 6.dp else theme.emDp(0.2f)),
@@ -495,7 +495,7 @@ internal fun TGChatSearchSheet(store: TGStore, sheet: SheetState, modern: Boolea
                             .padding(horizontal = 4.dp, vertical = 8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(if (message.out) store.t("Tú") else message.sender, style = theme.style(TGTextStyle.SUBHEADLINE, bold = true,
-                                    color = message.peerStyle.nameColor(theme.dark) ?: theme.strong), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    color = theme.peer(message.peerStyle).nameColor(theme.dark) ?: theme.strong), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                 Text(stamp(message), style = theme.style(TGTextStyle.CAPTION, color = theme.secondary))
                             }
                             TGInlineLabel(store, message.quote(), message.emoji, style = theme.style(TGTextStyle.BODY), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -576,7 +576,7 @@ internal fun TGReplyPreview(
 ) {
     val theme = LocalTGTheme.current
     val source = original?.authorStyle(chat)?.takeUnless { it.isEmpty } ?: reply.replyStyle
-    val style = store.peerPalette.apply(source)
+    val style = theme.peer(store.peerPalette.apply(source))
     val name = original?.who(store, chat) ?: reply.replySender ?: "↩"
     val custom = !style.isEmpty
     val textColor = if (custom) theme.text else quiet
@@ -607,7 +607,7 @@ internal fun TGReplyTarget(
     store: TGStore, chat: TGChat, target: TGMessage, editing: Boolean, modern: Boolean, modifier: Modifier,
 ) {
     val theme = LocalTGTheme.current
-    val style = if (editing) TGPeerStyle() else store.peerPalette.apply(target.authorStyle(chat))
+    val style = if (editing) TGPeerStyle() else theme.peer(store.peerPalette.apply(target.authorStyle(chat)))
     val name = if (editing) store.t("Editando mensaje") else target.who(store, chat)
     val photo = !editing && target.album != null && target.visual
     val quote = if (photo) store.t(target.mediaLabel ?: "Foto") + " × 1" else target.quote()

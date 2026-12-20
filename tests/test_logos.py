@@ -117,6 +117,22 @@ class MobileLogoTests(IsolatedAsyncioTestCase):
                 self.assertEqual(self.core.appearance(), before)
             self.core.native_icon.assert_called_once()
 
+    async def test_mac_attempts_launcher_and_explains_application_only_fallback(self):
+        import asyncio
+        from unittest.mock import Mock
+        self.core.loop = asyncio.get_running_loop()
+        self.core.ios_on_mac = True
+        self.core.native_icon = Mock(side_effect=lambda key, done: done(False))
+        self.core.emit = Mock()
+        options = {'variant': 'telegraph-upper', 'theme': 'light', 'color': 'pink'}
+        before = self.core.appearance()['icon']
+        result = await self.core.api_appearance({'brand_logo': options, 'apply_native_logo': True})
+        self.assertEqual(result['icon'], before)
+        self.assertEqual(self.core.appearance()['brand_logo'], options)
+        self.assertTrue(any(c.args[0] == 'toast' and 'macOS' in c.args[1]['text']
+                            for c in self.core.emit.call_args_list))
+        self.core.native_icon.assert_called_once()
+
     async def test_wear_sync_carries_normalized_look_and_rejects_invalid_palette(self):
         from types import SimpleNamespace
 

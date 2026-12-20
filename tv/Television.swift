@@ -388,6 +388,23 @@ final class Television: UITableViewController {
         return line.count > 160 ? String(line.prefix(160)) + "…" : line
     }
 
+    /// Apple TV only receives the text explicitly shared by the unlocked phone.
+    private func emojiFont(_ text: String, base: UIFont) -> UIFont? {
+        var rows = 1, longest = 0, column = 0
+        for char in text {
+            if char.isNewline { rows += 1; column = 0; continue }
+            if char.isWhitespace { continue }
+            guard char.unicodeScalars.contains(where: {
+                ($0.properties.isEmoji && $0.value > 127) || $0.value == 0x20e3
+            }) else { return nil }
+            column += 1; longest = max(longest, column)
+        }
+        guard longest > 0 else { return nil }
+        let scale: [CGFloat] = [1, 0.84, 0.69, 0.53, 0.46, 0.38, 0.32, 0.27, 0.24, 0.21]
+        let factor = scale[min(10, max(rows, longest)) - 1]
+        return base.withSize(max(base.pointSize, min(112, floor(base.pointSize * 2.8 * factor))))
+    }
+
     private func configure(_ cell: UITableViewCell, _ row: TelevisionRow) {
         var content = cell.defaultContentConfiguration()
         var bold = false
@@ -429,7 +446,12 @@ final class Television: UITableViewController {
             bold = true
         }
         content.textProperties.numberOfLines = lines
-        content.textProperties.font = look.uiFont(.body, bold: bold)
+        let base = look.uiFont(.body, bold: bold)
+        if case let .message(text, _) = row {
+            content.textProperties.font = emojiFont(text, base: base) ?? base
+        } else {
+            content.textProperties.font = base
+        }
         content.secondaryTextProperties.numberOfLines = 2
         content.secondaryTextProperties.font = look.uiFont(.callout)
         content.textToSecondaryTextVerticalPadding = 6

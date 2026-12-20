@@ -63,7 +63,8 @@ final class TGDevices: ObservableObject {
         guard current() else { return nil }
         do {
             let result = try await work()
-            return current() ? result : nil
+            guard current() else { return .none }
+            return result
         } catch {
             if error is CancellationError { return nil }
             if current(), let message = store.failureText(error) {

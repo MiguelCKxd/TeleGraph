@@ -48,17 +48,26 @@ enum TGTab: String, CaseIterable, Hashable, Sendable {
         }
     }
 
+    /// Explicit order also records which tabs were selected in Settings. Missing = original design order.
+    static func configured(_ look: TGPresentation) -> [TGTab] {
+        let custom = look.tabOrder.split(separator: ",").compactMap { TGTab(rawValue: String($0)) }
+        if !custom.isEmpty, Set(custom).count == custom.count { return custom }
+        return look.tabStyle == "telegram" ? [.calls, .news, .chats, .settings] : allCases
+    }
+
     /// The tabs `store` offers, in Telegram's order with Settings last; none when the option is off.
     @available(iOS 17.0, *) @MainActor
     static func shown(_ store: TGStore, _ theme: TGTheme) -> [TGTab] {
         guard theme.tabBar else { return [] }
-        let all: [TGTab] = ([.chats, .contacts] + (store.calls.historyOn ? [.calls] : []) + (store.storiesOn ? [.stories] : [])
-            + [.news, .settings]).filter { !store.hiddenTabs.contains($0.rawValue) }
+        let look = theme.presentation
+        let all = configured(look).filter {
+            ($0 != .calls || store.calls.historyOn) && ($0 != .stories || store.storiesOn)
+        }.filter { !store.hiddenTabs.contains($0.rawValue) }
         // A single tab has no bar. Keep its destination available from the list's menu.
         if all.count == 1, all.first != .chats { return [] }
         // 4.0.2: Moderno on iOS 26 uses the system's tab bar, which holds five on an iPhone (a sixth would make «More»):
         // Stories then leaves the bar and opens from the list's menu, as when its tab is off (Miguel's choice).
-        if #available(iOS 26.0, *), theme.modern, all.count > systemRoom { return all.filter { $0 != .stories } }
+        if #available(iOS 26.0, *), theme.modern, look.tabOrder.isEmpty, all.count > systemRoom { return all.filter { $0 != .stories } }
         return all
     }
 
@@ -72,14 +81,13 @@ extension EnvironmentValues {
     /// 4.0.1: where Moderno's contact card zooms from (none in Clásico, side by side or without animations).
     @Entry var tgHero: TGHero? = nil
     /// 5.1: side by side, the chat open beside the list: its row stays marked, as in Telegram for iPad and Mac.
+    @Entry var tgComposerFocus: TGComposerFocus? = nil
     @Entry var tgOpenChat: Int64? = nil
     /// 5.1: ⌘F with a keyboard: the chat list's search takes the focus each time this changes.
     @Entry var tgSearchRequest = TGListRequest()
     /// 5.1: «Chats» touched again while it is shown: the list goes back to its top, as every iOS tab bar does.
     @Entry var tgScrollTopRequest = TGListRequest()
-    /// 5.1: the screen is the chat beside the list (the root of its column): it has nothing to go back to, so it
-    /// shows no «<» and cannot be swiped away to the empty placeholder.
-    @Entry var tgBesideList = false
+
 }
 
 /// 5.1: a request to a list (search, back to the top). `at` tells a fresh one from an old one when the list is built
@@ -121,7 +129,8 @@ final class TGHomeRouter: ObservableObject {
     @Published var scrollTopRequest = TGListRequest()
     var tabs: [TGTab] = [] { didSet { if !tabs.contains(tab) { tab = home } } }
     // When Chats itself is hidden the system bar must still select an existing tab.
-    private var home: TGTab { tabs.first ?? .chats }
+    private var home: TGTab { tabs.contains(.chats) ? .chats : tabs.first ?? .chats }
+    let composerFocus = TGComposerFocus()
     private var canBeWide = false, coversAll = false, pending = false
 
     /// What opens beside the list (render(): chat, profile, shared); the rest are lists and stay on its side.
@@ -192,12 +201,6 @@ final class TGHomeRouter: ObservableObject {
     func closeBeside(_ peer: Int64) {
         guard wide, main.contains(where: { $0.peer == peer }) else { return }
         main.removeAll { $0.peer == peer }
-    }
-
-    /// 5.1: the conversation's column: its first screen is the column's root (nothing to go back to beside the list),
-    /// the screens opened over it are the stack's path.
-    var mainTail: Binding<[TGRoute]> {
-        Binding(get: { Array(self.main.dropFirst()) }, set: { tail in self.main = Array(self.main.prefix(1)) + tail })
     }
 
     /// 5.1: the chat on screen (beside the list, or on top of the one stack), for ⌥↑ and ⌥↓.
@@ -272,6 +275,7 @@ final class TGHomeRouter: ObservableObject {
         let detail = wide ? !main.isEmpty : path.contains(where: Self.beside)
         let next = canBeWide && !(coversAll && detail)
         guard next != wide else { return }
+        composerFocus.transfer()
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
@@ -417,7 +421,10 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
     @ViewBuilder private var bar: some View {
         if showsBar {
             TGTabBar(store: store, tabs: tabs, chosen: router.tab, unread: unread, modern: modern,
-                     actions: { tabActions($0) }) { router.choose($0) }
+                     actions: { tabActions($0) }, search: {
+                         if router.tab != .chats { router.choose(.chats) }
+                         router.searchRequest = router.searchRequest.next()
+                     }) { router.choose($0) }
                 // 5.1: as the system's own tab bar, it stops growing at the largest standard text size; with the
                 // accessibility sizes Clásico's labels and symbols pushed the bar over a fifth of the screen.
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -439,7 +446,14 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
 
     /// 4.0.2: Moderno on iOS 26 in one column uses the system's own tab bar (SwiftUI's TabView): its Liquid Glass,
     /// the drop that a held finger carries along it and everything else exactly as in Apple's apps.
-    private var systemTabs: Bool { modern && tabs.count > 1 }
+    // On Mac, changing the search button used to tear down all the tab stacks and their lists.
+    // Keep the same host and swap only the bar. Phones and iPads retain the original layout.
+    private var systemHost: Bool {
+        (modern || theme.presentation.tabStyle == "telegram") && tabs.count > 1 && tabs.count <= TGTab.systemRoom
+            && (TGMac.running || !store.listOptions.tabSearch) && theme.presentation.tabStyle != "custom"
+    }
+
+    private var systemTabs: Bool { systemHost && !store.listOptions.tabSearch }
 
     /// 4.3 (point 20): [wide] puts it in the list's column of the two: the column's own path, and the iPhone's bar at
     /// its foot (the column is narrow, but an iPad would otherwise float the tabs at the top).
@@ -451,7 +465,10 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
                     // Only the open tab holds the path: the others stay at their root.
                     NavigationStack(path: tab == router.tab ? (wide ? $router.side : $router.path) : .constant([])) {
                         tabRoot(tab)
-                            .toolbar(barHidden || !router.atRoot ? .hidden : .visible, for: .tabBar)
+                            .safeAreaInset(edge: .bottom, spacing: 0) {
+                                if !systemTabs { Color.clear.frame(height: barSpace).allowsHitTesting(false) }
+                            }
+                            .toolbar(!systemTabs || barHidden || !router.atRoot ? .hidden : .visible, for: .tabBar)
                             .navigationDestination(for: TGRoute.self) { route in
                                 // Telegram's bar goes with the first push.
                                 Group { if wide { destination(route) } else { screen(route) } }
@@ -462,7 +479,7 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
                     .environment(\.tgNavigate) { router.go($0) }
                     // 5.1: the open chat's row stays marked here too, as in the column without the system's bar.
                     .environment(\.tgOpenChat, wide ? openChat : nil)
-                    .overlay { if tab == .chats { floating() } }
+                    .overlay { if tab == .chats { floating().padding(.bottom, showsBar ? barHeight : 0) } }
                 } label: {
                     // 4.0.2: «Settings» shows the account's own photo, as Telegram's bar.
                     if tab == .settings, let photo = settingsPhoto {
@@ -473,6 +490,9 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
                 }
                 .badge(tab == .chats ? unread : 0)
             }
+        }
+        .overlay(alignment: .bottom) {
+            if !systemTabs { ZStack(alignment: .bottom) { bar }.modifier(barMotion) }
         }
         .tint(theme.strong)
         .task(id: "\(store.account ?? "")|\(store.stage == .ready)") {
@@ -627,7 +647,7 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
         // Split View, Stage Manager) keeps the list's column as it was (scroll, search, selection) instead of
         // building another one; only the routes move between the stacks.
         TGWideSplit(store: store, windows: windows, modern: modern, wide: router.wide) {
-            if #available(iOS 26.0, *), systemTabs {
+            if #available(iOS 26.0, *), systemHost {
                 // 4.3 (punto 20): beside the chat, the tab controller drops the column's top inset (status bar), so it
                 // is given back as padding.
                 systemTabView(wide: router.wide)
@@ -636,20 +656,16 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
                 column
             }
         } main: {
-            // 5.1: the chat chosen in the list is the column's root, not a screen pushed over the placeholder: it
-            // showed a back button and could be swiped back to the empty logo while the list was right beside it.
-            NavigationStack(path: router.mainTail) {
-                Group {
-                    if let first = router.main.first {
-                        destination(first).environment(\.tgBesideList, true).id(first)
-                    } else {
-                        TGWidePlaceholder(store: store, modern: modern)
-                    }
-                }
-                .navigationDestination(for: TGRoute.self, destination: destination)
+            // As on iPhone the conversation is a destination, so the system Back button
+            // dismisses the keyboard and pops exactly one screen. replaceMain still swaps
+            // chats without animating a push every time a different row is selected.
+            NavigationStack(path: $router.main) {
+                TGWidePlaceholder(store: store, modern: modern)
+                    .navigationDestination(for: TGRoute.self, destination: destination)
             }
             .environment(\.tgNavigate) { router.go($0, fromMain: true) }
         }
+        .environment(\.tgComposerFocus, router.composerFocus)
         .background { TGHomeKeys(store: store, router: router, tabs: tabs, compose: compose) }
         .onChange(of: router.tab, initial: true) { _, tab in
             if !visited.contains(tab) { visited.append(tab) }
@@ -788,7 +804,13 @@ struct TGTabBar: View {
     let modern: Bool
     /// 5.0: what a tab held down offers (Clásico shows it in its own sheet).
     var actions: (TGTab) -> [[TGTabAction]] = { _ in [] }
+    var search: () -> Void = {}
     let choose: (TGTab) -> Void
+    @State private var avatar: UIImage?
+    private var showLabels: Bool { theme.presentation.tabStyle != "custom" || store.listOptions.tabLabels }
+    private var accent: Color {
+        theme.presentation.tabStyle == "custom" ? store.listOptions.tabColor ?? theme.strong : theme.strong
+    }
     @Environment(\.tgTheme) private var theme
     @Environment(\.layoutDirection) private var direction
     @State private var held: TGTab?
@@ -797,8 +819,31 @@ struct TGTabBar: View {
     @State private var picked: TGAfterMenu?
 
     var body: some View {
-        if modern { modernBar } else {
-            classicBar
+        HStack(spacing: 8) {
+            if modern || theme.presentation.tabStyle == "telegram" {
+                modernBar.task(id: store.account) {
+                    avatar = nil
+                    let image = await tgAccountAvatarImage(store)
+                    if !Task.isCancelled { avatar = image }
+                }
+            } else {
+                classicWithMenu
+            }
+            if store.listOptions.tabSearch {
+                Button(action: search) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 21, weight: .medium))
+                        .foregroundStyle(theme.text).frame(width: 56, height: 56).contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .tgGlass(theme, in: Circle())
+                .accessibilityLabel(store.t("Buscar"))
+            }
+        }
+        .padding(.horizontal, store.listOptions.tabSearch ? 12 : 0)
+    }
+
+    private var classicWithMenu: some View {
+        classicBar
                 .sheet(item: $held, onDismiss: {
                     let action = picked
                     picked = nil
@@ -822,7 +867,6 @@ struct TGTabBar: View {
                         TGSheetItem(store.t("Cancelar")) { held = nil }
                     }
                 }
-        }
     }
 
     private func count(_ tab: TGTab) -> String? {
@@ -959,7 +1003,7 @@ struct TGTabBar: View {
             Button(store.t("Cancelar"), role: .cancel) {}
         }
         .tgGlass(theme, in: Capsule())
-        .padding(.horizontal, tabs.count > 4 ? 12 : 24)
+        .padding(.horizontal, store.listOptions.tabSearch ? 0 : (tabs.count > 4 ? 12 : 24))
         .padding(.bottom, 2)
     }
 
@@ -983,7 +1027,13 @@ struct TGTabBar: View {
     private func item(_ tab: TGTab, lit: Bool, selected: Bool) -> some View {
         Button { tap(tab) } label: {
             VStack(spacing: 2) {
-                Image(systemName: lit ? tab.symbol + ".fill" : tab.symbol)
+                Group {
+                    if tab == .settings, let avatar, !store.locked {
+                        Image(uiImage: avatar).resizable().scaledToFit()
+                    } else {
+                        Image(systemName: tab.symbol).symbolVariant(lit ? .fill : .none)
+                    }
+                }
                     .font(.system(size: 19, weight: .medium))
                     .frame(height: 24)
                     .overlay(alignment: .topTrailing) {
@@ -994,9 +1044,11 @@ struct TGTabBar: View {
                                 .offset(x: direction == .rightToLeft ? -12 : 12, y: -6)
                         }
                     }
-                Text(store.t(tab.label)).font(.system(size: 10, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                if showLabels {
+                    Text(store.t(tab.label)).font(.system(size: 10, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                }
             }
-            .foregroundStyle(lit ? theme.strong : theme.text)
+            .foregroundStyle(lit ? accent : theme.text)
             .scaleEffect(finger != nil && lit ? 1.08 : 1)
             .frame(maxWidth: .infinity, minHeight: 50)
             .contentShape(Capsule())
@@ -1040,15 +1092,17 @@ struct TGTabBar: View {
                                 .offset(x: direction == .rightToLeft ? -14 : 14, y: -4)
                         }
                     }
-                Text(store.t(tab.label))
-                    .font(theme.ems(0.68, bold: selected))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                if showLabels {
+                    Text(store.t(tab.label))
+                        .font(theme.ems(0.68, bold: selected))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
             }
-            .foregroundStyle(selected ? theme.strong : theme.secondary)
+            .foregroundStyle(selected ? accent : theme.secondary)
             .frame(maxWidth: .infinity, minHeight: 50)
             .overlay(alignment: .top) {
-                Rectangle().fill(selected ? theme.strong : .clear).frame(height: 2).padding(.horizontal, 12).offset(y: -6)
+                Rectangle().fill(selected ? accent : .clear).frame(height: 2).padding(.horizontal, 12).offset(y: -6)
             }
             .contentShape(Rectangle())
         // 5.0: a tap chooses the tab; held, it opens the tab's actions, as Moderno's bar does.

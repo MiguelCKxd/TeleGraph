@@ -864,6 +864,8 @@ private struct TGSettingsSheetView: View {
             TGProfileStyleScreen(store: store, modern: modern, field: field)
         case .folders:
             TGFoldersScreen(store: store, modern: modern)
+        case .tabOrder:
+            TGTabOrderSheet(store: store, settings: settings, modern: modern)
         case .newsSettings:
             TGNewsSettingsScreen(store: store, news: TGNews.feed(store), modern: modern)
         case .pick(_, let title, let items):
@@ -1617,5 +1619,89 @@ private struct TGReactionNotifyFormView: View {
             TGSettingRadio(label: t("Sound"), options: model.soundChoices(form.current.sound, form.ringtones), chosen: $sound, modern: modern)
             TGComposeToggle(label: t("Contact joined Telegram"), isOn: $contacts, modern: modern)
         }
+    }
+}
+
+/// The selection and the order are saved together. Moving an entry while editing does not move the
+/// Settings tab underneath the editor, and temporarily disabled features keep their position.
+@available(iOS 17.0, *)
+private struct TGTabOrderSheet: View {
+    let store: TGStore
+    let settings: TGSettings
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
+    @State private var order: [TGTab]
+    @State private var hidden: Set<TGTab>
+    @State private var saving = false
+    @State private var reset = false
+
+    init(store: TGStore, settings: TGSettings, modern: Bool) {
+        self.store = store
+        self.settings = settings
+        self.modern = modern
+        let configured = TGTab.configured(store.theme.presentation)
+        let omitted = TGTab.allCases.filter { !configured.contains($0) }
+        _order = State(initialValue: configured + omitted)
+        _hidden = State(initialValue: Set(omitted + store.hiddenTabs.compactMap(TGTab.init(rawValue:))))
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(order, id: \.self) { tab in
+                    Toggle(isOn: Binding(get: { !hidden.contains(tab) }, set: { visible in
+                        reset = false
+                        if visible { hidden.remove(tab) } else { hidden.insert(tab) }
+                    })) {
+                        Label(store.t(tab.label), systemImage: tab.symbol)
+                            .font(modern ? theme.font(.body) : theme.ems(1))
+                            .foregroundStyle(theme.text)
+                    }
+                    .disabled(!hidden.contains(tab) && ((tab == .chats && hidden.contains(.settings))
+                        || (tab == .settings && hidden.contains(.chats))))
+                    .listRowBackground(theme.panel)
+                }
+                .onMove { from, to in
+                    order.move(fromOffsets: from, toOffset: to)
+                    reset = false
+                }
+                Button(store.t("Restablecer")) {
+                    var look = theme.presentation
+                    look.tabOrder = ""
+                    let initial = TGTab.configured(look)
+                    hidden = Set(TGTab.allCases).subtracting(initial)
+                    order = initial + TGTab.allCases.filter { hidden.contains($0) }
+                    reset = true
+                }
+                .listRowBackground(theme.panel)
+            }
+            .environment(\.editMode, .constant(.active))
+            .scrollContentBackground(.hidden)
+            .background(theme.background.ignoresSafeArea())
+            .navigationTitle(store.t("Tab order"))
+            .navigationBarTitleDisplayMode(.inline)
+            .tgBarBackground(theme)
+            .disabled(saving)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(store.t("Cancelar")) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(store.t("Listo")) {
+                        let value = reset ? "" : order.filter { !hidden.contains($0) }.map(\.rawValue).joined(separator: ",")
+                        saving = true
+                        Task {
+                            if await settings.set("p:tab_order", .string(value)) {
+                                store.hiddenTabs = []
+                                dismiss()
+                            }
+                            saving = false
+                        }
+                    }
+                    .disabled(saving)
+                }
+            }
+        }
+        .tint(theme.controlStrong)
+        .interactiveDismissDisabled(saving)
     }
 }

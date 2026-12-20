@@ -203,6 +203,7 @@ public enum TGSettingsSheet: Identifiable {
     case profileStyle(String)
     /// 4.2 (point 3): Telegram's «Chat folders».
     case folders
+    case tabOrder
     case newsSettings
     /// 4.3 (punto 21): a chat or person to add as an exception, with a search field.
     case pick(name: String, title: String, items: [TGSettingItem])
@@ -229,6 +230,7 @@ public enum TGSettingsSheet: Identifiable {
         case .accountEditor: "account-editor"
         case .profileStyle(let field): "profile-style-" + field
         case .folders: "folders"
+        case .tabOrder: "tab-order"
         case .newsSettings: "news-settings"
         case .pick(let name, _, _): "pick-" + name
         case .privacy(let rule): "privacy-" + rule.key
@@ -276,6 +278,9 @@ private let tgPresentationDefaults: [String: JSONValue] = [
     "bubble_alignment": .string("direction"), "list_avatars": .bool(true), "list_times": .bool(true), "list_badges": .bool(true), "compact_list": .bool(false),
     "list_size": .number(100), "margin_bands": .string("none"),
     "classic_chat_search": .bool(false),
+    "top_gradient": .bool(false), "pinned_background": .bool(false), "telegram_blur": .bool(false),
+    "peer_colors": .bool(true), "tab_style": .string("current"), "tab_order": .string(""),
+    "tab_labels": .bool(true), "tab_search": .bool(false),
 ]
 
 /// The words of a search, without case or accents (app.js searchText).
@@ -429,7 +434,8 @@ public final class TGSettings: ObservableObject {
         guard current() else { return nil }
         do {
             let result = try await work()
-            return current() ? result : nil
+            guard current() else { return .none }
+            return result
         } catch {
             if error is CancellationError { return nil }
             if current() {
@@ -477,14 +483,14 @@ public final class TGSettings: ObservableObject {
 
     // MARK: what each section shows (settingsView's pages)
 
-    private func value(_ key: String) -> JSONValue? { values[key].flatMap { $0.isNull ? nil : $0 } }
+    private func value(_ key: String) -> JSONValue? { values[key].flatMap { $0.isNull ? .none : .some($0) } }
     func bool(_ key: String, _ fallback: Bool = false) -> Bool { value(key)?.bool ?? fallback }
     private func text(_ key: String) -> String { value(key)?.string ?? "" }
     private func whole(_ key: String, _ fallback: Int) -> Int { value(key)?.int.map { Int($0) }.flatMap { $0 == 0 ? nil : $0 } ?? fallback }
-    private func lookValue(_ key: String) -> JSONValue? { look[key].flatMap { $0.isNull ? nil : $0 } }
+    private func lookValue(_ key: String) -> JSONValue? { look[key].flatMap { $0.isNull ? .none : .some($0) } }
 
     private var presentation: [String: JSONValue] { look["presentation"]?.object ?? [:] }
-    private func shown(_ key: String) -> JSONValue { presentation[key].flatMap { $0.isNull ? nil : $0 } ?? tgPresentationDefaults[key] ?? .null }
+    private func shown(_ key: String) -> JSONValue { presentation[key].flatMap { $0.isNull ? .none : .some($0) } ?? tgPresentationDefaults[key] ?? .null }
 
     private func toggle(_ key: String, _ label: String, note: String = "") -> TGSettingRow {
         .toggle(key: "s:" + key, label: t(label), on: bool(key, tgOnByDefault.contains(key)), note: note)
@@ -577,6 +583,9 @@ public final class TGSettings: ObservableObject {
             TGSettingSection(title: t("Navegación y controles"), rows: [
                 choose("controls", "Estilo de controles", [("brackets", "Entre corchetes"), ("plain", "Sin corchetes"), ("icons", "Iconos")]),
                 choose("navigation", "Navegación", [("menu", "Menú"), ("tabs", "Pestañas inferiores")]),
+                choose("tab_style", "Bottom bar style", [("current", "TeleGraph"), ("telegram", "Telegram"), ("custom", "Custom")]),
+                .link(key: "a:tab_order", label: t("Tab order"), value: ""),
+                toggle("tab_search", "Search bubble"),
                 .field(key: "p:list_title", label: t("Título de la lista de chats"), value: tgDescribe(shown("list_title")),
                        placeholder: name.isEmpty ? "TeleGraph" : name, limit: 80),
                 choose("primary_action", "Acción de cabecera", [("menu", "Menú"), ("compose", "Nuevo chat")]),
@@ -587,7 +596,8 @@ public final class TGSettings: ObservableObject {
                 // 5.1.1: the black bands over the top and bottom edges that 5.1 removed, now on request.
                 choose("margin_bands", "Margin bands", [("none", "No bands"), ("top", "Top"), ("bottom", "Bottom"),
                                                         ("both", "Top and bottom")]),
-            ]),
+            ] + (shown("tab_style").string == "custom"
+                ? [toggle("tab_labels", "Show tab labels"), colour("tab_color", "Tab color", "strong")] : [])),
             TGSettingSection(title: t("Lista de chats"), rows: [
                 // 5.1.1 (2): the three that shape a row, together and first: chat size and photo size in percent of
                 // Telegram's (100 % is Telegram's), and the lines under the name; the text adapts to fit them.
@@ -602,6 +612,10 @@ public final class TGSettings: ObservableObject {
                 toggle("list_badges", "Contadores en la lista de chats"),
                 // 5.1.1 (2): the «Archivados» row over the list (it can also be hidden from its own menu).
                 toggle("archive_row", "Archived chats in the chat list"),
+                toggle("top_gradient", "Top gradient"),
+                toggle("telegram_blur", "Telegram blur"),
+                toggle("pinned_background", "Gray background for pinned chats"),
+                toggle("peer_colors", "Show peer colors"),
             ]),
             TGSettingSection(title: t("Mensajes y burbujas"), rows: [
                 choose("bubble_alignment", "Alineación de burbujas", [("direction", "Según remitente"), ("start", "Todas al inicio"),
@@ -788,12 +802,12 @@ public final class TGSettings: ObservableObject {
         case "f": return await save(.object(["advanced_features": .object([name: value])]))
         case "l": return await saveLook(.object([name: value]))
         case "p":
-            var merged = presentation
+            var merged: [String: JSONValue] = [:]
             // 5.1: with the other presentation changes still on their way: each sent the whole object, and the
             // second undid the first when both were tapped before the first answer.
             for (other, shown) in pending where other.hasPrefix("p:") { merged[String(other.dropFirst(2))] = shown }
             merged[name] = value
-            return await saveLook(.object(["presentation": .object(merged)]))
+            return await saveLook(.object(["presentation_changes": .object(merged)]))
         case "m": return await saveProfile(name, value.string ?? "")
         case "k": return await lockOption(name, value)
         case "g": return await privacy(name, value.bool ?? false)
@@ -923,6 +937,7 @@ public final class TGSettings: ObservableObject {
         case "a:reset:all": reset("all")
         case "a:default_reaction": await reactions()
         case "a:chat_folders": show(.folders)
+        case "a:tab_order": show(.tabOrder)
         case "a:news_settings": show(.newsSettings)
         case "a:check_notifications": await checkNotifications()
         case "a:notification_history": await history("notifications")
@@ -1491,7 +1506,8 @@ public final class TGNotifications: ObservableObject {
         guard current(owner) else { return nil }
         do {
             let result = try await work()
-            return current(owner) ? result : nil
+            guard current(owner) else { return .none }
+            return result
         } catch {
             if error is CancellationError { return nil }
             if current(owner) {

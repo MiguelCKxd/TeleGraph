@@ -322,58 +322,19 @@ final class TGTilt: ObservableObject {
     }
 }
 
-/// The pattern as the web draws its SVG: the colours' gradient, and over it the drawing in black or white,
-/// covering the place (xMidYMid slice).
+/// Live resizing and cached rendering use exactly the same masks and blend modes.
 @available(iOS 17.0, *)
 struct TGPatternCanvas: View {
     let pattern: TGPattern
 
     var body: some View {
         Canvas { context, size in
-            let box = pattern.viewBox
-            let scale = max(size.width / box.width, size.height / box.height)
-            context.translateBy(x: (size.width - box.width * scale) / 2, y: (size.height - box.height * scale) / 2)
-            context.scaleBy(x: scale, y: scale)
-            context.translateBy(x: -box.minX, y: -box.minY)
-            // The gradient in the box's own units (as SVG's objectBoundingBox), turned about its middle.
-            var unit = context
-            unit.concatenate(CGAffineTransform(a: box.width, b: 0, c: 0, d: box.height, tx: box.minX, ty: box.minY))
-            let turn = CGAffineTransform(translationX: -0.5, y: -0.5)
-                .concatenating(CGAffineTransform(rotationAngle: pattern.rotation * .pi / 180))
-                .concatenating(CGAffineTransform(translationX: 0.5, y: 0.5))
-            let colors = pattern.colors.map { value in
-                Color(red: Double((value >> 16) & 0xff) / 255, green: Double((value >> 8) & 0xff) / 255, blue: Double(value & 0xff) / 255)
-            }
-            let stops = colors.count == 1 ? [colors[0], colors[0]] : colors
-            unit.fill(Path(CGRect(x: 0, y: 0, width: 1, height: 1)),
-                      with: .linearGradient(Gradient(colors: stops), startPoint: CGPoint.zero.applying(turn),
-                                            endPoint: CGPoint(x: 0, y: 1).applying(turn)))
-            // The whole drawing at the pattern's intensity (where paths cross it is not darker).
-            let ink: Color = pattern.white ? .white : .black
-            var group = context
-            group.opacity = pattern.opacity
-            group.drawLayer { layer in
-                for shape in pattern.shapes {
-                    let path = Path(shape.path).applying(shape.transform)
-                    if shape.fill { layer.fill(path, with: .color(ink), style: FillStyle(eoFill: shape.evenOdd)) }
-                    if shape.stroke {
-                        // The width is the path's own: it grows with its transform.
-                        var local = layer
-                        local.concatenate(shape.transform)
-                        local.stroke(Path(shape.path), with: .color(ink),
-                                     style: StrokeStyle(lineWidth: shape.strokeWidth, lineCap: shape.cap, lineJoin: shape.join,
-                                                        miterLimit: shape.miter))
-                    }
-                }
-            }
+            context.withCGContext { pattern.draw($0, size: size) }
         }
     }
 }
 
 extension TGPattern {
-    /// 5.1: the pattern drawn once into a picture of `size` points, exactly as TGPatternCanvas draws it (the colours'
-    /// gradient over the box, the paths over it at the pattern's intensity, covering the place). Safe off the main
-    /// thread: only Core Graphics and the pattern's own immutable paths.
     nonisolated func image(size: CGSize, scale: CGFloat) -> UIImage? {
         let width = Int((size.width * scale).rounded()), height = Int((size.height * scale).rounded())
         guard width > 0, height > 0, width * height <= 40_000_000, let space = CGColorSpace(name: CGColorSpace.sRGB),
@@ -383,6 +344,14 @@ extension TGPattern {
         // Points, from the top left, as SwiftUI draws.
         context.translateBy(x: 0, y: CGFloat(height))
         context.scaleBy(x: scale, y: -scale)
+        draw(context, size: size)
+        return context.makeImage().map { UIImage(cgImage: $0, scale: scale, orientation: .up) }
+    }
+
+    nonisolated func draw(_ context: CGContext, size: CGSize) {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
         let box = viewBox
         let fit = max(size.width / box.width, size.height / box.height)
         context.translateBy(x: (size.width - box.width * fit) / 2, y: (size.height - box.height * fit) / 2)
@@ -401,16 +370,36 @@ extension TGPattern {
         let stops = tones.count == 1 ? [tones[0], tones[0]] : tones
         let places = stops.indices.map { CGFloat($0) / CGFloat(max(1, stops.count - 1)) }
         context.clip(to: CGRect(x: 0, y: 0, width: 1, height: 1))
-        if let gradient = CGGradient(colorsSpace: space, colors: stops as CFArray, locations: places) {
+        if white {
+            context.setFillColor(CGColor(gray: 0, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+            context.setAlpha(opacity)
+        }
+        if let field {
+            context.translateBy(x: 0, y: 1)
+            context.scaleBy(x: 1, y: -1)
+            context.interpolationQuality = .high
+            context.draw(field, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        } else if let gradient = CGGradient(colorsSpace: space, colors: stops as CFArray, locations: places) {
             context.drawLinearGradient(gradient, start: CGPoint.zero.applying(turn), end: CGPoint(x: 0, y: 1).applying(turn),
                                        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
         }
         context.restoreGState()
 
         // The whole drawing at the pattern's intensity (where paths cross it is not darker).
-        let ink = white ? CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1) : CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
-        context.setAlpha(opacity)
+        let brightness = Self.brightness(colors)
+        let ink = CGColor(gray: brightness > 0.30 ? 0 : 1, alpha: 1)
+        if !white {
+            context.setAlpha(opacity)
+            // The editor asks for a full-contrast neutral mask once, then recolors it locally.
+            if brightness > 0.01 && !(colors == [0xffffff] && opacity == 1) { context.setBlendMode(.softLight) }
+        }
         context.beginTransparencyLayer(auxiliaryInfo: nil)
+        if white {
+            context.setFillColor(CGColor(gray: 0, alpha: 1))
+            context.fill(box)
+            context.setBlendMode(.destinationOut)
+        }
         context.setFillColor(ink)
         context.setStrokeColor(ink)
         for shape in shapes {
@@ -435,7 +424,6 @@ extension TGPattern {
             }
         }
         context.endTransparencyLayer()
-        return context.makeImage().map { UIImage(cgImage: $0, scale: scale, orientation: .up) }
     }
 }
 
@@ -841,6 +829,10 @@ private struct TGWallpaperEditorSheet: View {
                         }
                     }
                     if editor.pattern {
+                        TGComposeToggle(label: store.t("Colored silhouettes"),
+                                        isOn: Binding(get: { editor.intensity < 0 }, set: { on in
+                                            wallpapers.change { $0.intensity = (on ? -1 : 1) * (editor.intensity == 0 ? 50 : abs(editor.intensity)) }
+                                        }), modern: modern)
                         slider(store.t("Intensity"), shown: "\(editor.intensity)", value: editor.intensity, range: -100...100, step: 10) { value in
                             wallpapers.change { $0.intensity = value }
                         }
@@ -897,6 +889,10 @@ private struct TGWallpaperEditorSheet: View {
                 }
                 Section {
                     if editor.pattern {
+                        TGComposeToggle(label: store.t("Colored silhouettes"),
+                                        isOn: Binding(get: { editor.intensity < 0 }, set: { on in
+                                            wallpapers.change { $0.intensity = (on ? -1 : 1) * (editor.intensity == 0 ? 50 : abs(editor.intensity)) }
+                                        }), modern: modern)
                         slider(store.t("Intensity"), shown: "\(editor.intensity)", value: editor.intensity, range: -100...100, step: 10) { value in
                             wallpapers.change { $0.intensity = value }
                         }

@@ -528,7 +528,7 @@ struct TGViewer: View {
 
     /// One's own photo, outside a secret chat, can also take the edit in its own message (Telegram).
     private func canReplace(_ item: TGMessage) -> Bool {
-        item.out && item.forwarded == nil && !item.service && store.chats.chat(request.peer)?.kind != "secret"
+        item.editable && item.editMedia != nil && store.chats.chat(request.peer)?.kind != "secret"
     }
 
     /// The edited photo waits over the chat's composer, for a caption and «Send», or replaces the photo in its

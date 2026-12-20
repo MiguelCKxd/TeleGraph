@@ -35,6 +35,14 @@ if [[ ! -d build/$app/${platform:l} ]]; then
 fi
 $B update $platform -a $app --no-input -r
 python3 tools/patch_ids.py "$platform" "$app"
+# The 5.2 Compose client exhausts the 2 GiB compiler heap in clean phone builds.
+# Keep the setting local to the generated Gradle project and respect explicit overrides.
+if [[ ${platform:l} == android && $app == tg_ascii_mobile ]]; then
+  properties="build/$app/android/gradle/gradle.properties"
+  if ! grep -Eq '^[[:space:]]*kotlin[.]daemon[.]jvmargs[[:space:]]*=' "$properties"; then
+    printf '\nkotlin.daemon.jvmargs=-Xmx4608m\n' >> "$properties"
+  fi
+fi
 [[ -d build ]] && xattr -cr build 2>/dev/null || true
 case "$platform:$mode" in
   android:debug)   $B build android -a $app --no-input ;;

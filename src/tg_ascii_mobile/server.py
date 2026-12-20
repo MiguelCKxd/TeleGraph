@@ -32,7 +32,7 @@ UI_CONTENT_POLICY = (
     "Content-Security-Policy: default-src 'none'; script-src 'self'; "
     "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
     "font-src 'self'; media-src 'self' blob:; connect-src 'self'; "
-    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    "frame-src https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 FILE_CONTENT_POLICY = "Content-Security-Policy: sandbox; default-src 'none'; frame-ancestors 'none'"
 AUDIO_TYPES = {'.webm': 'video/webm', '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.opus': 'audio/ogg', '.caf': 'audio/x-caf',
@@ -224,6 +224,21 @@ class Server:
             return await self.staged(writer, headers, query)
         if path == '/sticker' and method == 'GET':
             return await self.sticker(writer, headers, query)
+        if path == '/profile-music' and method == 'GET':
+            if not self.authorised(headers, query) or self.core.locked:
+                return await self.respond(writer, 403, b'token')
+            current = self.account_guard()
+            try:
+                asset = await asyncio.wait_for(self.core.profile_music_file(query['account'], query['id']), 180)
+            except PermissionError:
+                return await self.respond(writer, 403, b'account')
+            except (KeyError, TypeError, ValueError):
+                return await self.respond(writer, 400, b'')
+            except Exception:
+                asset = None
+            if asset is None or not asset.is_file():
+                return await self.respond(writer, 404, b'')
+            return await self.send_file(writer, headers, asset, 'Cache-Control: no-store', guard=current)
         if path == '/profile-photo' and method == 'GET':
             if not self.authorised(headers, query) or self.core.locked:
                 return await self.respond(writer, 403, b'token')
