@@ -12,6 +12,95 @@ from .message_tools import formatted_entities, entity_spans
 from .audio_engine import AudioJob
 
 
+FORMAT_ACTIONS = (
+    ('quote', 'Quote', '❝'), ('spoiler', 'Spoiler', '▒'), ('bold', 'Bold', 'B'),
+    ('italic', 'Italic', 'I'), ('code', 'Mono', '<>'), ('link', 'Link', '↗'),
+    ('date', 'Date', '▣'), ('strike', 'Strikethrough', 'S̶'), ('underline', 'Underline', 'U̲'),
+    ('pre', 'Code', '</>'), ('collapsed_quote', 'Texto desplegable', '❝…'),
+    ('clear', 'Clear formatting', '✕'),
+)
+
+
+def show_format_bar(values, focused, has_text, selected):
+    if values.get('format_position') == 'menu':
+        return False
+    return {'always': True, 'keyboard': focused, 'typing': has_text,
+            'selection': selected}.get(values.get('format_visibility'), selected)
+
+
+class DraftFormats:
+    def __init__(self, app, editor, apply_format, format_dialog):
+        from .ui_work import FrameJob
+        self.app, self.editor = app, editor
+        self.apply_format, self.format_dialog = apply_format, format_dialog
+        self.format_bar = self.previous_hint = None
+        self.format_job = FrameJob(editor, self.sync_format_bar)
+        for event in ('<<Selection>>', '<<Modified>>', '<KeyRelease>', '<FocusIn>', '<FocusOut>',
+                      '<<Cut>>', '<<Paste>>', '<<Undo>>', '<<Redo>>'):
+            editor.bind(event, self.format_job.request, add='+')
+        editor.bind('<Destroy>', lambda _: self.format_job.cancel(), add='+')
+        for event in ('<Button-3>', '<Shift-F10>') + (('<Button-2>', '<Control-Button-1>') if sys.platform == 'darwin' else ()):
+            editor.bind(event, self.editor_context)
+        if not hasattr(editor, 'select_draft'):
+            editor.bind('<Triple-Button-1>', self.select_draft)
+            editor.bind('<<SelectAll>>', self.select_draft)
+        self.format_job.request()
+
+    def select_draft(self, event=None):
+        from .composer import Composer
+        return Composer.select_draft(self.editor)
+
+    def hint(self, value):
+        status = getattr(self.app, 'status', None)
+        if not status: return
+        if self.previous_hint and status.get() == self.previous_hint[1]:
+            status.set(self.previous_hint[0])
+        self.previous_hint = None
+        if value is not None:
+            self.previous_hint = status.get(), value
+            status.set(value)
+
+    def sync_format_bar(self):
+        editor = self.editor
+        values = getattr(getattr(self.app, 'preferences', None), 'values', {})
+        bar = self.format_bar
+        focused = editor.focus_get()
+        visible = show_format_bar(values, focused is editor or (bar is not None and getattr(focused, 'master', None) is bar),
+                                  editor.compare('1.0', '<', 'end-1c'), bool(editor.tag_ranges('sel')))
+        if not visible or not editor.winfo_manager():
+            if bar is not None and bar.winfo_manager():
+                self.hint(None)
+                bar.pack_forget()
+            return
+        if bar is None:
+            bar = self.format_bar = FlowFrame(editor.master)
+            for style, label, symbol in FORMAT_ACTIONS:
+                control = ttk.Button(bar, text=symbol, width=3, command=lambda s=style: self.apply_format(s))
+                control.pack(side='left')
+                control.bind('<Enter>', lambda _, value=label: self.hint(tr(value)))
+                control.bind('<Leave>', lambda _: self.hint(None))
+                control.bind('<FocusOut>', self.format_job.request)
+        position = 'before' if values.get('format_position') == 'above' else 'after'
+        if bar.winfo_manager() != 'pack' or getattr(bar, '_position', None) != position:
+            bar.pack(fill='x', pady=2, **{position: editor})
+            bar._position = position
+
+    def editor_context(self, event):
+        from .app_dialogs import event_action, popup_menu
+        editor = self.editor
+        if self.app.busy or str(editor.cget('state')) == 'disabled': return 'break'
+        selection = tuple(editor.tag_ranges('sel'))
+        actions = []
+        if selection:
+            actions.extend([(tr('Cut'), lambda: editor.event_generate('<<Cut>>')),
+                            (tr('Copy'), lambda: editor.event_generate('<<Copy>>'))])
+        actions.append((tr('Paste'), lambda: editor.event_generate('<<Paste>>')))
+        if selection:
+            actions.append((tr('Format'), lambda: self.format_dialog(selection)))
+        actions.append((tr('Select all'), self.select_draft))
+        return event_action(editor, lambda: popup_menu(editor.winfo_toplevel(), actions, event=event, anchor=editor))
+
+
 class DesktopTools:
     def init_tools(self):
         self.format_tags, self.format_drafts = {}, {}
@@ -47,6 +136,12 @@ class DesktopTools:
                 for letter in (key, key.upper()):
                     self.editor.bind(f'<{modifier}-{letter}>', lambda e, s=style: (self.apply_format(s), 'break')[1])
         self.format_tags = {}
+        self.setup_format_controls()
+
+    def setup_format_controls(self):
+        self.format_controls = DraftFormats(self, self.editor, self.apply_format, self.format_dialog)
+        from .sticker_picker import bind_sticker_suggestions
+        bind_sticker_suggestions(self)
 
     def composer_tool_actions(self):
         from .advanced_features import feature_enabled
@@ -54,10 +149,11 @@ class DesktopTools:
         capabilities = chat_capabilities(self)
         actions = []
         if capabilities.allows('send'):
-            actions.extend([(tr('Format'), self.format_dialog),
-                            (tr('Send without sound'), lambda: self.send(silent=True))])
+            if self.preferences.values.get('format_position') != 'menu':
+                actions.append((tr('Format'), self.format_dialog))
+            actions.append((tr('Send without sound'), lambda: self.send(silent=True)))
             if capabilities.allows('schedule'):
-                actions.append((tr('Schedule message'), self.schedule_message))
+                actions.append((tr('Create a reminder' if capabilities.kind == 'self' else 'Schedule message'), self.schedule_message))
             if self.editor.get('1.0', 'end-1c').strip():
                 actions.append((tr('Telegram AI'), self.ai_dialog))
         if capabilities.allows('send_voices') or capabilities.allows('send_audios'):
@@ -88,39 +184,45 @@ class DesktopTools:
         self.format_tags = {}
         if spans is None: spans = getattr(self, 'format_drafts', {}).get((self.ui_account, self.active), [])
         for start, end, style, argument in spans:
-            self.add_format(self.index_for(start), self.index_for(end), style, argument)
+            self.add_format(self.index_for(start), self.index_for(end), style, argument, refresh=False)
+        self.refresh_format_preview()
 
-    def add_format(self, start, end, style, argument=''):
+    def add_format(self, start, end, style, argument='', refresh=True):
         from .desktop import FONT
-        tag = f'format_{len(self.format_tags)}'
+        self._format_serial = getattr(self, '_format_serial', 0) + 1
+        tag = f'format_{self._format_serial}'
         self.format_tags[tag] = (style, argument)
-        options = {'underline': style in ('underline', 'link'), 'overstrike': style == 'strike'}
+        options = {'underline': style in ('underline', 'link', 'date'), 'overstrike': style == 'strike'}
         if style in ('bold', 'italic'): options['font'] = (*FONT, style)
-        if style == 'code': options['font'] = tkfont.nametofont('TkFixedFont')
+        if style in ('code', 'pre'): options['font'] = tkfont.nametofont('TkFixedFont')
         if style == 'spoiler': options['underline'] = True
         if style in ('quote','collapsed_quote'):options.update(lmargin1=18,lmargin2=18)
         self.editor.tag_configure(tag, **options)
         self.editor.tag_add(tag, start, end)
-        self.refresh_format_preview()
+        if refresh: self.refresh_format_preview()
 
     def refresh_format_preview(self):
         from .desktop import FONT
         from .themes import _palette
         for tag in self.editor.tag_names():
-            if tag.startswith('format_preview_'): self.editor.tag_delete(tag)
+            if tag.startswith('format_preview_'):
+                self.editor.tag_delete(tag)
+            elif tag.startswith('format_') and (tag not in self.format_tags or not self.editor.tag_ranges(tag)):
+                self.editor.tag_delete(tag)
+                self.format_tags.pop(tag, None)
         self._format_fonts = []
         spans = self.snapshot_formats()
         boundaries = sorted({point for start, end, _, _ in spans for point in (start, end)})
         for index, (start, end) in enumerate(zip(boundaries, boundaries[1:])):
             styles = {style for a, b, style, _ in spans if a <= start and b >= end}
             if not styles: continue
-            family = tkfont.nametofont('TkFixedFont').actual('family') if 'code' in styles else FONT[0]
+            family = tkfont.nametofont('TkFixedFont').actual('family') if styles & {'code', 'pre'} else FONT[0]
             font = tkfont.Font(root=self.root, family=family, size=FONT[1],
                                weight='bold' if 'bold' in styles else 'normal',
                                slant='italic' if 'italic' in styles else 'roman')
             self._format_fonts.append(font)
             tag = f'format_preview_{index}'
-            self.editor.tag_configure(tag, font=font, underline=bool(styles & {'underline', 'link'}),
+            self.editor.tag_configure(tag, font=font, underline=bool(styles & {'underline', 'link', 'date'}),
                 overstrike='strike' in styles, background=_palette['selected'] if 'spoiler' in styles else self.editor.cget('bg'))
             self.editor.tag_add(tag, self.index_for(start), self.index_for(end))
             self.editor.tag_raise(tag)
@@ -128,47 +230,63 @@ class DesktopTools:
 
     def apply_format(self, style, selection=None):
         if self.busy: return 'break'
-        try: start, end = selection or self.editor.tag_ranges('sel')
+        try:
+            start, end = selection or self.editor.tag_ranges('sel')
+            start = self.editor.index(start)
+            end = self.editor.index(end if self.editor.compare(end, '<=', 'end-1c') else 'end-1c')
+            if self.editor.compare(start, '>=', end): raise ValueError
         except (ValueError, tk.TclError):
             self.status.set(tr('Select text first.'))
             return 'break'
-        if style == 'clear':
-            for tag in self.format_tags: self.editor.tag_remove(tag, start, end)
+        editor = self.editor
+        scope = self.ui_account, self.active
+        text = editor.get('1.0', 'end-1c')
+        left, right = len(editor.get('1.0', start)), len(editor.get('1.0', end))
+        spans = self.snapshot_formats()
+        existing = next((span for span in spans if span[0] <= left and right <= span[1] and span[2] == style), None)
+
+        def finish(argument=''):
+            if (self.busy or editor is not self.editor or not editor.winfo_exists() or scope != (self.ui_account, self.active)
+                    or editor.get('1.0', 'end-1c') != text or self.snapshot_formats() != spans): return False
+            if style == 'clear' or (existing and not argument):
+                for tag, (kind, _) in self.format_tags.items():
+                    if style == 'clear' or kind == style: editor.tag_remove(tag, start, end)
+                self.refresh_format_preview()
+            else:
+                candidate = (left, right, style, argument)
+                keep = [span for span in spans if span != existing]
+                try: formatted_entities(text, keep + [candidate], self.snapshot_custom())
+                except ValueError as exc:
+                    self.show_error(exc)
+                    return False
+                if existing: self.restore_formats(keep + [candidate])
+                else: self.add_format(start, end, style, argument)
+            editor.focus_set()
+            if hasattr(self, 'draft_manager'): self.draft_manager.changed()
+            if hasattr(self, 'draft_job'): self.draft_job.request()
+            return True
+
+        if style == 'date':
+            if len(text[left:right].encode('utf-16-le')) // 2 > 127:
+                self.status.set(tr('Select up to 127 characters for a date.'))
+            else:
+                from .desktop_modern import date_dialog
+                date_dialog(self, existing[3] if existing else None, finish)
+        elif style == 'link' and not existing:
+            argument = simpledialog.askstring(tr('Link'), 'https://', parent=self.root)
+            if argument: finish(argument)
         else:
-            if style != 'link':
-                for tag, (existing, _) in self.format_tags.items():
-                    ranges = self.editor.tag_ranges(tag)
-                    if existing == style and any(self.editor.compare(a, '<=', start) and self.editor.compare(b, '>=', end)
-                                                  for a, b in zip(ranges[::2], ranges[1::2])):
-                        for name, (kind, _) in self.format_tags.items():
-                            if kind == style: self.editor.tag_remove(name, start, end)
-                        self.refresh_format_preview()
-                        self.editor.focus_set()
-                        return 'break'
-            argument = ''
-            if style == 'link':
-                argument = simpledialog.askstring(tr('Link'), 'https://', parent=self.root)
-                if not argument: return 'break'
-            text = self.editor.get('1.0', 'end-1c')
-            candidate = (len(self.editor.get('1.0', start)), len(self.editor.get('1.0', end)), style, argument)
-            try: formatted_entities(text, self.snapshot_formats() + [candidate], self.snapshot_custom())
-            except ValueError as exc: self.show_error(exc); return 'break'
-            self.add_format(start, end, style, argument)
-        self.refresh_format_preview()
-        self.editor.focus_set()
+            finish()
         return 'break'
 
-    def format_dialog(self):
+    def format_dialog(self, selection=None):
         if self.busy: return
-        selection = self.editor.tag_ranges('sel')
+        selection = selection or self.editor.tag_ranges('sel')
         if len(selection) != 2:
             self.status.set(tr('Select text first.')); return
         from .app_dialogs import popup_menu
-        entries=[]
-        for style,label in [('bold','Bold'),('italic','Italic'),('underline','Underline'),
-            ('strike','Strikethrough'),('spoiler','Spoiler'),('code','Monospace'),('link','Link'),('quote','Cita'),('collapsed_quote','Texto desplegable'),('clear','Clear formatting')]:
-            entries.append((tr(label),lambda s=style:self.apply_format(s,selection)))
-        popup_menu(self.root,entries,anchor=self.composer_controls)
+        entries = [(tr(label), lambda s=style: self.apply_format(s, selection)) for style, label, _ in FORMAT_ACTIONS]
+        popup_menu(self.root, entries, anchor=self.editor)
 
     def font_picker(self, parent):
         ttk.Label(parent, text=tr('App font')).pack(anchor='w')

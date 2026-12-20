@@ -1,6 +1,6 @@
 """TeleGraph: lightweight personal Telegram desktop client."""
 
-__version__ = '5.2.0'
+__version__ = '5.2.1'
 __edition__ = __version__
 
 APP_NAME = 'TeleGraph'

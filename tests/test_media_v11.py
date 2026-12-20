@@ -170,14 +170,21 @@ class PreviewRetryTests(unittest.TestCase):
     def test_fetch_art_failed_request_retries_current_view_then_cancels_pending_timer(self):
         app=NS(root=Mock(),worker=Mock(),preview_failed=set(),preview_cache={},media_requests={})
         app.fetch_art=lambda *args,**kwargs:DesktopModern.fetch_art(app,*args,**kwargs)
-        callback=Mock();operation=Mock(return_value=object())
+        import asyncio
+        # Run both bounded operations. Calling only the completion callbacks
+        # leaks the coroutines and skips the actual timeout/retry path.
+        def deliver(coroutine, loaded, failed):
+            try: result = asyncio.run(coroutine)
+            except OSError as exc: failed(exc)
+            else: loaded(result)
+        app.worker.submit.side_effect = deliver
+        callback=Mock();operation=AsyncMock(side_effect=[OSError('temporary outage'), 'cached.webp'])
         app.fetch_art('a',operation,callback,valid=lambda:True)
-        app.worker.submit.call_args.args[2](OSError('temporary outage'))
         callback.assert_called_once_with(None)
         retry=app.root.after.call_args.args[1]
         retry()
         self.assertEqual(app.worker.submit.call_count,2)
-        app.worker.submit.call_args.args[1]('cached.webp')
+        self.assertEqual(operation.await_count, 2)
         self.assertEqual(app.preview_cache['a'],'cached.webp')
         self.assertNotIn('a',app._art_retry_used)
         callback.assert_called_with('cached.webp')

@@ -1367,8 +1367,9 @@ class Desktop(DesktopFeatures):
             bindings=vars(self.history).get('_text_action_bindings',{})
             for ident,_,links in removed:
                 for tag in (*links,f'msg_{ident}',f'sender_profile_{ident}'):
-                    binding=bindings.pop((tag,'<Button-1>'),None)
-                    if binding:self.history.tag_unbind(tag,'<Button-1>',binding)
+                    for sequence in ('<Button-1>', '<ButtonRelease-1>'):
+                        binding = bindings.pop((tag, sequence), None)
+                        if binding: self.history.tag_unbind(tag, sequence, binding)
                     self.history.tag_delete(tag)
                 self.history.mark_unset(f'message_{ident}')
             nodes=retained

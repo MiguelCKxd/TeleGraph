@@ -262,6 +262,16 @@ class DesktopSettings:
             box.pack(side='right')
             option_values[key]=(box,values)
             return box
+        format_position = option_row(chats, 'format_position', 'Format bar position',
+            ('below', 'above', 'menu'), {'below':'Below the message field', 'above':'Above the message field',
+                                        'menu':'Selection menu only'})
+        format_visibility = option_row(chats, 'format_visibility', 'Show format bar',
+            ('selection', 'always', 'keyboard', 'typing'), {'selection':'Only when selecting text',
+                'always':'Always', 'keyboard':'When the message field has focus', 'typing':'From the first character'})
+        def sync_format_controls(*_):
+            format_visibility.configure(state='disabled' if format_position.current() == 2 else 'readonly')
+        format_position.bind('<<ComboboxSelected>>', sync_format_controls, add='+')
+        sync_format_controls()
         # 5.1.1: «Tamaño de los chats», a percentage (100: Telegram's row); it replaces «Lista de chats compacta».
         # 5.1.1 (2): with «Tamaño de las fotos» and «Líneas de previsualización», together and first in Chats,
         # where they are easy to find; 100 % and 100 % is Telegram Desktop's row.

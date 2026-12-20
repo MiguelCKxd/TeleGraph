@@ -309,7 +309,8 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         self.composer_controls = controls
         self.attach_button = ttk.Button(controls, text=tr('[+] Adjuntar'), command=self.attach)
         self.attach_button.pack(side='left')
-        ttk.Button(controls, text=tr('Format'), command=self.format_dialog).pack(side='left')
+        if self.preferences.values.get('format_position') != 'menu':
+            ttk.Button(controls, text=tr('Format'), command=self.format_dialog).pack(side='left')
         ttk.Button(controls, text=tr('Quitar archivo'), command=self.clear_attachment).pack(side='left')
         self.send_button = ttk.Button(controls, text=tr('Enviar >'), command=self.send)
         self.send_button.pack(side='right')
@@ -353,11 +354,11 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         from .composer_keys import install as install_composer_keys
         install_composer_keys(self.editor, lambda: self.app.preferences.values, self.send)
         self.editor.bind('<Escape>', lambda _: self.reply(None))
-        self.history.bind('<Button-3>', self.context)
-        if sys.platform == 'darwin':
-            self.history.bind('<Button-2>', self.context)
-            self.history.bind('<Control-Button-1>', self.context)
-        self.history.bind('<Double-Button-1>', self.double_click)
+        self.setup_format_controls()
+        from .interactions import ContextGesture
+        self.classic_gesture = ContextGesture(self.history, self.message_at, self.message_actions,
+            reply=self.reply_message, scope=lambda: (self.ui_account, self.active),
+            double=lambda message: self.save_media(message) if message.media else self.reply(message))
         try:
             from .media_viewer import enable_drop
             enable_drop(self.window, [self.editor, self.history], self.dropped_files)
@@ -436,6 +437,7 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
                                selectbackground=colors['line'], font=font)
         self.editor.configure(background=colors['panel'], foreground=colors['text'], insertbackground=colors['text'],
                               selectbackground=colors['line'], highlightbackground=colors['line'], font=font)
+        self.format_controls.format_job.request()
         if hasattr(self, 'bubble_view') and self.bubble_view.winfo_exists():
             self.bubble_view.configure(bg=colors['bg'])
         from .themes import apply_widget
@@ -660,7 +662,7 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         # window callers pass their error callback as the third argument.
         if callable(status_or_failure):
             failure = status_or_failure
-        elif isinstance(status_or_failure, str):
+        elif isinstance(status_or_failure, str) and not self.closed:
             self.status.set(status_or_failure)
         if callable(timeout):
             # Desktop's inspector contract supplies its error callback fourth.
@@ -923,8 +925,9 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         from .appearance import app_palette
         from .interface_background import chat_backdrop
         from .visual_effects import text_effects_enabled
-        from .message_tools import display_segments
-        from .links import detected_links
+        from .message_tools import entity_spans
+        from .bubbles import rich_runs, insert_entity
+        from .advanced_features import feature_enabled
         colors = getattr(self, 'colors', None) or app_palette(getattr(getattr(self.app, 'preferences', None), 'values', {}))
         font = getattr(self, 'font', ('Menlo' if sys.platform == 'darwin' else 'Consolas', 12))
         self.dirty = False
@@ -988,29 +991,24 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
                 self.history.insert('end', f'[{tr(tr_label)}]\n', (tag, tr_tag, 'translation_toggle'))
                 self.history.tag_configure('translation_toggle', foreground=colors['muted'], underline=True)
                 bind_text_action(self.history, tr_tag, '<Button-1>', lambda _, k=tr_key: toggle_original(self, k))
+            raw = message.raw_text if message.raw_text is not None else message.text
+            if raw and raw != message.text and message.text.endswith(raw):
+                self.history.insert('end', self.app.text_display(message.text[:-len(raw)]), tag)
             alternatives = None
-            for index, segment in enumerate(display_segments(message)):
-                if isinstance(segment, int):
+            for index, (text,url,segment) in enumerate(rich_runs(message, feature_enabled(self.app, 'links'))):
+                link = f'link_{message.id}_{index}'
+                if segment is not None:
                     if alternatives is None:
-                        from .message_tools import entity_spans
-                        raw = message.raw_text if message.raw_text is not None else message.text
                         _, spans = entity_spans(raw, message.entities)
-                        alternatives = {}
-                        for _, _, document, alt in spans:
-                            alternatives.setdefault(document, alt)
-                    alt = alternatives.get(segment, '◇')
-                    self.history.insert_custom(segment, alt, 'end-1c')
-                else:
-                    base = self.history.index('end-1c')
-                    shown = self.app.text_display(segment)
-                    self.history.insert('end', shown, tag)
-                    for number, (left, right, url) in enumerate(detected_links(shown)):
-                        link = f'link_{message.id}_{index}_{number}'
-                        start_offset = self.history.tk.call('string', 'length', shown[:left])
-                        end_offset = self.history.tk.call('string', 'length', shown[:right])
-                        self.history.tag_add(link, f'{base}+{start_offset} indices', f'{base}+{end_offset} indices')
-                        self.history.tag_configure(link, underline=True)
-                        bind_text_action(self.history, link, '<Button-1>', lambda _, target=url: self.app.open_link(target))
+                        alternatives = {document:alt for _,_,document,alt in spans}
+                    self.history.insert_custom(segment, alternatives.get(segment,'◇'), 'end-1c')
+                elif isinstance(url, tuple):
+                    insert_entity(self, link, message, text, url, tag)
+                elif url:
+                    self.history.insert('end', self.app.text_display(text), (tag,link))
+                    self.history.tag_configure(link, underline=True)
+                    bind_text_action(self.history,link,'<Button-1>',lambda _, target=url: self.app.open_link(target))
+                else: self.history.insert('end', self.app.text_display(text), tag)
             if message.media:
                 self.history.insert('end', '\n' + (message.filename or tr('Archivo adjunto')), tag)
                 from .preferences import shows_preview
@@ -1268,6 +1266,10 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
 
     def context(self, event):
         message = self.message_at(event)
+        if message is not None: return self.message_actions(message, event)
+
+    def message_actions(self, message, event=None):
+        message = next((row for row in self.messages if row.id == message.id), None)
         if message is None:
             return
         # 1.5.1: through popup_menu, so Settings › Menus applies here too.
@@ -1275,12 +1277,12 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         def copy():
             self.window.clipboard_clear()
             self.window.clipboard_append(message.raw_text if message.raw_text is not None else message.text)
-        entries.append((tr('Copy text'), copy))
+        if not message.protected: entries.append((tr('Copy text'), copy))
         from .advanced_features import feature_enabled
         if feature_enabled(self.app, 'chat_translation'):
             entries.append((tr('Translate chat'), self.translation_dialog))
             if (message.raw_text if message.raw_text is not None else message.text).strip():
-                entries.append((tr('Translation'), lambda: self.message_actions(message)))
+                entries.append((tr('Translation'), lambda: DesktopTools.message_actions(self, message)))
         if message.media:
             entries.append((tr('Guardar archivo como...'), lambda: self.save_media(message)))
         if not self.app.demo:
@@ -1368,6 +1370,10 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
                 self.window.destroy()
         except tk.TclError:
             pass
+        finally:
+            # A pending transfer may retain this view after the user goes back.
+            # Release the StringVar on Tk's thread before worker GC can run it.
+            self.status = None
 
 
 class WindowWorker:

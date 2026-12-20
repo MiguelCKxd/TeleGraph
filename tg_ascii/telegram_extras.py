@@ -95,16 +95,21 @@ class TelegramExtras:
         invalidate(self)
         return result
 
-    async def send_sticker(self, peer, document, reply_to=None):
+    async def send_sticker(self, peer, document, reply_to=None, *, update_order=False):
         from .secret_chats import is_secret_peer
         if is_secret_peer(peer):
             return await self.secret_chats.send_sticker(peer, document, reply_to=reply_to)
         from telethon import errors, utils
         async def send(item):
-            if isinstance(reply_to, types.InputReplyToMessage):
+            if update_order or isinstance(reply_to, types.InputReplyToMessage):
+                reply = types.InputReplyToMessage(reply_to) if isinstance(reply_to, int) else reply_to
                 request = functions.messages.SendMediaRequest(await self.client.get_input_entity(peer),
-                    utils.get_input_media(item), '', reply_to=reply_to)
-                return await self._structured_sent(request)
+                    utils.get_input_media(item), '', reply_to=reply, update_stickersets_order=update_order or None)
+                message = await self._structured_sent(request)
+                if update_order:
+                    from .sticker_search import invalidate
+                    invalidate(self)
+                return message
             return self.message(await self.client.send_file(peer, item, force_document=False, reply_to=reply_to))
         try:
             return await send(document)

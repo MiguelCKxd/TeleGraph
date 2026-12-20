@@ -25,10 +25,23 @@ class Composer(tk.Text):
         self.app=app;self.emoji_records={};self.serial=0
         from .ui_work import FrameJob
         self._prune_job=FrameJob(self,self.prune)
+        if str(self.cget('state')) != 'disabled':
+            self.bind('<Triple-Button-1>', self.select_draft)
+            self.bind('<<SelectAll>>', self.select_draft)
         self.bind('<KeyRelease>',lambda _:self._prune_job.request() if self.emoji_records else None,add='+')
         self.bind('<Destroy>',lambda event:self._prune_job.cancel() if event.widget is self else None,add='+')
         for event,handler in (('<<Copy>>',self.copy),('<<Cut>>',self.cut),('<<Paste>>',self.paste)):
             self.bind(event,handler)
+
+    def select_draft(self, event=None):
+        # Do not let Tk's default triple-click narrow this to one line, or
+        # include the synthetic trailing newline in a formatted selection.
+        if str(self.cget('state')) != 'disabled':
+            self.focus_set()
+            self.tag_remove('sel', '1.0', 'end')
+            self.tag_add('sel', '1.0', 'end-1c')
+            self.mark_set('insert', 'end-1c')
+        return 'break'
 
     def events(self,start='1.0',end='end-1c'):
         return self.dump(start,end,text=True,image=True)
