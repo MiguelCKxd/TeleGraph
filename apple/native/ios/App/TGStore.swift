@@ -79,6 +79,28 @@ extension View {
     }
 }
 
+/// 5.2: changing a local list or tab control should invalidate only the SwiftUI
+/// views reading that option, not every message and sheet using the shared palette.
+@available(iOS 17.0, *)
+@MainActor @Observable
+final class TGListOptions {
+    private(set) var pinnedBackground = false
+    private(set) var tabSearch = false
+    private(set) var tabLabels = true
+    private(set) var tabColor: Color?
+
+    func update(_ presentation: JSONValue?) {
+        let pinned = presentation?["pinned_background"]?.bool == true
+        let search = presentation?["tab_search"]?.bool == true
+        let labels = presentation?["tab_labels"]?.bool ?? true
+        let color = presentation?["tab_color"]?.string.flatMap { $0.count == 7 ? Color(hex: $0) : nil }
+        if pinnedBackground != pinned { pinnedBackground = pinned }
+        if tabSearch != search { tabSearch = search }
+        if tabLabels != labels { tabLabels = labels }
+        if tabColor != color { tabColor = color }
+    }
+}
+
 @available(iOS 17.0, *)
 @MainActor
 public final class TGStore: ObservableObject {
@@ -118,7 +140,8 @@ public final class TGStore: ObservableObject {
     @Published public private(set) var version = ""
     /// 5.0: starts with the look of the last session, so the first frames are already in the chosen design and
     /// colours instead of the default green on black until the core answers.
-    @Published public private(set) var theme = TGStore.lastTheme()
+    @Published public private(set) var theme: TGTheme
+    let listOptions = TGListOptions()
     @Published public private(set) var qr: [[Bool]]?
     @Published public private(set) var started = false
     /// 5.0.1: the two values almost every action changes (busy, then a short notice) live in `status`. Published
@@ -183,6 +206,10 @@ public final class TGStore: ObservableObject {
 
     public init(client: TGClient) {
         self.client = client
+        let look = Self.lastLook()
+        theme = look.map(TGTheme.init) ?? TGTheme()
+        listOptions.update(look?["presentation"])
+        TGHaptics.enabled = theme.haptics
     }
 
     /// A text of the app's catalogues, by its key (the same keys as the web interface).
@@ -281,8 +308,13 @@ public final class TGStore: ObservableObject {
         }
     }
 
+    private var lookRequest = 0
+
     private func loadLook() async {
-        if let look = try? await client.nativeLook() {
+        lookRequest &+= 1
+        let request = lookRequest
+        if let look = try? await client.nativeLook(), request == lookRequest {
+            listOptions.update(look["presentation"])
             let fresh = TGTheme(look)
             // Assigned only when it changes: every view of the app reads the theme.
             if fresh != theme { theme = fresh }
@@ -295,12 +327,9 @@ public final class TGStore: ObservableObject {
 
     private static let lookKey = "tg.lastLook"
 
-    private static func lastTheme() -> TGTheme {
-        guard let data = UserDefaults.standard.data(forKey: lookKey),
-              let look = try? JSONDecoder().decode(JSONValue.self, from: data) else { return TGTheme() }
-        let theme = TGTheme(look)
-        TGHaptics.enabled = theme.haptics
-        return theme
+    private static func lastLook() -> JSONValue? {
+        guard let data = UserDefaults.standard.data(forKey: lookKey) else { return nil }
+        return try? JSONDecoder().decode(JSONValue.self, from: data)
     }
 
     private func adopt(_ snapshot: JSONValue) {
@@ -392,7 +421,11 @@ public final class TGStore: ObservableObject {
             await loadLook()
         case "appearance":
             // Phase 3l: the account's chat backgrounds come with it.
-            if event.account == nil || event.account == account, event.data.object != nil { wallpapers.update(event.data) }
+            guard event.account == nil || event.account == account else { return }
+            if event.data.object != nil {
+                wallpapers.update(event.data)
+                windows.adopt(event.data)
+            }
             await loadLook()
         case "news_settings":
             guard !locked, let account, event.account == account else { return }
@@ -478,7 +511,8 @@ public final class TGStore: ObservableObject {
         }
         do {
             let result = try await work()
-            return revision == started || stage != .ready ? result : nil
+            guard revision == started || stage != .ready else { return .none }
+            return result
         } catch {
             guard let text = failureText(error) else { return nil }
             if revision == started || stage != .ready {
@@ -944,6 +978,14 @@ public final class TGStore: ObservableObject {
         "Send sticker", "Add to Favorites", "Add to pack", "New pack", "Pack name",
         "Duplicate", "Opacity", "Edit folders", "Select {count} items",
         // Telegram Mini Apps and cloud themes.
+        "Business introduction", "Full screen", "Exit full screen", "Mini app",
+        "Add to profile", "No messages yet", "Send a message or tap the sticker", "Music",
+        "monthly users", "Open in Telegram", "Showing saved news", "Shuffle",
+        "Repeat", "Packs", "View {count} packs",
+        "Top gradient", "Gray background for pinned chats", "Telegram blur", "Show peer colors",
+        "Bottom bar style", "Search bubble", "Show tab labels", "Tab color",
+        "Tab order", "Third-party verification", "Colored silhouettes",
+        "Move up", "Move down", "Música del perfil",
         "Open app", "Open mini app?", "Expand", "Close mini app?", "Mini app unavailable.",
         "My themes", "Edit a copy", "Save to Telegram", "Update Android System WebView to open mini apps.", "Open link?",
         // 4.3: albums and the writing bar.

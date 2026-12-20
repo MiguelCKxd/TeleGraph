@@ -32,6 +32,7 @@ val TG_METHODS: List<String> = listOf(
     "auto_save",
     "block",
     "bot_button",
+    "business_intro",
     "cache_size",
     "call_action",
     "call_frames",
@@ -130,6 +131,7 @@ val TG_METHODS: List<String> = listOf(
     "frequent_peers",
     "gallery_origin",
     "global_privacy",
+    "greeting",
     "group_call_action",
     "group_call_details",
     "group_call_frames",
@@ -165,6 +167,8 @@ val TG_METHODS: List<String> = listOf(
     "member_restrict",
     "members",
     "members_add",
+    "message_effect",
+    "message_packs",
     "message_read_details",
     "mini_app_menu",
     "mini_app_open",
@@ -214,6 +218,8 @@ val TG_METHODS: List<String> = listOf(
     "premium_settings",
     "privacy_rules",
     "profile",
+    "profile_music_ids",
+    "profile_music_save",
     "profile_photos",
     "profile_tab",
     "publish_story",
@@ -483,6 +489,11 @@ class TGApi(private val client: TGClient) {
         client.call("block", params("peer" to peer, "blocked" to blocked))
     suspend fun botButton(peer: Any?, id: Any?, row: Any?, column: Any?, signature: Any?): Any? =
         client.call("bot_button", params("peer" to peer, "id" to id, "row" to row, "column" to column, "signature" to signature))
+    /**
+     * Set the introduction for empty chats. An entirely empty selection restores the default.
+     */
+    suspend fun businessIntro(account: Any?, title: Any? = Unset, description: Any? = Unset, sticker: Any? = Unset): Any? =
+        client.call("business_intro", params("account" to account, "title" to title, "description" to description, "sticker" to sticker))
     suspend fun cacheSize(): Any? =
         client.call("cache_size", params())
     suspend fun callAction(action: Any?, peer: Any? = Unset, token: Any? = Unset, video: Any? = Unset, value: Any? = Unset): Any? =
@@ -795,6 +806,11 @@ class TGApi(private val client: TGClient) {
         client.call("gallery_origin", params("peer" to peer, "id" to id, "account" to account))
     suspend fun globalPrivacy(changes: Any?): Any? =
         client.call("global_privacy", params("changes" to changes))
+    /**
+     * Introduction for a confirmed empty private chat. A Business intro takes precedence.
+     */
+    suspend fun greeting(account: Any?, peer: Any?): Any? =
+        client.call("greeting", params("account" to account, "peer" to peer))
     suspend fun groupCallAction(action: Any?, peer: Any? = Unset, token: Any? = Unset, video: Any? = Unset, value: Any? = Unset, user: Any? = Unset, title: Any? = Unset, message: Any? = Unset): Any? =
         client.call("group_call_action", params("action" to action, "peer" to peer, "token" to token, "video" to video, "value" to value, "user" to user, "title" to title, "message" to message))
     /**
@@ -891,6 +907,16 @@ class TGApi(private val client: TGClient) {
         client.call("members", params("peer" to peer, "offset" to offset, "query" to query, "admins" to admins, "mode" to mode))
     suspend fun membersAdd(peer: Any?, users: Any?, account: Any? = Unset): Any? =
         client.call("members_add", params("peer" to peer, "users" to users, "account" to account))
+    /**
+     * Effect document for a single emoji or a Premium sticker.
+     */
+    suspend fun messageEffect(emoji: Any? = Unset, sticker: Any? = Unset): Any? =
+        client.call("message_effect", params("emoji" to emoji, "sticker" to sticker))
+    /**
+     * Sticker sets used in this message, in first appearance order.
+     */
+    suspend fun messagePacks(ids: Any?): Any? =
+        client.call("message_packs", params("ids" to ids))
     suspend fun messageReadDetails(account: Any?, peer: Any?, id: Any?, group: Any? = Unset): Any? =
         client.call("message_read_details", params("account" to account, "peer" to peer, "id" to id, "group" to group))
     /**
@@ -901,8 +927,8 @@ class TGApi(private val client: TGClient) {
     /**
      * Launch from a Telegram link, the current bot menu or an exact, revalidated message button.
      */
-    suspend fun miniAppOpen(account: Any?, platform: Any?, theme: Any?, peer: Any? = Unset, link: Any? = Unset, id: Any? = Unset, row: Any? = Unset, column: Any? = Unset, signature: Any? = Unset): Any? =
-        client.call("mini_app_open", params("account" to account, "platform" to platform, "theme" to theme, "peer" to peer, "link" to link, "id" to id, "row" to row, "column" to column, "signature" to signature))
+    suspend fun miniAppOpen(account: Any?, platform: Any?, theme: Any?, peer: Any? = Unset, link: Any? = Unset, id: Any? = Unset, row: Any? = Unset, column: Any? = Unset, signature: Any? = Unset, main: Any? = Unset): Any? =
+        client.call("mini_app_open", params("account" to account, "platform" to platform, "theme" to theme, "peer" to peer, "link" to link, "id" to id, "row" to row, "column" to column, "signature" to signature, "main" to main))
     /**
      * Refresh a WebView query, end its session or deliver a simple keyboard's single response.
      */
@@ -1067,6 +1093,16 @@ class TGApi(private val client: TGClient) {
         client.call("privacy_rules", params("account" to account))
     suspend fun profile(peer: Any?): Any? =
         client.call("profile", params("peer" to peer))
+    /**
+     * IDs in the current user's own playlist, for Add/Remove controls.
+     */
+    suspend fun profileMusicIds(account: Any?): Any? =
+        client.call("profile_music_ids", params("account" to account))
+    /**
+     * Add a song from a playlist or an accessible audio message, or remove it from this profile.
+     */
+    suspend fun profileMusicSave(account: Any?, id: Any?, remove: Any? = Unset, peer: Any? = Unset): Any? =
+        client.call("profile_music_save", params("account" to account, "id" to id, "remove" to remove, "peer" to peer))
     suspend fun profilePhotos(peer: Any?, account: Any?, offset: Any? = Unset): Any? =
         client.call("profile_photos", params("peer" to peer, "account" to account, "offset" to offset))
     /**

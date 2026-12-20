@@ -159,7 +159,8 @@ class TgAsciiMobile(toga.App):
         self.main_window.on_hide = lambda widget, **kw: visibility.changed('main', False)
         self.main_window.on_show = lambda widget, **kw: visibility.changed('main', True)
         top, bottom = self.safe_area(system)
-        mac = '&mac=1' if self.on_mac(system) else ''
+        core.ios_on_mac = self.on_mac(system)
+        mac = '&mac=1' if core.ios_on_mac else ''
         self._port, self._system = port, system
         self._page_query = f'?t={self.core.token}&platform={system}&top={top}&bottom={bottom}{mac}'
         # 4.0: «Diseños» (a native design: «Clásico» or «Moderno») shows the native interface instead of the page.
@@ -1272,8 +1273,13 @@ class TgAsciiMobile(toga.App):
                         return
 
                     def selected():
-                        value = application.alternateIconName
-                        return (str(value) if value is not None else None) == target
+                        try:
+                            value = application.alternateIconName
+                            value = value() if callable(value) else value
+                            return (str(value) if value is not None else None) == target
+                        except Exception:
+                            # A failed UIKit query must still complete the appearance request.
+                            return False
 
                     if selected():
                         done(True)
@@ -1281,11 +1287,16 @@ class TgAsciiMobile(toga.App):
 
                     def finished(error):
                         pending.discard(block)
-                        done(not bool(getattr(error, 'value', error)))
+                        # Verify what UIKit actually selected before recording the launcher choice.
+                        self.on_main_thread(lambda: done(selected()))
 
                     block = Block(finished, None, objc_id)
                     pending.add(block)
-                    application.setAlternateIconName_completionHandler_(target, block)
+                    try:
+                        application.setAlternateIconName_completionHandler_(target, block)
+                    except Exception:
+                        pending.discard(block)
+                        raise
                 except Exception as exc:
                     print('icon:', exc)
                     done(False)

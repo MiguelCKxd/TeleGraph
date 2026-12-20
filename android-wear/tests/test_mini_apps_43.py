@@ -23,6 +23,17 @@ SIGNED = APP + '#tgWebAppData=synthetic%26test%3D1&tgWebAppVersion=8.0'
 
 
 class Links(TestCase):
+    def test_only_active_public_aliases_can_be_used_for_launch(self):
+        bot = types.User(BOT, bot=True, usernames=[types.Username('OldBot', active=False),
+                                                    types.Username('OtherBot', active=True)])
+        self.assertEqual(mini_apps.public_bot_username(bot), 'OtherBot')
+        bot.usernames[1].username = 'bot?bad'
+        self.assertIsNone(mini_apps.public_bot_username(bot))
+        bot.username = 'MainBot'
+        self.assertEqual(mini_apps.public_bot_username(bot), 'MainBot')
+        bot.deleted = True
+        self.assertIsNone(mini_apps.public_bot_username(bot))
+
     def test_only_app_routes(self):
         for link in ('https://t.me/sky?startapp', 'https://telegram.me/sky/?startapp=',
                      'tg://resolve?domain=sky&startapp'):
@@ -154,6 +165,24 @@ class Launch(IsolatedAsyncioTestCase):
         self.assertEqual(await self.core.api_mini_app_menu(BOT, 'a'), dict(text='', bot='@sky'))
         await self.launch(peer=BOT)
         self.assertIsInstance(self.client.calls[-1], messages.RequestMainWebViewRequest)
+
+    async def test_list_launch_uses_main_app_even_when_bot_also_has_a_web_menu(self):
+        with self.assertRaises(ValueError):
+            await self.launch(peer=BOT, main=True)
+        self.client.bot.bot_has_main_app = self.client.bot.verified = True
+        result = await self.launch(peer=BOT, main=True)
+        self.assertTrue(result['verified'])
+        self.assertIsInstance(self.client.calls[-1], messages.RequestMainWebViewRequest)
+        with self.assertRaises(ValueError):
+            await self.launch(peer=BOT, main=True, link='https://t.me/sky?startapp=x')
+
+    async def test_web_isolated_view_accepts_only_the_verified_main_bot_route(self):
+        self.client.bot.bot_has_main_app = True
+        result = await self.core.api_mini_app_open('a', 'web', THEME, peer=BOT, main=True)
+        self.assertTrue(result['session'])
+        self.assertEqual(self.client.calls[-1].platform, 'web')
+        with self.assertRaises(ValueError):
+            await self.core.api_mini_app_open('a', 'web', THEME, peer=BOT)
 
     async def test_restricted_bots_and_messages_do_not_launch(self):
         key = self.key()

@@ -133,6 +133,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
@@ -435,7 +436,7 @@ fun TGModernHome(store: TGStore, state: TGState) {
         val barHeight = tgTabBarSpace(modern = true, measuredBar)
         // With the transparent mode the chats scroll under the floating bar (their last padding keeps the last row
         // clear of it); the other bases end above it.
-        val under = theme.transparent && shownTab == TGTab.Chats
+        val under = (theme.transparent || theme.presentation.tabStyle == "telegram") && shownTab == TGTab.Chats
         val glassBackdrop = rememberTGGlassBackdrop()
         // 5.1: the room left for the bar snapped between none and its height, so the list's end and the floating
         // button jumped while the bar slid; it follows the bar with the theme's spring (none with animations off).
@@ -459,7 +460,8 @@ fun TGModernHome(store: TGStore, state: TGState) {
         val movableRoot = remember { movableContentOf { latestRoot() } }
         val bar: @Composable () -> Unit = {
             CompositionLocalProvider(LocalTGGlassBackdrop provides (if (under) glassBackdrop else null)) {
-                TGTabBarHost(store, showsBar, tabs, shownTab, unread, modern = true, onHeight = { measuredBar = it }) { tab = it }
+                TGTabBarHost(store, showsBar, tabs, shownTab, unread, modern = true, onHeight = { measuredBar = it },
+                    search = { tab = TGTab.Chats; searching = true }) { tab = it }
             }
         }
         val fab = shownTab == TGTab.Chats && !searching
@@ -628,7 +630,7 @@ fun TGModernChatListScreen(
     Box(Modifier.fillMaxSize()) { TGBackdrop(store) }
     // 4.0.1: «Modo transparente»: the bar, the search and the folders float as one island of glass over the rows,
     // which scroll under it (their first padding is its height).
-    val glass = theme.transparent
+    val glass = theme.transparent || theme.presentation.telegramBlur
     val ids = listOf<Long?>(null) + chats.folders.map { it.id }
     val paged = !archive && chats.folders.isNotEmpty() && !searching
     val pager = rememberPagerState(initialPage = ids.indexOf(chats.folder).coerceAtLeast(0)) { ids.size }
@@ -678,11 +680,11 @@ fun TGModernChatListScreen(
             if (!archive && !searching) {
                 TGFolderPages(pager, ids) { page ->
                     TGModernChatRows(store, state, chats, chats.pageRows(ids.getOrNull(page)), archive, ::openResult, selection,
-                        position(ids.getOrNull(page))) { menuFor = it }
+                        position(ids.getOrNull(page)), hidePinned = searching) { menuFor = it }
                 }
             } else {
                 TGModernChatRows(store, state, chats, chats.rows(archive = archive), archive, ::openResult, selection,
-                    position(if (archive) null else "search")) { menuFor = it }
+                    position(if (archive) null else "search"), hidePinned = true) { menuFor = it }
             }
         }
     }
@@ -692,8 +694,12 @@ fun TGModernChatListScreen(
         // The very first frame then has the same inset as every subsequent frame.
         SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
             val island = subcompose("header") {
-                Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp).fillMaxWidth()
-                    .tgGlass(theme, RoundedCornerShape(26.dp), backdrop)) { header() }
+                val effect = if (theme.presentation.telegramBlur) {
+                    Modifier.fillMaxWidth().clipToBounds().tgGlassBlur(backdrop, theme.background)
+                        .background(Brush.verticalGradient(listOf(theme.background.copy(alpha = 0.9f), theme.background.copy(alpha = 0.55f))))
+                } else Modifier.padding(horizontal = 10.dp, vertical = 6.dp).fillMaxWidth()
+                    .tgGlass(theme, RoundedCornerShape(26.dp), backdrop)
+                Column(effect) { header() }
             }.single().measure(constraints.copy(minHeight = 0))
             val top = (island.height - 2 * 6.dp.roundToPx()).coerceAtLeast(0).toDp() + 12.dp
             val list = subcompose("rows") {
@@ -914,6 +920,7 @@ private fun TGModernChatRows(
     open: (TGModernRoute) -> Unit,
     selection: TGListSelection,
     list: LazyListState,
+    hidePinned: Boolean = false,
     menu: (TGChat) -> Unit,
 ) {
     val theme = LocalTGTheme.current
@@ -966,7 +973,8 @@ private fun TGModernChatRows(
             modifier = Modifier.fillMaxSize(),
         ) {
             // 4.0.1: under a floating header or tab bar (Moderno's transparent mode) the rows keep clear of them.
-            LazyColumn(Modifier.fillMaxSize(), state = list,
+            LazyColumn(Modifier.fillMaxSize().tgPinnedGroup(theme, list,
+                if (hidePinned || searching || archive || pinned == 0) 0 else pinned + if (archiveItem) 1 else 0), state = list,
                 contentPadding = PaddingValues(top = LocalTGTopInset.current, bottom = LocalTGTabInset.current)) {
                 // 5.1: a search with no chat of the list said «No hay chats.» over Telegram's own results; it says
                 // nothing when those follow, and «Sin resultados.» for a single letter. Loading shows its spinner.
@@ -1010,6 +1018,7 @@ private fun TGModernChatRows(
                             TGModernChatRowView(
                                 store, chat, typing = chats.typing(chat.id), doing = chats.activity(chat.id, store::t),
                                 tags = if (theme.folderTags) chats.tags(chat.id) else emptyList(),
+                            showMainApp = !selecting && chat.mainApp,
                                 lifted = carried, selected = chat.id in selection.ids || pressed == chat.id,
                                 modifier = Modifier
                                     .graphicsLayer { if (carried) translationY = offset - steps * rowPx }
@@ -1227,7 +1236,7 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
                   /** 4.0.1: what someone is doing there («escribiendo…»), said instead of the last message. */
                   doing: String? = null,
                   /** 4.0.1: «Etiquetas de carpetas»: the folders the chat is in. */
-                  tags: List<TGFolder> = emptyList()) {
+                  tags: List<TGFolder> = emptyList(), showMainApp: Boolean = false) {
     // 5.1.1: the text fits the size and the lines chosen (the picker's compact rows keep the list's text).
     val theme = LocalTGTheme.current.let { if (compact) it else it.listRowTheme }
     val look = theme.presentation
@@ -1240,7 +1249,7 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
     val badge = (22 * k).coerceIn(16f, 32f).dp
     val avatar = if (compact && look.avatarSize == 0) minOf(42.dp, theme.modernListAvatar) else theme.modernListAvatar
     // 5.1.1: the marks, ticks and tags inside the row read the row's scaled text too.
-    CompositionLocalProvider(LocalTGTheme provides theme) {
+    CompositionLocalProvider(LocalTGTheme.chat(theme)) {
     Row(
         modifier
             .fillMaxWidth()
@@ -1277,9 +1286,10 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
                     Spacer(Modifier.size(4.dp))
                 }
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    TGVerificationIcon(store, chat.verificationIcon)
                     TGInlineLabel(store, if (chat.isSelf) store.t("Saved Messages") else chat.name, chat.nameEmoji, chat.emojiStatus,
                         style = theme.style(TGTextStyle.BODY, bold = true, color = if (chat.isSelf) theme.strong else if (chat.kind == "secret") tgReadable(SecretGreen, theme.background)
-                            else store.peerPalette.apply(chat.peerStyle).nameColor(theme.dark) ?: theme.strong)
+                            else theme.peer(store.peerPalette.apply(chat.peerStyle)).nameColor(theme.dark) ?: theme.strong)
                             .let { if (look.nameFontSize > 0) it.copy(fontSize = look.nameFontSize.sp) else it }, maxLines = if (largeText) Int.MAX_VALUE else 1,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     TGModernNameMarks(store, chat)
@@ -1329,6 +1339,7 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
                     }
                 }
                 Spacer(Modifier.size(6.dp))
+                if (showMainApp) TGMainAppShortcut(store, chat, modern = true)
                 // 5.1: unread reactions and @-mentions before the counter, as in Telegram.
                 if (look.listBadges && chat.reactions > 0) {
                     // The theme's red, with the background's colour on it as every other badge.
@@ -1358,7 +1369,7 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
                     chat.pinned -> Icon(TGModernIcons.Pin, null, tint = theme.muted, modifier = Modifier.size(17.dp * k).rotate(45f))
                 }
             }
-            if (!compact && tags.isNotEmpty()) TGFolderTags(tags, modern = true)
+            if (!compact && tags.isNotEmpty()) store.TGFolderTags(tags, modern = true)
         }
     }
     }
@@ -1449,7 +1460,8 @@ internal fun TGModernTick(store: TGStore, status: String) {
 /** The chat's photo (/avatar) over its initials on Telegram's gradient while it loads or when there is none. */
 @Composable
 fun TGModernChatAvatar(store: TGStore, chat: TGChat, size: Dp, online: Boolean = false) {
-    val (top, bottom) = TGChat.PALETTE[chat.palette]
+    val (top, bottom) = if (chat.isSelf) "#72d5fd" to "#2a9ef1"
+        else TGChat.PALETTE[chat.palette(LocalTGTheme.current.presentation.peerColors)]
     val photo = if (chat.isSelf) null else rememberTGAvatar(store, chat)
     Box(Modifier.size(size)) {
         Box(
@@ -1549,7 +1561,7 @@ private fun TGModernChatMenu(store: TGStore, chat: TGChat, archive: Boolean, onD
             TGModernChatAvatar(store, chat, 44.dp)
             Spacer(Modifier.size(12.dp))
             TGInlineLabel(store, if (chat.isSelf) store.t("Saved Messages") else chat.name, chat.nameEmoji, chat.emojiStatus,
-                style = theme.style(TGTextStyle.HEADLINE, bold = true, color = if (chat.isSelf) theme.strong else store.peerPalette.apply(chat.peerStyle).nameColor(theme.dark) ?: theme.strong), maxLines = 1)
+                style = theme.style(TGTextStyle.HEADLINE, bold = true, color = if (chat.isSelf) theme.strong else theme.peer(store.peerPalette.apply(chat.peerStyle)).nameColor(theme.dark) ?: theme.strong), maxLines = 1)
         }
         TGModernBubble(chat.preview, chat.out, chat.date, Modifier.padding(vertical = 12.dp), store, chat.previewEmoji)
     }

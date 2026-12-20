@@ -184,7 +184,9 @@ internal fun TGProfileToolSheets(store: TGStore, tools: TGProfileTools, profile:
     val close = tools::dismiss
     DisposableEffect(tools) { onDispose { tools.dismiss() } }
     tools.gallery?.let { TGViewer(store, it, modern) { tools.gallery = null } }
+    model.playingMusic?.let { song -> TGProfilePlayer(model, song, modern) { model.playingMusic = null } }
     when (tools.sheet) {
+        "intro" -> TGIntroEditor(model, profile, modern, close)
         "note" -> {
             var note by remember { mutableStateOf(profile.note) }
             TGComposeForm(store, store.t("Note (only you can see it)"), store.t("Save"), modern, note.length <= 4096,
@@ -318,6 +320,7 @@ internal fun TGProfileActions(store: TGStore, model: TGProfileModel, profile: TG
             ProfileButton(store, keyLabels.getValue(id), modern, click = clicks.getValue(id))
         }
         other()
+        if (profile.isSelf && profile.premium) ProfileButton(store, "Business introduction", modern) { tools.sheet = "intro" }
         ProfileButton(store, "Apariencia", modern) { tools.sheet = "appearance" }
     }
 }
@@ -389,9 +392,7 @@ internal fun TGProfileTab(store: TGStore, model: TGProfileModel, kind: String, m
                     }
                 }
                 "profile_music" -> {
-                    val track = listOf(text("performer"), text("title")).filter { it.isNotBlank() }.joinToString(" – ").ifEmpty { store.t("Audio") }
-                    val seconds = row.optInt("duration")
-                    Text("♪ " + track + if (seconds > 0) " · %d:%02d".format(seconds / 60, seconds % 60) else "", style = theme.style(TGTextStyle.BODY))
+                    TGTrackRow(store, row) { model.playingMusic = row }
                 }
                 else -> {
                     Text((if (text("kind") == "video") "▶ " else "▣ ") + text("caption").ifEmpty { store.t("Story") }, style = theme.style(TGTextStyle.BODY))
@@ -503,7 +504,7 @@ internal fun TGCardHead(store: TGStore, chat: TGChat, profile: TGProfile?, name:
                 TGPeerPattern(store, band.icon, ink, Modifier.matchParentSize()
                     .wrapContentSize(Alignment.Center, unbounded = true).size(size * 4f, size * 2.4f), profile = true)
             }
-            Box(Modifier.matchParentSize().clip(shape).background(accent ?: TGTheme.hex(TGChat.PALETTE[chat.palette].first))
+            Box(Modifier.matchParentSize().clip(shape).background(accent ?: TGTheme.hex(TGChat.PALETTE[chat.palette(theme.presentation.peerColors)].first))
                 .clickable(enabled = profile != null && !tools.busy, role = Role.Button, onClickLabel = store.t("Profile photo")) {
                     if (profile != null) scope.launch { tools.photos(profile) }
                 }, contentAlignment = Alignment.Center) {
@@ -521,6 +522,7 @@ internal fun TGCardHead(store: TGStore, chat: TGChat, profile: TGProfile?, name:
             var pack by remember { mutableStateOf<String?>(null) }
             val nameStyle = theme.style(if (modern) TGTextStyle.TITLE2 else TGTextStyle.HEADLINE, bold = true, color = ink)
             Row(verticalAlignment = Alignment.CenterVertically) {
+                TGVerificationIcon(store, profile?.verificationIcon ?: chat.verificationIcon)
                 TGInlineLabel(store, name, profile?.nameEmoji ?: chat.nameEmoji, if (live == null) badge else null, style = nameStyle,
                     modifier = Modifier.weight(1f, fill = false).clickable(role = Role.Button, onClickLabel = store.t("Copy")) { copy(name) })
                 if (live != null) {
@@ -531,8 +533,16 @@ internal fun TGCardHead(store: TGStore, chat: TGChat, profile: TGProfile?, name:
                 }
             }
             pack?.let { id -> TGPackSheetHost(store, id, modern) { pack = null } }
-            val status = when { profile == null -> store.t("Cargando..."); profile.deleted -> store.t("Deleted account"); else -> profile.status }
+            val status = when {
+                profile?.deleted == true -> store.t("Deleted account")
+                profile?.activeUsers != null -> store.botAudience(profile.activeUsers)
+                chat.activeUsers != null -> store.botAudience(chat.activeUsers)
+                profile == null -> store.t("Cargando...")
+                else -> profile.status
+            }
             if (status.isNotBlank()) Text(status, style = theme.small(0.9f, ink.copy(alpha = 0.8f)))
+            profile?.savedMusic?.let { song -> TGTrackRow(store, song, color = ink) { tools.model.playingMusic = song } }
+            if (profile?.mainApp == true || chat.mainApp) TGMainAppShortcut(store, chat, modern)
             if (modern && !profile?.badges.isNullOrEmpty()) Text(profile!!.badges.joinToString(" · ") { store.t(it) }, style = theme.small(0.85f, ink))
         }
     }

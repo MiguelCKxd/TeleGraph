@@ -43,9 +43,8 @@ internal class TGComposerArt(
 internal fun tgComposerArt(store: TGStore, state: TGConversationState, field: TextFieldValue): TGComposerArt {
     val theme = LocalTGTheme.current
     val emoji = state.visibleEmoji(field.text)
-    val formats = remember(theme, state.editsSent, state.composerFormats) {
-        if (!state.editsSent) tgFormatTransformation(theme, state.composerFormats, theme.text)
-        else VisualTransformation.None
+    val formats = remember(theme, state.composerFormats) {
+        tgFormatTransformation(theme, state.composerFormats, theme.text)
     }
     val plain = remember(formats) { TGComposerArt(formats) }
     if (emoji.isEmpty() || store.state.value.asciiText) return plain

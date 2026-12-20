@@ -159,7 +159,12 @@ private struct TGNewsFeed: View {
             .navigationBarTitleDisplayMode(.inline)
             .tgBarBackground(theme)
             .toolbar {
-                ToolbarItem(placement: .principal) { tabs.frame(minWidth: 208, idealWidth: 236, maxWidth: 248) }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(store.t("News settings"), systemImage: "gearshape") { store.openNewsSettings() }
+                        .labelStyle(.iconOnly)
+                        .accessibilityIdentifier("news.settings")
+                }
+                ToolbarItem(placement: .principal) { tabs.frame(maxWidth: 248) }
                 ToolbarItem(placement: .topBarTrailing) { controls }
             }
     }
@@ -171,6 +176,7 @@ private struct TGNewsFeed: View {
             VStack(spacing: 0) {
                 TGBar {
                     if !tabRoot { TGSymbolButton("<", label: store.t("Volver")) { dismiss() } }
+                    TGSymbolButton("⚙", label: store.t("News settings")) { store.openNewsSettings() }
                     TGBarTitle(store.t("Noticias"))
                     controls
                 }

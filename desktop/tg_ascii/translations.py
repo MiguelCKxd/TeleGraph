@@ -609,3 +609,8 @@ for _language, _accent_label in {
 
 from .translations_contact_facts import install as install_contact_facts
 install_contact_facts(CATALOGUES)
+
+from .translations_v52_list import install as install_list_controls
+install_list_controls(CATALOGUES)
+from .translations_v52_messages import install as install_message_controls
+install_message_controls(CATALOGUES)

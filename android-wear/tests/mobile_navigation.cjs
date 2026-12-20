@@ -28,6 +28,8 @@ const server = http.createServer(async (req, res) => {
     else if (name === 'older') value = {messages: [], more: false};
     else if (['folders', 'pinned', 'contacts', 'recent_searches'].includes(name)) value = [];
     else if (name === 'strings') value = {};
+    // The native bridge falls back to a sheet only when the system explicitly declines to present it.
+    else if (name === 'native_dialog') value = {handled:false};
     else if (name === 'settings') {
       const args = JSON.parse(body || '{}').values || {};
       if (args.advanced_features) args.advanced_features = {...preferences.advanced_features, ...args.advanced_features};

@@ -537,7 +537,7 @@ class TGStore(
                             } ?: it.featuresOff,
                             animatedEmoji = settings.optBoolean("animated_emoji", true),
                             asciiText = settings.optBoolean("ascii_text"),
-                            showSeconds = settings.optBoolean("show_seconds"))
+                            showSeconds = settings.optBoolean("show_seconds", it.showSeconds))
                     }
                 }
                 chats.follow()
@@ -1153,6 +1153,14 @@ class TGStore(
             "Send sticker", "Add to Favorites", "Add to pack", "New pack", "Pack name",
             "Duplicate", "Opacity", "Edit folders", "Select {count} items",
             // Telegram Mini Apps and cloud themes.
+            "Business introduction", "Full screen", "Exit full screen", "Mini app",
+            "Add to profile", "No messages yet", "Send a message or tap the sticker", "Music",
+            "monthly users", "Open in Telegram", "Showing saved news", "Shuffle",
+            "Repeat", "Packs", "View {count} packs",
+            "Top gradient", "Gray background for pinned chats", "Telegram blur", "Show peer colors",
+            "Bottom bar style", "Search bubble", "Show tab labels", "Tab color",
+            "Tab order", "Third-party verification", "Colored silhouettes",
+            "Move up", "Move down", "Música del perfil",
             "Open app", "Open mini app?", "Expand", "Close mini app?", "Mini app unavailable.",
             "My themes", "Edit a copy", "Save to Telegram", "Update Android System WebView to open mini apps.", "Open link?",
             // 4.3: albums and the writing bar.

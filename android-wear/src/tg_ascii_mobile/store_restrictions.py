@@ -62,8 +62,11 @@ def ignored_reasons(config):
 
 def hide(message, text):
     """A converted message showing only Telegram's text: no media, links, emoji or buttons."""
-    return dataclasses.replace(message, text=text, raw_text=text, media=None, media_kind='', filename='', size=0,
+    hidden = dataclasses.replace(message, text=text, raw_text=text, media=None, media_kind='', filename='', size=0,
                                custom_emojis=(), entities=(), webpage=None, reply_markup=None, grouped_id=None)
+    # A store notice cannot serve as editable text, even for an outgoing message.
+    hidden._uneditable = True
+    return hidden
 
 
 def install(backend_class, unavailable):

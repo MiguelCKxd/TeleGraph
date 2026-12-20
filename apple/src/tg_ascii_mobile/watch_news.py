@@ -170,3 +170,43 @@ async def watch_news_request(host, client, owner, body):
         raise ValueError('Invalid news operation.')
     pager.check_visit(host)
     return result
+
+
+async def news_options(client, owner, body, valid, *, mobile=None):
+    """Only account-bound controls. The paired watch uses the app's normal settings and cache invalidation."""
+    from tg_ascii.news_settings import change_request, feed, news_interests, settings_json
+
+    valid()
+    if not owner or body.get('account', owner) != owner or feed is None:
+        raise ValueError('The active account changed.')
+    changes = body.get('changes')
+    summary = body.get('summary') is True
+    if changes is not None:
+        if (summary or body.get('account') != owner or not isinstance(changes, dict) or len(changes) != 1
+                or not set(changes) <= {'include_archived', 'expanded', 'section', 'selected'}):
+            raise ValueError('Invalid news settings')
+        request = change_request({'include_archived': True}, changes)  # validate before contacting Telegram
+    if mobile:
+        if changes:
+            data = await mobile.api_news_update(owner, changes)
+        else:
+            data = await mobile.api_news_settings(owner, details=not summary)
+    else:
+        if changes:
+            value = await asyncio.wait_for(client(request), 20)
+            valid()
+            if isinstance(request, feed.SetInterestCategoriesRequest):
+                if value is not True:
+                    raise ValueError('News unavailable')
+                return dict(account=owner, selected=request.category_ids)
+            data = settings_json(getattr(value, 'settings', value))
+        else:
+            data = settings_json(await asyncio.wait_for(client(feed.GetSettingsRequest()), 12))
+            valid()
+            if not summary:
+                data.update(await asyncio.wait_for(news_interests(client), 15))
+    valid()
+    result = {k: data[k] for k in ('include_archived', 'expanded', 'section', 'selected') if k in data}
+    if 'categories' in data:
+        result['categories'] = [dict(id=c['id'], title=c['title'][:100]) for c in data['categories'][:80]]
+    return dict(result, account=owner)

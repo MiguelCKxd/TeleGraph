@@ -584,6 +584,10 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
                 self.call(reset(), done, tr('Guardando...'))
             ttk.Button(body, text=tr('Guardar nombre y biografia'), command=save).pack(fill='x', pady=12)
             ttk.Button(body, text=tr('Cambiar foto'), command=photo).pack(fill='x', pady=6)
+            if not self.demo and profile.get('is_self') and profile.get('premium'):
+                from .desktop_greeting import edit_intro
+                ttk.Button(body, text=tr('Business introduction'),
+                           command=lambda: edit_intro(self, profile, account, backend) if valid() else None).pack(fill='x', pady=6)
             if not self.demo:
                 ttk.Button(body, text=label('Use Telegram profile · remove local overrides',
                     'Usar perfil de Telegram · quitar cambios locales'), command=restore).pack(fill='x', pady=6)

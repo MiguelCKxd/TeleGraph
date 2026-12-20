@@ -248,12 +248,18 @@ extension String {
 struct TGStickerFrames<Content: View>: View {
     let url: URL?
     var size = 64
+    var replay: Int? = nil
+    var vanish = false
     @ViewBuilder var content: (UIImage?) -> Content
     @Environment(\.tgTheme) private var theme
     @Environment(\.scenePhase) private var phase
     private struct Source: Equatable {
         let url: URL
         let size: Int
+    }
+    private struct Playback: Equatable {
+        let source: Source?
+        let replay: Int?
     }
     @State private var loaded: (Source, TGStickerMotion.Loop)?
 
@@ -270,15 +276,21 @@ struct TGStickerFrames<Content: View>: View {
             ?? source.flatMap { TGStickerMotion.cached($0.url, size: $0.size) }
         Group {
             if let loop = current {
+                if let replay {
+                    TGStickerOnce(loop: loop, vanish: vanish, content: content).id(replay)
+                } else {
                 // .animation follows the display, also while a list is being scrolled (.periodic waited for it).
                 TimelineView(.animation(minimumInterval: max(0.032, loop.duration / Double(loop.images.count)))) { clock in
                     content(loop.frame(at: clock.date.timeIntervalSinceReferenceDate))
+                }
                 }
             } else {
                 content(nil)
             }
         }
-        .task(id: source) {
+        // A failed download leaves no loop. A tap must try the same URL again.
+        // On success a replay simply reuses the already decoded frames.
+        .task(id: Playback(source: source, replay: replay)) {
             guard let source else { loaded = nil; return }
             if loaded?.0 == source { return }
             if let known = TGStickerMotion.cached(source.url, size: source.size) {
@@ -291,5 +303,79 @@ struct TGStickerFrames<Content: View>: View {
         // Out of sight it lets the cache decide what stays (a long chat of stickers would hold every loop it
         // passed); back in sight the cache gives it at once.
         .onDisappear { loaded = nil }
+    }
+}
+
+/// Timed to the actual decode duration. No active clock when a one-shot effect is finished.
+@available(iOS 17.0, *)
+private struct TGStickerOnce<Content: View>: View {
+    let loop: TGStickerMotion.Loop
+    let vanish: Bool
+    let content: (UIImage?) -> Content
+    @State private var index = 0
+
+    var body: some View {
+        content(loop.images.indices.contains(index) ? loop.images[index] : vanish ? nil : loop.images.last)
+            .task(id: ObjectIdentifier(loop)) {
+                let start = ContinuousClock.now
+                let interval = loop.duration / Double(loop.images.count)
+                for frame in loop.images.indices {
+                    guard !Task.isCancelled else { return }
+                    index = frame
+                    do { try await Task.sleep(until: start + .seconds(interval * Double(frame + 1)), clock: .continuous) }
+                    catch { return }
+                }
+                if vanish { index = loop.images.count }
+            }
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGMessageEffect: View {
+    let store: TGStore
+    var emoji = ""
+    var sticker: String?
+    let out: Bool
+    let replay: Int
+    @Environment(\.tgTheme) private var theme
+    @Environment(\.tgMenuPreview) private var preview
+    @Environment(\.scenePhase) private var phase
+    private struct Trigger: Equatable {
+        let owner: String
+        let emoji: String
+        let sticker: String?
+        let replay: Int
+    }
+    @State private var effect: (Trigger, URL)?
+
+    var body: some View {
+        let enabled = !preview && !theme.reduceMotion && TGMac.plays(in: phase) && !TGPowerSaving.shared.on
+            && store.settings["animated_emoji"]?.bool != false && !store.locked
+        let trigger = enabled ? store.account.map { Trigger(owner: $0, emoji: emoji, sticker: sticker, replay: replay) } : nil
+        GeometryReader { area in
+            // An earlier variant must not flash for one frame when replay is tapped
+            // or when an edited message reuses this row for another emoji.
+            if let trigger, let (resolved, effect) = effect, resolved == trigger {
+                let side = area.size.width * (sticker == nil ? 2.8 : 1.8)
+                TGStickerFrames(url: effect, size: 256, replay: replay, vanish: true) { picture in
+                    if let picture { Image(uiImage: picture).resizable().scaledToFit() }
+                    else { Color.clear }
+                }
+                .frame(width: side, height: side)
+                .scaleEffect(x: out ? 1 : -1, y: 1)
+                .position(x: area.size.width * (out ? 0.18 : 0.82), y: area.size.height * 0.5)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task(id: trigger) {
+            effect = nil
+            guard let trigger else { return }
+            let api = store.client.bound(to: trigger.owner)
+            guard let found = try? await api.messageEffect(emoji: .string(emoji), sticker: sticker.map(JSONValue.string)),
+                  let id = found["id"]?.string, !Task.isCancelled, store.account == trigger.owner,
+                  let url = store.animationURL(id: id, client: api) else { return }
+            effect = (trigger, url)
+        }
     }
 }

@@ -81,6 +81,15 @@ data class TGPresentation(
     val archiveRow: Boolean = true,
     /** 5.1.1: «Búsqueda clásica en el chat»: the search sheet of 5.1 instead of Telegram's search in the chat itself. */
     val classicChatSearch: Boolean = false,
+    val topGradient: Boolean = false,
+    val pinnedBackground: Boolean = false,
+    val telegramBlur: Boolean = false,
+    val peerColors: Boolean = true,
+    val tabStyle: String = "current",
+    val tabOrder: String = "",
+    val tabSearch: Boolean = false,
+    val tabLabels: Boolean = true,
+    val tabColor: Color? = null,
     val titleColor: Color? = null,
     val secondaryColor: Color? = null,
     val panelColor: Color? = null,
@@ -128,6 +137,10 @@ data class TGPresentation(
                     .let { if (it.isNaN()) 100f else it.coerceIn(70f, 150f) } / 100f,
                 archiveRow = flag("archive_row", true),
                 classicChatSearch = flag("classic_chat_search", false),
+                topGradient = flag("top_gradient", false), pinnedBackground = flag("pinned_background", false),
+                telegramBlur = flag("telegram_blur", false), peerColors = flag("peer_colors", true),
+                tabStyle = string("tab_style", "current"), tabOrder = string("tab_order", ""),
+                tabSearch = flag("tab_search", false), tabLabels = flag("tab_labels", true), tabColor = color("tab_color"),
                 titleColor = color("title_color"), secondaryColor = color("secondary_color"), panelColor = color("panel_color"),
                 separatorColor = color("separator_color"), badgeColor = color("badge_color"), controlColor = color("control_color"),
                 messageFontSize = number("message_font_size", 0),
@@ -515,3 +528,5 @@ object LocalTGTheme {
         return providedTheme provides if (reduced.value) theme.copy(reduceMotion = true) else theme
     }
 }
+
+internal fun TGTheme.peer(value: TGPeerStyle): TGPeerStyle = if (presentation.peerColors) value else TGPeerStyle()

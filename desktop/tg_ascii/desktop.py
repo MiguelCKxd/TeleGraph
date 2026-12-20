@@ -889,6 +889,9 @@ class Desktop(DesktopFeatures):
             self._history_incoming = {}
             self._history_key, self._history_changes = None, []
             self.render_messages()
+            if not self.messages:
+                from .desktop_greeting import sync_greeting
+                sync_greeting(self, confirmed=True)
             self.refresh_wallpaper()
             self.status.set(tr('Connected'))
             from .read_visibility import schedule as schedule_read
@@ -970,6 +973,9 @@ class Desktop(DesktopFeatures):
         pins={utils.get_peer_id(p):i for i,p in enumerate(folder.pinned_peers)} if folder else {}
         local_rank = {peer: i for i, peer in enumerate(self.local_pins.values.get(self.ui_account, ())) if peer in local_pins}
         tails, emoji_rows, previews, tag_lines = {}, {}, {}, {}
+        colored_pins = set()
+        mini_apps = {}
+        shade_pins = self.preferences.values.get('pinned_background', False) and not term
         # 5.1.1: «Tamaño de los chats» and (5.1.1 (2)) «Tamaño de las fotos»: photo and space by
         # percentage, the lines under the name apart, and a text size that makes the name, the
         # message lines and the folder tags fit the row.
@@ -994,7 +1000,22 @@ class Desktop(DesktopFeatures):
                 tag_lines[str(chat.id)] = self.folder_tags_text(chat).strip()
                 if hasattr(self, 'folder_tag_docs'):
                     emoji_rows[str(chat.id)] = self.folder_tag_docs(chat)
-            rows.append((str(chat.id),self.chat_selection_prefix(chat.id)+('[L] ' if chat.id in local_pins else '[*] ' if (chat.id in pins if folder else chat.pinned) else '') + self.text_display(chat.name, True) + tail))
+            pinned = chat.id in pins if folder else chat.pinned
+            pin = '[L] ' if chat.id in local_pins else '[*] ' if pinned else ''
+            if pin and shade_pins:
+                colored_pins.add(str(chat.id))
+            name = self.text_display(chat.name, True)
+            entity = getattr(chat, 'entity', None)
+            if (getattr(entity, 'bot', False) and getattr(entity, 'bot_has_main_app', False)
+                    and (getattr(entity, 'username', None) or any(getattr(u, 'active', False) and getattr(u, 'username', None)
+                                                                  for u in getattr(entity, 'usernames', None) or ()))):
+                mini_apps[str(chat.id)] = entity
+            icon = getattr(entity, 'bot_verification_icon', None)
+            if type(icon) is int and 0 < icon < 2 ** 63:
+                from .row_emoji import PLACEHOLDER
+                name = PLACEHOLDER + ' ' + name
+                emoji_rows.setdefault(str(chat.id), []).insert(0, icon)
+            rows.append((str(chat.id), self.chat_selection_prefix(chat.id) + pin + name + tail))
             tails[str(chat.id)] = tail
             previews[str(chat.id)] = self.text_display(known_previews.get(chat.id, ''), True)
         from .tree_fit import fit_column, wrap_label, text_width, fit_row_height, preview_lines, reserve_lines
@@ -1003,27 +1024,35 @@ class Desktop(DesktopFeatures):
         width=text_width(self.chat_list)
         self.chat_list._full_labels={ident:label+('\n'+previews[ident] if previews.get(ident) else '')+('\n'+tag_lines[ident] if tag_lines.get(ident) else '') for ident,label in rows}
         laid_out=self.chat_list.winfo_width()>1
-        limit=width if laid_out else None
-        def one_line(text, keep=''):
+        apps = getattr(self, 'row_emoji', None)
+        reserved = 0
+        if apps is not None and (mini_apps or getattr(apps, 'apps', None)):
+            reserved = apps.set_apps(mini_apps, width)
+        def one_line(text, keep='', available=width):
             # Every line stays in the visible width: a long name ends in «…» before its counters.
             if laid_out:
-                return wrap_label(self.chat_list,text,width,max_lines=1,keep=keep)
+                return wrap_label(self.chat_list,text,available,max_lines=1,keep=keep)
             return text
         # Not laid out yet: plain rows; <Configure> draws them again at the real width.
         # Every row reserves the lines of the setting (as Telegram does), so all rows are equally tall
         # and their text starts at the same height, with or without tags or a long last message.
         built=[]
         for ident,label in rows:
-            lines=[one_line(label,tails.get(ident,''))]
-            lines.append(reserve_lines(preview_lines(self.chat_list,previews.get(ident,''),limit,size['lines']),size['lines']))
+            available = max(30, width - reserved) if ident in mini_apps else width
+            room = available if laid_out else None
+            lines=[one_line(label,tails.get(ident,''),available)]
+            lines.append(reserve_lines(preview_lines(self.chat_list,previews.get(ident,''),room,size['lines']),size['lines']))
             if tags_on:
-                lines.append(preview_lines(self.chat_list,tag_lines.get(ident,''),limit,1))
+                lines.append(preview_lines(self.chat_list,tag_lines.get(ident,''),room,1))
             built.append((ident,'\n'.join(lines)))
         rows=built
         self._chat_list_wrap_width=width if laid_out else None
         from .chat_list_size import row_height
         fit_row_height(self.chat_list,[label for _,label in rows],row_height(self.preferences.values,linespace,tags_on),'Chats.Treeview',padding=2*size['padding'])
         sync_tree_rows(self.chat_list,rows)
+        if colored_pins or getattr(self.chat_list, '_tg_pins', None):
+            from .row_emoji import paint_pins
+            paint_pins(self.chat_list, colored_pins, self.preferences.values)
         if laid_out:fit_column(self.chat_list,(label for _,label in rows))
         if getattr(self, 'row_emoji', None) is not None:
             self.row_emoji.set_rows(emoji_rows)
@@ -1105,6 +1134,9 @@ class Desktop(DesktopFeatures):
             self._history_key, self._history_changes = None, []
             self._read_hold_until = 0
             self.render_messages()
+            if not self.messages:
+                from .desktop_greeting import sync_greeting
+                sync_greeting(self, confirmed=True)
             if getattr(self, '_canvas_chat_view', False) and hasattr(self, 'bubble_view'):
                 from .transitions import slide_in
                 slide_in(self, self.bubble_view)
@@ -1373,6 +1405,9 @@ class Desktop(DesktopFeatures):
         self.history.insert('end',f'— {label} —\n','day_divider')
 
     def render_messages(self, follow=True):
+        if getattr(self, '_greeting_card', None) is not None:
+            from .desktop_greeting import sync_greeting
+            sync_greeting(self)
         from .desktop_forums import sync_pane
         sync_pane(self)
         from .rtl_ui import align_message

@@ -244,10 +244,19 @@ fun main(args: Array<String>): Unit = runBlocking {
     store.conversation.react(target, "🔥")
     report.put("reacted", JSONArray(talk { s -> s.message(target)!!.reactions.any { it.value == "🔥" } }
         .message(target)!!.reactions.filter { it.chosen }.map { it.value }))
+    store.conversation.edited("Borrador pendiente")
+    store.conversation.startEditing(mine.id)
+    store.conversation.insertEmoji("😀", "8502")
+    check(store.conversation.state.value.composerEmoji.single().alt == "😀")
+    store.conversation.cancelEditing()
+    check(store.conversation.state.value.composerText == "Borrador pendiente")
     store.conversation.startEditing(mine.id)
     report.put("editing", store.conversation.state.value.composerText)
     store.conversation.edited("Hola, editado")
-    store.conversation.submit()
+    check(store.conversation.format("bold", 0, 4))
+    check(store.conversation.submit())
+    check(store.conversation.state.value.composerText == "Borrador pendiente")
+    store.conversation.edited("")
     report.put("edited", talk { s -> s.message(mine.id)?.edited == true }.message(mine.id)!!.text)
     store.conversation.delete(mine.id, everyone = true)
     report.put("deleted", talk { s -> s.message(mine.id) == null }.messages.size)
@@ -757,9 +766,15 @@ suspend fun stickers(store: TGStore, report: JSONObject) = kotlinx.coroutines.co
     val notice = info.put("account", "test").put("peer", 402).put("body", "Aviso 😀")
     check(org.tgas.nativeui.TGNotice.from(notice, 1)?.emoji?.single()?.at == 6)
     val exact = JSONArray().put(JSONArray().put(2).put(3).put("8502").put("😀"))
-    val own = TGMessage.from(plain.put("custom_emojis", pair).put("custom_spans", exact))!!
+    val own = TGMessage.from(plain.put("edit_text", "😀a😀").put("custom_emojis", pair).put("custom_spans", exact))!!
     check(own.editable && own.kind == null && own.emoji.single().at == 3)
-    check(!own.copy(out = false).editable && !own.copy(service = true).editable)
+    check(!own.copy(out = false, editText = null).editable && !own.copy(service = true).editable)
+    check(!own.copy(editUntil = 1).editable && own.copy(editText = "", editMedia = "visual").canReplacePhoto)
+    val file = TGMessage.from(JSONObject().put("id", 72).put("text", "[Archivo]").put("kind", "file")
+        .put("edit_text", "😀a😀").put("edit_media", "file").put("edit_custom", exact)
+        .put("edit_formats", JSONArray().put(JSONArray().put(2).put(3).put("bold"))))!!
+    check(file.editEmoji.single().at == 3 && file.draftFormats(file.editText!!).single().text == "a")
+    check(file.editable && !file.canReplacePhoto && !file.copy(editText = null).editable)
     check(!TGMessage.from(plain.put("forwarded", true))!!.editable)
     val caption = TGMessage.from(plain.put("visual", true).put("kind", "image").put("caption", "😀😀")
         .put("forwarded", false).put("custom_spans", JSONArray()).put("custom_emojis", pair.put(pair.get(0))))!!
@@ -797,6 +812,15 @@ suspend fun stickers(store: TGStore, report: JSONObject) = kotlinx.coroutines.co
     report.put("sticker_search", JSONObject().put("choices", JSONArray(first.choices.map(::name))).put("more", first.more)
         .put("next", JSONArray(second.documents.map { it.docId })).put("more_after", second.more)
         .put("cleared", cleared.query.isEmpty()))
+    // 5.2: GIFs use opaque next tokens, not sticker offsets. Repeated emoji from one set resolve once.
+    picker.show(custom = false, gifs = true)
+    check(picker.state.value.gifs && picker.state.value.documents.size == 3)
+    picker.search("telegram")
+    picked(picker) { it.gifs && it.choice == TGStickerChoice.Results && it.more }
+    picker.runSearch(page = true)
+    check(!picker.state.value.more && picker.state.value.documents.size == 3)
+    val packs = store.conversation.messagePacks(listOf("8501", "8502", "8601"))
+    check(packs.size == 2 && packs.all { it.documents.isNotEmpty() })
     // «Custom emoji»: recent ones (standard emoji among them) and the emoji packs.
     picker.show(custom = true)
     val emoji = picker.state.value
@@ -2482,7 +2506,15 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
         screen = (STORE.parent / 'TGReactors.kt').read_text('utf-8')
         model = screen[screen.index('data class TGReactor('):screen.index('/** When someone reacted')]
         reactor.write_text('package org.tgas.nativeui\nimport org.json.JSONObject\n' + model, 'utf-8')
-        sources = (STORE, CHATS, CONVERSATION, DOWNLOADS, CONTACTS, SHARE, ATTACH, FORUM, STICKERS,
+        # Compile the actual chat search model with Kotlin delegates in place of Compose invalidation.
+        finder = Path(folder) / 'TGChatFinder.kt'
+        screen = (STORE.parent / 'TGChatSearch.kt').read_text('utf-8')
+        model = screen[screen.index('import kotlinx.coroutines.CancellationException'):screen.index('/** 5.1.1: whether this chat')]
+        finder.write_text('package org.tgas.nativeui\n' + model + '''
+private fun <T> mutableStateOf(value: T) = kotlin.properties.Delegates.observable(value) { _, _, _ -> }
+private fun mutableIntStateOf(value: Int) = mutableStateOf(value)
+''', 'utf-8')
+        sources = (STORE, CHATS, CONVERSATION, finder, DOWNLOADS, CONTACTS, SHARE, ATTACH, FORUM, STICKERS,
                    RICH_TEXT, SECRET, WALLPAPERS, COMMUNITY, SETTINGS, SETTINGS_ACCOUNT,
                    SETTINGS_AUTO_SAVE, SETTINGS_EXCEPTIONS, DEVICES,
                    SETTINGS_LOOK, STORIES, NEWS, CALLS, NOTICES, WINDOWS, qr, reactor, main)
@@ -3113,7 +3145,7 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(edits['font'], '10|11|40|10')
         self.assertEqual(edits['colour'], 'false|#abcdef|')
         self.assertEqual(edits['name'], '64|Mi Tele|')
-        self.assertEqual(edits['composition'], '2|8|1|0')
+        self.assertEqual(edits['composition'], '2|8|2|0')  # 5.1.1 defaults to two preview lines.
         self.assertEqual(core.prefs['app_display_name'], '')
         questions = report['setting_questions']
         self.assertEqual(questions['reset'], 'true|true')

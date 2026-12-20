@@ -69,6 +69,9 @@ class DesktopProfile:
             button(info,'Administrators',lambda:self.profile_people(peer,backend,account,admins=True))
         if profile.get('common_chats_count'):button(info,'Groups in common',lambda:self.profile_people(peer,backend,account,common=True))
         settings=ttk.Frame(notebook);notebook.add(settings,text=tr('Ajustes'));body=scrollable(settings)
+        if profile.get('is_self') and profile.get('premium'):
+            from .desktop_greeting import edit_intro
+            button(body, 'Business introduction', lambda: edit_intro(self, profile, account, backend))
         if profile.get('can_view_members') or profile.get('can_ban') or profile.get('creator'):
             from .desktop_community import manage_members
             button(body,'Manage members',lambda:manage_members(self,peer))

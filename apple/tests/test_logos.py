@@ -117,6 +117,56 @@ class MobileLogoTests(IsolatedAsyncioTestCase):
                 self.assertEqual(self.core.appearance(), before)
             self.core.native_icon.assert_called_once()
 
+    async def test_ios_can_restore_default_after_interrupted_system_confirmation(self):
+        import asyncio
+        from unittest.mock import Mock
+
+        self.core.loop = asyncio.get_running_loop()
+        self.core.system = 'iOS'
+        original = self.core.appearance()
+        self.assertEqual(original['icon'], 'default')
+        # UIKit changed the launcher before the process was closed. No preference write ran.
+        launcher = ['blue']
+        def apply(key, done):
+            launcher[0] = key
+            done(True)
+        self.core.native_icon = Mock(side_effect=apply)
+        await self.core.api_appearance({'icon': 'default'})
+        self.core.native_icon.assert_not_called()
+        options = dict(variant='title-short', theme='dark', color='default')
+        request = {'brand_logo': options, 'apply_native_logo': True}
+        result = await self.core.api_appearance(request)
+        self.assertEqual(launcher, ['default'])
+        self.assertEqual(result['icon'], 'default')
+        self.core.native_icon.assert_called_once()
+        self.core.native_icon = Mock(side_effect=lambda key, done: done(False))
+        with self.assertRaises(RuntimeError):
+            await self.core.api_appearance(request)
+        self.assertEqual(self.core.appearance()['icon'], 'default')
+
+    async def test_android_does_not_restart_the_launcher_on_a_repeat(self):
+        from unittest.mock import Mock
+        self.core.native_icon = Mock()
+        options = dict(variant='title-short', theme='dark', color='default')
+        await self.core.api_appearance({'brand_logo': options, 'apply_native_logo': True})
+        self.core.native_icon.assert_not_called()
+
+    async def test_mac_attempts_launcher_and_explains_application_only_fallback(self):
+        import asyncio
+        from unittest.mock import Mock
+        self.core.loop = asyncio.get_running_loop()
+        self.core.ios_on_mac = True
+        self.core.native_icon = Mock(side_effect=lambda key, done: done(False))
+        self.core.emit = Mock()
+        options = {'variant': 'telegraph-upper', 'theme': 'light', 'color': 'pink'}
+        before = self.core.appearance()['icon']
+        result = await self.core.api_appearance({'brand_logo': options, 'apply_native_logo': True})
+        self.assertEqual(result['icon'], before)
+        self.assertEqual(self.core.appearance()['brand_logo'], options)
+        self.assertTrue(any(c.args[0] == 'toast' and 'macOS' in c.args[1]['text']
+                            for c in self.core.emit.call_args_list))
+        self.core.native_icon.assert_called_once()
+
     async def test_wear_sync_carries_normalized_look_and_rejects_invalid_palette(self):
         from types import SimpleNamespace
 

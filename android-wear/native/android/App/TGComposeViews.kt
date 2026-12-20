@@ -672,7 +672,7 @@ private fun TGComposeAISheet(store: TGStore, chat: TGChat, modern: Boolean, clos
     }
 
     // 5.0.1.1: «Telegram AI» from the send button opens the same writer as the «Ai» button; the older list of
-    // proofread, emojis and translation stays only for a message being edited, which the writer does not take.
+    // proofread, emojis and translation also offers the writer while editing.
     var writing by remember { mutableStateOf(if (input.editing == null) TGAIOptions() else null) }
     writing?.let { options ->
         TGAIWriterSheet(store, chat, modern, input, options, close)
@@ -687,7 +687,7 @@ private fun TGComposeAISheet(store: TGStore, chat: TGChat, modern: Boolean, clos
     val theme = LocalTGTheme.current
     val clipboard = LocalClipboardManager.current
     val run: (String, String) -> Unit = { mode, language ->
-        if (input.editing == null && (input.formats.isNotEmpty() || input.emoji.isNotEmpty())) {
+        if (input.editing != null || input.formats.isNotEmpty() || input.emoji.isNotEmpty()) {
             writing = TGAIOptions(proofread = mode == "proofread", emojify = mode == "emojify",
                 language = if (mode == "translate") language else "")
         } else if (!busy) {
@@ -714,7 +714,7 @@ private fun TGComposeAISheet(store: TGStore, chat: TGChat, modern: Boolean, clos
         } else listOf(store.t("Proofread") to { run("proofread", model.interfaceLanguage) },
             store.t("Add emojis") to { run("emojify", model.interfaceLanguage) },
             store.t("Translation") to { languages = true })
-            .plus(if (input.editing == null) listOf(store.t("Writing style") to { writing = TGAIOptions() }) else emptyList())
+            .plus(listOf(store.t("Writing style") to { writing = TGAIOptions() }))
         TGToolChoices(store, sheet, modern, title, choices, close, close)
         return
     }

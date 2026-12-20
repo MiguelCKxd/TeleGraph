@@ -171,7 +171,7 @@ extension TGConversation {
     }
 
     func rewriteDraft(_ input: ComposeInput, options: TGAIWriterOptions, client: TGClient) async throws -> ComposeResult? {
-        guard composeCurrent(input), input.editing == nil, writerMatches(input),
+        guard composeCurrent(input), writerMatches(input),
               !input.text.allSatisfy(\.isWhitespace), options.ready else { return nil }
         let value = try await client.bound(to: input.owner).aiWrite(
             account: .string(input.owner), text: .string(input.text), tone: .string(options.tone?.id ?? ""),
@@ -239,7 +239,7 @@ struct TGAIWriterAccess: ViewModifier {
     }
 
     @ViewBuilder private var button: some View {
-        if visible, chat.kind != "secret", conversation.editing == nil, !conversation.composerText.allSatisfy(\.isWhitespace) {
+        if (visible || conversation.editsSent), chat.kind != "secret", !conversation.composerText.allSatisfy(\.isWhitespace) {
             Button {
                 draft = conversation.composeInput(chat)
             } label: {
@@ -343,6 +343,13 @@ private struct TGAIWriterSession {
         func valid() -> Bool {
             !Task.isCancelled && current && input.editing == nil && conversation.peer == target.peer
                 && conversation.writerMatches(input) && (!sendNow || target.canSend(conversation))
+        }
+        if input.editing != nil {
+            guard !sendNow, !Task.isCancelled, current, conversation.peer == target.peer,
+                  conversation.writerMatches(input) else { return false }
+            conversation.applyComposeAI(input, result: value)
+            finish()
+            return true
         }
         guard valid() else { return false }
         // The core can still know the preference when the UI's read failed.
@@ -577,7 +584,7 @@ private struct TGAIWriter: View {
     }
 
     private var current: Bool {
-        session.current && input.editing == nil && (target == nil || conversation.peer == target?.peer)
+        session.current && (target == nil || conversation.peer == target?.peer)
     }
 
     /// Keep a short draft in the compact sheet. A multiline result or an
@@ -614,7 +621,7 @@ private struct TGAIWriter: View {
                     panels.disabled(loading)
                     if let problem { Text(problem).foregroundStyle(theme.danger) }
                 }
-                if !loading { always }
+                if !loading && input.editing == nil { always }
             }
         }
         .listStyle(.insetGrouped)
@@ -924,12 +931,14 @@ private struct TGAIWriter: View {
                 }
                 .buttonBorderShape(.capsule).modifier(TGAIPrimaryAction())
                 .accessibilityIdentifier("writer.apply")
+                if input.editing == nil {
                 Button { accept(result, sendNow: true) } label: {
                     Label(store.t("Send now"), systemImage: "paperplane.fill").labelStyle(.iconOnly).foregroundStyle(ink)
                 }
                 .buttonBorderShape(.circle).modifier(TGAIPrimaryAction())
                 .accessibilityIdentifier("writer.send")
                 .disabled(!canSend)
+                }
             } else {
                 Button { start() } label: {
                     Text(store.t("Generate")).fontWeight(.semibold).foregroundStyle(ink).frame(maxWidth: .infinity)
@@ -1040,6 +1049,7 @@ private struct TGAIWriter: View {
     }
 
     private func readPreference(_ peer: Int64) async {
+        guard input.editing == nil else { return }
         saveProblem = nil
         do {
             let value = try await session.tone("chat_style", "", values: ["peer": .number(Double(peer))])

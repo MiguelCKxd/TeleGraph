@@ -12,6 +12,13 @@ from .text_layout import cluster_ends
 from .visual_effects import canvas_text
 
 
+def _clusters(text):
+    start=0
+    for end in cluster_ends(text):
+        yield text[start:end]
+        start=end
+
+
 def rich_runs(message,links_enabled=True):
     text=message.raw_text if message.raw_text is not None else message.text
     _,emojis=entity_spans(text,getattr(message,'entities',()))
@@ -250,6 +257,7 @@ class BubbleView(tk.Canvas):
     def render(self,messages,follow=True):
         from .translated_view import presentation, toggle_original
         from .animated_emojis import animated_content
+        from .message_media import large_emoji, media_bounds, effect_trigger
         if getattr(self,'_swipe_motion',None):self._swipe_motion.cancel()
         force=bool(getattr(self,'_swipe_offset',0))
         self._swipe_photo=None
@@ -326,13 +334,18 @@ class BubbleView(tk.Canvas):
             if node is not None:self.discard_node(m.id)
             self._bindings=[]
             plain=content.raw_text if content.raw_text is not None else content.text
+            large=large_emoji(content) if not values.get('ascii_text') else None
+            bare=bool(large or m.media_kind=='sticker' and not plain)
             m_time = message_time(m, getattr(self.app, 'preferences', None) and self.app.preferences.values)
             measured=max([measure_body(part) for part in plain.splitlines()]+[measure_small(m.sender),measure_small(m_time+' ✓✓'),90])+28
             if use_bubbles and plain.strip():
                 # Room for the time and ticks after the last line, as in Telegram.
                 measured=max(measured,measure_body(plain.splitlines()[-1])+measure_small(time_and_status(m_time,m))+46)
             if translation_key: measured=max(measured,measure_small(tr(translation_label))+28)
-            if m.media: measured=max(measured,280)
+            if large:measured=max(measured,large[0]*large[1]+28)
+            if m.media:
+                proposed=media_bounds(m,max_width-author_gutter-4,False)[0]+4 if m.media_kind in ('image','video','sticker') else 280
+                measured=max(measured,proposed)
             if m.reply_to_id: measured=max(measured,260)
             if getattr(m,'forward_from',''):
                 measured=max(measured,measure_small(tr('Forwarded from {name}').format(name=self.app.text_display(m.forward_from,True)))+28)
@@ -347,7 +360,7 @@ class BubbleView(tk.Canvas):
                 self.tag_raise(label_item,pill)
                 y=bottom_edge+14
             bubble_top=y
-            if m.outgoing in bubble_palettes:
+            if m.outgoing in bubble_palettes and not bare:
                 c = bubble_palettes[m.outgoing]
                 accent = quote_accent = [c['text']]
             marker=('☑ ' if selected else '☐ ') if getattr(self.app,'selection_kind',None)=='messages' else ''
@@ -376,20 +389,28 @@ class BubbleView(tk.Canvas):
                     icon=self.create_text(x+bw-35,quote_y,text='◇',anchor='nw',font=small,fill=quote_accent[0],tags=tag)
                     self.app.canvas_emoji(self,icon,original.reply_icon_id,epoch,22)
             px=x+14; left=px; right=x+bw-14
+            body_size=large[0] if large else line
+            message_font=(family,-body_size) if large else body
+            measure_large=(lambda part:sum(body_size if not glyph.isspace() else body_size//3
+                         for glyph in _clusters(part))) if large else measure_body
             from .advanced_features import feature_enabled
             for text,url,doc in rich_runs(content,feature_enabled(self.app,'links')):
                 if doc:
-                    if px+line>right: px=left; y+=line
+                    if px+body_size>right and px>left: px=left; y+=body_size
                     item=self.create_text(px,y,text='◇',anchor='nw',fill=c['text'],font=body,tags=tag)
-                    self.interactive(item,lambda d=doc:self.app.show_document_pack(d))
-                    self.app.canvas_emoji(self,item,doc,epoch,line); px+=line; continue
-                if break_mode=='auto':chunks,px,y=layout_text_run(text,px,y,left,right,line,measure_body)
+                    play=effect_trigger(self.app,self,item,m,large[2],canvas=True) if large and large[2] else None
+                    self.interactive(item,play or (lambda d=doc:self.app.show_document_pack(d)))
+                    self.app.canvas_emoji(self,item,doc,epoch,body_size); px+=body_size; continue
+                if large or break_mode=='auto':chunks,px,y=layout_text_run(text,px,y,left,right,body_size,measure_large)
                 else:chunks,px,y=break_layout(text,px,y,left,right,line,measure_body,break_mode,break_language)
                 for tx,ty,chunk in chunks:
-                    item=canvas_text(self,tx,ty,text=chunk,anchor='nw',fill=c['text'],font=body,tags=tag)
+                    item=canvas_text(self,tx,ty,text=chunk,anchor='nw',fill=c['text'],font=message_font,tags=tag)
+                    if large and large[2]:
+                        play=effect_trigger(self.app,self,item,m,large[2],canvas=True)
+                        if play:self.interactive(item,play)
                     if url:self.itemconfigure(item,font=(family,body.cget('size'),'underline'));self.interactive(item,lambda u=url:self.app.open_link(u))
             text_line_y,text_end_x=y,px
-            y+=line+5
+            if plain or not m.media:y+=body_size+5
             after_text_y=y
             for offset,expanded in quote_controls:
                 item=canvas_text(self,x+14,y,text=control_label(expanded),anchor='nw',font=(family,10,'underline'),fill=c['text'],tags=tag)
@@ -398,10 +419,12 @@ class BubbleView(tk.Canvas):
             if m.media:
                 from .preferences import shows_preview
                 if m.media_kind in ('image','sticker','video') and shows_preview(self.app.preferences.values,m.media_kind):
-                    item=self.create_text(x+14,y+10,text=tr('Loading...'),anchor='nw',font=body,fill=c['text'],tags=tag)
-                    self.app.canvas_media(self,item,m,epoch,(int(bw-28),180))
-                    self.interactive(item,lambda msg=m:self.app.open_image_message(msg))
-                    y+=190
+                    bounds=media_bounds(m,bw-4,True)
+                    item=self.create_text(x+2,y+2,text=tr('Loading...'),anchor='nw',font=body,fill=c['text'],tags=tag)
+                    play=effect_trigger(self.app,self,item,m,canvas=True) if m.media_kind=='sticker' else None
+                    self.interactive(item,play or (lambda msg=m:self.app.open_image_message(msg)))
+                    self.app.canvas_media(self,item,m,epoch,bounds)
+                    y+=bounds[1]+4
                 else:
                     label = (tr('Join') + ' · ' if not getattr(m.media, 'missed', False) else '') + tr('Conference call') if m.media_kind == 'conference' else m.filename or tr('Attachment')
                     item=canvas_text(self,x+14,y,text=label,anchor='nw',font=body,fill=c['text'],tags=tag)
@@ -425,14 +448,14 @@ class BubbleView(tk.Canvas):
                     self.app.canvas_emoji(self,icon,value,epoch,18)
                 y+=24
             stamp=time_and_status(m_time,m)
-            if use_bubbles and y==after_text_y and plain.strip() and text_end_x+measure_small(stamp)+18<=x+bw-12:
+            if use_bubbles and not bare and y==after_text_y and plain.strip() and text_end_x+measure_small(stamp)+18<=x+bw-12:
                 # Telegram: time and ticks share the last text line when they fit.
                 canvas_text(self,x+bw-12,text_line_y+max(0,line-3-small.metrics('linespace')),text=stamp,anchor='ne',font=small,fill=c['muted'],tags=tag)
                 y+=6
             else:
                 canvas_text(self,x+bw-12,y,text=stamp,anchor='ne',font=small,fill=c['muted'],tags=tag)
                 y+=27
-            if use_bubbles or selected:
+            if use_bubbles and not bare or selected:
                 bg=self.rounded(x,bubble_top,bw,y-bubble_top,c['selected'] if m.outgoing else c['panel'],tag); self.tag_lower(bg)
                 if selected:self.itemconfigure(bg,outline=c['text'],width=2)
             if authors and last and not m.outgoing and m.sender_id is not None:

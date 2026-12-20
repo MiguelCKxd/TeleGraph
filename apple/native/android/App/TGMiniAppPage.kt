@@ -29,8 +29,13 @@ internal class TGMiniPage(
     var sending by mutableStateOf(false)
     var loading by mutableStateOf(true)
     var expanded by mutableStateOf(result.optBoolean("fullsize") || result.optBoolean("fullscreen"))
+    var fullscreen by mutableStateOf(result.optBoolean("fullscreen"))
+        private set
+    private var headerHeight = 0
+    private var statusHeight = 0
     var back by mutableStateOf(false)
     var settings by mutableStateOf(false)
+    val document = TGMiniDocument<androidx.webkit.JavaScriptReplyProxy>()
     var main by mutableStateOf<TGMiniButton?>(null)
     var secondary by mutableStateOf<TGMiniButton?>(null)
     var confirmClose by mutableStateOf(false)
@@ -50,6 +55,15 @@ internal class TGMiniPage(
     fun pressed(name: String) {
         touched()
         emit(name)
+    }
+
+    fun pressAction(name: String, button: TGMiniButton) {
+        val active = if (name == "main_button_pressed") main else secondary
+        if (active !== button || !button.enabled || sending || !apps.active(this)) return
+        val proxy = document.current ?: return
+        touched()
+        // A queued click must never reach the next document, even on the same origin.
+        proxy.postMessage(name)
     }
 
     fun requestClose() {
@@ -115,13 +129,44 @@ internal class TGMiniPage(
             .put("is_expanded", expanded).put("is_state_stable", true))
     }
 
-    // The WebView is already below the trusted header and above the keyboard and navigation bar.
-    private fun safeArea(event: String) =
-        emit(event, JSONObject().put("top", 0).put("bottom", 0).put("left", 0).put("right", 0))
+    // In fullscreen the WebView runs underneath the status bar and the floating host controls.
+    // The other edges are consumed by the container (including the IME and the navigation bar).
+    fun insets(status: Int, header: Int) {
+        if (status == statusHeight && header == headerHeight) return
+        statusHeight = status
+        headerHeight = header
+        sendInsets()
+    }
+
+    private fun sendInsets() {
+        safeArea("safe_area_changed")
+        safeArea("content_safe_area_changed")
+    }
+
+    private fun safeArea(event: String) {
+        val top = if (!fullscreen) 0 else if (event == "safe_area_changed") statusHeight else headerHeight
+        emit(event, JSONObject().put("top", top).put("bottom", 0).put("left", 0).put("right", 0))
+    }
+
+    fun fullscreen(enable: Boolean) {
+        if (enable && fullscreen) {
+            emit("fullscreen_failed", JSONObject().put("error", "ALREADY_FULLSCREEN"))
+            return
+        }
+        if (enable) expanded = true
+        fullscreen = enable
+        sendFullscreen()
+        sendInsets()
+        viewport()
+    }
+
+    private fun sendFullscreen() =
+        emit("fullscreen_changed", JSONObject().put("is_fullscreen", fullscreen).put("blur_enabled", false))
 
     /** Follow a redirect of the first load: same session and page, new origin. */
     fun land(destination: String) {
         if (destination == origin) return
+        resetControls()
         // The core writes the origin as a JSON string (json.dumps leaves «/» as it is).
         bridge = bridge.replace("\"" + origin + "\"", "\"" + destination + "\"")
         origin = destination
@@ -130,7 +175,7 @@ internal class TGMiniPage(
     fun reload() {
         val web = view ?: return
         if (!apps.active(this)) return
-        loading = true
+        resetControls()
         web.reload()
     }
 
@@ -139,11 +184,12 @@ internal class TGMiniPage(
         loading = false
         sendTheme()
         viewport()
-        safeArea("safe_area_changed")
-        safeArea("content_safe_area_changed")
+        if (fullscreen) sendFullscreen()
+        sendInsets()
     }
 
     fun resetControls() {
+        document.reset()
         loading = true
         back = false
         settings = false
@@ -169,12 +215,8 @@ internal class TGMiniPage(
             "web_app_request_safe_area" -> safeArea("safe_area_changed")
             "web_app_request_content_safe_area" -> safeArea("content_safe_area_changed")
             "web_app_expand" -> { expanded = true; viewport() }
-            "web_app_request_fullscreen" -> {
-                // Expand to the available area while keeping trusted navigation visible.
-                expanded = true
-                emit("fullscreen_failed", JSONObject().put("error", "UNSUPPORTED"))
-            }
-            "web_app_exit_fullscreen" -> emit("fullscreen_changed", JSONObject().put("is_fullscreen", false))
+            "web_app_request_fullscreen" -> fullscreen(true)
+            "web_app_exit_fullscreen" -> fullscreen(false)
             "web_app_setup_main_button" -> main = TGMiniButton.from(data)
             "web_app_setup_secondary_button" -> secondary = TGMiniButton.from(data)
             "web_app_setup_back_button" -> back = data.optBoolean("is_visible")

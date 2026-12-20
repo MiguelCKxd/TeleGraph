@@ -19,6 +19,9 @@ def decode_appearance(data):
         palette = {key: values[key] for key in PALETTE_FIELDS}
         if not all(re.fullmatch(r'#[0-9a-fA-F]{6}', value) for value in palette.values()):
             return None
+        # Older phones do not send a time preference. An explicit False is different.
+        if type(values.get('show_seconds')) is bool:
+            palette['show_seconds'] = values['show_seconds']
         palette.update(
             scale=max(.8, min(1.6, float(values.get('scale', 1)))),
             bold=values.get('bold') is True,

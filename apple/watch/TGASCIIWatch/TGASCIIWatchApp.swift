@@ -63,6 +63,7 @@ struct Look: Codable, Hashable {
     var brand_logo: LogoChoice?
     var name: String?
     var photo_previews: Bool?
+    var show_seconds: Bool?
     var scale = 1.0, bold = false, italic = false, font = "", bubbles = false
     var reduce_animations: Bool?  // absent when the phone app is older
     var language: String?  // 3.5.1: the phone app's language (absent when the phone app is older)

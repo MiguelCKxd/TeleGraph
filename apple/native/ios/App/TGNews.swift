@@ -603,6 +603,15 @@ final class TGNews: ObservableObject {
                 page.items.append(.post(post))
                 page.addDueAd()
             }
+            if value["cached"]?.bool == true {
+                page.kept = true
+                page.first = true
+                page.more = true
+                page.status = t("Showing saved news")
+                page.action = "Reintentar"
+                pages[key] = page
+                return
+            }
             let cursor = value["cursor"]?.array != nil ? value["cursor"] : nil
             // «Para ti» has no cursor; «Añadidos» stops if Telegram gives the same place again.
             page.more = value["more"]?.bool == true && (source == "for_you" || (cursor != nil && cursor != page.cursor))

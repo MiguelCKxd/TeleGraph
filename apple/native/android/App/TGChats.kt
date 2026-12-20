@@ -128,6 +128,9 @@ data class TGChat(
     val verified: Boolean = false,
     val scam: Boolean = false,
     val fake: Boolean = false,
+    val verificationIcon: String? = null,
+    val activeUsers: Long? = null,
+    val mainApp: Boolean = false,
 ) {
     val hasUnread: Boolean get() = unread > 0 || unreadMark
 
@@ -147,8 +150,9 @@ data class TGChat(
     }
 
     /** Which of the seven avatar gradients (TGChats.PALETTE), as app.js's avatarBackground(). */
-    val palette: Int get() {
-        color?.takeIf { it in PALETTE.indices }?.let { return it }
+    val palette: Int get() = palette(true)
+    fun palette(peerColors: Boolean): Int {
+        if (peerColors) color?.takeIf { it in PALETTE.indices }?.let { return it }
         val raw = if (id <= -1_000_000_000_000L) -id - 1_000_000_000_000L else kotlin.math.abs(id)
         return (raw % PALETTE.size).toInt()
     }
@@ -199,6 +203,9 @@ data class TGChat(
                 verified = item.optBoolean("verified"),
                 scam = item.optBoolean("scam"),
                 fake = item.optBoolean("fake"),
+                verificationIcon = text("bot_verification_icon").takeIf { it.toLongOrNull() != null && it != "0" },
+                activeUsers = item.optLong("bot_active_users").takeIf { it > 0 },
+                mainApp = item.optBoolean("bot_has_main_app"),
             )
         }
 
@@ -272,12 +279,8 @@ data class TGFolder(val id: Long, val title: String, val chats: Set<Long>, val p
                     val hidesTag: Boolean = false, val emoji: List<TGDraftEmoji> = emptyList(),
                     /** 4.2: the folder's icon (Telegram's emoticon) and whether it is a shared folder (a chat folder link). */
                     val icon: String = "", val shared: Boolean = false) {
-    /** The tag's short name: the title without its emoji, cut to a few letters. 5.1: worked out once per folder; every
-     *  row of the list asked for it on each change (someone typing redrew them all). */
-    val tag: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        val text = title.filter { Character.isLetterOrDigit(it) || it == ' ' || it == '-' || it == '.' }.trim()
-        if (text.length > 12) text.take(11) + "…" else text
-    }
+    // Keep the original text so custom emoji offsets still refer to the unmodified UTF-16 title.
+    val tag: String get() = title
 
     companion object {
         /** 4.0.1: the tag colours (red, orange, violet, green, cyan, blue, pink), as Telegram draws folder tags. */

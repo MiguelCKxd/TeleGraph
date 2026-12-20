@@ -39,6 +39,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -89,6 +92,9 @@ fun TGMediaPreview(
     modern: Boolean = false,
     /** 4.3: a picture of an album fills this size, cropped, instead of keeping its own shape. */
     tile: DpSize? = null,
+    /** Main chat image, excluding the two-point inset. Reply thumbnails and album tiles keep their own layout. */
+    photoHeight: Dp? = null,
+    fit: Boolean = false,
 ) {
     val theme = LocalTGTheme.current
     val context = LocalContext.current
@@ -145,7 +151,7 @@ fun TGMediaPreview(
     // size it is drawn and faded in over the preview: photos in the chat were blurry.
     val drawn = with(LocalDensity.current) { (tile?.let { maxOf(it.width, it.height) } ?: side).roundToPx() }
     val sharpUrl = remember(client, query, drawn) {
-        if (message.kind == "photo" && drawn > 420) client.resource("/media", query + mapOf("thumb" to "0", "quality" to "display")) else null
+        if ((message.kind == "photo" || message.kind == "image") && drawn > 420) client.resource("/media", query + mapOf("thumb" to "0", "quality" to "display")) else null
     }
     var sharp by remember(sharpUrl) { mutableStateOf(sharpUrl?.let { sharpCache.get(it) }) }
     if (sharpUrl != null && sharp == null && picture != null) LaunchedEffect(sharpUrl) {
@@ -159,7 +165,7 @@ fun TGMediaPreview(
         val words = "[" + (message.filename ?: message.kind.orEmpty()) + "]"
         val retry = store.t("Retry")
         Box(
-            (if (tile != null) modifier.size(tile) else modifier.mediaBox(side, ratio))
+            (if (tile != null) modifier.size(tile) else modifier.mediaBox(side, ratio, photoHeight))
                 .background(fill, if (sticker) RectangleShape else shape)
                 .clickable(onClickLabel = retry, role = androidx.compose.ui.semantics.Role.Button) { failed = false; attempt++ }
                 .semantics { contentDescription = retry },
@@ -181,7 +187,7 @@ fun TGMediaPreview(
         else -> null
     }
     Box(
-        (if (tile != null) modifier.size(tile) else modifier.mediaBox(side, ratio))
+        (if (tile != null) modifier.size(tile) else modifier.mediaBox(side, ratio, photoHeight))
             .then(if (frame == RectangleShape) Modifier else Modifier.clip(frame))
             .then(if (sticker || picture != null || moving) Modifier else Modifier.background(fill))
             .then(if (border != null && !sticker) Modifier.border(1.dp, border, frame) else Modifier)
@@ -191,8 +197,13 @@ fun TGMediaPreview(
         if (frameState != null && (moving || picture != null)) {
             Box(Modifier.matchParentSize().tgStickerFrame(frameState, picture))
         } else if (picture != null) {
-            Image(picture, null, contentScale = if (sticker) ContentScale.Fit else ContentScale.Crop, modifier = Modifier.matchParentSize())
-            sharp?.let { Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize().alpha(sharpAlpha)) }
+            if (fit) {
+                val backdrop = if (android.os.Build.VERSION.SDK_INT >= 31) Modifier.blur(20.dp) else Modifier.alpha(.25f)
+                Image(picture, null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize().then(backdrop))
+            }
+            val scale = if (sticker || fit) ContentScale.Fit else ContentScale.Crop
+            Image(picture, null, contentScale = scale, modifier = Modifier.matchParentSize())
+            sharp?.let { Image(it, null, contentScale = scale, modifier = Modifier.matchParentSize().alpha(sharpAlpha)) }
         } else if (sticker && failed) {
             Text(store.t("Media unavailable."), style = theme.small(0.85f, ink))
         } else if (!sticker) {
@@ -225,7 +236,13 @@ fun TGMediaPreview(
 /** 5.1: the preview's box: its own proportions, `side` at most on its longest side, never wider than the bubble
  *  offers and never taller than 60% of the screen (a tall photo was taller than a small phone in landscape). */
 @Composable
-private fun Modifier.mediaBox(side: Dp, ratio: Float): Modifier {
+private fun Modifier.mediaBox(side: Dp, ratio: Float, photoHeight: Dp?): Modifier {
+    if (photoHeight != null) return layout { child, constraints ->
+        val width = minOf(side.roundToPx(), constraints.maxWidth).coerceAtLeast(constraints.minWidth)
+        val height = ((photoHeight * (width / side.toPx())).roundToPx()).coerceIn(constraints.minHeight, constraints.maxHeight)
+        val photo = child.measure(Constraints.fixed(width, height))
+        layout(width, height) { photo.place(0, 0) }
+    }
     val tallest = LocalConfiguration.current.screenHeightDp.dp * 0.6f
     val widest = minOf(side * minOf(1f, ratio), maxOf(tallest, 160.dp) * ratio)
     return widthIn(max = widest).fillMaxWidth().aspectRatio(ratio)

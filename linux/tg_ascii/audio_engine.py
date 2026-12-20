@@ -17,6 +17,9 @@ class AudioJob:
     def __init__(self):
         self.stop_event = threading.Event()
         self.done = threading.Event()
+        self.paused = threading.Event()
+        self.duration = 0
+        self._seek = None
         self.error = None
         self.seconds = 0
         self.thread = None
@@ -54,14 +57,25 @@ class AudioJob:
                 if check.frames <= 0: raise ValueError(tr('The recording is empty.'))
         return self.start(capture)
 
+    def seek(self, seconds):
+        self._seek = max(0, min(self.duration, float(seconds)))
+
     def play(self, path):
         def playback():
             sd, sf = libraries()
             with sf.SoundFile(str(path)) as source:
                 if source.channels > 2 or source.samplerate > 192000:
                     raise ValueError(tr('Unsupported audio format. Save the file to open it externally.'))
+                self.duration = source.frames / source.samplerate
                 with sd.RawOutputStream(samplerate=source.samplerate, channels=source.channels, dtype='int16') as speaker:
                     while not self.stop_event.is_set():
+                        if self._seek is not None:
+                            seconds, self._seek = self._seek, None
+                            source.seek(min(source.frames, round(seconds * source.samplerate)))
+                            self.seconds = seconds
+                        if self.paused.is_set():
+                            self.stop_event.wait(.05)
+                            continue
                         block = source.buffer_read(max(1, source.samplerate // 10), dtype='int16')
                         if not block: break
                         speaker.write(block)

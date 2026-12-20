@@ -30,6 +30,8 @@ public struct TGPresentation: Equatable, Sendable {
     public var avatarScale = 1.0
     /// 5.1.1 (2): the «Archivados» row over the chat list (hidden from its own menu, as in Telegram).
     public var archiveRow = true
+    public var topGradient = false, telegramBlur = false, peerColors = true
+    public var tabStyle = "current", tabOrder = ""
     /// The preview lines of a row, chosen in «Líneas de previsualización» whatever the size (two, as in Telegram, by
     /// default): the text grows or shrinks to fit them (TGTheme.listRowTheme).
     public var listPreviewLines: Int { previewLines }
@@ -77,6 +79,11 @@ public struct TGPresentation: Equatable, Sendable {
         listScale = min(max(percent, 70), 150) / 100
         avatarScale = min(max(value["list_avatar_size"]?.double ?? 100, 70), 150) / 100
         archiveRow = flag("archive_row")
+        topGradient = value["top_gradient"]?.bool == true
+        telegramBlur = value["telegram_blur"]?.bool == true
+        peerColors = flag("peer_colors")
+        tabStyle = string("tab_style", "current")
+        tabOrder = string("tab_order", "")
         let bands = value["margin_bands"]?.string ?? "none"
         bandTop = bands == "top" || bands == "both"
         bandBottom = bands == "bottom" || bands == "both"
@@ -102,6 +109,7 @@ public struct TGTheme: Equatable, Sendable {
     public var background = Color(hex: "#08100c"), panel = Color(hex: "#0e1b13")
     public var text = Color(hex: "#8cf5a6"), muted = Color(hex: "#80a98c"), strong = Color(hex: "#bdffcd")
     public var dark = true
+    var pinnedFill: Color { Color(hex: dark ? "#1c1c1d" : "#f7f7f7") }
     public var name = "TeleGraph"
     public var scale: CGFloat = 1
     /// 5.1.1: how much a chat list row's text was grown or shrunk to fit its lines (listRowTheme); the photo and the
@@ -146,7 +154,7 @@ public struct TGTheme: Equatable, Sendable {
         (out ? outgoingLink : incomingLink) ?? fallback
     }
 
-    private static func relativeLight(_ hex: String) -> Double {
+    static func relativeLight(_ hex: String) -> Double {
         func linear(_ value: Int) -> Double {
             let c = Double(value) / 255
             return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)

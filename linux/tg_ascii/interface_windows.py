@@ -723,6 +723,9 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
             self.status.set('')
             self.update_topic_state()
             self.request_render()
+            if not self.messages and not self.thread and not self.topic_id:
+                from .desktop_greeting import sync_greeting
+                sync_greeting(self, confirmed=True)
             self.schedule_translations()
         def failed(error):
             from .auth import error_message
@@ -911,6 +914,9 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         self.update_topic_state()
 
     def render(self):
+        if getattr(self, '_greeting_card', None) is not None:
+            from .desktop_greeting import sync_greeting
+            sync_greeting(self)
         self.history.configure(spacing2=self.preferences.values.get('message_line_spacing',0))
         if not self.visible():
             return

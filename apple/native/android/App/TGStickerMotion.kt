@@ -247,3 +247,15 @@ internal fun rememberHasFrame(frame: State<ImageBitmap?>): Boolean {
 /** Photo exports need a real frame even when Telegram only supplies an outline. */
 internal suspend fun stickerFirstFrame(context: Context, url: String): ImageBitmap? =
     StickerMotion.load(context, url, 128)?.frames?.firstOrNull()
+
+/** One pass from frame zero. Skip late frames instead of slowing the effect down after a busy frame. */
+internal suspend fun playStickerEffect(context: Context, url: String, draw: (ImageBitmap) -> Unit) {
+    val loop = StickerMotion.load(context, url, 192) ?: return
+    val start = android.os.SystemClock.uptimeMillis()
+    while (currentCoroutineContext().isActive) {
+        val elapsed = android.os.SystemClock.uptimeMillis() - start
+        if (elapsed >= loop.duration) break
+        draw(loop.frames[(elapsed * loop.frames.size / loop.duration).toInt()])
+        delay((loop.duration / loop.frames.size).coerceAtLeast(16))
+    }
+}

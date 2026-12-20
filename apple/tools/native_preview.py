@@ -185,6 +185,13 @@ def _message(ident, text, minutes, *, out=False, sender='', sender_id=None, colo
                'reactions': [], 'poll': None, 'keyboard': None, 'custom_emojis': [], 'sticker_id': None,
                'comments': None, 'formats': [], 'webpage': None, 'translatable': bool(text.strip())}
     message.update(extra)
+    kind = message['kind']
+    editable = (out and not message['service'] and not message['forwarded'] and not message.get('round')
+                and kind in (None, '', 'webpage', 'image', 'photo', 'file', 'video', 'audio', 'gif'))
+    message['edit_text'] = ((message['caption'] or '') if message['visual'] else text) if editable else None
+    message['edit_media'] = ('all' if not message['album'] else kind if kind in ('audio', 'file') else 'visual'
+                             ) if editable and not message.get('voice') else None
+    message['edit_until'] = None
     return message
 
 
@@ -2654,6 +2661,8 @@ class PreviewCore:
             pack = params.get('pack')
             if pack is None:
                 return [document(ident) for ident in self.recent_stickers]
+            if pack == 'gifs':
+                return [dict(document(ident), video=True) for ident in self.recent_stickers]
             if pack == 'favourites':
                 return [document(ident) for ident in self.favourite_stickers]
             if pack == 'recent_emoji':
@@ -2661,6 +2670,18 @@ class PreviewCore:
                         {'id': None, 'emoji': '❤️', 'standard': True}, {'id': None, 'emoji': '👍', 'standard': True},
                         document('8601')]
             return [document(ident) for ident, _ in find(pack)['documents']]
+        if name == 'message_packs':
+            sets = {}
+            for ident in params['ids']:
+                pack = self.pack_of(str(ident))
+                if pack and pack['id'] not in sets:
+                    sets[pack['id']] = self.sticker_call('sticker_pack_of', {'id': ident})
+            return list(sets.values())
+        if name == 'sticker_search' and params.get('custom') == 'gifs':
+            docs = self.sticker_call('sticker_documents', {'pack': 'gifs'})
+            if params.get('offset') == 'opaque:2':
+                return {'documents': docs[2:], 'next': None}
+            return {'documents': docs[:2], 'next': 'opaque:2'}
         if name == 'sticker_search':
             query, custom = str(params.get('query') or '').strip().lower(), bool(params.get('custom'))
             offset = int(params.get('offset') or 0)
@@ -3850,7 +3871,9 @@ class PreviewCore:
                 text = str(params.get('text') or '')
             custom = _custom_spans(params.get('custom'), text)
             message['caption' if message.get('visual') else 'text'] = text
-            message.update(edited=True, edited_at=int(time.time()), custom_spans=custom,
+            if params.get('formats') is not None:
+                message['formats'] = _utf16(_format_spans(params['formats'], text), text)
+            message.update(edit_text=text, edited=True, edited_at=int(time.time()), custom_spans=custom,
                            custom_emojis=[[doc, alt] for _, _, doc, alt in custom])
             self.later(.3, lambda: self.emit('edit', {'peer': peer, 'message': copy.deepcopy(message)}))
             return True

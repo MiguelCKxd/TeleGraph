@@ -7,7 +7,7 @@ already sent with it: no request is made for them. ``message_json`` adds them to
 
 Only messages converted while the app runs carry them; the offline copy keeps the shared core's fields, so a
 chat read from it gains them with its first refresh."""
-from telethon import utils
+from telethon import types, utils
 
 
 ATTRIBUTE = 'chat_extras'
@@ -104,6 +104,11 @@ def install(backend_class):
         item = convert(self, msg)
         if item is not None:
             try:
+                # Keep the originating peer and whether a rich media type was flattened to plain text.
+                item._edit_peer = getattr(msg, 'chat_id', None)
+                media = getattr(msg, 'media', None)
+                item._uneditable = media is not None and not isinstance(media, (
+                    types.MessageMediaPhoto, types.MessageMediaDocument, types.MessageMediaWebPage, types.MessageMediaEmpty))
                 details = extras(self, msg)
                 if details:
                     setattr(item, ATTRIBUTE, details)

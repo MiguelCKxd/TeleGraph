@@ -56,7 +56,12 @@ def main():
             deadline = time.monotonic() + 30
             while not result.exists() and time.monotonic() < deadline:
                 time.sleep(.1)
+            if not result.exists():
+                raise RuntimeError("The tvOS harness stopped or failed to finish within 30 seconds.")
             data = json.loads(result.read_text())
+            if 'error' in data:
+                raise RuntimeError(data['error'])
+            assert data['large_emoji_sizing']
             assert data['passed'] == 29 and data['appearance_restored_on_new_controller']
             assert data['duplex_actions_on_loopback']
             args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -55,9 +55,22 @@ struct WatchNewsView: View {
     /// the view to the phone or the core again.
     @State private var viewedAd: String?
     @State private var left = false
+    @State private var settings = false
+    @State private var expanded = false
+    @State private var initialSettingsFor: String?
+    private struct Display: Decodable {
+        let account: String
+        let section: String?
+        let expanded: Bool?
+    }
 
     var body: some View {
         List {
+            if selected == nil && page?.ad == nil {
+                Button { settings = true } label: {
+                    Label(L("Ajustes de Noticias", "News settings"), systemImage: "gearshape")
+                }
+            }
             if loading {
                 ProgressView()
             } else if let problem {
@@ -127,7 +140,7 @@ struct WatchNewsView: View {
                         } label: {
                             VStack(alignment: .leading) {
                                 Text(post.channel).font(.headline).lineLimit(1)
-                                Text(post.text.isEmpty ? post.media : post.text).font(.caption).lineLimit(2)
+                                Text(post.text.isEmpty ? post.media : post.text).font(.caption).lineLimit(expanded ? nil : 2)
                             }
                         }
                     }
@@ -140,6 +153,24 @@ struct WatchNewsView: View {
         .privacySensitive()
         .id(step)
         .navigationTitle(L("Noticias", "News"))
+        .sheet(isPresented: $settings) {
+            WatchNewsOptions(account: page?.account) { newSection, newExpanded in
+                expanded = newExpanded
+                if section == newSection { reset() } else { section = newSection }
+            }
+        }
+        .onChange(of: engine.accountChanges) { _, _ in settings = false; reset() }
+        .task(id: page?.account) {
+            // Do not block the first page on an extra server request. A manual selection wins.
+            guard let owner = page?.account, page?.status == "ok", owner != initialSettingsFor else { return }
+            initialSettingsFor = owner
+            let current = revision
+            let request: [String: Any] = ["op": "news_options", "account": owner, "summary": true]
+            guard let result = try? await engine.request(request, as: Display.self),
+                  !Task.isCancelled, result.account == owner, current == revision, !settings else { return }
+            if let value = result.expanded { expanded = value }
+            if let key = result.section, ["added", "for_you"].contains(key) { section = key }
+        }
         // 5.1: a refresh asked for with the wrist down (the iPhone announcing new posts) runs when it is raised;
         // it used to leave the spinner on until News was opened again.
         .task(id: NewsLoad(revision: revision, active: phase == .active)) { if phase == .active && loading { await load() } }
@@ -152,7 +183,7 @@ struct WatchNewsView: View {
         .onChange(of: engine.linked) { _, _ in reset() }
         .onChange(of: phone.newsRevision) { _, _ in if !engine.own { reset() } }
         .onChange(of: phone.reachable) { _, _ in if !engine.own { reset() } }
-        .onDisappear { reset() }
+        .onDisappear { if !settings { reset() } }
     }
 
     private func refresh() {
@@ -221,6 +252,95 @@ struct WatchNewsView: View {
             }
         } catch {
             if clicked && revision == current { problem = error.localizedDescription }
+        }
+    }
+}
+
+private struct WatchNewsOptions: View {
+    private struct Category: Decodable, Identifiable {
+        let id: Int
+        let title: String
+    }
+    private struct Options: Decodable {
+        let account: String
+        var section: String?
+        var include_archived, expanded: Bool?
+        var categories: [Category]?
+        var selected: [Int]?
+    }
+    @EnvironmentObject private var engine: Engine
+    @Environment(\.scenePhase) private var phase
+    let account: String?
+    let changed: (String, Bool) -> Void
+    @State private var options: Options?
+    @State private var busy = false
+    @State private var errorText: String?
+
+    var body: some View {
+        List {
+            if let errorText {
+                Text(errorText).font(.caption)
+                Button(L("Reintentar", "Retry")) { Task { await update() } }
+            }
+            if busy { ProgressView() }
+            if let data = options {
+                Picker(L("Sección", "Section"), selection: Binding(get: { data.section ?? "added" }, set: { select("section", $0) })) {
+                    Text(L("Añadidos", "Added")).tag("added")
+                    Text(L("Para ti", "For You")).tag("for_you")
+                }
+                Toggle(L("Incluir canales archivados", "Include archived channels"), isOn: Binding(
+                    get: { data.include_archived == true }, set: { select("include_archived", $0) }))
+                Toggle(L("Vista ampliada", "Expanded"), isOn: Binding(
+                    get: { data.expanded == true }, set: { select("expanded", $0) }))
+                if let categories = data.categories, !categories.isEmpty {
+                    Section(L("Intereses", "Interests")) {
+                        ForEach(categories) { category in
+                            let ids = Set(data.selected ?? [])
+                            Toggle(category.title, isOn: Binding(get: { ids.contains(category.id) }, set: { on in
+                                let updated = on ? ids.union([category.id]) : ids.subtracting([category.id])
+                                select("selected", updated.sorted())
+                            }))
+                        }
+                    }
+                }
+            }
+        }
+        .disabled(busy)
+        .privacySensitive()
+        .navigationTitle(L("Ajustes de Noticias", "News settings"))
+        .task(id: phase == .active) {
+            if phase == .active && options == nil && !busy { await update() }
+        }
+    }
+
+    private func select(_ key: String, _ value: Any) {
+        guard !busy, phase == .active, options != nil else { return }
+        Task { await update([key: value]) }
+    }
+
+    private func update(_ changes: [String: Any]? = nil) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        errorText = nil
+        var body: [String: Any] = ["op": "news_options"]
+        let owner = options?.account ?? account
+        if let owner { body["account"] = owner }
+        if let changes { body["changes"] = changes }
+        do {
+            var answer = try await engine.request(body, as: Options.self)
+            guard !Task.isCancelled, owner == nil || owner == answer.account else { return }
+            if changes != nil, let old = options {
+                answer.section = answer.section ?? old.section
+                answer.expanded = answer.expanded ?? old.expanded
+                answer.include_archived = answer.include_archived ?? old.include_archived
+                answer.selected = answer.selected ?? old.selected
+                answer.categories = old.categories
+                changed(answer.section ?? "added", answer.expanded == true)
+            }
+            options = answer
+        } catch {
+            if !Task.isCancelled && !PhoneError.isCancellation(error) { errorText = error.localizedDescription }
         }
     }
 }

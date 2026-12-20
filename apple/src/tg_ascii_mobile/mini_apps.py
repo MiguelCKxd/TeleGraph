@@ -109,8 +109,19 @@ class _Session:
     updated: float
 
 
+def public_bot_username(user):
+    if not getattr(user, 'bot', False) or getattr(user, 'deleted', False):
+        return None
+    names = [getattr(user, 'username', None)]
+    names.extend(getattr(alias, 'username', None) for alias in getattr(user, 'usernames', None) or ()
+                 if getattr(alias, 'active', False))
+    return next((name for name in names if isinstance(name, str) and
+                 re.fullmatch('[a-zA-Z][a-zA-Z0-9_]{0,31}', name)), None)
+
+
 def _bot_name(user):
-    return '@' + user.username if getattr(user, 'username', None) else str(user.id)
+    name = public_bot_username(user)
+    return '@' + name if name else str(user.id)
 
 
 def _require_bot(user):
@@ -217,13 +228,13 @@ class MiniApps:
         return {'text': button.text if button else '', 'bot': _bot_name(user)}
 
     async def api_mini_app_open(self, account, platform, theme, peer=None, link=None, id=None, row=None,
-                                column=None, signature=None):
+                                column=None, signature=None, main=False):
         """Launch from a Telegram link, the current bot menu or an exact, revalidated message button."""
         from telethon import functions, types, utils
         from tg_ascii.peer_tools import is_secret_peer
         backend, check = self._mini_context(account)
         client = backend.client
-        if platform not in ('android', 'ios'):
+        if platform not in ('android', 'ios') and not (platform == 'web' and main is True):
             raise ValueError('Invalid mini app platform')
         params = dict(platform=platform, theme_params=_theme(theme))
         peer = int(peer) if peer is not None else None
@@ -231,7 +242,8 @@ class MiniApps:
             raise ValueError('Invalid mini app chat')
         selection = (id, row, column, signature)
         has_button = any(v is not None for v in selection)
-        if (link is not None and has_button or link is None and not peer
+        if (type(main) is not bool or main and (link is not None or has_button)
+                or link is not None and has_button or link is None and not peer
                 or has_button and any(v is None for v in selection)):
             raise ValueError('Ambiguous mini app request')
         messages = functions.messages
@@ -263,6 +275,16 @@ class MiniApps:
                     resolved.id, resolved.access_hash), **params)
             else:
                 request = messages.RequestMainWebViewRequest(target, bot, **params)
+        elif main:
+            if peer <= 0:
+                raise ValueError('Invalid bot')
+            user = _require_bot(await asyncio.wait_for(client.get_entity(types.PeerUser(peer)), LOOKUP_TIMEOUT))
+            check()
+            if user.id != peer or not getattr(user, 'bot_has_main_app', False):
+                raise ValueError('Missing main app')
+            bot = utils.get_input_user(user)
+            target = utils.get_input_peer(user)
+            request = messages.RequestMainWebViewRequest(target, bot, **params)
         elif has_button:
             user, bot, url, text = await asyncio.wait_for(_button(client, peer, *selection, self.restriction), 25)
             check()
@@ -298,7 +320,7 @@ class MiniApps:
         token = secrets.token_urlsafe(24)
         sessions[token] = _Session(account, backend, bot, target, answer.query_id, text, now)
         return dict(session=token, url=answer.url, title=title or utils.get_display_name(user) or _bot_name(user),
-                    bot=_bot_name(user), simple=text is not None, fullsize=bool(answer.fullsize),
+                    bot=_bot_name(user), verified=bool(getattr(user, "verified", False)), simple=text is not None, fullsize=bool(answer.fullsize),
                     fullscreen=bool(answer.fullscreen), bridge=_BRIDGE.replace('__ORIGIN__', json.dumps(origin)))
 
     async def api_mini_app_session(self, account, session, action, data=None):

@@ -14,14 +14,15 @@ async def catalog(backend):
     return sorted(getattr(result,'wallpapers',[]) or [],key=lambda item:not getattr(item,'default',False))
 
 
-async def wallpaper_file(backend, wallpaper, directory):
+async def wallpaper_file(backend, wallpaper, directory, *, with_source=False):
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
     target=directory/f'telegram-wallpaper-{wallpaper.id}.jpg'
     doc=getattr(wallpaper,'document',None);path=None
     if doc:
         if getattr(doc,'size',0)>12*1024*1024:raise ValueError(tr('Image is too large'))
         path=await backend.download_media(doc,directory/f'telegram-wallpaper-{wallpaper.id}.source')
-    return await asyncio.to_thread(render_wallpaper,wallpaper,path,target)
+    rendered = await asyncio.to_thread(render_wallpaper,wallpaper,path,target)
+    return (rendered, path) if with_source else rendered
 
 
 def selected_default(app, account):
@@ -47,10 +48,11 @@ def open_gallery(app, on_choose=None, enabled=None):
     body=scrollable(frame);grid=FlowFrame(body);grid.pack(fill='x')
     footer=FlowFrame(frame);footer.pack(fill='x',pady=5)
     records=[];page=[0];generation=[0];slots=asyncio.Semaphore(2)
-    def select(path):
+    def select(record, path, source):
         if not valid():return
-        preview,content=app.dialog('Preview and edit','540x560')
-        image=app.load_photo(path,(400,380));label=ttk.Label(content,image=image or '');label.image=image;label.pack(fill='both',expand=True)
+        pattern = source is not None and getattr(record, 'pattern', False)
+        preview,content=app.dialog('Preview and edit','540x660' if pattern else '540x560')
+        image=app.load_photo(path,(400,310 if pattern else 380));label=ttk.Label(content,image=image or '');label.image=image;label.pack(fill='both',expand=True)
         ttk.Label(content,text=tr('All chats in this app') if on_choose is None else tr('Chat background'),wraplength=440).pack(fill='x')
         def apply():
             if not valid():return
@@ -64,7 +66,14 @@ def open_gallery(app, on_choose=None, enabled=None):
                 except OSError as exc:app.show_error(exc);return
                 app.wallpapers=updated;app.refresh_wallpaper()
             preview.destroy();window.destroy()
-        ttk.Button(content,text=tr('Apply'),command=apply).pack(fill='x',pady=8)
+        confirm = ttk.Button(content, text=tr('Apply'), command=apply)
+        if pattern:
+            from .pattern_editor import PatternEditor
+            def ready(result):
+                nonlocal path
+                path = result
+            PatternEditor(app, preview, content, label, confirm, record, source, ready)
+        confirm.pack(fill='x',pady=8)
     def render():
         if not valid():return
         requests.reset()  # Retire downloads of the page the user just left.
@@ -73,10 +82,11 @@ def open_gallery(app, on_choose=None, enabled=None):
         for record in records[page[0]:page[0]+12]:
             button=ttk.Button(grid,text=tr('Loading...'),state='disabled');button.pack(side='left',padx=4,pady=4)
             async def fetch(record=record):
-                async with slots:return await wallpaper_file(backend,record,app.preview_dir/f'{account}-wallpapers')
-            def loaded(path,button=button,epoch=epoch):
+                async with slots:return await wallpaper_file(backend,record,app.preview_dir/f'{account}-wallpapers',with_source=True)
+            def loaded(result,button=button,epoch=epoch,record=record):
                 if not valid() or epoch!=generation[0] or not button.winfo_exists():return
-                button.image=app.load_photo(path,(128,160));button.configure(image=button.image or '',text='',command=lambda:select(path),state='normal')
+                path, source = result
+                button.image=app.load_photo(path,(128,160));button.configure(image=button.image or '',text='',command=lambda:select(record,path,source),state='normal')
             def failed(exc,button=button,epoch=epoch):
                 if valid() and epoch==generation[0] and button.winfo_exists():
                     button.configure(text=tr('Unavailable'));status.set(str(exc))

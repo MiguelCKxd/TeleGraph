@@ -40,6 +40,9 @@ struct ChatListView: View {
                                     .foregroundStyle(Theme.background).padding(.horizontal, 4).background(Theme.text)
                             }
                         }
+                        if let audience = chat.audience {
+                            Text(audience).font(Theme.mono(10)).foregroundStyle(Theme.muted).privacySensitive()
+                        }
                         if !chat.preview.isEmpty {
                             Text(chat.preview).font(Theme.mono(11)).foregroundStyle(Theme.muted).lineLimit(2)
                                 .privacySensitive()  // 5.1: hidden with the wrist down (Always On)
@@ -47,8 +50,11 @@ struct ChatListView: View {
                     }
                     // 5.1: VoiceOver says what the number is.
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel([chat.name, chat.unread > 0 ? "\(chat.unread) " + L("sin leer", "unread") : "", chat.preview]
+                    .accessibilityLabel([chat.name, chat.audience ?? "", chat.unread > 0 ? "\(chat.unread) " + L("sin leer", "unread") : "", chat.preview]
                         .filter { !$0.isEmpty }.joined(separator: ", "))
+                }
+                .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                    if chat.bot_has_main_app == true { WatchBotButton(chat: chat) }
                 }
                 .swipeActions {
                     if chat.pinned == true && chat.kind != "secret" {
@@ -322,6 +328,10 @@ struct ChatView: View {
     var body: some View {
         ScrollViewReader { proxy in
             List {
+                if let audience = chat.audience {
+                    Text(audience).font(Theme.mono(11)).foregroundStyle(Theme.muted).privacySensitive()
+                }
+                if chat.bot_has_main_app == true && topic == nil { WatchBotButton(chat: chat) }
                 if chat.kind == "user" || isSecret {
                     NavigationLink(L("Tarjeta de contacto", "Contact card")) { WatchContactCard(chat: chat) }
                 }
@@ -372,11 +382,18 @@ struct ChatView: View {
                         Text(L("Cargando...", "Loading...")).font(Theme.mono(11)).foregroundStyle(Theme.muted)
                     }
                     .listRowBackground(Color.clear)
-                } else if loaded && messages.isEmpty && problem == nil {
-                    Text(L("No hay mensajes.", "No messages yet.")).font(Theme.mono(11)).foregroundStyle(Theme.muted)
+                } else if loaded && messages.isEmpty && problem == nil && pending.isEmpty {
+                    if chat.kind == "user" && chat.id > 0 && topic == nil && chat.account != nil {
+                        WatchGreeting(chat: chat) { await load(quiet: true) }
+                            .id("greeting")
+                    } else {
+                        Text(L("No hay mensajes.", "No messages yet.")).font(Theme.mono(11)).foregroundStyle(Theme.muted)
+                    }
                 }
                 ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                     let group = chat.kind == "group" && !message.out
+                    let size = translations[String(message.id)] == nil ? message.emojiSize : nil
+                    let clock = message.clock(seconds: appearance.look.show_seconds)
                     let first = !group || !message.joins(index > 0 ? messages[index - 1] : nil)
                     let last = group && (index == messages.count - 1 || !messages[index + 1].joins(message))
                     HStack(alignment: .bottom, spacing: 4) {
@@ -389,15 +406,18 @@ struct ChatView: View {
                         if first {
                             Text(message.sender).font(Theme.mono(10, bold: group)).foregroundStyle(Theme.muted)
                         }
-                        if !appearance.look.bubbles { Text(message.time).font(Theme.mono(9)).foregroundStyle(Theme.muted) }
+                        if !appearance.look.bubbles { Text(clock).font(Theme.mono(9)).foregroundStyle(Theme.muted) }
+                        if !isSecret, appearance.look.photo_previews != false, message.preview_kind != nil {
+                            WatchMessagePreview(chat: chat, message: message).id(message.edited_at)
+                        }
                         Text(translations[String(message.id)] ?? message.text)
-                            .font(Theme.mono(13)).foregroundStyle(message.out ? Theme.strong : Theme.text)
+                            .font(size.map { .system(size: $0) } ?? Theme.mono(13)).foregroundStyle(message.out ? Theme.strong : Theme.text)
                             .privacySensitive()  // 5.1: hidden with the wrist down (Always On)
                             // 5.1: VoiceOver opens the details too (the row's tap gesture is invisible to it).
                             .accessibilityAddTraits(.isButton)
                             .accessibilityAction { readDetails = nil; selectedMessage = message }
                         if appearance.look.bubbles {
-                            Text(message.time + (message.out ? (message.read == true ? "  ✓✓" : "  ✓") : ""))
+                            Text(clock + (message.out ? (message.read == true ? "  ✓✓" : "  ✓") : ""))
                                 .font(Theme.mono(9)).foregroundStyle(Theme.muted)
                         }
                         if !isSecret {
@@ -415,7 +435,7 @@ struct ChatView: View {
                     }
                     .contentShape(Rectangle())
                     .onTapGesture { readDetails = nil; selectedMessage = message }
-                    .listRowBackground(appearance.look.bubbles ? Theme.panel : Color.clear)
+                    .listRowBackground(appearance.look.bubbles && size == nil && message.preview_kind != "sticker" ? Theme.panel : Color.clear)
                     .id(message.id)
                 }
                 ForEach(pending) { item in
@@ -466,7 +486,13 @@ struct ChatView: View {
                     } else if let time = readDetails?.timestamp ?? readDetails?.readers?.first?.date {
                         Text(L("Leído", "Read") + " · " + dateString(time))
                     }
-                    Text(message.text)
+                    Text(message.text).privacySensitive()
+                    if !isSecret && message.editable == true {
+                        WatchMessageEditor(chat: chat, message: message) {
+                            selectedMessage = nil
+                            await load(quiet: true)
+                        }
+                    }
                 }
                 .task(id: message.id) {
                     guard !isSecret, message.out else { return }
@@ -512,7 +538,12 @@ struct ChatView: View {
         opened = true
         // After the list has laid out the messages: open at the latest one.
         try? await Task.sleep(nanoseconds: 200_000_000)
-        withAnimation(nil) { proxy.scrollTo("composer", anchor: .bottom) }
+        guard !Task.isCancelled else { return }
+        if loaded && messages.isEmpty && problem == nil && chat.kind == "user" && chat.id > 0 && topic == nil && chat.account != nil {
+            proxy.scrollTo("greeting", anchor: .top)
+        } else {
+            withAnimation(nil) { proxy.scrollTo("composer", anchor: .bottom) }
+        }
     }
 
     /// New messages appear without leaving the chat; the end follows them only when it was on screen.
@@ -526,7 +557,7 @@ struct ChatView: View {
     }
 
     private func dateString(_ timestamp: Double) -> String {
-        Date(timeIntervalSince1970: timestamp).formatted(date: .abbreviated, time: .shortened)
+        Date(timeIntervalSince1970: timestamp).formatted(date: .abbreviated, time: appearance.look.show_seconds == true ? .standard : .shortened)
     }
 
     private func senderAvatar(_ message: MessageItem) -> some View {
@@ -564,7 +595,8 @@ struct ChatView: View {
             let latest = try await engine.request(chat.request("messages", topic: topic), as: [MessageItem].self)
             guard current == generation else { return }  // a newer request answers instead
             let oldest = latest.first?.id ?? Int64.max
-            let merged = messages.filter { $0.id < oldest } + latest
+            // A successful empty history invalidates older cached messages. Transport errors are handled below.
+            let merged = latest.isEmpty ? [] : messages.filter { $0.id < oldest } + latest
             problem = nil
             // 5.1: an unchanged page is neither drawn nor written again (every 15 s while the chat is open).
             if merged != messages {
@@ -823,6 +855,191 @@ struct WatchVoiceView: View {
         } catch {
             try? FileManager.default.removeItem(at: file.url)
             problem = error.localizedDescription
+        }
+    }
+}
+
+/// A preview is requested only for a visible row, never saved in WatchCache.
+private struct WatchMessagePreview: View {
+    @EnvironmentObject var engine: Engine
+    @Environment(\.scenePhase) private var phase
+    let chat: ChatItem
+    let message: MessageItem
+    @State private var image: UIImage?
+
+    var body: some View {
+        VStack {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: message.preview_kind == "sticker" ? 100 : 150)
+                    .clipShape(RoundedRectangle(cornerRadius: message.preview_kind == "sticker" ? 0 : 9))
+                    .privacySensitive()
+            }
+        }
+        .task(id: phase == .active) {
+            guard phase == .active, image == nil, !Task.isCancelled else { return }
+            let request = chat.request("message_thumbnail", parameters: ["id": message.id])
+            guard let answer = try? await engine.request(request, as: SenderPortrait.self),
+                  let data = answer.image, !Task.isCancelled else { return }
+            image = UIImage(data: data)
+        }
+    }
+}
+
+private struct WatchMessageEditor: View {
+    @EnvironmentObject var engine: Engine
+    let chat: ChatItem
+    let message: MessageItem
+    let saved: () async -> Void
+    @State private var draft = ""
+    @State private var editing = false
+    @State private var busy = false
+    @State private var error: String?
+
+    private var original: String { message.edit_caption ?? message.text }
+
+    var body: some View {
+        if editing {
+            TextField(L("Mensaje", "Message"), text: $draft).privacySensitive().disabled(busy)
+            if let error { Text(error).font(.caption2) }
+            Button(L("Guardar", "Save")) {
+                let text = draft
+                busy = true
+                Task {
+                    defer { busy = false }
+                    do {
+                        let request = chat.request("message_edit", parameters: ["id": message.id, "original": original, "text": text])
+                        let answer = try await engine.request(request, as: [String: Bool].self)
+                        if answer["ok"] == true { await saved() }
+                    } catch { self.error = error.localizedDescription }
+                }
+            }
+            .disabled(busy || draft == original || (message.edit_caption == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+            Button(L("Cancelar", "Cancel")) { editing = false }.disabled(busy)
+        } else {
+            Button(L("Editar", "Edit")) { draft = original; error = nil; editing = true }
+        }
+    }
+}
+
+/// Resolve the bot on the active account. Only a public t.me link may leave the watch.
+private struct WatchBotButton: View {
+    private struct Bot: Decodable { let username: String? }
+    @EnvironmentObject private var engine: Engine
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var phase
+    let chat: ChatItem
+    @State private var busy = false
+    @State private var failure: String?
+
+    var body: some View {
+        Button {
+            guard !busy, chat.account != nil else { return }
+            busy = true
+            Task {
+                defer { busy = false }
+                do {
+                    let result = try await engine.request(chat.request("bot_link"), as: Bot.self)
+                    guard phase == .active, !Task.isCancelled else { return }
+                    guard let user = result.username, user.range(of: "^[A-Za-z][A-Za-z0-9_]{0,31}$", options: .regularExpression) != nil,
+                          let url = URL(string: "https://t.me/\(user)?startapp") else {
+                        failure = L("No disponible", "Unavailable")
+                        return
+                    }
+                    openURL(url)
+                } catch {
+                    if !PhoneError.isCancellation(error) { failure = error.localizedDescription }
+                }
+            }
+        } label: {
+            Label(L("Abrir en Telegram", "Open in Telegram"), systemImage: "arrow.up.right.square")
+        }
+        .disabled(busy || chat.account == nil)
+        .alert(L("Miniaplicación", "Mini app"), isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button(L("Cerrar", "Close")) { failure = nil }
+        } message: { Text(failure ?? "") }
+    }
+}
+
+private struct WatchGreeting: View {
+    private struct Intro: Decodable {
+        let title, description, emoji, token: String?
+        let image: Data?
+    }
+    @EnvironmentObject private var engine: Engine
+    @EnvironmentObject private var appearance: Appearance
+    @Environment(\.scenePhase) private var phase
+    let chat: ChatItem
+    let refresh: () async -> Void
+    @State private var intro: Intro?
+    @State private var art: UIImage?
+    @State private var sending = false
+    @State private var problem: String?
+    @State private var attempt = 0
+
+    var body: some View {
+        VStack(spacing: 4) {
+            if let intro {
+                let title = intro.title ?? ""
+                Text(title.isEmpty ? L("No hay mensajes.", "No messages yet.") : title).font(.headline)
+                if let description = intro.description, !description.isEmpty {
+                    Text(description).font(.caption)
+                } else if intro.token != nil {
+                    Text(L("Envía un mensaje o toca el sticker", "Send a message or tap the sticker")).font(.caption)
+                }
+                if let token = intro.token {
+                    Button { send(token) } label: { sticker(intro) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L("Enviar", "Send") + " " + (intro.emoji ?? "👋"))
+                        .disabled(sending || phase != .active)
+                } else if intro.emoji != nil { sticker(intro) }
+            } else if let problem {
+                Text(problem).font(.caption)
+                Button(L("Reintentar", "Retry")) { self.problem = nil; attempt += 1 }
+            } else {
+                ProgressView()
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .privacySensitive()
+        .task(id: phase == .active ? attempt : -1) {
+            guard phase == .active, intro == nil, !sending, problem == nil else { return }
+            do {
+                let request = chat.request("greeting", parameters: ["thumbnail": appearance.look.photo_previews != false])
+                let data = try await engine.request(request, as: Intro.self)
+                guard !Task.isCancelled else { return }
+                art = data.image.flatMap { UIImage(data: $0) }
+                intro = data
+            } catch {
+                if !Task.isCancelled && !PhoneError.isCancellation(error) { problem = error.localizedDescription }
+            }
+        }
+    }
+
+    @ViewBuilder private func sticker(_ greeting: Intro) -> some View {
+        if let art {
+            Image(uiImage: art).resizable().scaledToFit().frame(maxHeight: 92)
+        } else if let emoji = greeting.emoji {
+            Text(emoji).font(.system(size: 48))
+        }
+    }
+
+    private func send(_ token: String) {
+        guard !sending, phase == .active, intro?.token == token else { return }
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                let request = chat.request("send_greeting", parameters: ["token": token])
+                let result = try await engine.request(request, as: [String: Bool].self)
+                if result["ok"] != true { problem = L("No disponible", "Unavailable") }
+            } catch { problem = error.localizedDescription }
+            // Never resend an ambiguous request. Recheck the history before offering a fresh greeting.
+            intro = nil
+            art = nil
+            await refresh()
+            attempt += 1
         }
     }
 }

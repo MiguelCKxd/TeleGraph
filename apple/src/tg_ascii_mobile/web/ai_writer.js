@@ -3,7 +3,7 @@
 // The existing compose_ai actions stay separate.
 function createAIWriter() {
   const available = field => field?.isConnected && state.open && !state.locked && !unavailableWindow()
-    && state.open.chat?.kind !== 'secret' && !state.open.sending && !state.editing && !field.readOnly;
+    && state.open.chat?.kind !== 'secret' && !state.open.sending && (!state.editing || state.editing.edit_text != null) && !field.readOnly;
   const canWrite = field => available(field) && field.value.trim().length > 0;
 
   // scrollHeight counts soft wraps too. The shortcut occupies the free space
@@ -123,6 +123,7 @@ function createAIWriter() {
     NO_RETRY.add('ai_write');
     const {account, accountRevision, open} = state;
     const peer = composerPeer(), chatPeer = open.peer, topic = open.topic?.id;
+    const editing = state.editing;
     const draft = draftContents(peer, field.value);
     const original = {...draft, formats: null, draft_formats: draft.formats};
     const layer = document.getElementById('sheet-layer');
@@ -136,7 +137,7 @@ function createAIWriter() {
     panel.append(heading, body, notice, actions);
     const controller = new AbortController();
     const current = () => state.account === account && state.accountRevision === accountRevision
-      && state.open === open && open.peer === chatPeer && open.topic?.id === topic
+      && state.open === open && state.editing === editing && open.peer === chatPeer && open.topic?.id === topic
       && available(field) && composerPeer() === peer && document.getElementById('field') === field;
     const active = () => current() && currentSheetPanel === panel && !layer.hidden;
     function unchanged() {
@@ -198,6 +199,7 @@ function createAIWriter() {
     function apply(value, submit) {
       if (!value || !unchanged() || (submit && state.uploading)) return;
       // Captions go through send_files, which has no automatic rewrite.
+      if (editing) return replaceDraft(value);
       if (draft.files.length) return replaceDraft(value, submit);
       // The core knows the current style even when the editor's initial
       // read failed or became stale. The quick actions need no extra read.
@@ -385,7 +387,8 @@ function createAIWriter() {
         refresh();
       };
       const submit = tool(t('Send now'), 'M3 11 21 3l-5 18-5-7-8-3zm8 3L21 3', () => apply(result, send));
-      submit.disabled = !!state.uploading;
+      submit.disabled = !!state.uploading || !!editing;
+      submit.hidden = !!editing;
       const [sourceBox, diffBox, resultBox] = panels();
       const copyTool = text => tool(t('Copy'), 'M9 8h11v13H9zM5 16H3V3h11v2', () => { if (active()) copy(text); });
       sourceBox.firstChild.append(copyTool(draft.text));
@@ -401,7 +404,7 @@ function createAIWriter() {
         custom && toneTools(selected),
         sourceBox,
         result && h('div', {class: 'ai-writer-result'}, diffBox, resultBox),
-        alwaysUse(),
+        !editing && alwaysUse(),
         (!catalog.title_max || !savedStyle) && button(t('Reintentar'), load),
       ], ...(result ? [button(t('Apply'), () => apply(result), 'primary'), submit] : [generate]));
       refresh();

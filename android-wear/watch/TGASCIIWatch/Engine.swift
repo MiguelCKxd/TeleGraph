@@ -123,7 +123,7 @@ final class Engine: ObservableObject {
     /// (switched on the iPhone, or the watch's own account linked again); the open chats close.
     @Published private(set) var accountChanges = 0
 
-    func request<T: Decodable>(_ body: [String: Any], as type: T.Type) async throws -> T {
+    func request<T: Decodable & Sendable>(_ body: [String: Any], as type: T.Type) async throws -> T {
         let local = own
         let result: T
         do {

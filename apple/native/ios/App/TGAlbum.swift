@@ -227,8 +227,8 @@ struct TGAlbumFiles<File: View>: View {
     }
 }
 
-/// 4.3: a small button that puts the keyboard away. The iPhone's keyboard has no key for it (the iPad's
-/// does), so while it is up a small circle floats just over the end of the writing bar, and it goes when the keyboard does.
+/// iPhone and iPad share the same keyboard dismissal control. In a short landscape chat the button
+/// takes a slot at the end of the line, so the pinned bar and the keyboard cannot squeeze the field out.
 /// 5.1: it has a band of its own over the bar while the keyboard is up: floating over the chat it covered the
 /// «Bajar» button and the last message's time and ticks. The chat's messages and «Bajar» sit above the band.
 /// 5.1: also the composer's held voice recording (TGVoiceHold): its strip over the bar's row and its lock.
@@ -236,26 +236,33 @@ struct TGAlbumFiles<File: View>: View {
 struct TGKeyboardDismiss: ViewModifier {
     @ObservedObject var store: TGStore
     @Binding var focused: Bool
+    let peer: Int64
+    @Environment(\.tgComposerFocus) private var transfer
+    @State private var key = UUID()
+    @State private var overlap: CGFloat = 0
     let modern: Bool
     @Environment(\.tgTheme) private var theme
-    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.verticalSizeClass) private var height
     @Environment(\.layoutDirection) private var direction
     @Environment(\.scenePhase) private var scenePhase
     @State private var hold = TGVoiceHold()
 
     static let side: CGFloat = 30
 
-    private var showing: Bool { focused && width != .regular && !hold.active }
+    private var showing: Bool { focused && !TGMac.running && !hold.active }
+    private var inline: Bool { height == .compact }
 
     func body(content: Content) -> some View {
         content
             .environment(hold)
             .overlay { recording }
             // Only the band animates, so the keyboard moving the bar is not fought by an animation of the whole bar.
-            .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.18)) { $0.padding(.top, showing ? Self.side + 8 : 0) }
-            .overlay(alignment: .topTrailing) {
+            .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                $0.padding(.top, showing && !inline ? Self.side + 8 : 0)
+                    .padding(.trailing, showing && inline ? 44 : 0)
+            }
+            .overlay(alignment: inline ? .bottomTrailing : .topTrailing) {
                 ZStack {
-                    // The iPad's keyboard has its own key.
                     if showing {
                         Button {
                             focused = false
@@ -275,8 +282,10 @@ struct TGKeyboardDismiss: ViewModifier {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .padding(.trailing, modern ? 14 : theme.emLength(0.4))
-                        .padding(.top, 4)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                        .padding(.trailing, inline ? 0 : (modern ? 7 : 0))
+                        .padding(.bottom, inline ? 6 : 0)
                         .transition(.opacity)
                         .accessibilityLabel(store.t("Hide keyboard"))
                     }
@@ -285,7 +294,29 @@ struct TGKeyboardDismiss: ViewModifier {
             }
             .onChange(of: scenePhase) { _, phase in if phase == .background { hold.cancel() } }
             .onChange(of: store.locked) { _, locked in if locked { hold.cancel() } }
-            .onDisappear { hold.cancel() }
+            .padding(.bottom, focused ? overlap : 0)
+            .background {
+                if focused && !TGMac.running {
+                    TGKeyboardBoundary(extra: $overlap).allowsHitTesting(false)
+                }
+            }
+            .onChange(of: focused) { _, value in
+                if value { transfer?.editing = (key, store.revision, peer) }
+                else {
+                    overlap = 0
+                    if transfer?.editing?.0 == key { transfer?.editing = nil }
+                }
+            }
+            .task {
+                if transfer?.consume(store.revision, peer) == true, !store.locked {
+                    await Task.yield()
+                    if !Task.isCancelled { focused = true }
+                }
+            }
+            .onDisappear {
+                if transfer?.editing?.0 == key { transfer?.editing = nil }
+                hold.cancel()
+            }
     }
 
     /// The strip over the row, from the bar's start to the microphone, and the lock above the microphone.

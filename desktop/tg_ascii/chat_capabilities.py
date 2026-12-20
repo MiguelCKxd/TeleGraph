@@ -117,8 +117,13 @@ class ChatCapabilities:
         if action in ('edit', 'edit_message', 'edit_article', 'edit_checklist'):
             if service or getattr(message, 'via_bot_id', None) or getattr(message, 'fwd_from', None) or _true(message, 'forwarded'): return False
             if not (own_edit or self.kind == 'channel' and admin_edit): return False
-            if action in ('edit', 'edit_message') and kind in ('poll', 'checklist', 'location', 'contact', 'gift', 'article', 'sticker', 'voice', 'video_note'):
-                return False
+            if action in ('edit', 'edit_message'):
+                if (self.kind == 'secret' or kind not in ('', None, 'webpage', 'image', 'photo', 'video', 'audio', 'file', 'gif')
+                        or getattr(media, 'ttl_seconds', None) or getattr(message, '_uneditable', False)):
+                    return False
+                attributes = getattr(getattr(media, 'document', None), 'attributes', ())
+                if any(isinstance(a, t.DocumentAttributeSticker) or getattr(a, 'round_message', False) for a in attributes):
+                    return False
             if action == 'edit_article' and (kind != 'article' or not outgoing): return False
             if action == 'edit_checklist' and (kind != 'checklist' or not outgoing or not self.premium): return False
             unlimited = self.kind == 'self' or self.kind == 'channel' or self.kind == 'group' and (self.creator or _true(admin, 'pin_messages'))
@@ -275,3 +280,22 @@ class MessageCapabilities:
     message: object = field(repr=False, compare=False)
 
     def allows(self, action): return self.chat.allows_message(action, self.message)
+
+def edit_file_types(capabilities, message):
+    """Album members may only be replaced by a compatible member. Voice notes keep their original audio."""
+    document = getattr(getattr(message, 'media', None), 'document', None)
+    if any(getattr(attr, 'voice', False) for attr in getattr(document, 'attributes', ())):
+        return ()
+    allowed = []
+    grouped = getattr(message, 'grouped_id', None) is not None
+    kind = getattr(message, 'media_kind', '')
+    if not grouped or kind in ('image', 'photo', 'video'):
+        if capabilities.allows('send_photos'):
+            allowed.append(('Foto', '*.jpg *.jpeg *.png *.webp *.heic'))
+        if capabilities.allows('send_videos'):
+            allowed.append(('Vídeo', '*.mp4 *.mov *.m4v *.webm'))
+    if (not grouped or kind == 'audio') and capabilities.allows('send_audios'):
+        allowed.append(('Archivo de audio', '*.mp3 *.m4a *.ogg *.flac *.wav *.aac'))
+    if (not grouped or kind == 'file') and capabilities.allows('send_docs'):
+        allowed.append(('Archivo', '*'))
+    return tuple(allowed)

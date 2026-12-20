@@ -246,16 +246,20 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, channel:
                 else Box(Modifier.onGloballyPositioned { photoBounds = it.boundsInRoot() }) { TGModernChatAvatar(store, channel, 40.dp) }
                 Spacer(Modifier.size(10.dp))
                 Column(if (glassChat) Modifier.weight(1f, fill = false) else Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (comments == null && shownTopic == null) TGVerificationIcon(store, chat.verificationIcon)
                     TGInlineLabel(store, if (comments != null) store.t("Comments") else shownTopic?.title ?: if (chat.isSelf) store.t("Saved Messages") else chat.name,
                         chat.nameEmoji, if (comments == null && shownTopic == null) chat.emojiStatus else null,
                         modifier = Modifier.semantics { heading() }, style = theme.style(TGTextStyle.HEADLINE, bold = true,
                             color = if (comments == null && shownTopic == null && !chat.isSelf)
-                                chat.peerStyle.nameColor(theme.dark) ?: theme.strong else theme.strong), maxLines = tgReadableLines(),
+                                theme.peer(chat.peerStyle).nameColor(theme.dark) ?: theme.strong else theme.strong), maxLines = tgReadableLines(),
                         overflow = TextOverflow.Ellipsis)
+                    }
                     val status = when {
                         comments != null || shownTopic != null -> channel.name
                         typing -> store.t("Typing…")
-                        !conversation?.status.isNullOrEmpty() -> conversation!!.status
+                        chat.activeUsers != null -> store.botAudience(chat.activeUsers)
+                    !conversation?.status.isNullOrEmpty() -> conversation!!.status
                         chat.online -> store.t("Online")
                         // 5.1: an empty line of the same height until the core's header says there is none: the
                         // header grew (and the chat moved down) when the status came.
@@ -379,7 +383,7 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, channel:
                 conversation.openFailed && lines.size == 0 -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     TGHistoryEdge(store.t("Retry"), busy = false) { store.conversation.retryOpen() }
                 }
-                lines.size == 0 -> TGEmpty(store.t("No hay mensajes en este chat."))
+                lines.size == 0 -> TGEmptyConversation(store, chat, conversation)
                 else -> TGRecomposeScope {
                     TGLoadOlder(store, list, lines.size)
                     val fadeNewest = TGFollowNewest(list, lines.key(0), conversation.focusRevision)
@@ -673,20 +677,23 @@ private fun TGModernMessageView(
         }
         return
     }
-    val author = store.peerPalette.apply(message.authorStyle(chat))
+    val author = theme.peer(store.peerPalette.apply(message.authorStyle(chat)))
     val round = message.round || message.kind == "round"
-    val filled = theme.bubbles && message.out && !round
+    val photo = tgPhotoGeometry(store, message)
+    val overlayTime = photo != null && theme.bubbles && shown.body.isEmpty() && message.keyboard.isEmpty()
+    val emoji = remember(message.body, message.formats, message.kind, message.emoji) { message.largeEmoji() }
+    val effect = rememberMessageEffect(store, chat.id, message, emoji)
+    val bare = round || emoji != null || message.kind == "sticker" && message.body.isEmpty()
+    val filled = theme.bubbles && message.out && !bare
     // «Color de burbujas …» with black or white over it, or Moderno's own: mine in the accent.
-    val chosen = (if (message.out) theme.bubbleOut else theme.bubbleIn)?.takeIf { theme.bubbles && !round }
-    val ink = (if (theme.bubbles && !round) theme.bubbleInk(message.out) else null) ?: if (filled) theme.background else theme.text
+    val chosen = (if (message.out) theme.bubbleOut else theme.bubbleIn)?.takeIf { theme.bubbles && !bare }
+    val ink = (if (theme.bubbles && !bare) theme.bubbleInk(message.out) else null) ?: if (filled) theme.background else theme.text
     val tinted = filled || chosen != null
     val accent = if (message.out) theme.chatColors?.outbox else theme.chatColors?.accent
     val quiet = if (tinted) accent ?: ink.copy(alpha = 0.72f) else theme.muted
-    // A sticker on its own goes without a bubble, as in the system's chat apps.
-    val bare = round || message.kind == "sticker" && message.body.isEmpty() && message.replyTo == null && message.forwarded == null
     Box(modifier.fillMaxWidth(), contentAlignment = if (message.out && theme.bubbles) Alignment.CenterEnd else Alignment.CenterStart) {
         Column(
-            Modifier.widthIn(max = 330.dp).tgMessageSource(anchor)
+            Modifier.then(if (photo != null) Modifier.width(photo.width.dp + 4.dp) else Modifier.widthIn(max = 330.dp)).tgMessageSource(anchor)
                 .clip(theme.modernBubbleShape)
                 .tgChatBubble(theme, message.out && !bare, when {
                     bare -> Color.Transparent
@@ -706,17 +713,18 @@ private fun TGModernMessageView(
                         CustomAccessibilityAction(store.t("React")) { quickReact(); true },
                     )
                 }.combinedClickable(
-                    onClick = {},
+                    onClick = { effect?.restart() },
                     onDoubleClick = quickReact,
                     onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu() },
                     onLongClickLabel = store.t("More options"),
                 ))
-                .padding(horizontal = 12.dp, vertical = 7.dp),
+                .then(if (photo != null) Modifier.padding(2.dp) else Modifier.padding(horizontal = 12.dp, vertical = 7.dp)),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             if (!theme.bubbles || (!message.out && chat.kind == "group")) {
                 Text(message.who(store, chat), style = theme.style(TGTextStyle.SUBHEADLINE, bold = true,
-                    color = author.nameColor(theme.dark) ?: accent ?: theme.strong), maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
+                    color = author.nameColor(theme.dark) ?: accent ?: theme.strong), maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis,
+                    modifier = if (photo != null) Modifier.padding(horizontal = 8.dp, vertical = 4.dp) else Modifier)
             }
             message.forwarded?.let {
                 Row(Modifier.tgForwardHeader(store, forward, menu), verticalAlignment = Alignment.CenterVertically) {
@@ -737,18 +745,22 @@ private fun TGModernMessageView(
                     .background(theme.panel.copy(alpha = 0.9f), RoundedCornerShape(14.dp)).padding(10.dp)) {
                     TGTranscript(store, message, theme.text)
                 }
-            } else if (message.visualAlbum) {
-                TGAlbumGrid(store, chat.id, message.albumItems, 280.dp, fill = ink.copy(alpha = 0.08f), ink = quiet,
-                    shape = RoundedCornerShape(10.dp), modern = true, open = { viewItem?.invoke(it) },
-                    hold = holdItem ?: menu?.let { m -> { _: TGMessage -> m() } }, picked = picked, pick = pick)
-            } else if (message.visual) {
-                TGMediaPreview(store, chat.id, message, if (message.kind == "sticker") 150.dp else 280.dp,
-                    fill = ink.copy(alpha = 0.08f), ink = quiet, shape = RoundedCornerShape(10.dp), modern = true,
-                    modifier = if (view != null && (message.viewable || message.packTool() != null)) Modifier.combinedClickable(
-                        onClick = view,
-                        onLongClick = { if (menu != null) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu() } },
-                        onClickLabel = store.t(if (message.viewable) "Open" else "View pack"),
-                    ) else Modifier)
+            } else if (message.visualAlbum || message.visual) Box {
+                if (message.visualAlbum) {
+                    TGAlbumGrid(store, chat.id, message.albumItems, photo?.width?.dp ?: 280.dp, fill = ink.copy(alpha = 0.08f), ink = quiet,
+                        shape = RoundedCornerShape(10.dp), modern = true, open = { viewItem?.invoke(it) },
+                        hold = holdItem ?: menu?.let { m -> { _: TGMessage -> m() } }, picked = picked, pick = pick)
+                } else if (message.visual) {
+                    TGMediaPreview(store, chat.id, message, photo?.width?.dp ?: if (message.kind == "sticker") 150.dp else 280.dp,
+                        photoHeight = photo?.height?.dp, fit = photo?.fit == true,
+                        fill = ink.copy(alpha = 0.08f), ink = quiet, shape = RoundedCornerShape(10.dp), modern = true,
+                        modifier = if (view != null && (message.viewable || message.packTool() != null)) Modifier.combinedClickable(
+                            onClick = if (effect == null) view else effect::restart,
+                            onLongClick = { if (menu != null) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu() } },
+                            onClickLabel = store.t(if (message.viewable) "Open" else "View pack"),
+                        ) else Modifier)
+                }
+                if (overlayTime) TGPhotoClock(store, message)
             }
             if (message.albumItems.size > 1 && !message.visualAlbum) TGAlbumFiles(message.albumItems) {
                 TGModernFileBox(store, chat.id, it, ink, quiet)
@@ -756,8 +768,11 @@ private fun TGModernMessageView(
             // A poll is drawn instead of its text (app.js: !message.poll).
             val poll = message.poll
             if (poll != null) TGPollBox(store, chat.id, message, poll, modern = true, ink = ink, quiet = quiet)
-            else if (shown.body.isNotEmpty()) TGMessageBody(store, shown, theme.messageBody(ink),
-                linkColor = accent ?: if (tinted) ink else theme.strong, quiet = quiet, quoteStyle = author)
+            else if (emoji != null) TGLargeEmoji(store, emoji, message)
+            else if (shown.body.isNotEmpty()) Box(if (photo != null) Modifier.padding(horizontal = 8.dp, vertical = 3.dp) else Modifier) {
+                TGMessageBody(store, shown, theme.messageBody(ink),
+                    linkColor = accent ?: if (tinted) ink else theme.strong, quiet = quiet, quoteStyle = author)
+            }
             message.webpage?.let { page ->
                 TGLinkPreviewCard(store, chat, message, page, author, modern = true, fallback = if (tinted) ink else theme.strong,
                     ink = ink, menu = menu)
@@ -790,10 +805,12 @@ private fun TGModernMessageView(
             }
             // A standalone sticker has no bubble behind its time. Give it contrast on any wallpaper.
             val footer = if (bare) Color.White else quiet
-            Row(Modifier.align(Alignment.End).then(if (bare) Modifier.background(Color.Black.copy(alpha = 0.6f), CircleShape)
+            if (!overlayTime) Row(Modifier.align(Alignment.End)
+                .then(if (photo != null) Modifier.padding(end = 6.dp, bottom = 3.dp) else Modifier)
+                .then(if (bare) Modifier.background(Color.Black.copy(alpha = 0.6f), CircleShape)
                 .padding(horizontal = 7.dp, vertical = 2.dp) else Modifier), verticalAlignment = Alignment.CenterVertically) {
                 if (message.edited) Text(store.t("editado") + " ", style = theme.style(TGTextStyle.CAPTION2, color = footer))
-                Text(message.time, style = theme.style(TGTextStyle.CAPTION2, color = footer))
+                Text(message.displayTime(), style = theme.style(TGTextStyle.CAPTION2, color = footer))
                 if (message.out) {
                     Spacer(Modifier.width(4.dp))
                     Icon(if (message.read) TGModernIcons.Read else Icons.Filled.Check,
@@ -801,6 +818,7 @@ private fun TGModernMessageView(
                 }
             }
         }
+        TGMessageEffect(store, message.out && theme.bubbles, effect)
     }
 }
 
@@ -930,8 +948,13 @@ internal fun TGModernMessageActions(
             finish { store.conversation.showTool(TGMessageTool.SelectText(shown.body)) }
         }
     }
-    message.packTool()?.let { pack ->
-        item(store.t("View pack"), TGModernIcons.StickerPack) { finish { store.conversation.showTool(pack) } }
+    if (!secret && message.profileSong) item(store.t("Add to profile"), TGModernIcons.Waveform) {
+        finish { store.saveProfileSong(chat.id, message) }
+    }
+    tgMessagePacks(store, message)?.let { pack ->
+        val openPack = { finish { store.conversation.showTool(pack) } }
+        if (pack.loaded.isEmpty()) item(store.t("View pack"), TGModernIcons.StickerPack, action = openPack)
+        else item(pack.actionLabel(store), TGModernIcons.StickerPack, action = openPack)
     }
     if (!secret && !message.service && shown.body.isNotEmpty() && message.poll == null) {
         item(store.t("Translation"), TGModernIcons.Translate) {
@@ -1060,10 +1083,10 @@ private fun TGModernComposer(store: TGStore, chat: TGChat, conversation: TGConve
         if (conversation.composesAttachments) TGModernAttachmentsBar(store, conversation)
         Row(verticalAlignment = Alignment.Bottom) {
             val prompt = store.t("Escribe un mensaje")
-            if (conversation.composesAttachments) {
+            if (!conversation.savingEdit) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     writer.Button(store, chat, field.text, modern = true)
-                    Box {
+                    if (conversation.composesAttachments) Box {
                         IconButton({ attaching = true }, Modifier.size(46.dp).then(if (theme.glassChat) Modifier.tgGlass(theme, CircleShape) else Modifier),
                             enabled = conversation.attachmentRoom > 0) {
                             Icon(TGModernIcons.Attach, store.t("Adjuntar"), tint = theme.controlStrong)
@@ -1083,7 +1106,7 @@ private fun TGModernComposer(store: TGStore, chat: TGChat, conversation: TGConve
                 BasicTextField(
                     value = field,
                     onValueChange = {
-                        if (menu.lifted == null) {
+                        if (!conversation.savingEdit && menu.lifted == null) {
                             field = it
                             store.conversation.edited(it.text)
                         }
@@ -1107,7 +1130,7 @@ private fun TGModernComposer(store: TGStore, chat: TGChat, conversation: TGConve
                     },
                 )
                 // Phase 3h: stickers and custom emoji (app.js stickerPicker, custom emoji first), where the cursor is.
-                if (conversation.composesAttachments) {
+                if (!conversation.savingEdit) {
                     IconButton({ store.conversation.showTool(TGMessageTool.Stickers(custom = true, at = field.selection.min)) },
                         Modifier.size(44.dp, 46.dp)) {
                         Icon(TGModernIcons.Smiley, store.t("Custom emoji") + " / " + store.t("Stickers"), tint = theme.muted,
@@ -1116,8 +1139,8 @@ private fun TGModernComposer(store: TGStore, chat: TGChat, conversation: TGConve
                 }
             }
             Spacer(Modifier.width(6.dp))
-            val hasContent = field.text.isNotBlank() || (conversation.composesAttachments && conversation.attachments.isNotEmpty())
-            val ready = conversation.uploading == 0 && hasContent
+            val hasContent = conversation.hasContent(field.text)
+            val ready = !conversation.savingEdit && conversation.uploading == 0 && hasContent
             val shown = animateFloatAsState(if (ready) 1f else 0.4f, theme.spring(), label = "send")
             val action = store.t(if (conversation.editing == null) "Enviar" else "Save")
             if (!hasContent && conversation.editing == null) {

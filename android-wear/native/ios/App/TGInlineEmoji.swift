@@ -87,9 +87,9 @@ private struct TGEmojiRequest: Equatable {
 extension View {
     @MainActor func tgEmojiImages(_ store: TGStore, _ emoji: [TGDraftEmoji], _ pictures: Binding<[String: UIImage]>,
                                   account: String? = nil, standard: [String: String] = [:], loadStills: Bool = true,
-                                  inText: Bool = false) -> some View {
+                                  inText: Bool = false, glyphSize: CGFloat? = nil) -> some View {
         let client = (account ?? store.account).map { store.client.bound(to: $0) } ?? store.client
-        let side = store.theme.em * 1.12
+        let side = glyphSize ?? store.theme.em * 1.12
         var urls: [String: URL] = [:]
         for item in emoji where urls[item.id] == nil { urls[item.id] = client.resource("/sticker", ["id": item.id]) }
         // Standard emoji have a Unicode fallback, not a document thumbnail.
@@ -427,6 +427,7 @@ struct TGInlineLabel: View {
     var status: TGEmojiStatus?
     var prefix = Text("")
     var account: String?
+    var glyphSize: CGFloat?
     @Environment(\.tgTheme) private var theme
     @State private var pictures: [String: UIImage] = [:]
     @State private var expired: TGEmojiStatus?
@@ -448,7 +449,7 @@ struct TGInlineLabel: View {
             .task(id: status) { await expire() }
         } else {
             label(badge)
-                .tgEmojiImages(store, items, $pictures, account: account, inText: true)
+                .tgEmojiImages(store, items, $pictures, account: account, inText: true, glyphSize: glyphSize)
                 .task(id: status) { await expire() }
         }
     }
@@ -483,7 +484,7 @@ struct TGInlineLabel: View {
 
     private func glyph(_ id: String, _ alt: String) -> Text {
         guard let image = pictures[id] else { return Text(alt) }
-        return TGEmojiGlyph.text(image, id: id, alt: alt, em: theme.em)
+        return TGEmojiGlyph.text(image, id: id, alt: alt, em: glyphSize ?? theme.em)
     }
 }
 
@@ -529,5 +530,19 @@ struct TGComposerLineLimit: ViewModifier {
 
     func body(content: Content) -> some View {
         content.lineLimit(1...tgComposerLines(height, size))
+    }
+}
+
+/// Third-party verification has its own document, independent of Telegram's check and the peer's status.
+@available(iOS 17.0, *)
+struct TGVerificationIcon: View {
+    let store: TGStore
+    let id: String
+
+    var body: some View {
+        TGStatusBadge(store: store, id: id)
+            .accessibilityElement(children: .ignore)
+            .accessibilityHidden(false)
+            .accessibilityLabel(store.t("Third-party verification"))
     }
 }

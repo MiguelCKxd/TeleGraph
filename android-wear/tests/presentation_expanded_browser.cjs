@@ -174,6 +174,48 @@ const server = http.createServer(async (req, res) => {
       assert.equal(measured.reset[key], measured.before[key], 'reset restores ' + key);
     }
     checks.push('composition reset restores baseline computed styles and list visibility');
+    await choose('navigation','tabs');
+    await choose('tab_style','telegram');
+    const order = () => page.locator('.app-navigation [data-ui-icon]').evaluateAll(nodes => nodes.map(n => n.dataset.uiIcon));
+    assert.deepEqual(await order(), ['calls','news','chats','settings']);
+    await toggle('tab_search');
+    await toggle('tab-stories');
+    await (await field('tab-stories')).getByRole('button',{name:/Subir/}).click(); await settle();
+    assert.deepEqual(await order(), ['calls','news','chats','stories','settings']);
+    await toggle('tab-settings');
+    assert.ok(await (await field('tab-chats')).getByRole('switch').isDisabled());
+    await toggle('tab-settings');
+    await choose('tab_style','custom');
+    await toggle('tab_labels');
+    await color('tab_color','#aa33ee');
+    await toggle('top_gradient'); await toggle('telegram_blur'); await toggle('pinned_background'); await toggle('folder_tags');
+    await page.locator('.tab-search').click();
+    assert.ok(await page.evaluate(() => document.activeElement?.dataset.searchScope === 'chats'));
+    await page.evaluate(() => {
+      state.foldersLoaded = true;
+      state.folders = [{id:1,title:'🎈 Próximos',color:1,chats:[1],emojis:[]}];
+      state.chats = Array.from({length:42}, (_, i) => ({id:i+1,name:'Chat '+i,kind:'user',photo:'0',self:i===0,
+        pinned:i < 2, bot_has_main_app:i===2, bot_username:i===2?'fixture_bot':null,
+        bot_verification_icon:i===3?'9007199254740997':null, verified:i===3, preview:'Text', emojis:[]}));
+      drawFolderTabs(); drawChatList();
+    });
+    await page.waitForFunction(() => document.querySelector('#chatlist')?.pinFraction === 1);
+    assert.equal(await page.locator('#chatlist .tg-pinned').count(),2);
+    assert.equal(await page.locator('#chatlist .saved-mark').count(),1);
+    assert.equal(await page.locator('#chatlist .folder-tag').textContent(),'🎈 Próximos');
+    assert.equal(await page.locator('#chatlist .verification-icon').count(),1);
+    assert.equal(await page.locator('#chatlist .verified-icon').count(),1);
+    assert.equal(await page.locator('#chatlist .row-open-app').count(),1);
+    await page.evaluate(() => {window.openBotApp = chat => { window.openedBot = chat.id; };});
+    await page.locator('#chatlist .row-open-app').click();
+    assert.equal(await page.evaluate(() => window.openedBot),3);
+    const alignments = await page.locator('#chatlist .row').evaluateAll(nodes => nodes.slice(0,4).map(row =>
+      Math.abs(parseFloat(getComputedStyle(row,'::after').insetInlineStart) - (row.querySelector('.body').getBoundingClientRect().left - row.getBoundingClientRect().left))));
+    assert.ok(alignments.every(offset => offset < 1), JSON.stringify(alignments));
+    await page.evaluate(() => { document.getElementById('chatlist').scrollTop = 500; });
+    await page.waitForFunction(() => document.querySelector('#chatlist')?.pinFraction === 0);
+    if (process.env.QA_LIST) await page.screenshot({path:process.env.QA_LIST});
+    checks.push('custom tabs, separate search, pinned header, folder tags, bookmark, bot actions and aligned separators');
     assert.deepEqual(errors, []);
     assert.ok(writes.length >= 20);
     console.log(JSON.stringify({passed:checks.length, checks, measured, savedThroughUserControls:writes.length}, null, 2));

@@ -8,6 +8,7 @@ soundfile==0.14.0
 pystray==0.19.5
 qrcode==8.2
 pyphen==0.18.1
+pyobjc-framework-WebKit>=10; sys_platform == "darwin"
 pyobjc-framework-UserNotifications>=10; sys_platform == "darwin"
 pyobjc-framework-LocalAuthentication>=10; sys_platform == "darwin"
 winrt-Windows.UI.Notifications>=2,<4; sys_platform == "win32"

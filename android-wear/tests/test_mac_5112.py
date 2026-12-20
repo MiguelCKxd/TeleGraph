@@ -108,9 +108,12 @@ class LoopsRestBehindOtherWindows(unittest.TestCase):
 class RightClickRegistry(unittest.TestCase):
     def test_moving_places_do_not_walk_the_windows(self):
         menu = read('TGMessageMenu.swift')
-        setter = block(menu, 'func set(_ id: UUID, frame: CGRect', '\n    }\n')
-        self.assertIn('let new = targets[id] == nil', setter)
-        self.assertIn('if new { install() }', setter)
+        targets = menu.split('private struct TGSecondaryClickTarget:', 1)[1]
+        self.assertNotIn('.onGeometryChange', targets)
+        self.assertNotIn('connectedScenes', targets)
+        self.assertIn('window === owner', targets)
+        self.assertIn('view.area(at: location, in: window)', targets)
+        self.assertIn('guard !windows.contains(window)', targets)
 
 
 class ReturnSendsOnAMac(unittest.TestCase):

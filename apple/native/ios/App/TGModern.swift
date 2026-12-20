@@ -596,6 +596,7 @@ struct TGModernChatListView: View {
     @Environment(\.tgScrollTopRequest) private var scrollTopRequest
     /// 5.1: the first row is in sight, and the list itself (for `TGChatList.orderHeld`).
     @State private var topShown = true
+    @State private var pinEdge = TGPinCoverage()
     @State private var listShown = false
     /// 5.1: «Edit folders» from a folder tab's menu, as in Telegram (it was only in the Chats tab's menu and Settings).
     @State private var editingFolders = false
@@ -644,6 +645,12 @@ struct TGModernChatListView: View {
 
     /// The list and what belongs to it; `body` adds the bar, the search and the dialogs (one chain was too long to
     /// type-check).
+    private var glassFolders: Bool {
+        if #available(iOS 26.0, *) { return store.settings["advanced_features"]?["native_liquid_glass"]?.bool == true }
+        return false
+    }
+
+    private var showPins: Bool { store.listOptions.pinnedBackground && !searching && !searchPresented }
     private var listBody: some View {
         List {
             if showingHistory {
@@ -685,7 +692,8 @@ struct TGModernChatListView: View {
                         .contextMenu {
                             Button { store.showArchiveRow(false) } label: { Label(store.t("Hide archived chats"), systemImage: "eye.slash") }
                         }
-                        .listRowBackground(rowFill)
+                        .listRowBackground(showPins ? theme.pinnedFill : rowFill)
+                        .background { if showPins { TGPinMarker(edge: pinEdge) } }
                         .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 14))
                 }
                 let first = rows.first?.id
@@ -703,7 +711,11 @@ struct TGModernChatListView: View {
                         folderTabs.transition(.opacity)
                     }
                 }
-                .background(rowFill)
+                .background {
+                    if !glassFolders || showPins {
+                        TGListSurface(edge: pinEdge, base: glassFolders ? .clear : rowFill, pins: showPins)
+                    }
+                }
                 // 5.1: another folder starts at its top, not at the place the last one was scrolled to.
                 .background(TGScrollToTop(value: chats.folder))
                 // 5.1: «Chats» touched again: back to the top, gliding.
@@ -719,6 +731,12 @@ struct TGModernChatListView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background { ZStack { theme.background; TGBackdrop(store: store) }.ignoresSafeArea() }
+        .coordinateSpace(name: TGPinMarker.space)
+        .overlay(alignment: .top) {
+            if showPins || theme.presentation.topGradient || theme.presentation.telegramBlur {
+                TGListTopSurface(edge: pinEdge, pins: showPins)
+            }
+        }
         .environment(\.editMode, $editing)
         // A new folder replaces the rows at once; only a chat moving within the same folder animates.
         .transaction(value: chats.folder) { $0.animation = nil }
@@ -742,7 +760,7 @@ struct TGModernChatListView: View {
         listBody
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
-        .tgBarBackground(theme)
+        .modifier(TGListNavigationSurface(theme: theme, pins: store.listOptions.pinnedBackground))
         .tint(theme.controlStrong)
         .searchable(text: Binding(get: { query }, set: search), isPresented: $searchPresented,
                     placement: .navigationBarDrawer(displayMode: .automatic), prompt: store.t("Buscar"))
@@ -864,6 +882,14 @@ struct TGModernChatListView: View {
 
     // MARK: rows
 
+    /// A fallback avatar contains text too, so UIKit's first-text heuristic chose its initials.
+    /// Always measure the avatar column, including the space for selection if it is active.
+    private var separatorStart: CGFloat {
+        let look = theme.presentation
+        if look.separatorInset > 0 || !look.listAvatars { return look.separatorInset }
+        return theme.listAvatar(modern: true) + (TGTheme.telegramAvatarGap * look.listScale).rounded()
+    }
+
     private func row(_ chat: TGChat) -> some View {
         // The finger's direction on screen; in right-to-left layouts the leading edge is the right.
         let rtl = direction == .rightToLeft
@@ -871,6 +897,8 @@ struct TGModernChatListView: View {
         let trailing = rtl ? theme.swipeRight : theme.swipeLeft
         // 5.1.1: «Tamaño de los chats»; the normal size is Telegram's: a low row with the name and two lines.
         let room = theme.listPadding(modern: true)
+        let pinned = showPins && chat.pinned
+        let fill = pinned ? theme.pinnedFill : rowFill
         let insets = EdgeInsets(top: room, leading: 16, bottom: room, trailing: 14)
         return Button {
             if !chats.selection.isEmpty { chats.toggleSelection(chat.id) }
@@ -883,9 +911,15 @@ struct TGModernChatListView: View {
                 }
                 TGModernChatRow(store: store, looks: store.rowLooks &+ clockTick, chat: chat, typing: chats.isTyping(chat.id),
                                 doing: chats.activity(chat.id, store.t), tags: theme.folderTags ? chats.tags(chat.id) : [],
-                                ring: openChat == chat.id || opened == chat.id ? theme.selected : rowFill)
+                                ring: openChat == chat.id || opened == chat.id ? theme.selected : fill)
                     // 5.1.1: the text fits the size and the lines chosen.
                     .environment(\.tgTheme, theme.listRowTheme)
+            }
+        }
+        .padding(.trailing, chat.botHasMainApp && !editing.isEditing && chats.selection.isEmpty ? 80 : 0)
+        .overlay(alignment: .trailing) {
+            if chat.botHasMainApp && !editing.isEditing && chats.selection.isEmpty {
+                TGOpenBotApp(store: store, peer: chat.id, name: chat.name)
             }
         }
         .overlay {
@@ -904,13 +938,14 @@ struct TGModernChatListView: View {
         // 5.1: pressed, opened beside the list or just opened: the same full-width colour (the press was a rounded
         // card inside the row's margins, the open chat the whole row).
         .buttonStyle(TGModernRowButtonStyle(bleed: insets))
-        .listRowBackground(openChat == chat.id || opened == chat.id ? theme.selected : rowFill)
+        .listRowBackground(openChat == chat.id || opened == chat.id ? theme.selected : fill)
+        .background { if pinned { TGPinMarker(edge: pinEdge) } }
         // «Separators» (dashed draws as a line here), their colour and «Separator inset».
         .listRowSeparator(theme.presentation.separators == "none" ? .hidden : .automatic)
         .listRowSeparatorTint(theme.separator)
         // 5.1: with no inset of its own the line starts where the text does, as in Telegram (pinned to 0 it ran under
         // the photos).
-        .modifier(TGSeparatorInset(inset: theme.presentation.separatorInset))
+        .modifier(TGSeparatorInset(inset: separatorStart))
         .listRowInsets(insets)
         .moveDisabled(!chat.pinned || searching)
         .swipeActions(edge: .leading, allowsFullSwipe: true) { swipe(leading, chat) }
@@ -1053,18 +1088,18 @@ struct TGModernChatListView: View {
     private var folderTabs: some View {
         ScrollViewReader { reader in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 18) {
+                HStack(spacing: glassFolders ? 0 : 18) {
                     tab(nil, store.t("Todos los chats"))
                     ForEach(chats.folders) { folder in tab(folder.id, folder.title) }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, glassFolders ? 3 : 16)
             }
             .onChange(of: chats.folder, initial: true) { _, id in
                 withAnimation(theme.spring) { reader.scrollTo(id ?? -1, anchor: .center) }
             }
         }
-        .padding(.vertical, 6)
-        .background(theme.background)
+        .padding(.vertical, glassFolders ? 3 : 6)
+        .modifier(TGFolderPill(enabled: glassFolders))
         .listRowInsets(EdgeInsets())
         // The list drops the folder change's animation for its rows; the underline still slides.
         .transaction(value: chats.folder) { $0.animation = theme.spring }
@@ -1081,14 +1116,24 @@ struct TGModernChatListView: View {
                 HStack(spacing: 5) {
                     TGInlineLabel(store: store, text: title, emoji: folder?.emoji ?? [])
                         .font(theme.font(.subheadline, bold: on))
-                        .foregroundStyle(on ? theme.title : theme.secondary)
+                        .foregroundStyle(glassFolders ? theme.text : (on ? theme.title : theme.secondary))
                         .tgReservingWidth(of: TGInlineLabel(store: store, text: title, emoji: folder?.emoji ?? [])
                             .font(theme.font(.subheadline, bold: true)))
                     if let folder { TGFolderCount(unread: chats.unread(in: folder), modern: true) }
                 }
-                ZStack {
-                    Capsule().fill(.clear).frame(height: 3)
-                    if on { Capsule().fill(theme.strong).frame(height: 3).matchedGeometryEffect(id: "underline", in: tabs) }
+                .padding(.horizontal, glassFolders ? 15 : 0)
+                .frame(minHeight: glassFolders ? 34 : 0)
+                .background {
+                    if glassFolders && on {
+                        Capsule().fill(theme.background.opacity(0.55))
+                            .matchedGeometryEffect(id: "selectedFolder", in: tabs)
+                    }
+                }
+                if !glassFolders {
+                    ZStack {
+                        Capsule().fill(.clear).frame(height: 3)
+                        if on { Capsule().fill(theme.strong).frame(height: 3).matchedGeometryEffect(id: "underline", in: tabs) }
+                    }
                 }
             }
             .fixedSize()
@@ -1286,7 +1331,7 @@ struct TGSeparatorInset: ViewModifier {
     let inset: CGFloat
 
     func body(content: Content) -> some View {
-        if inset > 0 { content.alignmentGuide(.listRowSeparatorLeading) { _ in inset } } else { content }
+        content.alignmentGuide(.listRowSeparatorLeading) { _ in inset }
     }
 }
 
@@ -1389,11 +1434,15 @@ struct TGModernChatRow: View {
                         Image(systemName: "lock.fill").font(theme.font(.caption2)).foregroundStyle(theme.secretGreen)
                             .accessibilityLabel(store.t("Secret chat"))
                     }
+                    if let id = chat.verificationIcon, !chat.isSelf {
+                        TGVerificationIcon(store: store, id: id)
+                            .padding(.trailing, 0)
+                    }
                     TGInlineLabel(store: store, text: chat.isSelf ? store.t("Saved Messages") : chat.name, emoji: chat.nameEmoji, status: chat.emojiStatus)
                         .font(look.nameFontSize > 0 ? theme.ems(1, px: look.nameFontSize) : theme.font(.body))
                         .fontWeight(TGTheme.weight(look.titleWeight))
                         .foregroundStyle(chat.isSelf ? theme.title : chat.kind == "secret" ? theme.secretGreen
-                                         : store.peerPalette.apply(chat.peerStyle).nameColor(dark: theme.dark) ?? theme.title)
+                                         : store.peerPalette.apply(chat.peerStyle).nameColor(dark: theme.dark, enabled: theme.presentation.peerColors) ?? theme.title)
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                     TGNameMarks(store: store, chat: chat, modern: true)
                     // Phase 4b: the muted and pinned marks go unsaid, as in Clásico: the row's actions say it.
@@ -1420,7 +1469,7 @@ struct TGModernChatRow: View {
                     .frame(minHeight: look.listBadges ? badgeSide : nil, alignment: .top)
                     // 5.1: the counter and the preview change together (only the counter moved, the text jumped).
                     .animation(theme.spring, value: chat.unread)
-                    if !tags.isEmpty { TGFolderTags(tags: tags, modern: true) }
+                    if !tags.isEmpty { TGFolderTags(store: store, tags: tags, modern: true) }
                 }
             }
         }
@@ -1534,12 +1583,12 @@ struct TGModernChatAvatar: View {
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
-        let colors = TGChat.palette[chat.paletteIndex]
+        let colors = chat.avatarColors(peerColors: theme.presentation.peerColors)
         let initials = Text(chat.initials).font(.system(size: size * 0.38, weight: .semibold, design: .rounded)).foregroundStyle(.white)
         ZStack {
             LinearGradient(colors: [Color(hex: colors.0), Color(hex: colors.1)], startPoint: .top, endPoint: .bottom)
             if chat.isSelf {
-                Image(systemName: "bookmark.fill").font(.system(size: size * 0.4)).foregroundStyle(.white)
+                TGSavedMessagesMark(size: size)
             } else if let photo = chat.photo, let account = store.account {
                 TGCachedImage(url: store.client.resource("/avatar", ["peer": String(chat.id), "account_key": account, "p": photo]),
                               side: size) { initials }
@@ -1571,7 +1620,7 @@ struct TGModernChatPeek: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 TGModernChatAvatar(store: store, chat: chat, size: 44)
-                TGInlineLabel(store: store, text: chat.isSelf ? store.t("Saved Messages") : chat.name, emoji: chat.nameEmoji, status: chat.emojiStatus).font(theme.font(.headline, bold: true)).foregroundStyle(chat.isSelf ? theme.strong : store.peerPalette.apply(chat.peerStyle).nameColor(dark: theme.dark) ?? theme.strong)
+                TGInlineLabel(store: store, text: chat.isSelf ? store.t("Saved Messages") : chat.name, emoji: chat.nameEmoji, status: chat.emojiStatus).font(theme.font(.headline, bold: true)).foregroundStyle(chat.isSelf ? theme.strong : store.peerPalette.apply(chat.peerStyle).nameColor(dark: theme.dark, enabled: theme.presentation.peerColors) ?? theme.strong)
             }
             TGModernBubble(text: chat.preview, out: chat.out, date: chat.date, store: store, emoji: chat.previewEmoji)
         }

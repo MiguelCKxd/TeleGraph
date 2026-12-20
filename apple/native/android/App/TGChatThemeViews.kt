@@ -335,6 +335,9 @@ private fun ColumnScope.TGThemeEditor(
                         }
                     }
                 }
+                TGComposeToggle(store.t("Colored silhouettes"), draft.intensity < 0, { on ->
+                    change(draft.copy(intensity = tgPatternSign(draft.intensity, on)))
+                }, modern)
                 TGWallpaperSlider(store.t("Intensity"), "${draft.intensity}%", draft.intensity.toFloat(), -100f..100f,
                     steps = 19, modern) { change(draft.copy(intensity = it.toInt())) }
             }
@@ -450,7 +453,7 @@ private fun ThemePreview(
     }) {
         // Measure the two sample messages first. A full-size drawing must not consume the controls' height.
         if (pattern != null) key(pattern.id) {
-            Box(Modifier.matchParentSize()) { TGThemePattern(store, pattern.id, draft.intensity) }
+            Box(Modifier.matchParentSize()) { TGThemePattern(store, pattern.id, draft.intensity, colors, draft.rotation) }
         }
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.clip(shape).background(incoming).padding(horizontal = 12.dp, vertical = 7.dp),

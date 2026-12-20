@@ -643,4 +643,8 @@ def install():
     # 5.1.1 (2): «Tamaño de las fotos» and the «Archivados» row that can be hidden.
     from . import translations_mobile_5112
     translations_mobile_5112.install(CATALOGUES)
+    from . import translations_mobile_52_list
+    translations_mobile_52_list.install(CATALOGUES)
+    from . import translations_mobile_52
+    translations_mobile_52.install(CATALOGUES)
     _installed = True

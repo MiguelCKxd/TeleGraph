@@ -259,6 +259,11 @@ private fun JSONObject.name(): String = if (isNull("name")) "" else optString("n
 internal fun TGAccountEditScreen(store: TGStore, modern: Boolean, addAccount: () -> Unit, onGone: () -> Unit) {
     val theme = LocalTGTheme.current
     val model = remember { TGAccountEditModel(store) }
+    // Access to one's own introduction and music does not depend on a Saved Messages list row.
+    val owner = store.state.value.accounts.firstOrNull { it.key == model.accountKey }?.userId
+    val own = remember(owner, model.accountKey) { owner?.let { TGProfileModel(store, it) } }
+    var intro by remember(own) { mutableStateOf(false) }
+    LaunchedEffect(own) { own?.load() }
     val scope = rememberCoroutineScope()
     var photoMenu by remember { mutableStateOf(false) }
     var emoji by remember { mutableStateOf(false) }
@@ -340,6 +345,18 @@ internal fun TGAccountEditScreen(store: TGStore, modern: Boolean, addAccount: ()
                     TGEditDivider(modern)
                     TGChannelRow(store, model, modern)
                     TGEditDivider(modern)
+                    if (own != null) {
+                        val profile = own.profile
+                        if (profile?.isSelf == true && profile.premium) {
+                            TGEditRow(modern, Icons.Filled.Create, Color(0xFF32ADE6), t("Business introduction"),
+                                profile.businessIntro?.optString("title").orEmpty(), open = { intro = true })
+                            TGEditDivider(modern)
+                        }
+                        profile?.savedMusic?.let { song ->
+                            TGTrackRow(store, song) { own.playingMusic = song }
+                            TGEditDivider(modern)
+                        }
+                    }
                     val bot = model.record("automation")?.name().orEmpty()
                     TGEditRow(modern, Icons.Filled.Build, Color(0xFFAF52DE), t("Chat automation"), bot.ifEmpty { t("Off") }, open = { automation = true })
                 }
@@ -354,6 +371,10 @@ internal fun TGAccountEditScreen(store: TGStore, modern: Boolean, addAccount: ()
     if (emoji) TGEmojiPhotoBuilder(store, model, modern) { emoji = false }
     if (birthday) TGBirthdayPicker(store, model) { birthday = false }
     if (automation) TGAutomationDialog(store, model) { automation = false }
+    if (own != null) {
+        own.playingMusic?.let { song -> TGProfilePlayer(own, song, modern) { own.playingMusic = null } }
+        if (intro) own.profile?.let { TGIntroEditor(own, it, modern) { intro = false } }
+    }
     if (styling) {
         val close = { styling = false; scope.launch { model.load() }; Unit }
         Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) { TGProfileStyleScreen(store, modern, "profile_color", close) }

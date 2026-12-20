@@ -531,7 +531,7 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
                     item?.takeIf { it.kind == "image" && !it.protected && request.profilePhotos == null &&
                         editable && !shell.locked }?.let { photo ->
                         // One's own photo, outside a secret chat, can also take the edit in its own message (Telegram).
-                        val own = photo.out && photo.forwarded == null && !photo.service &&
+                        val own = photo.canReplacePhoto &&
                             store.chats.state.value.chat(request.peer)?.kind != "secret"
                         Box {
                             TGViewerControl("✎", Icons.Filled.Edit, store.t("Editar"), modern) {

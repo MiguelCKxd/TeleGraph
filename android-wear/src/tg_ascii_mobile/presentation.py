@@ -19,6 +19,9 @@ DEFAULTS = {
     'list_avatar_size': 100,
     # 5.1.1 (2): the «Archivados» row over the chat list; hidden from its menu, as in Telegram, and back from the list's.
     'archive_row': True,
+    # 5.2: preserve the old bar and the list's own surface unless explicitly requested.
+    'top_gradient': False, 'pinned_background': False, 'telegram_blur': False, 'peer_colors': True,
+    'tab_style': 'current', 'tab_order': '', 'tab_search': False, 'tab_labels': True, 'tab_color': '',
     # 5.1.1: the in-chat search the app had until 5.1 (a sheet) instead of Telegram's, in the chat itself.
     'classic_chat_search': False,
     'incoming_text_color': '', 'outgoing_text_color': '',
@@ -28,6 +31,7 @@ CHOICES = {'controls': ('brackets', 'plain', 'icons'), 'navigation': ('menu', 't
            'header_alignment': ('left', 'center'), 'separators': ('dashed', 'solid', 'none'),
            'primary_action': ('menu', 'compose'),
            'bubble_alignment': ('direction', 'start', 'end', 'center'),
+           'tab_style': ('current', 'telegram', 'custom'),
            'margin_bands': ('none', 'top', 'bottom', 'both')}
 RANGES = {'separator_inset': (0, 160), 'row_height': (0, 160), 'avatar_size': (0, 96),
           'title_weight': (400, 800), 'bubble_width': (50, 100),
@@ -56,9 +60,24 @@ def list_size(source):
     return 85 if source.get('compact_list') is True else 100
 
 
+TABS = ('chats', 'contacts', 'calls', 'stories', 'news', 'settings')
+
+
+def tab_order(value):
+    """Visible tabs, left to right. Empty retains each client's default, including legacy hidden tabs."""
+    if not isinstance(value, str) or not value or len(value) > len(','.join(TABS)):
+        return ''
+    tabs = value.split(',')
+    if len(tabs) != len(set(tabs)) or any(key not in TABS for key in tabs):
+        return ''
+    # With neither destination there is no route back to Settings to change the order.
+    return value if 'chats' in tabs or 'settings' in tabs else ''
+
+
 def validated(value):
     source = value if isinstance(value, dict) else {}
     result = DEFAULTS.copy()
+    result['tab_order'] = tab_order(source.get('tab_order'))
     if isinstance(source.get('list_title'), str):
         result['list_title'] = ' '.join(source['list_title'].split())[:80]
     for key, choices in CHOICES.items():

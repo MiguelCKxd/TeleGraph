@@ -13,6 +13,25 @@ from tkinter import ttk
 PLACEHOLDER = '  '  # Two figure spaces: never split by word wrapping.
 
 
+def paint_pins(tree, current, preferences):
+    """Update just the rows that changed. Keep existing tags, selection, photos and scroll."""
+    from .appearance import app_palette
+    ink = app_palette(preferences)['text']
+    rgb = [int(ink[i:i+2], 16) for i in (1, 3, 5)]
+    fill = '#1c1c1d' if sum(c * w for c, w in zip(rgb, (.299, .587, .114))) > 127 else '#f7f7f7'
+    if fill != getattr(tree, '_tg_pin_fill', None):
+        tree.tag_configure('tg_pinned', background=fill)
+        tree._tg_pin_fill = fill
+    for row in current ^ getattr(tree, '_tg_pins', set()):
+        if not tree.exists(row):
+            continue
+        tags = [tag for tag in tree.item(row, 'tags') if tag != 'tg_pinned']
+        if row in current:
+            tags.insert(0, 'tg_pinned')
+        tree.item(row, tags=tags)
+    tree._tg_pins = current
+
+
 class RowEmoji:
     def __init__(self, app, tree):
         self.app, self.tree = app, tree
@@ -22,12 +41,43 @@ class RowEmoji:
         self.pending = set()
         self.offsets = {}
         self.job = None
+        self.apps = {}
+        self.buttons = {}
+        self.app_width = 0
         tree._row_overlay = self
 
     # -- data --------------------------------------------------------------
     def set_rows(self, docs):
         self.docs = {row: list(ids) for row, ids in docs.items() if ids}
         self.refresh()
+
+    def set_apps(self, entities, width):
+        from tkinter import font as tkfont
+        from .i18n import tr
+        self.apps = entities
+        self.app_account = self.app.ui_account
+        face = tkfont.nametofont('TkDefaultFont', root=self.tree)
+        self.app_label = tr('Open')
+        self.app_width = face.measure(self.app_label) + 32
+        if width < self.app_width + 50:
+            self.app_label = '↗'
+            self.app_width = 32
+        return self.app_width + 6
+
+    def open_app(self, row):
+        entity = self.apps.get(row)
+        if entity is not None and self.app_account == self.app.ui_account:
+            from .bot_apps import open_bot_app
+            open_bot_app(self.app, entity)
+
+    def place_app(self, row, bbox):
+        button = self.buttons.get(row)
+        if button is None or not button.winfo_exists():
+            button = ttk.Button(self.tree, width=1, command=lambda: self.open_app(row))
+            self.buttons[row] = button
+        button.configure(text=self.app_label)
+        x = bbox[0] + bbox[2] - self.app_width - 3
+        button.place(x=x, y=bbox[1] + bbox[3] // 2, width=self.app_width, anchor='w')
 
     # -- layout ------------------------------------------------------------
     def refresh(self, _=None):
@@ -40,7 +90,8 @@ class RowEmoji:
 
     def text_offset(self, row, bbox):
         """Pixels from the cell's left edge to where the row text starts."""
-        key = bool(self.tree.item(row, 'image'))
+        has_image = bool(self.tree.item(row, 'image'))
+        key = (has_image, getattr(self.tree, '_avatar_px', 30))
         if key in self.offsets:
             return self.offsets[key]
         y = bbox[1] + bbox[3] // 2
@@ -51,7 +102,7 @@ class RowEmoji:
                 offset = dx
                 break
         if offset is None:
-            return 40 if key else 24
+            return 10 + key[1] if has_image else 24
         self.offsets[key] = offset
         return offset
 
@@ -78,12 +129,18 @@ class RowEmoji:
         chosen = set(tree.selection())
         width = tree.winfo_width()
         used = set()
+        buttons = set()
         for row in visible_tree_rows(tree, overscan=0):
             docs = self.docs.get(row)
-            if not docs or not tree.exists(row):
+            if (not docs and row not in self.apps) or not tree.exists(row):
                 continue
             bbox = tree.bbox(row, '#0')
             if not bbox:
+                continue
+            if row in self.apps and self.app_account == self.app.ui_account:
+                self.place_app(row, bbox)
+                buttons.add(row)
+            if not docs:
                 continue
             text = tree.item(row, 'text')
             lines = text.split('\n')
@@ -110,11 +167,14 @@ class RowEmoji:
                         for sequence in ('<Button-1>', '<Button-2>', '<Button-3>', '<Double-Button-1>'):
                             label.bind(sequence, lambda event, row=row, sequence=sequence: self.forward(event, row, sequence))
                         self.labels[key] = label
-                    label.configure(bg=selected if row in chosen else background)
+                    fill = tree._tg_pin_fill if row in getattr(tree, '_tg_pins', ()) else background
+                    label.configure(bg=selected if row in chosen else fill)
                     label._document = document
                     self.paint(label, document, size)
                     label.place(x=x, y=y, width=size, height=size)
                     used.add(key)
+        for row in self.buttons.keys() - buttons:
+            self.buttons.pop(row).destroy()
         for key, label in list(self.labels.items()):
             if key not in used:
                 try:

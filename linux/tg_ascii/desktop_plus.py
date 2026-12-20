@@ -279,7 +279,9 @@ class DesktopPlus(DesktopModern):
         from .chat_list_size import metrics
         px=metrics(self.preferences.values)['avatar']
         previous=getattr(self,'_avatar_px',None)
-        if previous!=px:
+        peer_colors = self.preferences.values.get('peer_colors', True)
+        if previous!=px or getattr(self, '_avatar_peer_colors', True) != peer_colors:
+            self._avatar_peer_colors = peer_colors
             if previous is not None:
                 for key in [key for key in self.avatar_images if key[-1] in ('avatar','status-composite')]:
                     self.avatar_images.pop(key,None)
@@ -312,6 +314,7 @@ class DesktopPlus(DesktopModern):
         visible=visible_tree_rows(widget)
         if not visible:return
         px=self.chat_avatar_px()
+        peer_colors = self.preferences.values.get('peer_colors', True)
         chats=getattr(self,'_chat_by_id',None)
         if chats is None:chats={chat.id:chat for chat in self.chats}
         if not hasattr(self,'animation_player'):self.animation_player=AnimationPlayer(self.root)
@@ -336,11 +339,16 @@ class DesktopPlus(DesktopModern):
             self._avatar_pending.add(key);self.preview_pending.add(key)
             async def fetch(peer=chat.id,entity=chat.entity,name=chat.name):
                 path=self.preview_dir/f'{account}-{peer}-avatar.jpg'
-                if (account,peer,'avatar') not in self.preview_cache or not path.is_file():path=await backend.avatar(peer,path,entity=entity)
-                if not path and photo_less(entity):
-                    # Telegram's initials placeholder; the peer stays photo-less.
+                if getattr(entity, 'is_self', False):
                     from . import default_avatar
-                    path=await asyncio.to_thread(default_avatar.path,self.preview_dir,peer,name,max(30,px),peer_color(entity))
+                    path = await asyncio.to_thread(default_avatar.path, self.preview_dir, peer, name, max(30, px), saved=True)
+                else:
+                    if (account,peer,'avatar') not in self.preview_cache or not path.is_file():path=await backend.avatar(peer,path,entity=entity)
+                    if not path and photo_less(entity):
+                        # Telegram's initials placeholder; the peer stays photo-less.
+                        from . import default_avatar
+                        color = peer_color(entity) if peer_colors else None
+                        path=await asyncio.to_thread(default_avatar.path,self.preview_dir,peer,name,max(30,px),color)
                 if path:await asyncio.to_thread(player.prepare,path,(px,px),enabled)
                 return path
             def completed(key=key):
@@ -355,6 +363,7 @@ class DesktopPlus(DesktopModern):
                 clear_failure(self,key)
                 self.preview_cache[key]=path
                 while len(self.preview_cache)>cache_entries(512):self.preview_cache.pop(next(iter(self.preview_cache)))
+                if peer_colors != self.preferences.values.get('peer_colors', True):return
                 if px!=getattr(self,'_avatar_px',px):return  # The size changed meanwhile; drawn again.
                 photo=self.load_photo(path,(px,px))
                 if not photo:return

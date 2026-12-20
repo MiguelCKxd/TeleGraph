@@ -23,9 +23,9 @@ class AISendMenu(unittest.TestCase):
         views = read('native/android/App/TGComposeViews.kt')
         self.assertIn('mutableStateOf(if (input.editing == null) TGAIOptions() else null)', views)
 
-    def test_web_opens_the_writer_unless_editing(self):
+    def test_web_opens_the_writer_for_edits_too(self):
         app = read('src/tg_ascii_mobile/web/app.js')
-        self.assertIn('if (!state.editing && window.tgAIWriter) return window.tgAIWriter.classic(field);', app)
+        self.assertIn('if (window.tgAIWriter) return window.tgAIWriter.classic(field);', app)
 
 
 if __name__ == '__main__':

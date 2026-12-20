@@ -14,6 +14,15 @@ from tg_ascii.interface_windows import (
 )
 
 
+def cancel_submission(coroutine, *_):
+    """Report cancellation to LinkedChatWindow so the nested history coroutine closes too."""
+    from concurrent.futures import Future
+    coroutine.close()
+    future = Future()
+    future.cancel()
+    return future
+
+
 def window_model():
     owner = object.__new__(LinkedChatWindow)
     owner.account, owner.peer, owner.closed = 'a', 41, False
@@ -444,7 +453,7 @@ class WindowRequestTests(unittest.IsolatedAsyncioTestCase):
             request_photo=Mock(), fetch_art=Mock(), text_display=lambda t: t,
             open_link=Mock(), preview_dir=Path('/tmp'), show_error=Mock(),
             chats=[], service=NS(labels={'a': 'Demo Account'}, entries={'a': {}}, services={'a': NS(backend=backend)}),
-            messages=[], ui_account='a', active=41, worker=NS(submit=lambda coro, *a: (coro.close(), Mock())[1])
+            messages=[], ui_account='a', active=41, worker=NS(submit=cancel_submission)
         )
         with patch('tkinter.Toplevel') as mock_toplevel, patch('tg_ascii.composer.Composer') as mock_composer, \
              patch('tg_ascii.interface_windows.ttk'):
@@ -465,7 +474,7 @@ class WindowRequestTests(unittest.IsolatedAsyncioTestCase):
             request_photo=Mock(), fetch_art=Mock(), text_display=lambda t, *_: t,
             open_link=Mock(), preview_dir=Path('/tmp'), show_error=Mock(),
             chats=[], service=NS(labels={'a': 'Demo'}, entries={'a': {}}, services={'a': NS(backend=backend)}),
-            messages=[], ui_account='a', active=41, worker=NS(submit=lambda coro, *a: (coro.close(), Mock())[1]),
+            messages=[], ui_account='a', active=41, worker=NS(submit=cancel_submission),
             _suppressed_thread_peers={999}
         )
         with patch('tkinter.Toplevel') as mock_toplevel, patch('tg_ascii.composer.Composer') as mock_composer, \
@@ -497,7 +506,7 @@ class WindowRequestTests(unittest.IsolatedAsyncioTestCase):
             request_photo=Mock(), fetch_art=Mock(), text_display=lambda t, *_: t,
             open_link=Mock(), preview_dir=Path('/tmp'), show_error=Mock(),
             chats=[], service=NS(labels={'a': 'Demo'}, entries={'a': {}}, services={'a': NS(backend=backend)}),
-            messages=[], ui_account='a', active=41, worker=NS(submit=lambda coro, *a: (coro.close(), Mock())[1])
+            messages=[], ui_account='a', active=41, worker=NS(submit=cancel_submission)
         )
         with patch('tkinter.Toplevel') as mock_toplevel, patch('tg_ascii.composer.Composer') as mock_composer, \
              patch('tg_ascii.bubbles.BubbleView') as mock_bubble, patch('tg_ascii.interface_windows.ttk'):

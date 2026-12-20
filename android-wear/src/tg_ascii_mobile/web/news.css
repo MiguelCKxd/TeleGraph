@@ -1,5 +1,6 @@
 /* News follows the user's palette, text size, navigation and control preferences. */
 .news-bar { justify-content: space-between; container-type: inline-size; flex-wrap: wrap; }
+.news-leading { display: flex; align-items: center; flex: none; }
 .news-bar .news-tabs {
   flex-wrap: nowrap; gap: .1em; margin-inline: auto; min-width: 0;
   background: var(--selected); background: color-mix(in srgb, var(--text) 9%, transparent);

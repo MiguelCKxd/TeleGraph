@@ -470,6 +470,47 @@ data class TGPattern(
 }
 
 /** The most of a pattern's SVG read (as wallpapers.py: 4 MiB). */
+/** Static phase of Telegram's freeform gradient. Keep the weights off the UI thread and share them
+ * between palette edits. The SVG stays a source of geometry and colors, never external resources. */
+private val tgFieldWeights by lazy {
+    val ax = doubleArrayOf(.80, .35, .20, .65)
+    val ay = doubleArrayOf(.90, .75, .10, .25)
+    val weights = DoubleArray(64 * 64 * 4)
+    for (pixel in 0 until 64 * 64) {
+        val x = pixel % 64 / 64.0 - .5
+        val y = pixel / 64 / 64.0 - .5
+        val angle = .784 * (x * x + y * y)
+        val u = (.5 + x * kotlin.math.cos(angle) - y * kotlin.math.sin(angle)).coerceIn(0.0, 1.0)
+        val v = (.5 + x * kotlin.math.sin(angle) + y * kotlin.math.cos(angle)).coerceIn(0.0, 1.0)
+        for (index in ax.indices) {
+            val d = maxOf(0.0, .92 - kotlin.math.hypot(u - ax[index], v - ay[index]))
+            weights[pixel * 4 + index] = d * d * d
+        }
+    }
+    weights
+}
+
+internal fun tgPatternField(colors: IntArray): IntArray {
+    require(colors.size in 3..4)
+    val weights = tgFieldWeights
+    return IntArray(64 * 64) { pixel ->
+        var total = 0.0
+        var r = 0.0
+        var g = 0.0
+        var b = 0.0
+        for (index in colors.indices) {
+            val weight = weights[pixel * 4 + index]
+            r += (colors[index] shr 16 and 255) * weight
+            g += (colors[index] shr 8 and 255) * weight
+            b += (colors[index] and 255) * weight
+            total += weight
+        }
+        total = maxOf(.00001, total)
+        0xff000000.toInt() or (Math.round(r / total).toInt() shl 16) or
+            (Math.round(g / total).toInt() shl 8) or Math.round(b / total).toInt()
+    }
+}
+
 const val TG_PATTERN_LIMIT = 4 * 1024 * 1024
 
 /** Black and white of «#rrggbb». */

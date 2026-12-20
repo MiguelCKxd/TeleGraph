@@ -244,11 +244,19 @@ function groupSender(node, message, previous, next, group) {
   if (last && !existing) node.prepend(avatar(message.sender_id, message.sender, 'sender-avatar', null, message.color));
 }
 
+function messageClock(message) {
+  if (!message.date) return message.time || '';
+  const date = new Date(message.date * 1000);
+  const parts = [date.getHours(), date.getMinutes()];
+  if (state.settings?.show_seconds) parts.push(date.getSeconds());
+  return parts.map(part => String(part).padStart(2, '0')).join(':');
+}
+
 function messageFooter(message) {
   const ticks = message.out ? message.read ? '✓✓' : '✓' : '';
   return h('div', {class: 'meta message-footer'},
     message.edited ? h('span', {}, t('editado')) : null,
-    h('time', {class: 'bubble-clock'}, message.time || ''), ticks ? h('span', {class: 'ticks'}, ticks) : null);
+    h('time', {class: 'bubble-clock'}, messageClock(message)), ticks ? h('span', {class: 'ticks'}, ticks) : null);
 }
 
 function showMessageDates(message, peer, kind, self) {

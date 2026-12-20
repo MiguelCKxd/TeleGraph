@@ -1,19 +1,19 @@
-# TeleGraph 5.1 para móviles, relojes y Apple TV
+# TeleGraph 5.2 para móviles, relojes y Apple TV
 
-Las aplicaciones de teléfono y reloj comparten el núcleo de escritorio de TeleGraph. Apple TV muestra las conversaciones y publicaciones que elijas compartir desde un iPhone o iPad vinculado. La versión 5.1.1 usa la compilación 2 para iOS, iPadOS, Apple Watch, Apple TV, Android y Wear OS. En iPhone, iPad y Android se elige entre tres diseños: Web, Clásico y Moderno.
+Las aplicaciones de teléfono y reloj comparten el núcleo de escritorio de TeleGraph. Apple TV muestra las conversaciones y publicaciones que elijas compartir desde un iPhone o iPad vinculado. La versión 5.2.0 usa la compilación 1 para iOS, iPadOS, Apple Watch, Apple TV, Android y Wear OS. En iPhone, iPad y Android puedes elegir el diseño Web, Clásico o Moderno.
 
 ## Preparar el código
 
 Desde una misma carpeta, clona el escritorio y esta rama. El sincronizador selecciona la revisión de núcleo usada por esta versión.
 
 ```sh
-git clone --branch nucleo-movil-v5.0.1 https://github.com/MiguelCKxd/TeleGraph escritorio
-git clone --branch apple-v5.1.1-build2 https://github.com/MiguelCKxd/TeleGraph movil
+git clone --branch nucleo-movil-v5.2.0 https://github.com/MiguelCKxd/TeleGraph escritorio
+git clone --branch apple-v5.2.0-build1 https://github.com/MiguelCKxd/TeleGraph movil
 cd movil
 export TG_ASCII_DESKTOP="$PWD/../escritorio"
 ```
 
-Prepara Briefcase en `../beeware-venv/`. Indica con `TG_ASCII_DESKTOP_PYTHON` el intérprete que contiene PyTgCalls 3.0.0. El sincronizador copia el núcleo y esa dependencia al directorio de compilación. El clon completo de `main` usa su carpeta `desktop/`; las ramas separadas admiten la carpeta hermana `escritorio/`. Para otro clon del escritorio, usa `TG_ASCII_DESKTOP`. La revisión predeterminada es `b5838f042c16a9359cd3de6a05c8e5fae00b6396`.
+Prepara Briefcase en `../beeware-venv/`. Indica con `TG_ASCII_DESKTOP_PYTHON` el intérprete que contiene PyTgCalls 3.0.0. El sincronizador copia el núcleo y esa dependencia al directorio de compilación. El clon completo de `main` usa su carpeta `desktop/`. Las ramas separadas admiten la carpeta hermana `escritorio/`. Para otro clon del escritorio, usa `TG_ASCII_DESKTOP`. La revisión predeterminada es `ee166170849679d7c7304b40d79de6073ca26235`.
 
 Para generar tu propio cliente, registra tu aplicación en Telegram y guarda los campos `id` y `hash` en un JSON privado. El sincronizador lo lee desde `TELEGRAPH_API_CONFIG` o desde `~/.tg-ascii-lite/api.json`. Para configurar otra identidad en iPhone, usa `TELEGRAPH_IOS_API_CONFIG`. Quien instala la aplicación compilada introduce su teléfono, el código de Telegram y, si procede, su contraseña de verificación en dos pasos. [Registro de aplicaciones en Telegram](https://core.telegram.org/api/obtaining_api_id)
 
@@ -43,4 +43,4 @@ xcodebuild -project tv/TeleGraphTV.xcodeproj -scheme TeleGraphTV \
 
 Para usar el vínculo en tus dispositivos, firma tvOS e iOS con el mismo equipo e identificador de aplicación y conserva la declaración del servicio `telegraph-companion` en las dos plataformas. Abre TeleGraph en el iPhone o iPad desbloqueado. En el Apple TV elige **Conectar con el iPhone**. En el menú de un chat en el teléfono, elige **Mostrar en Apple TV** y confirma. El televisor permite leer los textos recientes compartidos. Los chats secretos, mensajes protegidos y mensajes temporales quedan excluidos. Puedes desconectar desde cualquiera de las dos aplicaciones.
 
-Para generar un Android App Bundle de Google Play, usa `tools/package_android.sh --aab` en el teléfono o `APP=tg_ascii_watch tools/package_android.sh --aab` en Wear OS. Wear OS Legacy se distribuye solo en APK.
+Estas fuentes corresponden a las ediciones completas de Android y Wear OS para distribución directa. Wear OS Legacy se distribuye solo en APK. Google Play utiliza ediciones limitadas independientes con otro identificador de aplicación.

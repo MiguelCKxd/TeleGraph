@@ -14,6 +14,7 @@ internal val LocalTGMiniApps = staticCompositionLocalOf<TGMiniApps?> { null }
 
 internal class TGMiniRequest(
     val title: String, val peer: Long? = null, val link: String? = null, val message: Long? = null, val key: TGBotKey? = null,
+    val main: Boolean = false,
 )
 
 internal fun TGTheme.miniColors(): JSONObject {
@@ -102,7 +103,7 @@ internal class TGMiniApps(val store: TGStore, val account: String?, private val 
                 client.miniAppOpen(account = account, platform = "android", theme = theme.miniColors(),
                     peer = item.peer ?: Unset, link = item.link ?: Unset, id = item.message ?: Unset,
                     row = item.key?.row ?: Unset, column = item.key?.column ?: Unset,
-                    signature = item.key?.signature ?: Unset) as? JSONObject
+                    signature = item.key?.signature ?: Unset, main = if (item.main) true else Unset) as? JSONObject
             }.getOrNull()
             var result = launch()
             // 5.1: one quiet second try. A dropped connection used to need closing and opening the app again.
@@ -156,6 +157,7 @@ internal class TGMiniApps(val store: TGStore, val account: String?, private val 
     fun fail() {
         if (!current() || request == null) { close(); return }
         val previous = page
+        previous?.resetControls()
         page = null
         opening = false
         failed = true
@@ -164,6 +166,7 @@ internal class TGMiniApps(val store: TGStore, val account: String?, private val 
 
     fun close() {
         val previous = page
+        previous?.resetControls()
         page = null
         opening = false
         failed = false

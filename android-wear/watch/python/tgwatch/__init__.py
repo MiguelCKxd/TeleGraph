@@ -327,6 +327,13 @@ def _text(message):
     return text
 
 
+def _message_features(message, peer, client):
+    if _restricted(message, getattr(message, 'chat', None)) is not None:
+        return {'ordinary_text': True}
+    from .watch_messages import metadata
+    return metadata(message, peer, client)
+
+
 def _you():
     """The sender of your own messages when Telegram does not name it, in the watch's language."""
     return 'Tú' if os.environ.get('TGWATCH_LANGUAGE') == 'es' else 'You'
@@ -381,7 +388,7 @@ async def _handle(body):
         _client = _qr = _secret_mgr = None
         sys.modules[__name__]._watch_news = None
         return {'ok': True}
-    if op in ('news', 'news_source', 'news_ad'):
+    if op in ('news', 'news_source', 'news_ad', 'news_options'):
         from .watch_news import watch_news_request
         me = getattr(client, '_self_id', None)
         if not me:
@@ -390,6 +397,12 @@ async def _handle(body):
         owner = f'watch:{me}'
         if not me or body.get('account', owner) != owner:
             raise PermissionError('The active account changed.')
+        if op == 'news_options':
+            from .watch_news import news_options
+            def check_news():
+                if client is not _client:
+                    raise PermissionError('The active account changed.')
+            return await news_options(client, owner, body, check_news)
         result = await watch_news_request(sys.modules[__name__], client, owner, body)
         if client is not _client:
             raise PermissionError('The active account changed.')
@@ -419,6 +432,19 @@ async def _handle(body):
         if client is not _client:
             raise PermissionError('The active account changed.')
         return result
+    if op in ('message_thumbnail', 'message_edit', 'greeting', 'send_greeting', 'bot_link'):
+        from .watch_messages import perform, greeting, bot_link
+        uid = getattr(client, '_self_id', None) or getattr(await client.get_me(), 'id', None)
+        def valid():
+            if not uid or client is not _client or body.get('account') != f'watch:{uid}':
+                raise PermissionError('The active account changed.')
+        def restricted(item):
+            return _restricted(item, getattr(item, 'chat', None)) is not None
+        if op == 'bot_link':
+            return await bot_link(client, body.get('peer'), valid, restricted)
+        if op in ('greeting', 'send_greeting'):
+            return await greeting(client, body, valid, restricted, preview=body.get('thumbnail', True) is True)
+        return await perform(client, body, valid, restricted)
     if op == 'message_dates':
         from telethon import functions
         target = await client.get_input_entity(int(body['peer']))
@@ -451,7 +477,13 @@ async def _handle(body):
                               'preview': hist[-1].text if hist else '', 'kind': 'secret', 'account': owner})
         for dialog in dialogs:
             kind = 'channel' if dialog.is_channel and not dialog.is_group else ('group' if dialog.is_group else 'user')
-            items.append({'pinned': bool(dialog.pinned), 'id': dialog.id, 'name': dialog.name or '', 'unread': dialog.unread_count or 0,
+            bot = {}
+            if getattr(dialog.entity, 'bot', False):
+                kind = 'bot'
+                if _restricted(dialog.entity) is None:
+                    from .watch_messages import bot_summary
+                    bot = bot_summary(dialog.entity)
+            items.append({**bot, 'pinned': bool(dialog.pinned), 'id': dialog.id, 'name': dialog.name or '', 'unread': dialog.unread_count or 0,
                           'preview': _chat_preview(dialog), 'kind': kind,
                           'account': owner, 'forum': bool(getattr(dialog.entity, 'forum', False)), 'has_link': bool(getattr(dialog.entity, 'has_link', False))})
         return sorted(items, key=lambda chat: not chat.get('pinned', False))
@@ -482,7 +514,8 @@ async def _handle(body):
             return [dict(id=m.id, sender=forums.names.get(m.raw.sender_id) or (_you() if m.outgoing else ''),
                          sender_id=m.raw.sender_id, text=_text(m.raw), time=_clock(m.raw.date), out=m.outgoing,
                          date=m.raw.date.timestamp(), edited_at=m.raw.edit_date.timestamp() if m.raw.edit_date and not m.raw.edit_hide else None,
-                         read=m.read, translatable=bool((m.raw.message or '').strip())) for m in page if not m.raw.action]
+                         read=m.read, translatable=bool((m.raw.message or '').strip()),
+                         **_message_features(m.raw, peer, client)) for m in page if not m.raw.action]
         if -2_000_000_000_000 <= peer <= -1_000_000_000_000 and getattr(await client.get_entity(peer), 'forum', False):
             raise ValueError('Selecciona un tema. / Choose a topic.')
     if op == 'messages':
@@ -523,7 +556,7 @@ async def _handle(body):
                            'text': _text(message), 'time': _clock(message.date), 'out': bool(message.out),
                            'date': message.date.timestamp(), 'edited_at': message.edit_date.timestamp() if message.edit_date and not message.edit_hide else None,
                            'read': read_max is not None and message.id <= read_max if message.out else None,
-                           'translatable': bool((message.message or '').strip())})
+                           'translatable': bool((message.message or '').strip()), **_message_features(message, peer, client)})
         return result
     if op == 'translate':
         from .message_translation import translate_rows, watch_language

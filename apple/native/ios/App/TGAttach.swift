@@ -12,7 +12,7 @@ import UniformTypeIdentifiers
 
 /// What «Adjuntar» offers (app.js attachMenu): its text and its symbol in «Moderno».
 enum TGAttachKind: String, CaseIterable, Identifiable {
-    case gallery, camera, voice, audio, any
+    case currentPhoto, gallery, camera, voice, audio, any
     /// Phase 3f: messages made in a sheet (TGCompose.swift).
     case poll, contact, article, checklist
     var id: String { rawValue }
@@ -20,6 +20,7 @@ enum TGAttachKind: String, CaseIterable, Identifiable {
     @available(iOS 17.0, *)
     @MainActor func label(_ store: TGStore) -> String {
         switch self {
+        case .currentPhoto: store.t("Editar") + " · " + store.t("Foto")
         case .gallery: store.t("Gallery")
         case .camera: store.t("Camera")
         case .voice: store.t("Audio") + " · " + store.t("Voice message")
@@ -34,6 +35,7 @@ enum TGAttachKind: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
+        case .currentPhoto: "pencil"
         case .gallery: "photo.on.rectangle"
         case .camera: "camera"
         case .voice: "mic"
@@ -58,9 +60,22 @@ enum TGAttachKind: String, CaseIterable, Identifiable {
         func feature(_ key: String) -> Bool { store.settings["advanced_features"]?[key]?.bool != false }
         // 4.3: a message for later being edited takes the place of its photo, video or file only, as Telegram
         // allows: no voice message, no poll, contact, article or checklist.
-        let replacing = store.conversation.scheduledEditing != nil
+        let replacing = store.conversation.editing != nil
         return allCases.filter { kind in
-            if replacing, kind == .voice || kind.composes { return false }
+            if kind == .currentPhoto {
+                guard let id = store.conversation.editing, let item = store.conversation.message(id) else { return false }
+                return store.conversation.editsSent && item.editable && item.kind == "image" && !item.protected
+            }
+            if replacing {
+                if kind == .voice || kind.composes { return false }
+                switch store.conversation.editMedia {
+                case "visual": if kind != .gallery && kind != .camera { return false }
+                case "file": return kind == .any
+                case "audio": return kind == .audio
+                case nil: return false
+                default: break
+                }
+            }
             switch kind {
             case .camera: return UIImagePickerController.isSourceTypeAvailable(.camera)
             case .poll: return !secret && (chat.kind != "user" || chat.isSelf) && feature("polls")
@@ -267,7 +282,7 @@ struct TGAttachPickers: ViewModifier {
                 photos = []
                 // 5.1: what was picked in one chat goes to that chat only. A slow video still loading when another
                 // chat was opened was staged (and could be sent) there.
-                let chat = (conversation.peer, conversation.account)
+                let chat = (conversation.peer, conversation.account, conversation.editing)
                 let progress = TGAttachProgress.shared
                 let jobs = chosen.map { _ in progress.start(peer: chat.0, account: chat.1) }
                 Task {
@@ -280,7 +295,7 @@ struct TGAttachPickers: ViewModifier {
                             store.toast = store.t("Error")
                             continue
                         }
-                        guard conversation.peer == chat.0, conversation.account == chat.1 else {
+                        guard conversation.peer == chat.0, conversation.account == chat.1, conversation.editing == chat.2 else {
                             try? FileManager.default.removeItem(at: picked.url)
                             break
                         }
@@ -290,7 +305,7 @@ struct TGAttachPickers: ViewModifier {
                 }
             }
             .fullScreenCover(isPresented: showing(.camera)) {
-                let chat = (conversation.peer, conversation.account)
+                let chat = (conversation.peer, conversation.account, conversation.editing)
                 TGCameraPicker(prepared: { file in
                     kind = nil
                     guard let file else { return }
@@ -302,7 +317,7 @@ struct TGAttachPickers: ViewModifier {
                             store.toast = store.t("Error")
                             return
                         }
-                        guard conversation.peer == chat.0, conversation.account == chat.1 else {
+                        guard conversation.peer == chat.0, conversation.account == chat.1, conversation.editing == chat.2 else {
                             try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
                             return
                         }
@@ -312,18 +327,30 @@ struct TGAttachPickers: ViewModifier {
                 .ignoresSafeArea()
             }
             .background { TGPhotoPresentationHost(host: photoHost).allowsHitTesting(false) }
+            .fullScreenCover(isPresented: showing(.currentPhoto)) {
+                if let id = conversation.editing, let item = conversation.message(id), let peer = conversation.peer,
+                   let owner = conversation.account, !item.protected, item.editable {
+                    let source = store.client.bound(to: owner).resource("/media", [
+                        "peer": String(peer), "id": String(id), "thumb": "0", "v": String(item.editedAt ?? 0)])
+                    TGPhotoEditor(store: store, source: source) { url in
+                        guard conversation.peer == peer, conversation.account == owner, conversation.editing == id,
+                              conversation.editsSent, !store.locked else { return false }
+                        return await conversation.attach(url, name: "photo.png")
+                    }.environment(\.tgTheme, theme)
+                }
+            }
             .fullScreenCover(item: $photo) { file in
                 TGPhotoEditor(store: store, photo: file).environment(\.tgTheme, theme)
             }
             .onChange(of: kind) { _, now in if now == .audio || now == .any { importing = now } }
             .fileImporter(isPresented: showing(.audio, .any), allowedContentTypes: (kind ?? importing) == .audio ? [.audio] : [.item],
-                          allowsMultipleSelection: true) { result in
+                          allowsMultipleSelection: conversation.editing == nil) { result in
                 let asFile = importing != .audio
                 guard case .success(let urls) = result else { return }
-                let chat = (conversation.peer, conversation.account)
+                let chat = (conversation.peer, conversation.account, conversation.editing)
                 Task {
                     for url in urls.prefix(conversation.attachmentRoom) {
-                        guard conversation.peer == chat.0, conversation.account == chat.1 else { break }
+                        guard conversation.peer == chat.0, conversation.account == chat.1, conversation.editing == chat.2 else { break }
                         // The files' app lends each file: it is copied while the loan lasts.
                         let lent = url.startAccessingSecurityScopedResource()
                         let copy = try? tgTemporaryCopy(of: url)
@@ -969,5 +996,20 @@ struct TGVoiceSheet: View {
         .presentationBackground(theme.translucent ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(theme.panel))
         .presentationCornerRadius(theme.modernSheetRadius)
         .preferredColorScheme(theme.dark ? .dark : .light)
+    }
+}
+
+@available(iOS 17.0, *)
+extension TGConversation {
+    func acceptsReplacement(name: String) -> Bool {
+        let type = UTType(filenameExtension: (name as NSString).pathExtension)
+        switch editMedia {
+        case "all": return true
+        case "visual": return type?.conforms(to: .image) == true || type?.conforms(to: .movie) == true
+        case "audio": return type?.conforms(to: .audio) == true
+        case "file": return type?.conforms(to: .image) != true && type?.conforms(to: .movie) != true
+                          && type?.conforms(to: .audio) != true
+        default: return false
+        }
     }
 }

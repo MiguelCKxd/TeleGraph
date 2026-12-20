@@ -11,6 +11,13 @@ struct ChatItem: Identifiable, Codable, Hashable {
     var forum: Bool? = nil
     var has_link: Bool? = nil
     var account: String? = nil
+    var bot_active_users: Int? = nil
+    var bot_has_main_app: Bool? = nil
+
+    var audience: String? {
+        guard kind == "bot", let count = bot_active_users, count > 0 else { return nil }
+        return count.formatted(.number.locale(Locale(identifier: WatchLanguage.current))) + " " + L("usuarios al mes", "monthly users")
+    }
 
     func request(_ operation: String, topic: WatchTopic? = nil, parameters: [String: Any] = [:]) -> [String: Any] {
         var request = parameters
@@ -71,6 +78,34 @@ struct MessageItem: Identifiable, Codable, Hashable {
     var edited_at: Double?
     var read: Bool?
     var color: Int?
+    var editable: Bool?
+    var edit_caption: String?
+    var preview_kind: String?
+    var ordinary_text: Bool?
+
+    func clock(seconds: Bool?) -> String {
+        guard let date, let seconds else { return time }
+        let components = Calendar.current.dateComponents([.hour, .minute, .second], from: Date(timeIntervalSince1970: date))
+        guard let hour = components.hour, let minute = components.minute, let second = components.second else { return time }
+        return String(format: "%02d:%02d", hour, minute) + (seconds ? String(format: ":%02d", second) : "")
+    }
+
+    var emojiSize: CGFloat? {
+        guard ordinary_text != true, !text.isEmpty else { return nil }
+        var rows = 1, column = 0, longest = 0
+        for char in text {
+            if char.isNewline { rows += 1; column = 0; continue }
+            if char.isWhitespace { continue }
+            guard char.unicodeScalars.contains(where: {
+                ($0.properties.isEmoji && $0.value > 127) || $0.value == 0x20e3
+            }) else { return nil }
+            column += 1; longest = max(longest, column)
+        }
+        guard longest > 0 else { return nil }
+        let scale: [CGFloat] = [1, 0.84, 0.69, 0.53, 0.46, 0.38, 0.32, 0.27, 0.24, 0.21]
+        let size = floor(94 * scale[min(10, max(rows, longest)) - 1])
+        return max(13, min(size, 56, 128 / CGFloat(longest)))
+    }
 
     func joins(_ other: Self?) -> Bool {
         guard let other, let sender_id, sender_id == other.sender_id, out == other.out,
@@ -176,8 +211,13 @@ enum WatchCache {
     }
 
     static func save(messages: [MessageItem], of chat: ChatItem, topic: WatchTopic? = nil, own: Bool) {
-        guard !isSecret(chat), !messages.isEmpty else { return }
-        write(Array(messages.suffix(messagesKept)), to: messagesFile(chat, topic: topic, own: own))
+        guard !isSecret(chat) else { return }
+        let target = messagesFile(chat, topic: topic, own: own)
+        guard !messages.isEmpty else {
+            try? FileManager.default.removeItem(at: target)
+            return
+        }
+        write(Array(messages.suffix(messagesKept)), to: target)
         // Only the most recently read chats keep their messages.
         let manager = FileManager.default
         let files = ((try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])

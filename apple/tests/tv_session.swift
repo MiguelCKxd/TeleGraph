@@ -4,6 +4,11 @@ extension Television {
     @MainActor private static func verifySharedAppearance() throws {
         let controller = Television(style: .plain)
         controller.loadViewIfNeeded()
+        let base = UIFont.systemFont(ofSize: 36)
+        let single = controller.emojiFont("👩‍🎤", base: base)
+        let four = controller.emojiFont("😭😉😅😇", base: base)
+        precondition((single?.pointSize ?? 0) > (four?.pointSize ?? 0) && (four?.pointSize ?? 0) > base.pointSize)
+        precondition(controller.emojiFont("texto 😭", base: base) == nil)
         var first = TelevisionLook()
         first.name = "Apariencia de prueba"
         first.logo = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).pngData { context in
@@ -46,12 +51,14 @@ extension Television {
         precondition(reloaded.chats.isEmpty && reloaded.chat == nil)
     }
 
-    @MainActor private static func wait(_ condition: () -> Bool) async throws {
-        for _ in 0..<250 {
+    @MainActor private static func wait(_ condition: () -> Bool, line: Int = #line) async throws {
+        // A newly booted simulator can spend several seconds starting its loopback service.
+        for _ in 0..<500 {
             if condition() { return }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
-        throw CocoaError(.coderValueNotFound)
+        throw NSError(domain: "TVSessionQA", code: line,
+                      userInfo: [NSLocalizedDescriptionKey: "Timed out waiting for condition at line \(line)"])
     }
 
     // 5.1: the real focus engine in a window: where the focus lands, that updates keep it, and going back.
@@ -223,10 +230,10 @@ extension Television {
         precondition(controller.selectionGeneration != generation, "Old endpoint must be invalidated")
         precondition(controller.chats.isEmpty && controller.selected == nil, "Clear releases shared messages")
         precondition(controller.connection == nil, "Clear disconnects")
-        let result = ["passed": 29, "duplex_actions_on_loopback": true, "appearance_restored_on_new_controller": true, "platform": "tvOS Simulator", "real_device_pairing": false] as [String: Any]
+        let result = ["passed": 29, "large_emoji_sizing": true, "duplex_actions_on_loopback": true, "appearance_restored_on_new_controller": true, "platform": "tvOS Simulator", "real_device_pairing": false] as [String: Any]
         let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("tv-session-result.json")
-        try JSONSerialization.data(withJSONObject: result, options: .prettyPrinted).write(to: file)
+        try JSONSerialization.data(withJSONObject: result, options: .prettyPrinted).write(to: file, options: .atomic)
         print("TeleGraph TV lifecycle: 29 checks passed")
     }
 }
@@ -240,7 +247,14 @@ final class TVSessionQAScene: UIResponder, UIWindowSceneDelegate {
         window?.makeKeyAndVisible()
         Task { @MainActor in
             guard let window = self.window else { fatalError("TV lifecycle: no window") }
-            do { try await Television.verifySessionLifecycle(in: window) } catch { fatalError("TV lifecycle: \(error)") }
+            do {
+                try await Television.verifySessionLifecycle(in: window)
+            } catch {
+                let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("tv-session-result.json")
+                let detail = ["error": error.localizedDescription]
+                try? JSONSerialization.data(withJSONObject: detail).write(to: file, options: .atomic)
+            }
         }
     }
 }

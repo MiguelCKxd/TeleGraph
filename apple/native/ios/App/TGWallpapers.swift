@@ -230,7 +230,7 @@ public struct TGWallpaperEditor: Hashable, Sendable {
     public var colors = [tgDefaultWallpaper]
     /// 0 to 315, in steps of 45.
     public var rotation = 0
-    /// -100 to 100: how much the pattern shows (white under 0).
+    /// -100 to 100: how much the pattern shows (colors inside the silhouettes under 0).
     public var intensity = 50
     public var motion = false
     public var blur = false
@@ -328,9 +328,54 @@ public struct TGPattern: @unchecked Sendable {
     /// 0xRRGGBB, top to bottom.
     public let colors: [UInt32]
     public let rotation: CGFloat
+    /// White in the neutral SVG is the negative intensity marker.
     public let white: Bool
+    let field: CGImage?
     public let opacity: CGFloat
     public let shapes: [TGPatternShape]
+
+    /// Telegram's pattern ink is determined by the brightness of the averaged RGB color.
+    static func brightness(_ colors: [UInt32]) -> Double {
+        var channels = SIMD3<Double>.zero
+        for color in colors {
+            channels += SIMD3(Double(color >> 16 & 255), Double(color >> 8 & 255), Double(color & 255))
+        }
+        return max(channels.x, channels.y, channels.z) / (Double(max(1, colors.count)) * 255)
+    }
+
+    /// The unanimated phase of Telegram's freeform gradient, generated once off the main thread.
+    /// No need to decode images supplied by an SVG or trust a URL in it.
+    static func colorField(_ colors: [UInt32]) -> CGImage? {
+        guard (3...4).contains(colors.count), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let anchors = [(0.80, 0.90), (0.35, 0.75), (0.20, 0.10), (0.65, 0.25)]
+        let rgb = colors.map { SIMD3(Double($0 >> 16 & 255), Double($0 >> 8 & 255), Double($0 & 255)) }
+        var data = Data(capacity: 64 * 64 * 4)
+        for row in 0..<64 {
+            for column in 0..<64 {
+                let x = Double(column) / 64 - 0.5, y = Double(row) / 64 - 0.5
+                let angle = 0.784 * (x * x + y * y)
+                let u = max(0, min(1, 0.5 + x * cos(angle) - y * sin(angle)))
+                let v = max(0, min(1, 0.5 + x * sin(angle) + y * cos(angle)))
+                var result = SIMD3<Double>.zero, total = 0.0
+                for index in rgb.indices {
+                    let distance = hypot(u - anchors[index].0, v - anchors[index].1)
+                    let d = max(0, 0.92 - distance)
+                    let weight = d * d * d
+                    result += rgb[index] * weight
+                    total += weight
+                }
+                result /= max(0.00001, total)
+                data.append(UInt8(result.x.rounded()))
+                data.append(UInt8(result.y.rounded()))
+                data.append(UInt8(result.z.rounded()))
+                data.append(255)
+            }
+        }
+        guard let source = CGDataProvider(data: data as CFData) else { return nil }
+        return CGImage(width: 64, height: 64, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 256,
+                       space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                       provider: source, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
 
     /// The most of a pattern's SVG read (as wallpapers.py: 4 MiB).
     static let limit = 4 * 1024 * 1024
@@ -345,7 +390,7 @@ public struct TGPattern: @unchecked Sendable {
         parser.delegate = reader
         guard parser.parse(), let box = reader.viewBox, !reader.shapes.isEmpty else { return nil }
         return TGPattern(viewBox: box, colors: reader.colors.isEmpty ? [0xd6e2d1] : reader.colors, rotation: reader.rotation,
-                         white: reader.white, opacity: reader.opacity, shapes: reader.shapes)
+                         white: reader.white, field: colorField(reader.colors), opacity: reader.opacity, shapes: reader.shapes)
     }
 
     /// The numbers of an SVG list («1,2 3», «-.5-.5»); nil when something else is in it.

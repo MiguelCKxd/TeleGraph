@@ -102,10 +102,32 @@ def web_pattern(source, target, settings):
     for index, color in enumerate(colors):
         ET.SubElement(gradient, 'stop', offset=str(index / max(1, len(colors) - 1)),
                       attrib={'stop-color': f'#{color:06x}'})
-    ET.SubElement(svg, 'rect', width='100%', height='100%', fill='url(#gradient)')
-    intensity = 50 if settings.intensity is None else settings.intensity
+    from .pattern_colors import brightness, gradient as color_field
+    intensity = 50 if settings.intensity is None else max(-100, min(100, settings.intensity))
+    light = brightness(colors)
+
+    def paint_gradient():
+        if len(colors) < 3:
+            return ET.SubElement(svg, 'rect', width='100%', height='100%', fill='url(#gradient)')
+        # Only the small image produced here can be embedded. Never copy href or image from the input.
+        import base64
+        import io
+        pixels = io.BytesIO()
+        color_field(colors).save(pixels, format='PNG')
+        return ET.SubElement(svg, 'image', width='100%', height='100%', preserveAspectRatio='none',
+                             href='data:image/png;base64,' + base64.b64encode(pixels.getvalue()).decode('ascii'))
+
+    if intensity < 0:
+        ET.SubElement(svg, 'rect', width='100%', height='100%', fill='black')
+    else:
+        paint_gradient()
     ink = 'white' if intensity < 0 else 'black'
     group = ET.SubElement(svg, 'g', fill=ink, opacity=str(abs(intensity) / 100))
+    if intensity >= 0:
+        # Keep the native sign marker (fill=white means negative) independent of the web ink.
+        filters = 'filter:invert(1);' if light <= .30 else ''
+        blend = 'mix-blend-mode:soft-light' if light > .01 and not (colors == [0xffffff] and intensity == 100) else ''
+        group.set('style', filters + blend)
     # Telegram's illustrated patterns export stroke-only paths via simple CSS classes.
     def paint_attributes(declarations):
         attributes = {}
@@ -150,6 +172,9 @@ def web_pattern(source, target, settings):
     geometry(source_svg, group)
     if not group.findall('.//path'):
         raise ValueError('Unsupported pattern geometry')
+    if intensity < 0:
+        # Multiply the gradient by the opaque black field with the white silhouettes above it.
+        paint_gradient().set('style', 'mix-blend-mode:multiply')
     ET.ElementTree(svg).write(target, encoding='utf-8')
 
 
@@ -166,19 +191,20 @@ def gallery_preview(record, source, destination, size=GALLERY_PREVIEW):
         with Image.open(source) as picture:
             image = ImageOps.fit(ImageOps.exif_transpose(picture).convert('RGB'), size)
     else:
-        image = fill_image(settings, size)
+        from .pattern_colors import compose, gradient
+        colors = [getattr(settings, key) for key in COLOR_FIELDS if getattr(settings, key, None) is not None] or [0xd6e2d1]
+        image = gradient(colors).resize(size, Image.Resampling.BICUBIC) if len(colors) >= 3 else fill_image(settings, size)
         if source:
             with Image.open(source) as picture:
+                if picture.width * picture.height > 30_000_000:
+                    raise ValueError('Wallpaper is too large')
                 drawing = ImageOps.fit(picture.convert('RGBA'), size)
             mask = drawing.getchannel('A')
             if mask.getextrema() == (255, 255):  # No transparency: the dark lines are the pattern.
                 mask = ImageOps.invert(drawing.convert('L'))
             intensity = getattr(settings, 'intensity', None)
             intensity = 50 if intensity is None else max(-100, min(100, intensity))
-            if intensity < 0:
-                mask = ImageOps.invert(mask)
-            mask = mask.point(lambda value: round(value * abs(intensity) / 100))
-            image.paste((0, 0, 0), (0, 0, *size), mask)
+            image = compose(image, mask, colors, intensity)
     image.save(destination, format='JPEG', quality=85)
     return Path(destination)
 
@@ -271,7 +297,7 @@ class ChatWallpapers(ChatThemes):
         record = catalog.get(str(id)) if owner is backend else None
         if record is None:
             raise ValueError('Reopen the wallpaper gallery')
-        identity = hashlib.sha256(repr(self._wallpaper_look(record)).encode()).hexdigest()[:32]
+        identity = hashlib.sha256(b'52/' + repr(self._wallpaper_look(record)).encode()).hexdigest()[:32]
         folder = self.wallpaper_dir(account) / 'gallery'
         folder.mkdir(mode=0o700, exist_ok=True)
         name = identity + '.jpg'
@@ -311,6 +337,8 @@ class ChatWallpapers(ChatThemes):
         target = folder / (uuid.uuid4().hex + ('.svg' if vector else '.jpg'))
         if vector:
             await asyncio.to_thread(web_pattern, source, target, settings)
+        elif source and getattr(record, 'pattern', False):
+            await asyncio.to_thread(gallery_preview, record, source, target, (900, 1200))
         else:
             await asyncio.to_thread(render_wallpaper, record, source, target)
         return target
@@ -357,7 +385,7 @@ class ChatWallpapers(ChatThemes):
         settings = wallpaper_options({}, getattr(wallpaper, 'settings', None))
         # Telegram refreshes a document's file_reference even if the artwork is unchanged.
         doc = getattr(wallpaper, 'document', None)
-        identity = hashlib.sha256(f"{wallpaper.id}/{getattr(doc, 'id', '')}/".encode() + bytes(settings)).hexdigest()[:32]
+        identity = hashlib.sha256(f"52/{wallpaper.id}/{getattr(doc, 'id', '')}/".encode() + bytes(settings)).hexdigest()[:32]
         folder = self.wallpaper_dir(account)
         vector = getattr(getattr(wallpaper, 'document', None), 'mime_type', '') == 'application/x-tgwallpattern'
         name = identity + ('.svg' if vector else '.jpg')

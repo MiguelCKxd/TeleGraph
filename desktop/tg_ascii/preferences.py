@@ -42,7 +42,7 @@ DEFAULTS = {'interface_background':'', 'custom_icon':'', 'official_icon_label':'
             # 5.1.1: «Tamaño de los chats» in percent (chat_list_size.py); it replaces 'compact'.
             'list_size': 100,
             # 5.1.1 (2): «Tamaño de las fotos», the photo of a chat list row in percent of Telegram's.
-            'list_avatar_size': 100}
+            'list_avatar_size': 100, 'pinned_background': False, 'peer_colors': True}
 DEFAULTS.update(EFFECT_DEFAULTS)
 DEFAULTS.update(CONTACT_DEFAULTS)
 DEFAULTS.update({key: bounds[2] for key, bounds in LAYOUT_RANGES.items()})

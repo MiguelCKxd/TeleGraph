@@ -146,7 +146,11 @@ internal fun TGMessageMenuHost(store: TGStore, conversation: TGConversationState
                     theme.motion == "gentle" -> 300
                     else -> 210
                 }
-                lifted.progress.animateTo(if (closing) 0f else 1f, tween(duration))
+                // Never let a stalled frame clock leave a dismissed menu intercepting the chat.
+                if (duration == 0) lifted.progress.snapTo(if (closing) 0f else 1f)
+                else kotlinx.coroutines.withTimeoutOrNull(duration + 400L) {
+                    lifted.progress.animateTo(if (closing) 0f else 1f, tween(duration))
+                } ?: lifted.progress.snapTo(if (closing) 0f else 1f)
                 if (closing && menu.lifted === lifted) {
                     menu.lifted = null
                     // The chat's scope outlives the overlay. Dispatch the chosen action just once.
@@ -184,7 +188,10 @@ private fun TGMessageMenuLayout(store: TGStore, lifted: TGMessageLift, modern: B
         lifted.fromEnd = (old + delta).coerceIn(0f, lifted.overflow)
         lifted.fromEnd - old
     }
-    Layout(modifier = Modifier.fillMaxSize().imePadding().semantics { paneTitle = title }, content = {
+    // Observe unused taps in the same hit path as the preview. Children take their own
+    // taps first, including selection and scrolling inside the action list.
+    Layout(modifier = Modifier.fillMaxSize().pointerInput(lifted) { detectTapGestures { finish {} } }
+        .imePadding().semantics { paneTitle = title }, content = {
         // The scrollable preview participates in hit-testing, so it must also dismiss on a tap.
         Spacer(Modifier.scrollable(scroll, Orientation.Vertical)
             .pointerInput(lifted) { detectTapGestures { finish {} } }
@@ -202,7 +209,7 @@ private fun TGMessageMenuLayout(store: TGStore, lifted: TGMessageLift, modern: B
                     }
                 }
             })
-        Box(Modifier.shadow(5.dp, CircleShape).background(theme.panel).pointerInput(Unit) { detectTapGestures {} }) {
+        Box(Modifier.shadow(5.dp, CircleShape).background(theme.panel)) {
             TGQuickReactions(store, message.albumReactor, conversation, chat.kind != "secret", finish)
         }
         val scrollPanel = Modifier.pointerInput(Unit) { detectTapGestures {} }

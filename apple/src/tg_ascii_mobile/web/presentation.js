@@ -1,6 +1,8 @@
 // User-facing appearance options. Defaults preserve the existing interface.
 (() => {
-  const labels = ['Estilo de controles', 'Entre corchetes', 'Sin corchetes', 'Iconos', 'Navegación', 'Menú',
+  const labels = ['Top gradient', 'Gray background for pinned chats', 'Telegram blur', 'Show peer colors',
+    'Bottom bar style', 'Custom', 'Search bubble', 'Show tab labels', 'Tab color', 'Tab order',
+    'Folder tags in the chat list', 'Estilo de controles', 'Entre corchetes', 'Sin corchetes', 'Iconos', 'Navegación', 'Menú',
     'Pestañas inferiores', 'Alineación de cabecera', 'Izquierda', 'Centrada', 'Separadores de chats',
     'Discontinuos', 'Continuos', 'Ninguno', 'Color de títulos', 'Color secundario', 'Color de paneles',
     'Color de separadores', 'Color de contadores', 'Color de controles', 'Decoración de títulos y menús', 'Altura mínima de chats (px)', 'Tamaño de fotos en la lista (px)',
@@ -16,6 +18,8 @@
     '≡': '<path d="M5 6h14M5 12h14M5 18h14"/>',
     '⋯': '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
     '+': '<path d="m9 17 8-8a3 3 0 0 0-4-4L5 13a5 5 0 0 0 7 7l8-8"/>',
+    'stories': '<circle cx="12" cy="12" r="9" stroke-dasharray="14 3"/><path d="M10 8v8l6-4z"/>',
+    'search': '<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>',
     'contacts': '<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',
     'news': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h6v5H7zM16 8h2m-2 4h2M7 16h11"/>',
     'chats': '<path d="M21 11a9 9 0 0 1-9 9H4l-3 2 1-7A9 9 0 1 1 21 11Z"/>',
@@ -66,6 +70,9 @@
     html.toggleAttribute('data-hide-list-avatars', p.list_avatars === false);
     html.toggleAttribute('data-hide-list-times', p.list_times === false);
     html.toggleAttribute('data-hide-list-badges', p.list_badges === false);
+    html.toggleAttribute('data-list-gradient', p.top_gradient === true);
+    html.toggleAttribute('data-list-blur', p.telegram_blur === true);
+    html.toggleAttribute('data-folder-tags', state.appearance?.native?.folder_tags === true);
     // 5.1.1: «Tamaño de los chats», a percentage of Telegram's row (presentation.list_size), sets the row, the photo
     // and the room around it; the preview lines are chosen apart and the row's text grows or shrinks so they fit
     // (between 0.5 and 1.6 times; past that the row grows instead of anything spilling out of it).
@@ -76,7 +83,10 @@
     // taller (the row is as tall as its photo) instead of spilling out of it.
     const photo = Math.min(Math.max(Number(p.list_avatar_size) || 100, 70), 150) / 100;
     const lines = Math.min(Math.max(Number(p.preview_lines) || 2, 1), 4);
-    const text = Math.min(Math.max(scale * 3.15 / (1.15 + lines), 0.5), 1.6);
+    const tagged = state.appearance?.native?.folder_tags === true;
+    const text = tagged ? Math.min(Math.max(scale * 3.15 / (2.05 + Math.max(1, lines - 1)), 0.5), 1.6)
+      : Math.min(Math.max(scale * 3.15 / (1.15 + lines), 0.5), 1.6);
+    style.setProperty('--ui-message-lines-with-tags', Math.max(1, lines - 1));
     style.setProperty('--list-text', text.toFixed(3));
     style.setProperty('--list-avatar', `${(2.3 * scale * photo / text).toFixed(3)}em`);
     style.setProperty('--list-pad', `${(Math.max(0.05, 0.3 + scale - 1) / text).toFixed(3)}em`);
@@ -110,6 +120,33 @@
     style.setProperty('--ui-title-weight', p.title_weight || 700);
     style.setProperty('--ui-bubble-width', (p.bubble_width || 88) + '%');
   }
+  const tabNames = {contacts:'Contactos', calls:'Calls', chats:'Chats', news:'Noticias', settings:'Ajustes', stories:'Stories'};
+  function chosenTabs(p) {
+    if (p.tab_order) return p.tab_order.split(',').filter(key => Object.hasOwnProperty.call(tabNames, key));
+    return p.tab_style === 'telegram' ? ['calls', 'news', 'chats', 'settings'] :
+      ['contacts', 'calls', 'chats', 'news', 'settings'];
+  }
+  function tabEditor(p, save) {
+    const order = chosenTabs(p);
+    const all = [...order, ...Object.keys(tabNames).filter(key => !order.includes(key))];
+    const change = value => save({tab_order:value.join(',')});
+    return h('div', {class:'tab-editor'}, h('h5', {}, t('Tab order')), all.map((key, index) => {
+      const shown = index < order.length;
+      const title = t(tabNames[key]);
+      const move = delta => {
+        const next = order.slice();
+        next.splice(index, 1);
+        next.splice(index + delta, 0, key);
+        change(next);
+      };
+      const toggle = switchSetting(title, shown, () => change(shown ? order.filter(item => item !== key) : [...order,key]));
+      if (shown && ['chats','settings'].includes(key) && !order.some(item => item !== key && ['chats','settings'].includes(item)))
+        toggle.querySelector('button').disabled = true;
+      return h('div', {class:'tab-choice', 'data-presentation-key':'tab-' + key}, toggle,
+        shown ? symbolButton('↑', t('Subir') + ' · ' + title, () => move(-1), index === 0) : null,
+        shown ? symbolButton('↓', t('Bajar') + ' · ' + title, () => move(1), index === order.length - 1) : null);
+    }), p.tab_order ? button(t('Restablecer'), () => save({tab_order:''})) : null);
+  }
   function mount() {
     const p = options();
     headerSizes.disconnect();
@@ -123,17 +160,30 @@
     if (p.navigation !== 'tabs' || state.locked || state.stage !== 'ready' || WINDOW_CHAT !== null) return;
     const mode = WIDE() ? listMode() : state.view;
     if (!['chats','contacts','settings','stories','news'].includes(mode)) return;
-    const entries = [
-      ['contacts', 'Contactos', () => go('contacts', {contacts:null, search:''})],
-      ...(feature('call_history') ? [['calls', 'Calls', () => callsView(false)]] : []),
-      ['chats', 'Chats', () => go('chats', {search:''})],
-      ['news', 'Noticias', tgNews.open],
-      ['settings', 'Ajustes', () => go('settings')],
-    ];
-    const navigation = h('nav', {class: 'app-navigation', 'aria-label': t('Navegación principal')}, entries.map(([key,label,action]) =>
-      holdable(h('button', {type:'button', 'data-ui-icon':key, 'aria-label':t(label), 'aria-current':mode === key ? 'page' : null,
-        'aria-haspopup':'menu', onclick: action},
-        h('span', {'aria-hidden':'true', html:icon(key)}), h('span', {}, t(label))), () => tabMenu(key, label, action))));
+    const actions = {
+      contacts: () => go('contacts', {contacts:null, search:''}),
+      calls: feature('call_history') ? () => callsView(false) : null,
+      chats: () => go('chats', {search:''}),
+      news: tgNews.open,
+      settings: () => go('settings'),
+      stories: feature('stories') ? openStories : null,
+    };
+    const custom = p.tab_style === 'custom';
+    const tabs = chosenTabs(p).filter(key => actions[key]).map(key => {
+      const action = actions[key], label = tabNames[key];
+      const control = h('button', {type:'button', 'data-ui-icon':key, 'aria-label':t(label),
+        'aria-current':mode === key ? 'page' : null, 'aria-haspopup':key === 'stories' ? null : 'menu', onclick:action},
+        h('span', {'aria-hidden':'true', html:icon(key)}), custom && p.tab_labels === false ? null : h('span', {}, t(label)));
+      return key === 'stories' ? control : holdable(control, () => tabMenu(key, label, action));
+    });
+    const search = p.tab_search ? h('button', {type:'button', class:'tab-search', 'data-native-symbol':'magnifyingglass', 'aria-label':t('Buscar'), html:icon('search'),
+      onclick:() => {
+        if (listMode() !== 'chats' || !root.querySelector('[data-search-scope="chats"]')) go('chats', {search:''});
+        root.querySelector('[data-search-scope="chats"]')?.focus();
+      }}) : null;
+    const navigation = h('nav', {class:'app-navigation', 'data-style':p.tab_style || 'current',
+      'aria-label':t('Navegación principal')}, h('div', {class:'tab-strip'}, tabs), search);
+    if (custom && p.tab_color) navigation.style.setProperty('--tab-color', p.tab_color);
     (root.querySelector('.pane.side') || root).append(navigation);
   }
   // 5.0: a tab held down (or right-clicked) opens its actions in the web's own sheet, as the native bars do:
@@ -239,8 +289,9 @@
     const color = (key, label, fallback) => h('div', {class:'setting', 'data-presentation-key':key}, h('span', {}, t(label)),
       h('input', {type:'color', 'aria-label':t(label), value:p[key] || fallbackColor(fallback), onchange:event => save({[key]:event.target.value})}),
       p[key] ? button(t('Restablecer'), () => save({[key]:''})) : null);
-    const toggle = (key, label) => h('div', {'data-presentation-key':key},
-      switchSetting(t(label), p[key] !== false, () => save({[key]:p[key] === false})));
+    const toggle = (key, label, initial = true) => h('div', {'data-presentation-key':key},
+      switchSetting(t(label), p[key] ?? initial, () => save({[key]:!(p[key] ?? initial)})));
+    const tags = !!state.appearance?.native?.folder_tags;
     return h('div', {class:'section presentation-settings'}, h('h4', {}, t('Composición de la interfaz')),
       group('preview','Vista previa', preview()),
       group('type','Texto y legibilidad',
@@ -255,6 +306,12 @@
       group('navigation','Navegación y controles',
         choose('controls','Estilo de controles',[['brackets','Entre corchetes'],['plain','Sin corchetes'],['icons','Iconos']], 'brackets'),
         choose('navigation','Navegación',[['menu','Menú'],['tabs','Pestañas inferiores']], 'menu'),
+        p.navigation === 'tabs' ? [
+          choose('tab_style', 'Bottom bar style', [['current','TeleGraph'],['telegram','Telegram'],['custom','Custom']], 'current'),
+          toggle('tab_search','Search bubble',false),
+          p.tab_style === 'custom' ? toggle('tab_labels','Show tab labels') : null,
+          p.tab_style === 'custom' ? color('tab_color','Tab color','--strong') : null,
+          tabEditor(p, save)] : null,
         h('label', {class:'setting', 'data-presentation-key':'list_title'}, h('span', {}, t('Título de la lista de chats')),
           h('input', {type:'text', maxlength:80, 'aria-label':t('Título de la lista de chats'), value:p.list_title || '',
             placeholder:state.settings.app_display_name || 'TeleGraph', onchange:event => save({list_title:event.target.value})})),
@@ -268,6 +325,10 @@
         number('list_size','Chat size (%)',100,70,150), number('list_avatar_size','Photo size (%)',100,70,150),
         number('preview_lines','Líneas de previsualización',2,1,4),
         number('row_height','Altura mínima de chats (px)',0,0,160),
+        toggle('top_gradient', 'Top gradient', false), toggle('telegram_blur', 'Telegram blur', false),
+        toggle('pinned_background', 'Gray background for pinned chats', false), toggle('peer_colors', 'Show peer colors'),
+        h('div', {'data-presentation-key':'folder_tags'}, switchSetting(t('Folder tags in the chat list'), tags,
+          () => saveLook({native:{folder_tags:!tags}}))),
         choose('separators','Separadores de chats',[['dashed','Discontinuos'],['solid','Continuos'],['none','Ninguno']], 'dashed'),
         number('separator_inset','Margen de separadores (px)',0,0,160),
         toggle('list_avatars','Fotos en la lista de chats'), toggle('list_times','Horas en la lista de chats'),

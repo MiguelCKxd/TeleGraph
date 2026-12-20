@@ -124,6 +124,9 @@ class StandaloneAppleWatchTests(IsolatedAsyncioTestCase):
         with patch.object(sys, "path", [str(WATCH), *sys.path]):
             import tgwatch
 
+            # add_watch_target.py bundles this shared module inside tgwatch.
+            from tg_ascii_mobile import watch_messages
+            self.enterContext(patch.dict(sys.modules, {"tgwatch.watch_messages": watch_messages}))
             transport = ForumTransport()
             with patch.object(tgwatch, "_ensure_client", AsyncMock(return_value=transport)):
                 self.assertEqual(

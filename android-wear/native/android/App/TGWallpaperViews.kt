@@ -71,6 +71,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -283,7 +285,7 @@ private val patternCache = android.util.LruCache<String, TGPatternDrawing>(3)
 
 /** A neutral mask supplied once by the core. Live changes to colour and intensity need no new download. */
 @Composable
-internal fun TGThemePattern(store: TGStore, pattern: String, intensity: Int) {
+internal fun TGThemePattern(store: TGStore, pattern: String, intensity: Int, colors: List<Color>, rotation: Int) {
     val file by produceState<String?>(null, pattern) { value = store.wallpapers.themeMask(pattern) }
     val name = file ?: return
     val url = store.wallpaperUrl(name, preview = true)
@@ -292,17 +294,55 @@ internal fun TGThemePattern(store: TGStore, pattern: String, intensity: Int) {
         val drawing by produceState(patternCache.get(url), url) {
             value = patternCache.get(url) ?: fetchPattern(url)?.also { patternCache.put(url, it) }
         }
-        drawing?.let { TGPatternCanvas(it, Modifier.fillMaxSize(), intensity) }
+        drawing?.let { TGPatternCanvas(it, Modifier.fillMaxSize(), intensity, colors, rotation) }
     } else {
         val image by produceState(wallpaperCache.get(url), url) {
             value = wallpaperCache.get(url) ?: fetchImage(url)?.also { wallpaperCache.put(url, it) }
         }
-        val filter = remember(intensity < 0) {
-            val c = if (intensity < 0) 255f else 0f
+        val brightness = remember(colors) { tgBrightness(colors) }
+        val filter = remember(intensity, brightness) {
+            val c = if (intensity >= 0 && brightness <= 0.3f) 255f else 0f
+            // A neutral preview mask is black on white. Inverted silhouettes uncover the live gradient below.
+            val k = if (intensity < 0) opacity else -opacity
+            val offset = if (intensity < 0) 1f - opacity else opacity
             ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(0f, 0f, 0f, 0f, c, 0f, 0f, 0f, 0f, c,
-                0f, 0f, 0f, 0f, c, -1f, 0f, 0f, 0f, 255f)))
+                0f, 0f, 0f, 0f, c, k, 0f, 0f, 0f, offset * 255f)))
         }
-        image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, colorFilter = filter, alpha = opacity) }
+        val soft = intensity >= 0 && brightness > .01f
+        val field = rememberPatternField(colors, soft && android.os.Build.VERSION.SDK_INT < 29, brightness <= .3f)
+        val paint = remember(colors, field, rotation, soft) { patternPaint(colors, field?.base) }
+        val legacy = remember(colors, field, rotation, soft) {
+            if (soft && android.os.Build.VERSION.SDK_INT < 29) legacyPaint(colors, field?.soft, brightness <= .3f)
+            else null
+        }
+        val blend = remember(soft) {
+            if (soft && android.os.Build.VERSION.SDK_INT >= 29) android.graphics.Paint().apply {
+                blendMode = android.graphics.BlendMode.SOFT_LIGHT
+            } else null
+        }
+        val mask = Modifier.drawWithContent {
+            val canvas = drawContext.canvas.nativeCanvas
+            val bitmap = image ?: return@drawWithContent
+            val scale = maxOf(size.width / bitmap.width, size.height / bitmap.height)
+            val width = bitmap.width * scale
+            val height = bitmap.height * scale
+            val x = (size.width - width) / 2f
+            val y = (size.height - height) / 2f
+            paint.alignGradient(x, y, width, height, rotation.toFloat())
+            canvas.drawRect(0f, 0f, size.width, size.height, paint)
+            if (legacy == null && blend == null) {
+                drawContent()
+            } else {
+                val layer = canvas.saveLayer(0f, 0f, size.width, size.height, blend)
+                drawContent()
+                legacy?.let {
+                    it.alignGradient(x, y, width, height, rotation.toFloat())
+                    canvas.drawRect(0f, 0f, size.width, size.height, it)
+                }
+                canvas.restoreToCount(layer)
+            }
+        }
+        image?.let { Image(it, null, Modifier.fillMaxSize().then(mask), contentScale = ContentScale.Crop, colorFilter = filter) }
     }
 }
 
@@ -347,27 +387,103 @@ private suspend fun fetchPattern(url: String): TGPatternDrawing? = withContext(D
     }.getOrNull()
 }
 
-/** The pattern as the web draws its SVG: the colours' gradient, and over it the drawing in black or white,
- *  covering the place (xMidYMid slice). */
+internal fun tgPatternSign(intensity: Int, colored: Boolean): Int =
+    if (colored) -kotlin.math.abs(intensity).let { if (it == 0) 50 else it } else kotlin.math.abs(intensity)
+
+private fun tgBrightness(colors: List<Color>): Float {
+    if (colors.isEmpty()) return 0f
+    return maxOf(colors.sumOf { it.red.toDouble() }, colors.sumOf { it.green.toDouble() },
+        colors.sumOf { it.blue.toDouble() }).toFloat() / colors.size
+}
+
+// Before API 29 the same source-in mask is applied to a gradient with the soft-light curve baked in.
+private fun tgSoftLight(color: Color, white: Boolean): Color {
+    fun channel(c: Float) = if (!white) c * c else if (c <= .25f) ((16 * c - 12) * c + 4) * c else kotlin.math.sqrt(c)
+    return Color(channel(color.red), channel(color.green), channel(color.blue))
+}
+
+private class TGPatternField(val base: android.graphics.Bitmap, val soft: android.graphics.Bitmap?)
+
 @Composable
-private fun TGPatternCanvas(drawing: TGPatternDrawing, modifier: Modifier, maskIntensity: Int? = null) {
-    val pattern = drawing.pattern
-    val (left, top, width, height) = pattern.viewBox
-    val back = remember(pattern) {
-        val colors = pattern.colors.map { (0xFF000000 or it).toInt() }.let { if (it.size == 1) it + it else it }
-        android.graphics.Paint().apply {
-            shader = android.graphics.LinearGradient(0f, 0f, 0f, 1f, colors.toIntArray(),
-                FloatArray(colors.size) { it / (colors.size - 1f) }, android.graphics.Shader.TileMode.CLAMP).apply {
-                setLocalMatrix(android.graphics.Matrix().apply {
-                    setRotate(pattern.rotation, 0.5f, 0.5f)
-                    postScale(width, height)
-                    postTranslate(left, top)
-                })
-            }
+private fun rememberPatternField(colors: List<Color>, legacy: Boolean, white: Boolean): TGPatternField? {
+    if (colors.size !in 3..4) return null
+    val field by produceState<TGPatternField?>(null, colors, legacy, white) {
+        value = withContext(Dispatchers.Default) {
+            val pixels = tgPatternField(colors.map(Color::toArgb).toIntArray())
+            fun bitmap() = android.graphics.Bitmap.createBitmap(pixels, 64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+            val base = bitmap()
+            val soft = if (legacy) {
+                for (i in pixels.indices) pixels[i] = tgSoftLight(Color(pixels[i]), white).toArgb()
+                bitmap()
+            } else null
+            TGPatternField(base, soft)
         }
     }
-    val white = maskIntensity?.let { it < 0 } ?: pattern.white
+    return field
+}
+
+private fun patternPaint(colors: List<Color>, field: android.graphics.Bitmap?) =
+    android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG).apply {
+        val clamp = android.graphics.Shader.TileMode.CLAMP
+        if (field != null) shader = android.graphics.BitmapShader(field, clamp, clamp)
+        else if (colors.size < 2) color = colors.firstOrNull()?.toArgb() ?: android.graphics.Color.BLACK
+        else shader = android.graphics.LinearGradient(0f, 0f, 0f, 1f, colors.map(Color::toArgb).toIntArray(), null, clamp)
+    }
+
+private fun android.graphics.Paint.alignGradient(x: Float, y: Float, width: Float, height: Float, angle: Float) {
+    val fill = shader ?: return
+    fill.setLocalMatrix(android.graphics.Matrix().apply {
+        if (fill is android.graphics.BitmapShader) setScale(1f / 64f, 1f / 64f)
+        else setRotate(angle, 0.5f, 0.5f)
+        postScale(width, height)
+        postTranslate(x, y)
+    })
+}
+
+private fun legacyPaint(colors: List<Color>, field: android.graphics.Bitmap?, white: Boolean): android.graphics.Paint {
+    val palette = if (field != null || colors.size < 2) colors.map { tgSoftLight(it, white) }
+    else (0..colors.lastIndex * 32).map { i ->
+        val a = colors[i / 32]
+        val b = colors[minOf(i / 32 + 1, colors.lastIndex)]
+        val t = (i % 32) / 32f
+        tgSoftLight(Color(a.red + (b.red - a.red) * t, a.green + (b.green - a.green) * t, a.blue + (b.blue - a.blue) * t), white)
+    }
+    return patternPaint(palette, field).apply {
+        xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_IN)
+    }
+}
+
+@Composable
+private fun TGPatternCanvas(drawing: TGPatternDrawing, modifier: Modifier, maskIntensity: Int? = null,
+                            preview: List<Color>? = null, rotation: Int? = null) {
+    val pattern = drawing.pattern
+    val (left, top, width, height) = pattern.viewBox
+    val palette = remember(pattern, preview) {
+        preview?.takeIf { it.isNotEmpty() } ?: pattern.colors.map { Color((0xFF000000 or it).toInt()) }
+    }
+    val inverted = maskIntensity?.let { it < 0 } ?: pattern.white
     val opacity = maskIntensity?.let { kotlin.math.abs(it) / 100f } ?: pattern.opacity
+    val brightness = remember(palette) { tgBrightness(palette) }
+    val white = brightness <= 0.3f
+    val soft = !inverted && brightness > .01f
+    val angle = rotation?.toFloat() ?: pattern.rotation
+    val fallback = soft && android.os.Build.VERSION.SDK_INT < 29
+    val field = rememberPatternField(palette, fallback, white)
+    val back = remember(pattern, palette, angle, field) {
+        patternPaint(palette, field?.base).apply { alignGradient(left, top, width, height, angle) }
+    }
+    val legacy = remember(pattern, palette, angle, field, fallback) {
+        if (fallback) legacyPaint(palette, field?.soft, white).apply {
+            alignGradient(left, top, width, height, angle)
+        } else null
+    }
+    val layer = remember(opacity, inverted, soft) {
+        android.graphics.Paint().apply {
+            alpha = (opacity * 255).toInt().coerceIn(0, 255)
+            if (inverted) xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_OUT)
+            else if (soft && android.os.Build.VERSION.SDK_INT >= 29) blendMode = android.graphics.BlendMode.SOFT_LIGHT
+        }
+    }
     val ink = if (white) android.graphics.Color.WHITE else android.graphics.Color.BLACK
     val fill = remember(ink) { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = ink } }
     val strokes = remember(pattern, ink) { HashMap<TGPatternShape, android.graphics.Paint>() }
@@ -379,14 +495,17 @@ private fun TGPatternCanvas(drawing: TGPatternDrawing, modifier: Modifier, maskI
             native.translate((size.width - width * scale) / 2f, (size.height - height * scale) / 2f)
             native.scale(scale, scale)
             native.translate(-left, -top)
-            if (maskIntensity == null) native.drawRect(left, top, left + width, top + height, back)
-            // The whole drawing at the pattern's intensity (where paths cross it is not darker).
-            val alpha = (opacity * 255).toInt().coerceIn(0, 255)
-            if (alpha == 0) {
+            native.drawRect(left, top, left + width, top + height, back)
+            // Work on the whole silhouette at once. Crossings must not get a second dose of ink.
+            if (layer.alpha == 0) {
                 native.restore()
                 return@drawIntoCanvas
             }
-            if (alpha < 255) native.saveLayerAlpha(left, top, left + width, top + height, alpha)
+            if (inverted) {
+                native.saveLayer(left, top, left + width, top + height, null)
+                native.drawColor(android.graphics.Color.BLACK)
+            }
+            native.saveLayer(left, top, left + width, top + height, layer)
             drawing.paths.forEach { part ->
                 val path = part.path
                 val shape = part.shape
@@ -413,7 +532,9 @@ private fun TGPatternCanvas(drawing: TGPatternDrawing, modifier: Modifier, maskI
                 })
                 native.restore()
             }
-            if (alpha < 255) native.restore()
+            if (legacy != null) native.drawRect(left, top, left + width, top + height, legacy)
+            native.restore()
+            if (inverted) native.restore()
             native.restore()
         }
     }
@@ -690,6 +811,9 @@ private fun TGWallpaperEditorSheet(store: TGStore, editor: TGWallpaperEditor, mo
                 }
             }
             if (editor.pattern) {
+                TGComposeToggle(store.t("Colored silhouettes"), editor.intensity < 0, { on ->
+                    store.wallpapers.change { it.copy(intensity = tgPatternSign(it.intensity, on)) }
+                }, modern)
                 TGWallpaperSlider(store.t("Intensity"), editor.intensity.toString(), editor.intensity.toFloat(), -100f..100f, steps = 19, modern) { value ->
                     store.wallpapers.change { it.copy(intensity = kotlin.math.round(value / 10f).toInt().coerceIn(-10, 10) * 10) }
                 }

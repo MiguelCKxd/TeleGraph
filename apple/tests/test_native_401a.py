@@ -179,8 +179,8 @@ class FolderTags(unittest.TestCase):
         self.assertIn('fun tags(', kotlin)
         for text in (swift, kotlin):
             self.assertIn('E15052', text)
-        self.assertIn('TGFolderTags(tags: tags, modern: false)', read(IOS / 'TGChatListView.swift'))
-        self.assertIn('TGFolderTags(tags: tags, modern: true)', read(IOS / 'TGModern.swift'))
+        self.assertIn('TGFolderTags(store: store, tags: tags, modern: false)', read(IOS / 'TGChatListView.swift'))
+        self.assertIn('TGFolderTags(store: store, tags: tags, modern: true)', read(IOS / 'TGModern.swift'))
         self.assertIn('TGFolderTags(tags, modern = false)', read(ANDROID / 'TGChatList.kt'))
         self.assertIn('TGFolderTags(tags, modern = true)', read(ANDROID / 'TGModernChatList.kt'))
 
