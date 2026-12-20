@@ -49,6 +49,7 @@ DEFAULTS['offline_copy'] = True
 DEFAULTS['open_at_login'] = False
 DEFAULTS['account_aliases'] = {}
 DEFAULTS['mobile_quick_reactions'] = {}
+DEFAULTS['local_reaction_override'] = {}
 DEFAULTS['show_seconds'] = False
 # 1.4: open enlarged photos directly in the operating system's viewer.
 DEFAULTS['native_image_viewer'] = False
@@ -184,6 +185,10 @@ class Preferences:
             result['logo_color'] = values['logo_color']
         reaction = values.get('quick_reaction', '👍')
         if (type(reaction) is int and reaction > 0) or (isinstance(reaction, str) and 0 < len(reaction) <= 32): result['quick_reaction'] = reaction
+        local = values.get('local_reaction_override')
+        if isinstance(local, dict):
+            result['local_reaction_override'] = {key: True for key, value in local.items()
+                                                 if value is True and isinstance(key, str) and 0 < len(key) <= 40}
         mobile_reactions = values.get('mobile_quick_reactions')
         if isinstance(mobile_reactions, dict):
             result['mobile_quick_reactions'] = {account: reaction for account, reaction in mobile_reactions.items()

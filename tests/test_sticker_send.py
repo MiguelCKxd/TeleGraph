@@ -65,6 +65,19 @@ class StickerReferenceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(errors.FileReferenceExpiredError):await self.backend.send_sticker(42,self.document)
         self.assertEqual(self.client.send_file.await_count,1)
 
+    async def test_dynamic_order_applies_only_to_explicit_sends(self):
+        self.backend._structured_sent = AsyncMock(return_value='ok')
+        self.client.get_input_entity.return_value = types.InputPeerUser(42, 4)
+        media = types.InputMediaDocument(types.InputDocument(10, 4, b'file'))
+        result = await self.backend.send_sticker(42, media, reply_to=17, update_order=True)
+        self.assertEqual(result, 'ok')
+        request = self.backend._structured_sent.await_args.args[0]
+        self.assertTrue(request.update_stickersets_order)
+        self.assertEqual(request.reply_to.reply_to_msg_id, 17)
+        self.assertTrue(bytes(request))
+        self.client.send_file.assert_not_called()
+        self.assertEqual(self.backend._sticker_generation, 1)
+
     async def test_timeout_not_retried_to_avoid_duplicate_stickers(self):
         self.client.send_file.side_effect=TimeoutError()
         with self.assertRaises(TimeoutError):await self.backend.send_sticker(42,self.document)
