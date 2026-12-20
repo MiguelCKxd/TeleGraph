@@ -227,17 +227,21 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
         if future: future.cancel(); self.qr_future=None
 
     def insert_message_content(self, message):
-        from .bubbles import rich_runs
+        from .bubbles import rich_runs, insert_entity
         from .advanced_features import feature_enabled
         from .expandable_text import presentation, toggle, control_label
         message,quote_controls=presentation(self,message)
         start = self.history.index('end-1c')
         from .message_media import large_emoji, effect_trigger
-        large=large_emoji(message) if not self.preferences.values.get('ascii_text') else None
+        large=large_emoji(message) if self.preferences.values.get('large_emoji', True) and not self.preferences.values.get('ascii_text') else None
         raw=message.raw_text if message.raw_text is not None else message.text
         prefix=message.text[:-len(raw)] if raw and message.text.endswith(raw) else message.text if not raw else ''
         if prefix:self.history.insert('end',self.text_display(prefix))
         for index, (text,url,segment) in enumerate(rich_runs(message,feature_enabled(self,'links'))):
+            if isinstance(url, tuple):
+                self._link_counter = getattr(self, '_link_counter', 0) + 1
+                insert_entity(self, f'link_{self._link_counter}', message, text, url)
+                continue
             if segment is None:
                 tag='outgoing' if message.outgoing else ''
                 if url:
@@ -294,6 +298,15 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
 
     def message_actions(self, message):
         if self.busy or self.demo or self.active is None: return
+        # A hold can finish after an edit or a deletion in the same chat.
+        latest = next((row for row in getattr(self, 'messages', ()) if row.id == message.id), None)
+        if latest is not None:
+            message = latest
+        elif (getattr(getattr(self, 'classic_gesture', None), 'held', False)
+              or getattr(getattr(getattr(self, 'bubble_view', None), 'gesture', None), 'held', False)):
+            # An independently opened reply/preview can target a message outside
+            # this page. Only an in-progress gesture depends on a visible row.
+            return
         backend, account, peer = self.service.backend, self.ui_account, self.active
         from .chat_capabilities import chat_capabilities
         caps = chat_capabilities(self, peer)
@@ -465,13 +478,14 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
         original = message.raw_text if message.raw_text is not None else message.text
         entities = [entity for entity in (getattr(message, 'entities', None) or ())
                     if hasattr(entity, 'offset') and hasattr(entity, 'length')]
-        field = EntityField(frame, self, tl.TextWithEntities(original or '', entities), height=8)
+        field = EntityField(frame, self, tl.TextWithEntities(original or '', entities), height=8, message=True)
         field.pack(fill='both', expand=True)
         from .chat_capabilities import chat_capabilities, edit_file_types
         editor = field.editor
         toolbar = ttk.Frame(frame)
         toolbar.pack(fill='x', pady=4)
-        ttk.Button(toolbar, text=tr('Formatting'), command=field.menu).pack(side='left')
+        if getattr(getattr(self, 'preferences', None), 'values', {}).get('format_position') != 'menu':
+            ttk.Button(toolbar, text=tr('Formatting'), command=field.menu).pack(side='left')
         ttk.Button(toolbar, text=tr('Custom emoji'), command=field.custom_emoji).pack(side='left')
 
         def current():

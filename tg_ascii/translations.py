@@ -614,3 +614,6 @@ from .translations_v52_list import install as install_list_controls
 install_list_controls(CATALOGUES)
 from .translations_v52_messages import install as install_message_controls
 install_message_controls(CATALOGUES)
+
+from .translations_v521 import install as install_compose_controls
+install_compose_controls(CATALOGUES)
