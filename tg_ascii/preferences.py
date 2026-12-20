@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 from .visual_effects import EFFECT_DEFAULTS, validated_effects
+from .color_gradients import GRADIENT_KEYS
 from .contact_appearance import CONTACT_DEFAULTS, validated_contact
 
 MAX_SETTINGS_BYTES = 2 * 1024 * 1024
@@ -40,7 +41,7 @@ DEFAULTS = {'interface_background':'', 'custom_icon':'', 'official_icon_label':'
 DEFAULTS.update(EFFECT_DEFAULTS)
 DEFAULTS.update(CONTACT_DEFAULTS)
 DEFAULTS.update({key: bounds[2] for key, bounds in LAYOUT_RANGES.items()})
-DEFAULTS.update({key: '' for key in PALETTE_OVERRIDES})
+DEFAULTS.update({key: '' for key in (*PALETTE_OVERRIDES, *GRADIENT_KEYS)})
 DEFAULTS['sync_customizations'] = True
 DEFAULTS['ask_account_startup'] = True
 # 1.5.3: keep a copy of the chat list and recent messages to open offline.
@@ -203,7 +204,7 @@ class Preferences:
         name = values.get('app_display_name', '')
         if isinstance(name, str) and len(name) <= 64 and name.isprintable():
             result['app_display_name'] = name.strip()
-        for key in ('text_color','background_color','accent_color','bubble_in_color','bubble_out_color',*PALETTE_OVERRIDES):
+        for key in ('text_color','background_color','accent_color','bubble_in_color','bubble_out_color',*PALETTE_OVERRIDES,*GRADIENT_KEYS):
             color=values.get(key,'')
             if isinstance(color,str) and re.fullmatch(r'#[0-9a-fA-F]{6}',color):result[key]=color.lower()
         for key in ('button_radius','menu_radius','bubble_radius'):

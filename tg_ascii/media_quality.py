@@ -45,7 +45,7 @@ def _prepare_photo(source, target, quality):
 
 
 @asynccontextmanager
-async def photo_paths(paths, quality=None, *, photos=True):
+async def photo_paths(paths, quality=None, *, photos=True, video_quality=None):
     """Yield private resized copies for SD/HD; original/None never change bytes.
 
     A cancelled preparation is allowed to finish before removing its directory,
@@ -53,14 +53,25 @@ async def photo_paths(paths, quality=None, *, photos=True):
     """
     quality = validate_photo_quality(quality)
     paths = list(paths)
-    if not photos or quality not in PHOTO_LIMITS:
+    if video_quality not in (None, 'original', '480', '720', '1080'):
+        raise ValueError('Unknown video quality')
+    # Explicit file delivery is byte-for-byte, even for mixed albums.
+    resize_video = (quality != 'original' and video_quality not in (None, 'original')
+                    and any(is_video_path(p) for p in paths))
+    if not resize_video and (not photos or quality not in PHOTO_LIMITS):
         yield paths
         return
     with tempfile.TemporaryDirectory(prefix='tg-photo-upload-') as directory:
         result = []
         for index, path in enumerate(paths):
-            if not is_photo_path(path):
-                result.append(path);continue
+            if resize_video and is_video_path(path):
+                from .video_quality import prepare
+                target = Path(directory) / f'{index}.mp4'
+                result.append(await prepare(Path(path), target, int(video_quality)))
+                continue
+            if not photos or quality not in PHOTO_LIMITS or not is_photo_path(path):
+                result.append(path)
+                continue
             target = Path(directory) / f'{index}.jpg'
             task = asyncio.create_task(asyncio.to_thread(_prepare_photo, path, target, quality))
             try:

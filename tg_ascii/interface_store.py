@@ -10,6 +10,7 @@ import uuid
 
 from .preferences import MAX_SETTINGS_BYTES, LAYOUT_RANGES, PALETTE_OVERRIDES, read_json, write_json
 from .contact_appearance import CONTACT_DEFAULTS
+from .color_gradients import GRADIENT_KEYS
 
 SCHEMA = 1
 MAX_UNDO_STEPS = 100
@@ -22,6 +23,7 @@ APPEARANCE_KEYS = {
 APPEARANCE_KEYS.update(CONTACT_DEFAULTS)
 APPEARANCE_KEYS.update(LAYOUT_RANGES)
 APPEARANCE_KEYS.update(PALETTE_OVERRIDES)
+APPEARANCE_KEYS.update(GRADIENT_KEYS)
 APPEARANCE_KEYS.update(('bubble_in_color', 'bubble_out_color'))
 
 
