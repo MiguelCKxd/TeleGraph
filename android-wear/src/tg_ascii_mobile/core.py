@@ -211,6 +211,8 @@ from .forums import MobileForums
 from .news import MobileNews
 from .transcripts import MobileTranscripts
 from .sticker_editor import StickerEditor
+from .sticker_library import StickerLibrary
+from .reminders import Reminders
 from .mini_apps import MiniApps, public_bot_username
 from .ai_writer import AIWriter
 from . import chat_media, message_extras, send_rules, store_restrictions
@@ -218,7 +220,7 @@ from .native_ui import NativeInterface, legacy_navigation, native_options, qr_ma
 from .peer_style import PeerStyles
 
 
-class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, MobileChatExports, MobileStories, ChatWallpapers, ProfileGallery, ProfileContent, ForwardOrigins, MobileForums, AccountEditor, FolderEditor, QrCards, StickerEditor, MiniApps, AIWriter):
+class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, MobileChatExports, MobileStories, ChatWallpapers, ProfileGallery, ProfileContent, ForwardOrigins, MobileForums, AccountEditor, FolderEditor, QrCards, StickerEditor, StickerLibrary, Reminders, MiniApps, AIWriter):
     def __init__(self, data_dir, system, locale=''):
         self.root = Path(data_dir)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -2067,6 +2069,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         effects = appearance['effects']
         result.update(name=values.get('app_display_name') or 'TeleGraph',
                       photo_previews=values.get('photo_previews', True),
+                      large_emoji=appearance.get('presentation', {}).get('large_emoji') is not False,
                       brand_logo=appearance['brand_logo'], icon=appearance['icon'], scale=max(0.8, min(1.6, int(values.get('font_size') or 10) / 12)),
                       bold=bool(effects.get('text_bold')), italic=bool(effects.get('text_italic')),
                       font=appearance['font'], bubbles=bool(values.get('bubbles')), show_seconds=bool(values.get('show_seconds')),
@@ -2584,20 +2587,29 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         for pack in packs or ():
             store[pack.id] = pack
             result.append({'id': str(pack.id), 'title': self.text(pack.title), 'count': int(getattr(pack, 'count', 0) or 0),
-                           'emoji': bool(getattr(pack, 'emojis', False))})
+                           'emoji': bool(getattr(pack, 'emojis', False)),
+                           'hash': str(getattr(pack, 'hash', 0)),
+                           'cover': f"pack_{pack.id}_{getattr(pack, 'hash', 0)}",
+                           'short_name': str(getattr(pack, 'short_name', '') or ''),
+                           'installed': bool(getattr(pack, 'installed_date', None) and not getattr(pack, 'archived', False))})
         return result
 
     async def api_sticker_packs(self, custom=False):
-        return self.pack_json(await asyncio.wait_for(self.backend.sticker_packs(bool(custom)), 30))
+        account, backend = self.account, self.backend
+        packs = await asyncio.wait_for(backend.sticker_packs(bool(custom)), 30)
+        self.check_backend_context(account, backend)
+        return self.pack_json(packs)
 
     async def api_sticker_documents(self, pack=None):
         """A pack's stickers / emoji, or the recent stickers (pack None)."""
         if pack == 'gifs':
             return await chat_media.gifs(self)
+        account, backend = self.account, self.backend
         if pack == 'recent_emoji':
             # Like Telegram: its default emoji, reordered by use, with the custom ones used.
             from tg_ascii.emoji_usage import recent_items
-            items = await asyncio.wait_for(recent_items(self.backend), 30)
+            items = await asyncio.wait_for(recent_items(backend), 30)
+            self.check_backend_context(account, backend)
             result = []
             for item in items:
                 if isinstance(item, str):
@@ -2605,12 +2617,12 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 else:
                     result.extend(self.remember_documents([item]))
             return result
-        if pack == 'favourites':
-            return self.remember_documents(await asyncio.wait_for(self.backend.sticker_documents(pack), 30))
-        target = self.__dict__.get('pack_store', {}).get(int(pack)) if pack else None
+        target = pack if pack == 'favourites' else self.__dict__.get('pack_store', {}).get(int(pack)) if pack else None
         if pack and target is None:
             raise LookupError('pack')
-        return self.remember_documents(await asyncio.wait_for(self.backend.sticker_documents(target), 30))
+        documents = await asyncio.wait_for(backend.sticker_documents(target), 30)
+        self.check_backend_context(account, backend)
+        return self.remember_documents(documents)
 
     async def api_message_packs(self, ids):
         """Sticker sets used in this message, in first appearance order."""
@@ -2625,7 +2637,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             return await chat_media.gifs(self, query, offset)
         from tg_ascii.i18n import get_language
         from tg_ascii.sticker_search import search
-        result = await asyncio.wait_for(search(self.backend, str(query), bool(custom), get_language(), int(offset or 0)), 30)
+        account, backend = self.account, self.backend
+        result = await asyncio.wait_for(search(backend, str(query), bool(custom), get_language(), int(offset or 0)), 30)
+        self.check_backend_context(account, backend)
         return {'documents': self.remember_documents(result['documents']), 'packs': self.pack_json(result['packs']),
                 'next': result['next']}
 
@@ -2638,7 +2652,12 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         document = self.__dict__.get('sticker_store', {}).get(int(id))
         if document is None:
             raise LookupError('sticker')
-        message = await asyncio.wait_for(self.backend.send_sticker(int(peer), document, reply_to=reply_to), 60)
+        options = {}
+        # Reading the complete look here also scans every background and theme.
+        presentation = self.stored_appearance().get('presentation') if self.prefs is not None else None
+        if isinstance(presentation, dict) and presentation.get('dynamic_pack_order') is True:
+            options['update_order'] = True
+        message = await asyncio.wait_for(self.backend.send_sticker(int(peer), document, reply_to=reply_to, **options), 60)
         self.local_message(account, int(peer), message)
         return True
 
@@ -5519,6 +5538,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 from .presentation import validated as validated_presentation
                 current['presentation'] = validated_presentation({**(current.get('presentation') or {}),
                                                                   **values['presentation_changes']})
+                if type(values['presentation_changes'].get('list_avatar_size')) is int:
+                    current['presentation']['avatar_size'] = 0
             if 'background_sync' in values:
                 current['background_sync'] = bool(values['background_sync'])
             if 'side_width' in values:
@@ -5529,7 +5550,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 # Only the active account can save its windows.
                 current['windows'] = window_layout(values['windows'], account)
             mac_logo = bool(getattr(self, 'ios_on_mac', False) and values.get('apply_native_logo'))
-            if values.get('icon') in self.ICONS and (values['icon'] != current['icon'] or mac_logo):
+            # UIKit can apply an icon before its confirmation is dismissed. If the app closed
+            # then, its saved choice is stale. An explicit Apply must consult UIKit again.
+            verify_ios = (self.system == 'iOS' and self.native_icon is not None
+                          and values.get('apply_native_logo') is True)
+            if values.get('icon') in self.ICONS and (values['icon'] != current['icon'] or mac_logo or verify_ios):
                 ok = not mac_logo
                 if self.native_icon is not None:
                     original = self.appearance()
@@ -6093,6 +6118,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             data = self.message_json(message) if isinstance(message, Message) else None
             if data is not None and (thread_root is None or (data.get('topic_id') or data['thread_root']) == thread_root):
                 data['scheduled'] = _timestamp(getattr(raw, 'date', None))
+                data['repeat_period'] = int(getattr(raw, 'schedule_repeat_period', 0) or 0)
+                data['silent'] = bool(getattr(raw, 'silent', False))
                 # 4.3: «Send when online» waits here with Telegram's special date instead of a time.
                 data['when_online'] = data['scheduled'] == SCHEDULED_ONLINE_DATE
                 # 4.3: the words an edit starts from (a text or a caption), or None where none can go.
@@ -7411,14 +7438,29 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         stored = int(value) if value.isascii() and value.isdecimal() else value
         if isinstance(stored, int) and not 0 < stored < 2 ** 63:
             raise ValueError('reaction')
-        choices = {**self.prefs.values.get('mobile_quick_reactions', {}), account: str(stored)}
-        self.prefs.save({'mobile_quick_reactions': choices})
-        self.emit('settings', self.settings_snapshot())
-        try:
-            synced = await asyncio.wait_for(backend.set_default_reaction(stored), 20)
-        except Exception:
-            synced = False
-        return {'current': str(stored), 'synced': bool(synced)}
+        # Serialize writes, including local fallbacks. A cancelled write must not leave
+        # the synchronization guard set, or overwrite a more recent reaction.
+        lock = self.__dict__.setdefault('_reaction_lock', asyncio.Lock())
+        async with lock:
+            self.check_backend_context(account, backend)
+            self._reaction_write = self.__dict__.get('_reaction_write', 0) + 1
+            try:
+                choices = {**self.prefs.values.get('mobile_quick_reactions', {}), account: str(stored)}
+                self.prefs.save({'mobile_quick_reactions': choices})
+                self.emit('settings', self.settings_snapshot())
+                try:
+                    synced = await asyncio.wait_for(backend.set_default_reaction(stored), 20)
+                except Exception:
+                    synced = False
+                overrides = dict(self.prefs.values.get('local_reaction_override') or {})
+                if synced:
+                    overrides.pop(account, None)
+                else:
+                    overrides[account] = True
+                self.prefs.save({'local_reaction_override': overrides})
+            finally:
+                self._reaction_write += 1
+            return {'current': str(stored), 'synced': bool(synced)}
 
     async def api_alias(self, key, alias):
         aliases = dict(self.prefs.values.get('account_aliases') or {})

@@ -7,6 +7,10 @@
 // - on one stack (a phone), the same routes go one over another, as before.
 import SwiftUI
 
+private enum TGSystemTab: Hashable {
+    case destination(TGTab), search
+}
+
 /// 4.0.1: the bottom tabs («Pestañas inferiores», a native option): the chats and the screens the list's menu
 /// opened, each the root of its own stack. Stories and calls only when their settings keep them.
 enum TGTab: String, CaseIterable, Hashable, Sendable {
@@ -73,6 +77,24 @@ enum TGTab: String, CaseIterable, Hashable, Sendable {
 
     /// The tabs the system's bar shows side by side on an iPhone.
     static let systemRoom = 5
+    static let overflowNotice = "The system bar fits five buttons, including Search. Choose how to show the rest."
+    static let customOption = "Use the custom bar only on overflow"
+    static let moreOption = "Use the system More tab"
+    static let chooseOption = "Choose visible tabs"
+
+    @available(iOS 17.0, *)
+    static func usesSystemBar(_ theme: TGTheme) -> Bool {
+        if #available(iOS 26.0, *) {
+            return theme.tabBar && (theme.modern || theme.presentation.tabStyle == "telegram")
+                && theme.presentation.tabStyle != "custom"
+        }
+        return false
+    }
+
+    /// The detached search button still occupies one of UIKit's five compact slots.
+    static func overflows(_ count: Int, search: Bool) -> Bool {
+        count + (search ? 1 : 0) > systemRoom
+    }
 }
 
 extension EnvironmentValues {
@@ -314,6 +336,7 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
     @ViewBuilder let floating: () -> Floating
     @Environment(\.tgTheme) private var theme
     @State private var keyboard = false
+    @State private var searchSelected = false
     @State private var editingFolders = false
     /// 4.0.2: the account's own photo, round, for the «Settings» tab (nil: the gear).
     @State private var myPhoto: UIImage?
@@ -421,10 +444,7 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
     @ViewBuilder private var bar: some View {
         if showsBar {
             TGTabBar(store: store, tabs: tabs, chosen: router.tab, unread: unread, modern: modern,
-                     actions: { tabActions($0) }, search: {
-                         if router.tab != .chats { router.choose(.chats) }
-                         router.searchRequest = router.searchRequest.next()
-                     }) { router.choose($0) }
+                     actions: { tabActions($0) }, search: openListSearch) { router.choose($0) }
                 // 5.1: as the system's own tab bar, it stops growing at the largest standard text size; with the
                 // accessibility sizes Clásico's labels and symbols pushed the bar over a fifth of the screen.
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -444,42 +464,72 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
     private var barMotion: TGBarMotion { TGBarMotion(spring: theme.spring, reduce: theme.reduceMotion, wanted: barWanted,
                                                      atRoot: router.atRoot) }
 
-    /// 4.0.2: Moderno on iOS 26 in one column uses the system's own tab bar (SwiftUI's TabView): its Liquid Glass,
-    /// the drop that a held finger carries along it and everything else exactly as in Apple's apps.
-    // On Mac, changing the search button used to tear down all the tab stacks and their lists.
-    // Keep the same host and swap only the bar. Phones and iPads retain the original layout.
-    private var systemHost: Bool {
-        (modern || theme.presentation.tabStyle == "telegram") && tabs.count > 1 && tabs.count <= TGTab.systemRoom
-            && (TGMac.running || !store.listOptions.tabSearch) && theme.presentation.tabStyle != "custom"
+    private func openListSearch() {
+        if router.tab != .chats { router.choose(.chats) }
+        router.searchRequest = router.searchRequest.next()
     }
 
-    private var systemTabs: Bool { systemHost && !store.listOptions.tabSearch }
+    private var overflow: Bool { TGTab.overflows(tabs.count, search: store.listOptions.tabSearch) }
 
-    /// 4.3 (point 20): [wide] puts it in the list's column of the two: the column's own path, and the iPhone's bar at
-    /// its foot (the column is narrow, but an iPad would otherwise float the tabs at the top).
+    /// Keep the controller and all its stacks when the search button changes. If a fifth
+    /// tab plus Search no longer fits, only the visible bar needs to be swapped.
+    private var systemHost: Bool {
+        TGTab.usesSystemBar(theme) && tabs.count > 1
+            && (tabs.count <= TGTab.systemRoom || store.listOptions.tabOverflow == "more")
+    }
+
+    private var systemTabs: Bool { systemHost && (!overflow || store.listOptions.tabOverflow == "more") }
+    private var systemSearch: Bool { systemTabs && store.listOptions.tabSearch }
+
+    @available(iOS 26.0, *)
+    private func systemStack(_ tab: TGTab, wide: Bool) -> some View {
+        // Only the open tab holds the path: the others stay at their root.
+        NavigationStack(path: tab == router.tab ? (wide ? $router.side : $router.path) : .constant([])) {
+            tabRoot(tab)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if !systemTabs { Color.clear.frame(height: barSpace).allowsHitTesting(false) }
+                }
+                .toolbar(!systemTabs || barHidden || !router.atRoot ? .hidden : .visible, for: .tabBar)
+                .navigationDestination(for: TGRoute.self) { route in
+                    // Telegram's bar goes with the first push.
+                    Group { if wide { destination(route) } else { screen(route) } }
+                        .toolbar(.hidden, for: .tabBar)
+                }
+        }
+        .environment(\.tgHero, wide ? nil : hero)
+        .environment(\.tgNavigate) { router.go($0) }
+        // 5.1: the open chat's row stays marked here too, as in the column without the system's bar.
+        .environment(\.tgOpenChat, wide ? openChat : nil)
+        .overlay { if tab == .chats { floating().padding(.bottom, showsBar ? barHeight : 0) } }
+    }
+
+    /// In the narrow column of iPad and Mac the controller also uses its compact bar.
+    /// Search acts on the existing Chats stack, including its folder and scroll position.
     @available(iOS 26.0, *)
     private func systemTabView(wide: Bool = false) -> some View {
-        TabView(selection: Binding(get: { router.tab }, set: { if $0 != router.tab { TGHaptics.tap(); router.choose($0) } })) {
+        TabView(selection: Binding<TGSystemTab>(get: {
+            if systemSearch && (searchSelected || !tabs.contains(router.tab)) { return .search }
+            return .destination(router.tab)
+        }, set: { chosen in
+            switch chosen {
+            case .destination(let tab):
+                searchSelected = false
+                if tab != router.tab { TGHaptics.tap(); router.choose(tab) }
+            case .search:
+                // UIKit must see the selection before redirecting, particularly from
+                // the native More stack where selecting the previous tab is a no-op.
+                searchSelected = true
+                Task { @MainActor in
+                    await Task.yield()
+                    guard searchSelected else { return }
+                    searchSelected = false
+                    if systemSearch { openListSearch() }
+                }
+            }
+        })) {
             ForEach(tabs, id: \.self) { tab in
-                Tab(value: tab) {
-                    // Only the open tab holds the path: the others stay at their root.
-                    NavigationStack(path: tab == router.tab ? (wide ? $router.side : $router.path) : .constant([])) {
-                        tabRoot(tab)
-                            .safeAreaInset(edge: .bottom, spacing: 0) {
-                                if !systemTabs { Color.clear.frame(height: barSpace).allowsHitTesting(false) }
-                            }
-                            .toolbar(!systemTabs || barHidden || !router.atRoot ? .hidden : .visible, for: .tabBar)
-                            .navigationDestination(for: TGRoute.self) { route in
-                                // Telegram's bar goes with the first push.
-                                Group { if wide { destination(route) } else { screen(route) } }
-                                    .toolbar(.hidden, for: .tabBar)
-                            }
-                    }
-                    .environment(\.tgHero, wide ? nil : hero)
-                    .environment(\.tgNavigate) { router.go($0) }
-                    // 5.1: the open chat's row stays marked here too, as in the column without the system's bar.
-                    .environment(\.tgOpenChat, wide ? openChat : nil)
-                    .overlay { if tab == .chats { floating().padding(.bottom, showsBar ? barHeight : 0) } }
+                Tab(value: TGSystemTab.destination(tab)) {
+                    systemStack(tab, wide: wide)
                 } label: {
                     // 4.0.2: «Settings» shows the account's own photo, as Telegram's bar.
                     if tab == .settings, let photo = settingsPhoto {
@@ -490,7 +540,13 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
                 }
                 .badge(tab == .chats ? unread : 0)
             }
+            if systemSearch {
+                Tab(value: TGSystemTab.search, role: .search) {
+                    if !tabs.contains(.chats) { systemStack(.chats, wide: wide) } else { theme.background.ignoresSafeArea() }
+                }
+            }
         }
+        .tabViewSearchActivation(.searchTabSelection)
         .overlay(alignment: .bottom) {
             if !systemTabs { ZStack(alignment: .bottom) { bar }.modifier(barMotion) }
         }
@@ -508,7 +564,10 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
             }
         }
         // 4.0.2: a tab held down opens its menu right there, as Telegram's bar: nothing lifts and nothing dims.
-        .background(TGTabBarMenus(count: tabs.count, compact: wide) { index in tabs.indices.contains(index) ? tabMenu(tabs[index]) : nil })
+        .background(TGTabBarMenus(count: min(TGTab.systemRoom, tabs.count + (systemSearch ? 1 : 0)), compact: wide) { index in
+            let visible = overflow ? TGTab.systemRoom - 1 - (systemSearch ? 1 : 0) : tabs.count
+            return index < visible && tabs.indices.contains(index) ? tabMenu(tabs[index]) : nil
+        })
     }
 
     /// 4.0.2: what a tab held down offers, as Telegram's own bar: the folders on «Chats», the accounts on «Settings»,
@@ -1630,13 +1689,13 @@ struct TGTabBarMenus: UIViewRepresentable {
                 // As in Telegram, the menu opens while the finger is still down. The bar must not take the finger's
                 // lift as a tap first (that would change tabs and close the menu): its own gestures and its tab
                 // buttons let go of this touch now.
-                guard let (index, frame) = tab(in: bar, at: press.location(in: bar)) else { return }
+                guard let (index, frame) = tab(in: bar, at: press.location(in: bar)), let menu = menu(index) else { return }
                 for other in bar.gestureRecognizers ?? [] where other !== press {
                     if other.isEnabled { other.isEnabled = false; other.isEnabled = true }
                 }
                 release(bar)
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                open(index, over: frame, in: bar)
+                open(menu, over: frame, in: bar)
                 press.isEnabled = false
                 press.isEnabled = true
             default:
@@ -1646,8 +1705,8 @@ struct TGTabBarMenus: UIViewRepresentable {
 
         /// The menu of tab `index`, from a clear button laid just above it in the tab view's own view (a menu needs a
         /// controller above it): it opens over the bar, lined up with that tab, never on it.
-        private func open(_ index: Int, over frame: CGRect, in bar: UITabBar) {
-            guard let menu = menu(index), let host = bar.superview else { return }
+        private func open(_ menu: UIMenu, over frame: CGRect, in bar: UITabBar) {
+            guard let host = bar.superview else { return }
             button?.removeFromSuperview()
             let tab = bar.convert(frame, to: host)
             let button = UIButton(frame: CGRect(x: tab.minX, y: tab.minY - 8 - 44, width: tab.width, height: 44))
@@ -1836,14 +1895,6 @@ enum TGTabModels {
         guard let field = found, field is UITextField || field is UITextView else { return false }
         field.resignFirstResponder()
         return true
-    }
-
-    /// 5.1.1: a word is being composed in the field being typed in (an input method's marked text).
-    static func composing() -> Bool {
-        found = nil
-        UIApplication.shared.sendAction(#selector(UIResponder.tgReportFirstResponder), to: nil, from: nil, for: nil)
-        defer { found = nil }
-        return (found as? UITextInput)?.markedTextRange != nil
     }
 }
 

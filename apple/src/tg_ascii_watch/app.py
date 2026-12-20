@@ -126,7 +126,9 @@ _WATCH_EMOJI = re.compile(
     r'(?:\u200d[\U0001f000-\U0001faff\u2600-\u27bf]\ufe0f?[\U0001f3fb-\U0001f3ff]?)*)')
 
 
-def watch_emoji_size(message):
+def watch_emoji_size(message, look=None):
+    if look and look.get('large_emoji') is False:
+        return 0
     if message.get('service') or message.get('kind') or message.get('formats'):
         return 0
     text = (message.get('text') or '').strip()
@@ -395,8 +397,9 @@ class TgAsciiWatch(toga.App):
             return
         revision, look = result
         previous = self.phone_look or {}
-        if 'show_seconds' not in look and 'show_seconds' in previous:
-            look = dict(look, show_seconds=previous['show_seconds'])
+        for key in ('show_seconds', 'large_emoji'):
+            if key not in look and key in previous:
+                look = {**look, key: previous[key]}
         if (revision, look) != (self.phone_revision, self.phone_look):
             self.phone_revision, self.phone_look = revision, look
             self.save_wear_look()
@@ -1790,7 +1793,7 @@ class TgAsciiWatch(toga.App):
                 pieces.append(self.label(who, 9, MUTED))
             if not bubbles:
                 pieces.append(self.label(clock, 9, MUTED))
-            large = watch_emoji_size(message) if ident not in self.translations else 0
+            large = watch_emoji_size(message, self.look) if ident not in self.translations else 0
             pieces.append(self.label(self.translations.get(ident) or self.message_text(message),
                                      large or 11, STRONG if message.get('out') else FG))
             status_words = [clock] if bubbles else []

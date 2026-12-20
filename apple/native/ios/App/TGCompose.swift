@@ -538,10 +538,20 @@ struct TGSendSheets: ViewModifier {
             switch which {
             case .options: options
             case .schedule:
-                TGScheduleSheet(store: store, modern: modern) { when in
-                    sheet = nil
-                    Task { await conversation.submit(schedule: when) }
-                } close: { sheet = nil }
+                if chat.isSelf && conversation.attachments.isEmpty {
+                    TGReminderSheet(store: store, initial: nil, close: { sheet = nil }) { date, period, silent in
+                        guard conversation.peer == chat.id, conversation.account == store.account,
+                              conversation.attachments.isEmpty, conversation.editing == nil,
+                              await conversation.submit(silent: silent, reminder: date, repeatPeriod: period) else {
+                            throw TGClientError.core(store.toast ?? store.t("Error"))
+                        }
+                    }
+                } else {
+                    TGScheduleSheet(store: store, modern: modern) { when in
+                        sheet = nil
+                        Task { await conversation.submit(schedule: when) }
+                    } close: { sheet = nil }
+                }
             case .ai:
                 if conversation.editing == nil {
                     TGAIWriterEntry(store: store, conversation: conversation, chat: chat, modern: modern) { sheet = nil }
@@ -574,7 +584,7 @@ struct TGSendSheets: ViewModifier {
                 }
             }
             if choices.contains(.schedule) {
-                TGSheetItem(store.t("Schedule message")) {
+                TGSheetItem(store.t(chat.isSelf ? "Create a reminder" : "Schedule message")) {
                     next = .schedule
                     sheet = nil
                 }
@@ -790,6 +800,9 @@ struct TGScheduledSheet: View {
     let modern: Bool
     let close: () -> Void
     @State private var items: [TGMessage]?
+    @State private var reminderText = ""
+    @State private var composing = false
+    @State private var isSaved = false
     @State private var chosen: TGMessage?
     @State private var deleting = false
     /// 4.3: the message for later whose time changes, and that time (its words change in the input bar).
@@ -860,18 +873,28 @@ struct TGScheduledSheet: View {
         Task {
             if let left = await conversation.scheduledAction(message.id, sendNow: now) {
                 items = left
-                if left.isEmpty { close() }
+                if left.isEmpty && !isSaved { close() }
             }
         }
     }
 
     var body: some View {
         Group {
-            if let rescheduling { editor(rescheduling) } else if modern { modernBody } else { classicBody }
+            if let rescheduling { editor(rescheduling) }
+            else if isSaved { remindersBody }
+            else if modern { modernBody }
+            else { classicBody }
         }
         .task {
+            if let peer = conversation.peer {
+                isSaved = store.chats.chat(peer)?.isSelf == true
+                if !isSaved && store.chats.chat(peer) == nil, let owner = store.account {
+                    let me = try? await store.client.bound(to: owner).savedMessages()
+                    isSaved = me?["id"]?.int == peer && conversation.peer == peer && store.account == owner
+                }
+            }
             guard let list = await conversation.scheduledMessages() else { return close() }
-            if list.isEmpty {
+            if list.isEmpty && !isSaved {
                 store.toast = store.t("No scheduled messages.")
                 close()
             } else {
@@ -881,6 +904,85 @@ struct TGScheduledSheet: View {
         .alert(store.t("Delete") + "?", isPresented: $deleting, presenting: chosen) { message in
             Button(store.t("Delete"), role: .destructive) { act(message, now: false) }
             Button(store.t("Cancelar"), role: .cancel) { chosen = nil }
+        }
+    }
+
+    private var remindersBody: some View {
+        NavigationStack {
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        if items == nil { ProgressView() }
+                        if items?.isEmpty == true {
+                            ContentUnavailableView(store.t("No reminders yet."), systemImage: "bell")
+                        }
+                        ForEach(items ?? []) { message in
+                            VStack(alignment: .trailing, spacing: 5) {
+                                Text(when(message)).font(.caption).foregroundStyle(theme.secondary)
+                                    .frame(maxWidth: .infinity)
+                                VStack(alignment: .trailing, spacing: 5) {
+                                    TGInlineLabel(store: store, text: message.text.isEmpty ? line(message) : message.text,
+                                                  emoji: message.emoji).foregroundStyle(theme.text)
+                                    HStack(spacing: 6) {
+                                        if message.reminderPeriod > 0 { Image(systemName: "repeat") }
+                                        if message.reminderSilent { Image(systemName: "bell.slash") }
+                                        if let date = message.scheduled {
+                                            Text(Date(timeIntervalSince1970: date), style: .time)
+                                        }
+                                    }.font(.caption2).foregroundStyle(theme.secondary)
+                                }
+                                .padding(11).background(theme.controlStrong.opacity(0.18), in: RoundedRectangle(cornerRadius: 16))
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                                .contextMenu {
+                                    if Self.wordsEditable(message) {
+                                        Button(store.t("Editar")) { edit(message) }
+                                    }
+                                    Button(store.t("Schedule message")) { reschedule(message) }
+                                    Button(store.t("Send now")) { act(message, now: true) }
+                                    Button(store.t("Delete"), role: .destructive) { chosen = message; deleting = true }
+                                }
+                            }.id(message.id)
+                        }
+                    }.padding()
+                }
+                .defaultScrollAnchor(.bottom)
+                .refreshable { if let result = await conversation.scheduledMessages() { items = result } }
+                .onChange(of: items?.last?.id) { _, last in
+                    if let last { reader.scrollTo(last, anchor: .bottom) }
+                }
+            }
+            .background(theme.fill(theme.background))
+            .navigationTitle(store.t("Reminders")).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(action: close) { Label(store.t("Close"), systemImage: "xmark") }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                HStack {
+                    TextField(store.t("Escribe un mensaje"), text: $reminderText, axis: .vertical)
+                        .lineLimit(1...5).textFieldStyle(.plain)
+                        .padding(.horizontal, 16).padding(.vertical, 11).background(.regularMaterial, in: Capsule())
+                    Button { composing = true } label: {
+                        Image(systemName: "bell.badge.fill").frame(width: 44, height: 44)
+                            .foregroundStyle(theme.background).background(theme.controlStrong, in: Circle())
+                    }.accessibilityLabel(store.t("Create a reminder"))
+                        .disabled(reminderText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }.padding(10)
+            }
+        }
+        .presentationDetents([.large])
+        .sheet(isPresented: $composing) {
+            if let owner = store.account, let peer = conversation.peer {
+                TGReminderSheet(store: store, initial: nil, close: { composing = false }) { date, period, silent in
+                    guard owner == store.account, peer == conversation.peer else { throw TGClientError.core(store.t("Error")) }
+                    _ = try await store.client.bound(to: owner).noteReminder(account: .string(owner), peer: .number(Double(peer)),
+                        text: .string(reminderText), when: .string(String(Int(date.timeIntervalSince1970))),
+                        repeatPeriod: .number(Double(period)), silent: .bool(silent))
+                    reminderText = ""
+                    if let result = await conversation.scheduledMessages() { items = result }
+                }
+            }
         }
     }
 

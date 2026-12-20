@@ -102,8 +102,8 @@ internal fun tgComposerArt(store: TGStore, state: TGConversationState, field: Te
 internal fun TGInlineLabel(
     store: TGStore?, text: String, emoji: List<TGDraftEmoji> = emptyList(), status: TGEmojiStatus? = null,
     style: TextStyle, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE,
-    overflow: TextOverflow = TextOverflow.Clip, account: String? = null, minLines: Int = 1,
-) = TGInlineLabel(store, AnnotatedString(text), emoji, status, style, modifier, maxLines, overflow, account, minLines)
+    overflow: TextOverflow = TextOverflow.Clip, account: String? = null, minLines: Int = 1, matchEmojiSize: Boolean = false,
+) = TGInlineLabel(store, AnnotatedString(text), emoji, status, style, modifier, maxLines, overflow, account, minLines, matchEmojiSize)
 
 @Composable
 internal fun TGInlineLabel(
@@ -111,7 +111,7 @@ internal fun TGInlineLabel(
     style: TextStyle, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip, account: String? = null,
     /** 5.1.1: the lines a chat list row reserves, so every row of a list is equally tall. */
-    minLines: Int = 1,
+    minLines: Int = 1, matchEmojiSize: Boolean = false,
 ) {
     val least = minLines.coerceIn(1, maxLines)
     if (store == null || (emoji.isEmpty() && status == null) || store.state.value.asciiText) {
@@ -127,11 +127,14 @@ internal fun TGInlineLabel(
             value = null
         }
     }
+    // Folder tags use a much smaller typeface. Their temporary alt glyph and
+    // decoded picture should have exactly the same footprint as the 1 em slot.
+    val glyphSide = if (matchEmojiSize && style.fontSize.isSp) with(LocalDensity.current) { style.fontSize.toDp() } else 48.dp
     val content = mutableMapOf<String, InlineTextContent>()
     val words = buildAnnotatedString {
         fun glyph(id: String, alt: String) {
             content[id] = InlineTextContent(Placeholder(1.em, 1.em, PlaceholderVerticalAlign.TextCenter)) { fallback ->
-                TGStickerImage(store, id, fallback, 48.dp, client = client)
+                TGStickerImage(store, id, fallback, glyphSide, client = client)
             }
             appendInlineContent(id, alt)
         }

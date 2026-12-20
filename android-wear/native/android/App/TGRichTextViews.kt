@@ -160,11 +160,11 @@ internal fun TGTextLinksProvider(store: TGStore, openChat: (TGChat) -> Unit, con
 @Composable
 internal fun TGRichText(theme: TGTheme, text: String, formats: List<TGFormat>, style: TextStyle, modifier: Modifier = Modifier,
                         linkColor: Color? = null, store: TGStore? = null, emoji: List<TGDraftEmoji> = emptyList(),
-                        client: TGClient? = store?.client, quoteStyle: TGPeerStyle = TGPeerStyle()) {
+                        client: TGClient? = store?.client, quoteStyle: TGPeerStyle = TGPeerStyle(), sourceMessage: TGMessage? = null) {
     val context = LocalTGTextLinks.current
     val shown = if (context.formats) formats else emptyList()
     val custom = if (context.formats && client != null && store != null) emoji else emptyList()
-    if (store != null && context.formats && shown.isEmpty() && custom.isEmpty() && text.isSingleEmoji()) {
+    if (store != null && theme.presentation.largeEmoji && context.formats && shown.isEmpty() && custom.isEmpty() && text.isSingleEmoji()) {
         // 5.1: the frames are read while drawing only (each one composed the whole message again).
         val frame = standardFrame(store, text, 128, client ?: store.client)
         Box(modifier.size(48.dp), contentAlignment = Alignment.Center) {
@@ -202,11 +202,28 @@ internal fun TGRichText(theme: TGTheme, text: String, formats: List<TGFormat>, s
             }
         }
     }
+    var dateSelection by remember(sourceMessage?.id, text) { mutableStateOf<String?>(null) }
+    if (store != null && sourceMessage != null) {
+        dateSelection?.let { TGDateActions(store, sourceMessage, it) { dateSelection = null } }
+    }
+    val localContext = androidx.compose.ui.platform.LocalContext.current
+    val hasRelative = remember(shown) { shown.any { it.style == "date" && it.argument.endsWith(":1") } }
+    val clock = if (hasRelative) produceState(System.currentTimeMillis(), text) {
+        while (true) { kotlinx.coroutines.delay(1000L); value = System.currentTimeMillis() }
+    }.value else 0L
     CompositionLocalProvider(LocalViewConfiguration provides exact) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         blocks.forEachIndexed { index, block ->
-            val words = remember(theme, text, block, ink, tint, revealed, context, custom) {
-                tgAnnotated(theme, text, block, ink, tint, revealed, { revealed = true }, context.follow, custom)
+            val words = remember(theme, text, block, ink, tint, revealed, context, custom, sourceMessage?.id, sourceMessage?.protected, clock) {
+                tgAnnotated(theme, text, block, ink, tint, revealed, { revealed = true }, context.follow, custom, clock,
+                    date = { if (store != null && sourceMessage != null && store.conversation.state.value.selection == null) dateSelection = it },
+                    copy = { range ->
+                        if (store != null && sourceMessage?.protected == false && store.conversation.state.value.selection == null) {
+                            val clipboard = localContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText(store.t("Code"), text.substring(range.start, range.end)))
+                            store.showToast(store.t("Copied."))
+                        }
+                    })
             }
             // Phase 4b: hidden words are only drawn transparent, so TalkBack read them; it says «[Spoiler]» and can show them.
             val said = if (revealed || block.runs.none { it.spoiler }) Modifier else {
@@ -232,7 +249,8 @@ internal fun TGRichText(theme: TGTheme, text: String, formats: List<TGFormat>, s
 
 /** A block's runs as Compose draws them: links and hidden spoilers take taps. */
 private fun tgAnnotated(theme: TGTheme, text: String, block: TGTextBlock, ink: Color, tint: Color, revealed: Boolean,
-                        reveal: () -> Unit, follow: ((TGTextLink) -> Unit)?, emoji: List<TGDraftEmoji>): AnnotatedString = buildAnnotatedString {
+                        reveal: () -> Unit, follow: ((TGTextLink) -> Unit)?, emoji: List<TGDraftEmoji>, now: Long,
+                        date: (String) -> Unit, copy: (TGTextRun) -> Unit): AnnotatedString = buildAnnotatedString {
     fun AnnotatedString.Builder.appendRun(run: TGTextRun) {
         var offset = run.start
         for (item in emoji) {
@@ -256,6 +274,13 @@ private fun tgAnnotated(theme: TGTheme, text: String, block: TGTextBlock, ink: C
             run.spoiler && !revealed -> withLink(LinkAnnotation.Clickable("spoiler",
                 TextLinkStyles(span.copy(color = Color.Transparent, background = ink.copy(alpha = 0.32f), textDecoration = null))) { reveal() }) {
                 append(theme.messageText(text.substring(run.start, run.end)))
+            }
+            run.date != null -> withLink(LinkAnnotation.Clickable("date", TextLinkStyles(
+                span.copy(color = tint, textDecoration = TextDecoration.Underline))) { date(run.date) }) {
+                append(tgDateLabel(run.date, text.substring(run.start, run.end), now))
+            }
+            run.blockCode -> withLink(LinkAnnotation.Clickable("pre", TextLinkStyles(span)) { copy(run) }) {
+                append(text.substring(run.start, run.end))
             }
             link != null && follow != null -> withLink(LinkAnnotation.Clickable(link.target, TextLinkStyles(span)) { follow(link) }) {
                 append(theme.messageText(text.substring(run.start, run.end)))
@@ -290,7 +315,8 @@ internal fun tgFormatTransformation(theme: TGTheme, formats: List<TGDraftFormat>
                 if (start >= end) continue
                 addStyle(when (format.style) {
                     "spoiler" -> SpanStyle(background = ink.copy(alpha = 0.25f))
-                    "link" -> SpanStyle(color = theme.strong, textDecoration = TextDecoration.Underline)
+                    "link", "date" -> SpanStyle(color = theme.strong, textDecoration = TextDecoration.Underline)
+                    "pre" -> tgSpan(listOf("code"), ink)
                     "quote", "collapsed_quote" -> SpanStyle(fontStyle = FontStyle.Italic, background = ink.copy(alpha = 0.07f))
                     else -> tgSpan(listOf(format.style), ink)
                 }, start, end)
@@ -301,34 +327,20 @@ internal fun tgFormatTransformation(theme: TGTheme, formats: List<TGDraftFormat>
 
 /** A format bar button's face (app.js FORMAT_BUTTONS). */
 private val FORMAT_FACES = mapOf("bold" to "B", "italic" to "I", "underline" to "U", "strike" to "S", "spoiler" to "▒",
-    "code" to "</>", "link" to "🔗", "quote" to "❝", "collapsed_quote" to "❝…", "clear" to "✕")
+    "code" to "</>", "pre" to "{}", "date" to "📅", "link" to "🔗", "quote" to "❝", "collapsed_quote" to "❝…", "clear" to "✕")
 
-/**
- * The composer's format bar (app.js format-bar): it shows while words are chosen or the text has some
- * formatting. A style goes over the chosen words (or comes off them); «Link» asks for its address.
- */
+/** Both toolbar positions and the native selection menu share one set of commands. */
 @Composable
-internal fun TGFormatBar(store: TGStore, conversation: TGConversationState, field: androidx.compose.ui.text.input.TextFieldValue,
-                         modern: Boolean, onField: (androidx.compose.ui.text.input.TextFieldValue) -> Unit) {
+internal fun TGFormatBar(store: TGStore, formatting: TGComposerFormatting, modern: Boolean) {
     val theme = LocalTGTheme.current
-    val shown = !conversation.savingEdit && (!field.selection.collapsed || conversation.composerFormats.isNotEmpty())
-    AnimatedVisibility(shown) {
+    AnimatedVisibility(formatting.visible) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = if (modern) 6.dp else 0.dp),
             horizontalArrangement = Arrangement.spacedBy(if (modern) 6.dp else theme.emDp(0.2f)),
             verticalAlignment = Alignment.CenterVertically) {
             TGDraftFormat.STYLES.forEach { (style, name) ->
                 val label = store.t(name)
                 val face = FORMAT_FACES.getValue(style)
-                val apply: () -> Unit = {
-                    val chosen = field.selection
-                    when {
-                        chosen.collapsed && style != "clear" -> store.showToast(store.t("Select the text to format first."))
-                        style == "link" -> store.conversation.showTool(TGMessageTool.FormatLink(chosen.min, chosen.max))
-                        // The words stay where they are; the cursor goes after them (app.js setSelectionRange).
-                        store.conversation.format(style, chosen.min, chosen.max, caret = false) ->
-                            onField(field.copy(selection = androidx.compose.ui.text.TextRange(chosen.max)))
-                    }
-                }
+                val apply: () -> Unit = { formatting.apply(style) }
                 if (!modern) TGButton(face, apply, label = label)
                 else Box(Modifier.heightIn(min = 34.dp).clip(RoundedCornerShape(10.dp)).background(theme.text.copy(alpha = 0.08f))
                     .clickable(role = Role.Button, onClickLabel = label, onClick = apply)

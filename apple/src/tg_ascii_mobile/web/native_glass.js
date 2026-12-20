@@ -7,9 +7,18 @@
   const nodes = new Map(), metadata = new WeakMap(), watchedBars = new Set();
   const surfaces = '.bar, .winbar, #composer-line, .app-navigation';
   let serial = 0, revision = 0, frame = 0, observing = false, lastPayload = '';
+  // Only the three fixed picker tabs may be mirrored while a modal is open.
+  // Never leave native controls from the chat above a preview or confirmation.
+  const picker = () => {
+    const layer = document.getElementById('sheet-layer');
+    const panel = !layer.hidden && layer.firstElementChild;
+    if (!panel || !panel.matches('.sticker-panel') || panel.querySelector(':scope > .sticker-preview')) return null;
+    return panel.querySelector(':scope > .picker-bar > .picker-tabs');
+  };
+  const allowed = node => document.getElementById('sheet-layer').hidden ? !node.closest('#sheet-layer') : node.parentElement === picker();
   const active = () => state.settings?.advanced_features?.native_liquid_glass === true &&
     state.stage === 'ready' && !state.locked && !unavailableWindow() && !document.hidden &&
-    !document.querySelector('dialog[open]') && document.getElementById('sheet-layer').hidden &&
+    !document.querySelector('dialog[open]') && (document.getElementById('sheet-layer').hidden || picker()) &&
     document.getElementById('call-layer').hidden && document.getElementById('group-call-layer').hidden;
   function placeholder(node) {
     const saved = metadata.get(node);
@@ -34,6 +43,9 @@
     saved.accepted = 0;
   };
   const schedule = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; refresh(); }); };
+  let watchedPicker;
+  const pickerChanges = new MutationObserver(schedule);
+  const pending = new WeakSet();
   const mutations = new MutationObserver(changes => {
     const toolbar = node => node.nodeType === 1 && (node.matches(surfaces + ', dialog') || node.querySelector(surfaces + ', dialog'));
     if (changes.some(change => change.target.closest?.(surfaces) || change.target.parentElement?.closest(surfaces) ||
@@ -47,7 +59,7 @@
       mutations.observe(document.getElementById('app'), {subtree: true, childList: true, characterData: true,
         attributes: true, attributeFilter: ['disabled', 'aria-label', 'aria-current', 'title', 'hidden']});
       for (const id of ['sheet-layer', 'call-layer', 'group-call-layer'])
-        mutations.observe(document.getElementById(id), {attributes: true, attributeFilter: ['hidden']});
+        mutations.observe(document.getElementById(id), {attributes: true, childList: id === 'sheet-layer', attributeFilter: ['hidden']});
       mutations.observe(document.body, {childList: true});
       document.addEventListener('close', schedule, true);
       document.addEventListener('toggle', schedule, true);
@@ -55,6 +67,7 @@
       window.visualViewport?.addEventListener('resize', schedule);
       window.visualViewport?.addEventListener('scroll', schedule);
     } else {
+      pickerChanges.disconnect(); watchedPicker = null;
       mutations.disconnect(); sizes.disconnect(); watchedBars.clear();
       document.removeEventListener('close', schedule, true);
       document.removeEventListener('toggle', schedule, true);
@@ -67,7 +80,18 @@
     if (typeof state === 'undefined') return;
     const enabled = state.settings?.advanced_features?.native_liquid_glass === true;
     observe(enabled);
-    if (!active()) {
+    const panel = enabled && document.getElementById('sheet-layer').firstElementChild;
+    if (enabled && watchedPicker !== panel) {
+      pickerChanges.disconnect(); watchedPicker = panel;
+      if (panel?.matches('.sticker-panel')) pickerChanges.observe(panel, {childList: true, attributes: true, attributeFilter: ['class']});
+    }
+    const tabs = enabled && picker();
+    const moving = tabs && panel.getAnimations?.().filter(animation => animation.playState === 'running');
+    // Read the final position after the sheet has slid in or expanded. No polling.
+    if (moving?.length) for (const animation of moving) if (!pending.has(animation)) {
+      pending.add(animation); animation.finished.then(schedule, schedule);
+    }
+    if (!active() || moving?.length) {
       // Keep placeholders inert until UIKit has removed its overlay.
       if (lastPayload !== 'disabled') bridge.postMessage({session, enabled: false, revision: ++revision, controls: []});
       lastPayload = 'disabled'; return;
@@ -84,7 +108,7 @@
     const viewport = {width: visual?.width || innerWidth, height: visual?.height || innerHeight,
       offsetLeft: Number.isFinite(visual?.pageLeft) ? visual.pageLeft - scrollX : visual?.offsetLeft || 0,
       offsetTop: Number.isFinite(visual?.pageTop) ? visual.pageTop - scrollY : visual?.offsetTop || 0};
-    const bars = new Set(document.getElementById('app').querySelectorAll(surfaces));
+    const bars = new Set(tabs ? [tabs] : document.getElementById('app').querySelectorAll(surfaces));
     for (const bar of watchedBars) if (!bars.has(bar)) { sizes.unobserve(bar); watchedBars.delete(bar); }
     // Fixed bars only. Keep hold-to-send and microphone gestures in their
     // original web control; a mirrored click must not discard touch semantics.
@@ -107,7 +131,8 @@
           : node.matches('.sticker-button') ? 'face.smiling'
           : node.matches('.format-button') ? 'textformat' : symbols[node.dataset.uiIcon || text] || '');
         controls.push({id: data.id, label, text, symbol,
-          selected: node.getAttribute('aria-current') === 'page', showsText: bar.matches('.app-navigation') && !!text,
+          selected: tabs ? node.getAttribute('aria-pressed') === 'true' : node.getAttribute('aria-current') === 'page',
+          showsText: (tabs || bar.matches('.app-navigation')) && !!text,
           x: rect.x, y: rect.y, width: rect.width, height: rect.height, disabled: node.disabled,
           font: parseFloat(style.fontSize), family: style.fontFamily.split(',')[0].replace(/[\"']/g, '').trim(), color: style.color});
       }
@@ -119,6 +144,7 @@
         restore(node); nodes.delete(id);
       }
     }
+    if (tabs && controls.length !== tabs.childElementCount) controls.length = 0;
     const payload = {enabled: true, controls, viewport, dark: document.documentElement.dataset.theme !== 'light',
       reduceMotion: !!state.settings?.reduce_animations || matchMedia('(prefers-reduced-motion: reduce)').matches};
     const encoded = JSON.stringify(payload);
@@ -131,7 +157,7 @@
     refresh,
     acknowledge(current, ids, owner) {
       if (current !== revision || owner !== session) return false;
-      const valid = active() && ids.every(id => nodes.get(id)?.isConnected);
+      const valid = active() && ids.every(id => nodes.get(id)?.isConnected && allowed(nodes.get(id)));
       const accepted = new Set(valid ? ids : []);
       for (const [id, node] of nodes) {
         if (!accepted.has(id) || !node.isConnected) { restore(node); nodes.delete(id); continue; }
@@ -140,12 +166,15 @@
       }
       // 3.5.1: while the native glass owns the bars, their web surface is not
       // drawn either, so no second design shows beneath the glass.
-      document.documentElement.classList.toggle('native-glass-on', accepted.size > 0);
+      const tabs = picker();
+      document.querySelector('.native-picker-mirror')?.classList.remove('native-picker-mirror');
+      if (tabs && accepted.size === tabs.childElementCount) tabs.classList.add('native-picker-mirror');
+      document.documentElement.classList.toggle('native-glass-on', !tabs && accepted.size > 0);
       return valid;
     },
     activate(id, current, owner) {
       const node = nodes.get(id);
-      if (owner === session && current === revision && active() && node?.isConnected && metadata.get(node)?.accepted === current && !node.disabled) node.click();
+      if (owner === session && current === revision && active() && node?.isConnected && allowed(node) && metadata.get(node)?.accepted === current && !node.disabled) node.click();
     },
     environment(voiceOver) {
       window.tgNativeAccessibility = {voiceOver};

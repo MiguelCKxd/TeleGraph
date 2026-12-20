@@ -16,11 +16,16 @@ import kotlinx.coroutines.launch
 
 /** Each visible list (including the archive) owns its selection and pending confirmations. */
 internal class TGListSelection {
+    var editing by mutableStateOf(false)
+    val active: Boolean get() = editing || ids.isNotEmpty()
     var ids by mutableStateOf(setOf<Long>())
     var foldersFor by mutableStateOf<List<Long>?>(null)
     var actions by mutableStateOf(false)
     var deleting by mutableStateOf<List<Long>?>(null)
-    fun toggle(peer: Long) { ids = if (peer in ids) ids - peer else ids + peer }
+    fun toggle(peer: Long) {
+        editing = false
+        ids = if (peer in ids) ids - peer else ids + peer
+    }
 }
 
 @Composable

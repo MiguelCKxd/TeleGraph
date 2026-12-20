@@ -191,6 +191,7 @@ if (!fs.existsSync(executablePath)) process.exit(77);
         calls.push({method,params});
         if (method === 'ai_tones') return {tones,title_max:12,prompt_max:120,examples:3};
         if (method === 'sticker_packs') return [];
+        if (method === 'sticker_library') return params.section === 'settings' ? {current:'👍'} : {packs:[],count:0};
         if (method === 'sticker_documents') return [{id:'1234567890123456789',emoji:'😀'}];
         if (method === 'ai_tone') {
           if (params.action === 'create' || params.action === 'update') {
@@ -225,6 +226,13 @@ if (!fs.existsSync(executablePath)) process.exit(77);
       type(get('input[type=text]'),'Crisp');
       type(get('textarea'),'Make it clear.');
       await click(get('input[type=checkbox]'));
+      await press('Choose an emoji');
+      await click(document.querySelector('.sticker-panel .picker-gear'));
+      await click(document.querySelector('.library-back'));
+      await click(document.querySelector('.picker-close'));
+      observed.emojiCancel = get('input[type=text]')?.value === 'Crisp' &&
+        get('textarea')?.value === 'Make it clear.' && !!get('input[type=checkbox]')?.checked;
+      if (!observed.emojiCancel) throw new Error('Tone editor lost after visiting sticker settings');
       await press('Choose an emoji');
       await click(document.querySelector('.sticker-cell'));
       await press('Create');

@@ -61,6 +61,7 @@ private struct PendingPhoneAction {
 private struct TelevisionLook: Codable, Equatable {
     var name = "TeleGraph", bg = "#08100c", text = "#8cf5a6", strong = "#bdffcd"
     var font = "", scale = 1.0
+    var large_emoji: Bool?  // Older phones and saved themes enlarge emoji by default.
     var logo: Data?
 
     /// 3.2: the phone's typeface with Apple's system designs (SF Pro, SF Pro
@@ -390,6 +391,7 @@ final class Television: UITableViewController {
 
     /// Apple TV only receives the text explicitly shared by the unlocked phone.
     private func emojiFont(_ text: String, base: UIFont) -> UIFont? {
+        guard look.large_emoji != false else { return nil }
         var rows = 1, longest = 0, column = 0
         for char in text {
             if char.isNewline { rows += 1; column = 0; continue }

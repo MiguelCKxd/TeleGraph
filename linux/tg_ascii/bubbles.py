@@ -2,12 +2,13 @@ from .appearance import app_palette
 from .timestamps import message_time
 """Canvas message view: aligned bubbles, reply navigation and direct gestures."""
 import tkinter as tk
+import time
+from datetime import datetime, timezone
 from functools import lru_cache
 from heapq import heappush, heappop
 from tkinter import font
 from .i18n import tr
 from .links import message_links
-from .message_tools import entity_spans
 from .text_layout import cluster_ends
 from .visual_effects import canvas_text
 
@@ -19,10 +20,93 @@ def _clusters(text):
         start=end
 
 
+def format_date_label(argument, original, *, full=False):
+    from .day_separators import day_label
+    stamp, _, mask = argument.partition(':')
+    flags = int(mask or 0)
+    if not flags and not full: return original
+    date = datetime.fromtimestamp(int(stamp), timezone.utc).astimezone()
+    if full: return day_label(date.date(), absolute=True) + ' ' + date.strftime('%H:%M')
+    if flags == 1:
+        delta = date.timestamp() - time.time()
+        if abs(delta) < 3600:
+            return tr('in {count} min' if delta > 0 else '{count} min ago').format(count=round(abs(delta)/60))
+        if abs(delta) < 86400:
+            return tr('in {count} h' if delta > 0 else '{count} h ago').format(count=round(abs(delta)/3600))
+        return day_label(date.date())
+    pieces = []
+    if flags & 32:
+        pieces.append(tr(('Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday')[date.weekday()]))
+    if flags & 6: pieces.append(date.strftime('%H:%M' if flags & 2 else '%H:%M:%S'))
+    if flags & 24: pieces.append(date.strftime('%d/%m/%Y') if flags & 8 else day_label(date.date(), absolute=True))
+    return ' '.join(pieces) or original
+
+
+def watch_relative_date(app, argument):
+    if not argument.endswith(':1'): return
+    scope = app.ui_account, app.active
+    if getattr(app, '_date_refresh', None) is not None:
+        if app._date_scope == scope: return
+        app.root.after_cancel(app._date_refresh)
+    app._date_scope = scope
+    def tick():
+        app._date_refresh = None
+        if scope != (app.ui_account, app.active) or getattr(app, 'closed', False): return
+        if not any(getattr(entity, 'relative', False) for row in app.messages for entity in row.entities): return
+        if not app.root.winfo_viewable():
+            watch_relative_date(app, argument)
+            return
+        if hasattr(app, 'request_render'): app.request_render()
+        else: app.render_messages(False)
+    app._date_refresh = app.root.after(60000, tick)
+
+
+def code_copy(app, message, text):
+    latest = next((row for row in app.messages if row.id == message.id), None)
+    if not latest or latest.protected or latest.edited_at != message.edited_at: return
+    app.root.clipboard_clear()
+    app.root.clipboard_append(text)
+    app.status.set(tr('Copied.'))
+
+
+def insert_entity(app, tag, message, text, action, base=None):
+    from .desktop_modern import date_actions
+    from .ui_work import bind_text_action
+    widget = app.history
+    kind, argument = action
+    tags = (base, tag) if base else (tag,)
+    if kind == 'date':
+        watch_relative_date(app, argument)
+        widget.tag_configure(tag, underline=True)
+        widget.insert('end', format_date_label(argument, text), tags)
+        callback = lambda: date_actions(app, message, argument)
+    else:
+        if kind == 'pre':
+            widget.insert('end', '\n' + (argument or tr('Code')) + ' ')
+            if not message.protected:
+                widget.tag_configure(tag, underline=True)
+                widget.insert('end', '[' + tr('Copy') + ']', tags)
+            widget.insert('end', '\n')
+        widget.tag_configure('code_body', font='TkFixedFont')
+        widget.insert('end', text + ('\n' if kind == 'pre' else ''), ((base,) if base else ()) + ('code_body',))
+        if message.protected or kind != 'pre': return
+        callback = lambda: code_copy(app, message, text)
+    def activate(event):
+        gesture = getattr(app, 'classic_gesture', None)
+        if gesture and gesture.held or getattr(app, 'selection_kind', None) or widget.tag_ranges('sel'): return
+        callback()
+    bind_text_action(widget, tag, '<ButtonRelease-1>', activate)
+
+
 def rich_runs(message,links_enabled=True):
+    from .message_tools import entity_spans
     text=message.raw_text if message.raw_text is not None else message.text
-    _,emojis=entity_spans(text,getattr(message,'entities',()))
+    formats,emojis=entity_spans(text,getattr(message,'entities',()))
     links=list(message_links(text,getattr(message,'entities',()))) if links_enabled else []
+    extra = [(a,b,(style,arg)) for a,b,style,arg in formats if style in ('date','code','pre')]
+    if extra:
+        # Never turn literal URLs in a code block into active links.
+        links = extra + [(a,b,url) for a,b,url in links if not any(a < right and left < b for left,right,_ in extra)]
     if not links and not emojis:
         if text:yield text,None,None
         return
@@ -71,7 +155,8 @@ def message_signature(message, app=None):
             message.keyboard_applicable, getattr(message, 'comments_count', None),
             getattr(message, 'edited_at', None),getattr(message,'protected',False),
             getattr(message,'ttl_period',0),getattr(message.media,'ttl_seconds',0),
-            getattr(message,'forward_from',''))
+            getattr(message,'forward_from',''),
+            int(time.time()//60) if any(getattr(entity, 'relative', False) for entity in message.entities) else None)
 
 
 def layout_text_run(text,x,y,left,right,line,measure):
@@ -276,6 +361,7 @@ class BubbleView(tk.Canvas):
             self._text_fonts=(font.Font(root=self,family=family,size=key[1]),font.Font(root=self,family=family,size=10));self._font_key=key
             self._measures=tuple(cached_measure(face) for face in self._text_fonts)
         body,small=self._text_fonts
+        code_font = None
         measure_body,measure_small=self._measures
         self._text_fonts=(body,small)  # Keep named fonts alive for the canvas items.
         use_bubbles=self.app.preferences.values.get('bubbles',True)
@@ -334,7 +420,7 @@ class BubbleView(tk.Canvas):
             if node is not None:self.discard_node(m.id)
             self._bindings=[]
             plain=content.raw_text if content.raw_text is not None else content.text
-            large=large_emoji(content) if not values.get('ascii_text') else None
+            large=large_emoji(content) if values.get('large_emoji', True) and not values.get('ascii_text') else None
             bare=bool(large or m.media_kind=='sticker' and not plain)
             m_time = message_time(m, getattr(self.app, 'preferences', None) and self.app.preferences.values)
             measured=max([measure_body(part) for part in plain.splitlines()]+[measure_small(m.sender),measure_small(m_time+' ✓✓'),90])+28
@@ -401,14 +487,40 @@ class BubbleView(tk.Canvas):
                     play=effect_trigger(self.app,self,item,m,large[2],canvas=True) if large and large[2] else None
                     self.interactive(item,play or (lambda d=doc:self.app.show_document_pack(d)))
                     self.app.canvas_emoji(self,item,doc,epoch,body_size); px+=body_size; continue
-                if large or break_mode=='auto':chunks,px,y=layout_text_run(text,px,y,left,right,body_size,measure_large)
+                action = url if isinstance(url, tuple) else None
+                if action and action[0] == 'date':
+                    watch_relative_date(self.app, action[1])
+                    text = format_date_label(action[1], text)
+                block = action and action[0] == 'pre'
+                mono = action and action[0] in ('pre', 'code')
+                if block:
+                    if px > left: y += line
+                    title = action[1] or tr('Code')
+                    if not m.protected: title += ' [' + tr('Copy') + ']'
+                    header,px,y=layout_text_run(title,left,y,left,right,line,measure_small)
+                    for tx,ty,part in header:
+                        item=canvas_text(self,tx,ty,text=part,anchor='nw',fill=c['muted'],font=small,tags=tag)
+                        if not m.protected: self.interactive(item,lambda row=m,part=text:code_copy(self.app,row,part))
+                    px=left; y+=line
+                if mono:
+                    if code_font is None:
+                        code_font = font.nametofont('TkFixedFont', root=self)
+                        measure_code = cached_measure(code_font)
+                    chunks,px,y=layout_text_run(text,px,y,left,right,line,measure_code)
+                elif large or break_mode=='auto':chunks,px,y=layout_text_run(text,px,y,left,right,body_size,measure_large)
                 else:chunks,px,y=break_layout(text,px,y,left,right,line,measure_body,break_mode,break_language)
                 for tx,ty,chunk in chunks:
-                    item=canvas_text(self,tx,ty,text=chunk,anchor='nw',fill=c['text'],font=message_font,tags=tag)
+                    item=canvas_text(self,tx,ty,text=chunk,anchor='nw',fill=c['text'],font=code_font if mono else message_font,tags=tag)
                     if large and large[2]:
                         play=effect_trigger(self.app,self,item,m,large[2],canvas=True)
                         if play:self.interactive(item,play)
-                    if url:self.itemconfigure(item,font=(family,body.cget('size'),'underline'));self.interactive(item,lambda u=url:self.app.open_link(u))
+                    if url and not mono:
+                        self.itemconfigure(item,font=(family,body.cget('size'),'underline'))
+                        if action:
+                            from .desktop_modern import date_actions
+                            self.interactive(item,lambda row=m,value=action[1]:date_actions(self.app,row,value))
+                        else: self.interactive(item,lambda u=url:self.app.open_link(u))
+                if block: px=left; y+=line
             text_line_y,text_end_x=y,px
             if plain or not m.media:y+=body_size+5
             after_text_y=y

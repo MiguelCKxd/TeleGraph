@@ -249,7 +249,7 @@ private val TGTheme.listTitle get() = presentation.listTitle.ifEmpty { name }
 internal val TGTheme.modernBadge get() = presentation.badgeColor ?: strong
 /** A row's height: «Row height» when taller, and room for «Preview lines». 5.0.1.1: «Lista de chats compacta»
  *  has the height of the picker's compact rows and a single line of preview. */
-private val TGTheme.modernRowHeight: Dp
+internal val TGTheme.modernRowHeight: Dp
     get() = maxOf(presentation.rowHeight.dp, RowHeight * presentation.listScale,
         // 5.1.1 (2): a photo bigger than the row makes the row taller instead of spilling out of it.
         if (presentation.listAvatars) modernListAvatar + 8.dp else 0.dp)
@@ -606,6 +606,21 @@ fun TGModernChatListScreen(
     // folder's rows from the top.
     val positions = remember(chats.account, archive) { HashMap<Any, LazyListState>() }
     fun position(id: Any?): LazyListState = positions.getOrPut(id ?: "all") { LazyListState() }
+    val controls = if (!archive && (theme.presentation.headerLeft.isNotBlank() || theme.presentation.headerRight.isNotBlank())) {
+        tgHeaderControls(store, selection, { onSearching(true) }, compose, { open(TGModernRoute.Chat(it)) }) { action ->
+            when (action) {
+                TGHeaderAction.Contacts -> open(TGModernRoute.Contacts)
+                TGHeaderAction.Calls -> open(TGModernRoute.Calls)
+                TGHeaderAction.Stories -> open(TGModernRoute.Stories)
+                TGHeaderAction.News -> open(TGModernRoute.News)
+                TGHeaderAction.Archive -> open(TGModernRoute.Archive)
+                TGHeaderAction.Settings -> open(TGModernRoute.Settings())
+                else -> Unit
+            }
+        }
+    } else null
+    val pinnedHeader = tgPinnedHeader(theme, chats, position(chats.folder),
+        !archive && !searching && theme.presentation.pinnedBackground, !selection.active)
     fun openResult(route: TGModernRoute) {
         if (route is TGModernRoute.Chat) store.chats.rememberSearch(query, section)
         open(route)
@@ -638,7 +653,7 @@ fun TGModernChatListScreen(
     val header: @Composable () -> Unit = {
         TGModernListBar(store, state, archive, searching, query, changeQuery, { store.chats.rememberSearch(query, section) }, close,
             onSearching = { value -> onSearching(value); if (!value) { store.chats.rememberSearch(query, section); changeQuery("") } },
-            open = open, compose = compose)
+            open = open, compose = compose, controls = controls, selection = selection)
         chats.account?.let { account ->
             TGSelectionBar(store, selection, { chats.rows(archive) }, account, modern = true)
             if (searching && query.isEmpty()) TGRecentChatSearch(store, account, section, modern = true, search = changeQuery,
@@ -712,7 +727,7 @@ fun TGModernChatListScreen(
         }
     } else {
         Column(Modifier.fillMaxSize()) {
-            header()
+            Column(Modifier.fillMaxWidth().background(if (pinnedHeader) theme.pinnedColor else Color.Transparent)) { header() }
             rows(0.dp)
         }
     }
@@ -733,6 +748,8 @@ private fun TGModernListBar(
     close: (() -> Unit)?,
     onSearching: (Boolean) -> Unit,
     open: (TGModernRoute) -> Unit,
+    controls: TGHeaderControls?,
+    selection: TGListSelection,
     compose: () -> Unit,
 ) {
     val theme = LocalTGTheme.current
@@ -779,6 +796,8 @@ private fun TGModernListBar(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (close != null) IconButton(close) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong)
+                    } else if (controls != null && controls.left.isNotEmpty() && !selection.active) {
+                        TGHeaderButtons(store, controls, leading = true)
                     } else Spacer(Modifier.size(12.dp))
                     val connecting = state.connection.isNotEmpty() && state.connection != "online"
                     Column(Modifier.weight(1f), horizontalAlignment = if (centred) Alignment.CenterHorizontally else Alignment.Start) {
@@ -799,9 +818,15 @@ private fun TGModernListBar(
                 }
             }
         }
-        if (!searching) IconButton({ onSearching(true) }) { Icon(Icons.Filled.Search, store.t("Buscar"), tint = theme.controlStrong) }
-        if (!archive && !searching) {
-            if (theme.presentation.primaryAction == "compose") {
+        if (selection.editing) {
+            IconButton({ selection.editing = false }) { Icon(Icons.Filled.Check, store.t("Listo"), tint = theme.controlStrong) }
+        } else if (!searching && controls?.contains(TGHeaderAction.Search) != true) {
+            IconButton({ onSearching(true) }) { Icon(Icons.Filled.Search, store.t("Buscar"), tint = theme.controlStrong) }
+        }
+        if (!archive && !searching && !selection.editing) {
+            val composeIcon = theme.presentation.primaryAction == "compose" && controls?.contains(TGHeaderAction.Compose) != true
+            if (controls != null && !selection.active) TGHeaderButtons(store, controls, leading = false, limit = if (composeIcon) 1 else 2)
+            if (composeIcon) {
                 IconButton(compose) { Icon(Icons.Filled.Create, store.t("Nuevo chat"), tint = theme.controlStrong) }
             }
             Box {
@@ -955,7 +980,7 @@ private fun TGModernChatRows(
     // 5.1.1 (2): the archive row counts as the first row, so showing it again from the menu at the top brings it
     // into view instead of opening above the first chat.
     val archiveItem = !archive && chats.folder == null && chats.archiveSummary.shown && theme.presentation.archiveRow && !searching &&
-        selection.ids.isEmpty()
+        !selection.active
     val first = remember { TGModernFirstRow() }
     val firstId = if (archiveItem) Long.MIN_VALUE else shown.firstOrNull()?.id
     if (firstId != first.id) {
@@ -974,7 +999,7 @@ private fun TGModernChatRows(
         ) {
             // 4.0.1: under a floating header or tab bar (Moderno's transparent mode) the rows keep clear of them.
             LazyColumn(Modifier.fillMaxSize().tgPinnedGroup(theme, list,
-                if (hidePinned || searching || archive || pinned == 0) 0 else pinned + if (archiveItem) 1 else 0), state = list,
+                if (hidePinned || searching || archive) 0 else pinned + if (archiveItem) 1 else 0), state = list,
                 contentPadding = PaddingValues(top = LocalTGTopInset.current, bottom = LocalTGTabInset.current)) {
                 // 5.1: a search with no chat of the list said «No hay chats.» over Telegram's own results; it says
                 // nothing when those follow, and «Sin resultados.» for a single letter. Loading shows its spinner.
@@ -1007,14 +1032,14 @@ private fun TGModernChatRows(
                 }
                 items(shown, key = { it.id }, contentType = { "chat" }) { chat ->
                     val carried = chat.id == dragging
-                    val selecting = selection.ids.isNotEmpty()
+                    val selecting = selection.active
                     val canDrag = chat.pinned && !searching && !selecting
                     val latestChat by rememberUpdatedState(chat)
                     Box(
                         (if (carried) Modifier.zIndex(1f) else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null,
                             placementSpec = theme.spring()))
                     ) {
-                        TGModernSwipeRow(store, chat, enabled = dragging == null && selection.ids.isEmpty(), menu = menu, folders = { selection.foldersFor = listOf(it.id) }, profile = { hero?.mark(it.id); open(TGModernRoute.Profile(it)) }) { perform ->
+                        TGModernSwipeRow(store, chat, enabled = dragging == null && !selection.active, menu = menu, folders = { selection.foldersFor = listOf(it.id) }, profile = { hero?.mark(it.id); open(TGModernRoute.Profile(it)) }) { perform ->
                             TGModernChatRowView(
                                 store, chat, typing = chats.typing(chat.id), doing = chats.activity(chat.id, store::t),
                                 tags = if (theme.folderTags) chats.tags(chat.id) else emptyList(),
@@ -1126,12 +1151,12 @@ private fun TGModernChatRows(
                         else -> {
                             items(found.chats, key = { "g-${it.id}" }, contentType = { "chat" }) { chat ->
                                 TGModernChatRowView(store, chat, typing = false, compact = true,
-                                    modifier = Modifier.clickable { if (selection.ids.isNotEmpty()) selection.toggle(chat.id) else open(TGModernRoute.Chat(chat)) })
+                                    modifier = Modifier.clickable { if (selection.active) selection.toggle(chat.id) else open(TGModernRoute.Chat(chat)) })
                             }
                             items(found.messages.size, key = { "m-$it" }, contentType = { "found" }) { index ->
                                 val item = found.messages[index]
                                 val chat = TGChat(id = item.peer, name = item.name, preview = item.text, date = item.date, previewEmoji = item.emoji)
-                                TGModernChatRowView(store, chat, typing = false, modifier = Modifier.clickable { if (selection.ids.isNotEmpty()) selection.toggle(chat.id) else open(TGModernRoute.Chat(chat)) })
+                                TGModernChatRowView(store, chat, typing = false, modifier = Modifier.clickable { if (selection.active) selection.toggle(chat.id) else open(TGModernRoute.Chat(chat)) })
                             }
                         }
                     }
@@ -1271,7 +1296,7 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
             }
             Spacer(Modifier.size(12.dp))
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (tags.isEmpty()) 3.dp else 1.dp * k)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (chat.kind == "group" || chat.kind == "channel") {
                     Icon(if (chat.kind == "group") TGModernIcons.Group else TGModernIcons.Channel,

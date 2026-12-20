@@ -393,7 +393,8 @@ sealed class TGMessageTool {
     data class EditPending(val pending: TGPending) : TGMessageTool()
     /** 4.3 (point 10): who reacted to a message, starting on one of its reactions. */
     data class Reactors(val id: Long, val value: String, val reactions: List<TGReaction>) : TGMessageTool()
-    data class CreateSticker(val peer: Long, val account: String, val photo: TGMessage) : TGMessageTool()
+    data class CreateSticker(val peer: Long, val account: String, val photo: TGMessage? = null,
+                             val selectedImage: String? = null) : TGMessageTool()
     /** Phase 3h: the composer's picker (or, with [reactTo], a custom emoji to react with) and «View pack».
      *  [at] is where the composer's cursor was (UTF-16), where an emoji goes in. */
     data class Stickers(val custom: Boolean, val reactTo: Long? = null, val at: Int? = null) : TGMessageTool()
@@ -679,6 +680,55 @@ class TGConversation(
     // close(peer) clears the core's active peer. Only reopening a peer whose
     // final draft and close are still in flight needs to wait for them.
     private val closing = java.util.concurrent.ConcurrentHashMap<Long, Job>()
+    // A long outage can exhaust the local HTTP retries after leaving the chat.
+    // Keep only draft fields in memory, scoped to this unlocked account and thread.
+    private data class DraftKey(val account: String, val peer: Long, val root: Long?)
+    private class ClosingDraft(val key: DraftKey, val words: TGWindowDraft, val revision: Int)
+    private val interruptedDrafts = mutableMapOf<DraftKey, ClosingDraft>()
+
+    private fun discardStaleDrafts() {
+        val shell = store.state.value
+        interruptedDrafts.entries.removeAll { (key, item) ->
+            shell.locked || shell.stage != TGStage.READY || shell.account != key.account || shell.revision != item.revision
+        }
+    }
+
+    private fun supersedeDraft(old: TGConversationState) {
+        if (interruptedDrafts.isEmpty()) return
+        val owner = old.account ?: return
+        interruptedDrafts.remove(DraftKey(owner, old.peer ?: return, old.threadRoot))
+    }
+
+    /** Serialized with newer drafts and sends. Only the idempotent draft endpoint can be repeated. */
+    private suspend fun writeClosingDraft(item: ClosingDraft, bound: TGApi) {
+        val key = item.key
+        val words = item.words
+        val error = runCatching {
+            bound.draft(peer = key.peer, account = key.account, text = words.text, formats = words.spans(),
+                custom = words.custom(), reply = words.reply ?: JSONObject.NULL, files = JSONArray(words.files.map { it.key }),
+                threadRoot = key.root ?: Unset, photoQuality = words.quality ?: Unset)
+        }.exceptionOrNull()
+        if (error !is TGClientError.Reconnecting && error !is TGClientError.ServerChanged &&
+            interruptedDrafts[key] === item) interruptedDrafts.remove(key)
+        if (error is kotlinx.coroutines.CancellationException) throw error
+    }
+
+    private fun recoverDrafts() {
+        discardStaleDrafts()
+        for ((key, item) in interruptedDrafts.toMap()) {
+            val previous = closing[key.peer]
+            val job = scope.launch {
+                previous?.join()
+                writes.withLock {
+                    discardStaleDrafts()
+                    if (interruptedDrafts[key] === item) writeClosingDraft(item, store.client.forAccount(key.account).api)
+                }
+            }
+            closing[key.peer] = job
+            job.invokeOnCompletion { closing.remove(key.peer, job) }
+        }
+    }
+
     private var typingSent = 0L
     private var draftJob: Job? = null
     private var receivedDraft = false
@@ -753,6 +803,7 @@ class TGConversation(
 
     /** Follows the shell: another account, the lock or signing out closes the chat. */
     fun follow() {
+        discardStaleDrafts()
         val shell = store.state.value
         if (mutable.value.peer == null) return
         if (shell.locked || shell.stage != TGStage.READY || shell.account != mutable.value.account) close()
@@ -760,8 +811,10 @@ class TGConversation(
 
     /** Keep the composer and its session intact. Never repeat a send on the new server. */
     internal fun reconnected() {
+        recoverDrafts()
         val old = mutable.value
         val peer = old.peer ?: return
+        if (old.editing == null && old.uploading == 0 && draftJob?.isCompleted == true) saveDraftSoon()
         val connection = store.client.connectionKey
         if (openingConnection === connection) return
         val discussion = old.discussion
@@ -1058,6 +1111,7 @@ class TGConversation(
 
     /** Leaves the chat: the composer's text stays as its draft. */
     fun close() {
+        discardStaleDrafts()
         // 5.1.1: a search belongs to the chat it began in.
         finder.end()
         if (mutable.value.editing != null) finishEdit(discardFiles = !mutable.value.savingEdit, save = false)
@@ -1086,9 +1140,15 @@ class TGConversation(
         draftFiles = emptyList()
         draftQuality = "sd"
         cursor = null
-        val thread = thread(old)
-        val custom = TGDraftEmoji.spans(old.composerEmoji, old.composerText)
-        val formats = TGDraftFormat.spans(old.composerFormats, old.composerText)
+        val shell = store.state.value
+        val finalDraft = if (unsaved && old.account != null) {
+            val key = DraftKey(old.account, peer, old.threadRoot)
+            val words = TGWindowDraft(old.composerText, old.replyTo, old.attachments,
+                old.photoQuality.takeIf { files.isNotEmpty() }, old.composerFormats, old.composerEmoji)
+            ClosingDraft(key, words, shell.revision).also {
+                if (!shell.locked && shell.account == old.account && shell.stage == TGStage.READY) interruptedDrafts[key] = it
+            }
+        } else null
         mutable.value = TGConversationState()
         val peers = setOfNotNull(peer, old.discussion?.source)
         val previous = peers.mapNotNull { closing[it] }.distinct()
@@ -1096,14 +1156,7 @@ class TGConversation(
             previous.forEach { it.join() }
             // Neither a delayed write nor close may target this peer in a newly selected account.
             val original = store.client.forAccount(old.account ?: return@launch).api
-            if (unsaved) writes.withLock {
-                runCatching {
-                    if (files.isEmpty()) original.draft(peer = peer, account = old.account, text = old.composerText, formats = formats,
-                        custom = custom, reply = old.replyTo ?: JSONObject.NULL, files = JSONArray(), threadRoot = thread)
-                    else original.draft(peer = peer, account = old.account, text = old.composerText, formats = formats, custom = custom,
-                        reply = old.replyTo ?: JSONObject.NULL, files = JSONArray(files), threadRoot = thread, photoQuality = old.photoQuality)
-                }
-            }
+            if (finalDraft != null) writes.withLock { writeClosingDraft(finalDraft, original) }
             runCatching { original.close(peer = peer) }
         }
         peers.forEach { closing[it] = task }
@@ -1259,6 +1312,7 @@ class TGConversation(
                 composerFocus = it.composerFocus + 1, composerCaret = caret?.let { at -> it.composerRevision + 1 to at })
         }
         if (old.editing != null) return
+        supersedeDraft(old)
         val now = System.currentTimeMillis()
         if (text.isNotBlank() && now - typingSent > 5000) {
             typingSent = now
@@ -1283,6 +1337,7 @@ class TGConversation(
         if (old.editing != null) return@withLock
         if (old.composerText == old.draft && old.replyTo == old.draftReply && files == draftFiles &&
             old.composerFormats == old.draftFormats && old.composerEmoji == old.draftEmoji && (files.isEmpty() || quality == draftQuality)) return@withLock
+        supersedeDraft(old)
         val text = old.composerText
         val reply = old.replyTo
         val emoji = old.composerEmoji
@@ -1593,11 +1648,12 @@ class TGConversation(
      * Sends the composer's text (or saves the edit). False when nothing was done. [silent] sends it
      * without sound; [schedule] («YYYY-MM-DDTHH:MM», local time) sends it then (app.js sendOptions).
      */
-    suspend fun submit(silent: Boolean = false, schedule: String? = null): Boolean {
+    suspend fun submit(silent: Boolean = false, schedule: String? = null, reminder: Long? = null, period: Int = 0): Boolean {
         settle()
         val old = mutable.value
         val peer = old.peer ?: return false
         if (old.uploading > 0 || old.savingEdit) return false
+        if (reminder != null && (old.editing != null || old.attachments.isNotEmpty() || old.account == null)) return false
         val text = old.composerText.trimEnd()
         val editing = old.editing
         val emoji = old.composerEmoji
@@ -1611,6 +1667,7 @@ class TGConversation(
         val own = files.map { old.photoCaptions[it.key].orEmpty() }
         val captions: Any = if (own.any { it.isNotEmpty() }) JSONArray(own) else Unset
         if (text.isBlank() && files.isEmpty()) return false
+        supersedeDraft(old)
         draftJob?.cancel()
         mutable.update {
             it.copy(composerText = "", composerRevision = it.composerRevision + 1, replyTo = null,
@@ -1629,7 +1686,9 @@ class TGConversation(
                 val quiet: Any = if (silent) true else Unset
                 val later: Any = schedule ?: Unset
                 try {
-                    if (files.isEmpty()) api.send(peer = peer, text = text, replyTo = old.replyTo ?: JSONObject.NULL, silent = quiet,
+                    if (reminder != null) api.noteReminder(old.account, peer, text, reminder.toString(), period, silent,
+                        formats, custom, old.replyTo ?: JSONObject.NULL, clearDraft = true)
+                    else if (files.isEmpty()) api.send(peer = peer, text = text, replyTo = old.replyTo ?: JSONObject.NULL, silent = quiet,
                         schedule = later, spans = formats, custom = custom, account = old.account, threadRoot = thread, topicId = topic)
                     else api.sendFiles(peer = peer, keys = JSONArray(files.map { it.key }), caption = text,
                         replyTo = old.replyTo ?: JSONObject.NULL, silent = quiet, schedule = later, account = old.account,
@@ -2279,6 +2338,31 @@ class TGConversation(
         var emoji = TGDraftEmoji.inserted(old.composerEmoji, place, alt)
         if (id != null) emoji = emoji + TGDraftEmoji(id, alt, place)
         changed(text.substring(0, place) + alt + text.substring(place), emoji, revision = true, caret = place + alt.length)
+    }
+
+    /** Attach a suggested custom emoji to the existing grapheme. Retaining its text
+     * and UTF-16 extent keeps other custom emoji, formatting and the cursor intact. */
+    internal fun applyEmojiSuggestion(expected: String, start: Int, end: Int, id: String) {
+        settle()
+        val old = mutable.value
+        if (old.peer == null || old.savingEdit || old.composerText != expected ||
+            start < 0 || end <= start || end > expected.length || !tgCustomReaction(id)) return
+        if (old.composerEmoji.any { it.at < end && it.at + it.alt.length > start }) return
+        val emoji = TGDraftEmoji(id, expected.substring(start, end), start)
+        changed(expected, (old.composerEmoji + emoji).sortedBy { it.at }, revision = true, caret = end)
+    }
+
+    /** Clear the trigger only if the same draft still contains just this emoji
+     * after the send. A reply entered during a slow request must survive. */
+    internal suspend fun sendSuggestedSticker(source: TGConversationState, expected: String, id: String) {
+        val peer = source.peer ?: return
+        fun sameDraft(): Boolean {
+            settle()
+            val draft = mutable.value
+            return current(peer, source.account, place(source)) && draft.editing == null && draft.attachments.isEmpty() &&
+                draft.composerRevision == source.composerRevision && draft.composerText == expected
+        }
+        if (sameDraft() && sendSticker(id) && sameDraft()) changed("", emptyList(), revision = true, caret = 0)
     }
 
     /** Sends a sticker (app.js send_sticker): to this chat or topic, answering what the composer answers. */

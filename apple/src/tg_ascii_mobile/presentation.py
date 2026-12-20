@@ -21,6 +21,10 @@ DEFAULTS = {
     'archive_row': True,
     # 5.2: preserve the old bar and the list's own surface unless explicitly requested.
     'top_gradient': False, 'pinned_background': False, 'telegram_blur': False, 'peer_colors': True,
+    'tab_overflow': 'custom', 'header_left': '', 'header_right': '',
+    'format_position': 'below', 'format_visibility': 'selection',
+    'large_emoji': True, 'suggest_animated_emoji': True, 'sticker_suggestions': 'all',
+    'dynamic_pack_order': False,
     'tab_style': 'current', 'tab_order': '', 'tab_search': False, 'tab_labels': True, 'tab_color': '',
     # 5.1.1: the in-chat search the app had until 5.1 (a sheet) instead of Telegram's, in the chat itself.
     'classic_chat_search': False,
@@ -31,6 +35,10 @@ CHOICES = {'controls': ('brackets', 'plain', 'icons'), 'navigation': ('menu', 't
            'header_alignment': ('left', 'center'), 'separators': ('dashed', 'solid', 'none'),
            'primary_action': ('menu', 'compose'),
            'bubble_alignment': ('direction', 'start', 'end', 'center'),
+           'tab_overflow': ('custom', 'more'),
+           'format_position': ('menu', 'above', 'below'),
+           'format_visibility': ('always', 'keyboard', 'typing', 'selection'),
+           'sticker_suggestions': ('all', 'installed', 'none'),
            'tab_style': ('current', 'telegram', 'custom'),
            'margin_bands': ('none', 'top', 'bottom', 'both')}
 RANGES = {'separator_inset': (0, 160), 'row_height': (0, 160), 'avatar_size': (0, 96),
@@ -74,10 +82,21 @@ def tab_order(value):
     return value if 'chats' in tabs or 'settings' in tabs else ''
 
 
+HEADER_ACTIONS = {'edit', 'stories', 'compose', 'search', 'saved', 'archive', 'contacts',
+                  'calls', 'news', 'downloads', 'settings', 'camera'}
+
+
 def validated(value):
     source = value if isinstance(value, dict) else {}
     result = DEFAULTS.copy()
     result['tab_order'] = tab_order(source.get('tab_order'))
+    used = set()
+    for key in ('header_left', 'header_right'):
+        actions = source.get(key)
+        if isinstance(actions, str) and len(actions) <= 128:
+            result[key] = ','.join(action for action in dict.fromkeys(actions.split(','))
+                                   if action in HEADER_ACTIONS and action not in used)
+            used.update(result[key].split(','))
     if isinstance(source.get('list_title'), str):
         result['list_title'] = ' '.join(source['list_title'].split())[:80]
     for key, choices in CHOICES.items():

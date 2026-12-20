@@ -59,7 +59,7 @@ def in_chat_entries(app, peer, *, include_pin=True):
     elif caps.kind == 'user':
         entries.append((tr('Iniciar chat secreto'), lambda: app.start_secret_chat(peer)))
     if caps.allows('schedule'):
-        entries.append((tr('Scheduled messages'), wrap(app.scheduled_messages)))
+        entries.append((tr('Reminders' if caps.kind == 'self' else 'Scheduled messages'), wrap(app.scheduled_messages)))
     for label, video in (('Call', False), ('Video call', True)):
         if call_allowed(app, peer, video=video):
             entries.append((tr(label), wrap(lambda v=video: app.start_call(video=v))))

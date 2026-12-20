@@ -5,6 +5,7 @@ import SwiftUI
 @available(iOS 17.0, *)
 @MainActor
 final class TGPinCoverage: ObservableObject {
+    let start = TGPinStart()
     @Published private(set) var fraction: CGFloat = 0
     private var bottoms: [UUID: CGFloat] = [:]
     private var topInset: CGFloat = 0
@@ -35,19 +36,28 @@ final class TGPinCoverage: ObservableObject {
     }
 }
 
+/// UIKit can keep an inactive tab and all its coordinates. Geometry alone
+/// won't fire again when returning to the same position in that tab.
+@MainActor
+private final class TGPinSample {
+    let id = UUID()
+    var last: CGFloat?
+}
+
 @available(iOS 17.0, *)
 struct TGPinMarker: View {
     nonisolated static let space = "tgListSurface"
     let edge: TGPinCoverage
-    @State private var key = UUID()
+    @State private var sample = TGPinSample()
 
     var body: some View {
         Color.clear
             .onGeometryChange(for: CGFloat.self) { proxy in
                 // The normal case (some pinned row below the top) needs no callbacks while scrolling.
                 min(260, proxy.frame(in: .named(Self.space)).maxY.rounded())
-            } action: { edge.row(key, bottom: $0) }
-            .onDisappear { edge.row(key, bottom: nil) }
+            } action: { sample.last = $0; edge.row(sample.id, bottom: $0) }
+            .onAppear { edge.row(sample.id, bottom: sample.last) }
+            .onDisappear { edge.row(sample.id, bottom: nil) }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -174,5 +184,123 @@ struct TGFolderPill: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// Only the layer behind the list follows the first row. Extending *under* the
+/// scroll view keeps the refresh control on top and the pinned colour continuous
+/// during a pull, including the moving search row and the transparent folder pill.
+@available(iOS 17.0, *)
+@MainActor
+final class TGPinStart: ObservableObject {
+    @Published private(set) var height: CGFloat = 0
+    private var current: UUID?
+
+    func mark(_ id: UUID, _ top: CGFloat?) {
+        guard top != nil || current == id else { return }
+        current = top == nil ? nil : id
+        if height != (top ?? 0) { height = top ?? 0 }
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGPinStartMarker: View {
+    let edge: TGPinStart
+    @State private var sample = TGPinSample()
+
+    var body: some View {
+        Color.clear
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                max(0, proxy.frame(in: .named(TGPinMarker.space)).minY.rounded(.up))
+            } action: { sample.last = $0; edge.mark(sample.id, $0) }
+            .onAppear { if let last = sample.last { edge.mark(sample.id, last) } }
+            .onDisappear { edge.mark(sample.id, nil) }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGPinUnderlay: View {
+    @ObservedObject var edge: TGPinStart
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        theme.pinnedFill.frame(height: edge.height)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The resting search bar is part of the list. Only an active query is docked
+/// above the results, so scrolling a long list cannot dismiss the text editor.
+@available(iOS 17.0, *)
+struct TGListSearchRow: View {
+    let prompt: String
+    let query: String
+    let open: () -> Void
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                Text(query.isEmpty ? prompt : query).lineLimit(1)
+            }
+            .font(theme.font(.body))
+            .foregroundStyle(query.isEmpty ? Color(uiColor: .secondaryLabel) : theme.text)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
+        .listRowInsets(EdgeInsets())
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .accessibilityLabel(prompt)
+        .accessibilityValue(query)
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGListSearchField: UIViewRepresentable {
+    let prompt: String
+    @Binding var query: String
+    let submit: () -> Void
+    let cancel: () -> Void
+
+    final class Coordinator: NSObject, UISearchBarDelegate {
+        var owner: TGListSearchField
+        init(_ owner: TGListSearchField) { self.owner = owner }
+        func searchBar(_ searchBar: UISearchBar, textDidChange text: String) { owner.query = text }
+        func searchBarCancelButtonClicked(_ searchBar: UISearchBar) { owner.cancel() }
+        func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+            owner.submit()
+            searchBar.resignFirstResponder()
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UISearchBar {
+        let bar = UISearchBar()
+        bar.searchBarStyle = .minimal
+        bar.showsCancelButton = true
+        bar.delegate = context.coordinator
+        bar.autocapitalizationType = .none
+        bar.autocorrectionType = .no
+        DispatchQueue.main.async { [weak bar] in
+            guard let bar, bar.window != nil else { return }
+            bar.becomeFirstResponder()
+        }
+        return bar
+    }
+
+    func updateUIView(_ bar: UISearchBar, context: Context) {
+        context.coordinator.owner = self
+        bar.placeholder = prompt
+        if bar.text != query, bar.searchTextField.markedTextRange == nil { bar.text = query }
     }
 }

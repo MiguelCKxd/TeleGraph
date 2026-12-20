@@ -400,7 +400,7 @@ private fun tgStoryActions(store: TGStore, stories: TGStories, group: TGStoryGro
 
 /** The sheets and the questions of the stories, over the list or over the viewer (they are windows of their own). */
 @Composable
-private fun TGStorySheets(store: TGStore, stories: TGStories, state: TGStories.State, modern: Boolean, openChat: (TGChat) -> Unit) {
+internal fun TGStorySheets(store: TGStore, stories: TGStories, state: TGStories.State, modern: Boolean, openChat: (TGChat) -> Unit) {
     val clipboard = LocalClipboardManager.current
     val t = store::t
     val gone = { stories.show(null) }

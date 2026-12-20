@@ -753,7 +753,11 @@ class Server:
                 return await self.respond(writer, 200, data, 'application/json', ('Cache-Control: private, max-age=604800',))
             return await self.send_file(writer, headers, path, 'Cache-Control: private, max-age=604800', guard=current)
         try:
-            path = await asyncio.wait_for(self.core.sticker_file(int(query['id'])), 180)
+            current = self.account_guard()
+            ident = query['id']
+            request = self.core.sticker_cover(ident) if ident.startswith('pack_') else self.core.sticker_file(int(ident))
+            path = await asyncio.wait_for(request, 180)
+            current()
         except (KeyError, ValueError):
             return await self.respond(writer, 400, b'')
         except Exception:
@@ -761,6 +765,7 @@ class Server:
         if path is None or not path.is_file() or path.stat().st_size > MAX_MEDIA:
             return await self.respond(writer, 404, b'')
         data = await asyncio.to_thread(path.read_bytes)
+        current()
         kind = 'image/webp' if data[:4] == b'RIFF' and data[8:12] == b'WEBP' else 'image/jpeg' if data[:2] == b'\xff\xd8' else 'image/png'
         return await self.respond(writer, 200, data, kind, ('Cache-Control: private, max-age=604800',))
 

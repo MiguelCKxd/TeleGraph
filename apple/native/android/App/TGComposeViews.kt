@@ -609,7 +609,8 @@ internal fun TGConversationState.sendChoices(chat: TGChat): List<TGSendSheet> {
 /** The label and icon of a choice of holding «Enviar». */
 internal fun TGSendSheet.label(store: TGStore): String = store.t(when (this) {
     TGSendSheet.OPTIONS -> "Send without sound"
-    TGSendSheet.SCHEDULE -> "Schedule message"
+    TGSendSheet.SCHEDULE -> if (store.conversation.state.value.peer?.let { store.chats.state.value.chat(it)?.isSelf } == true)
+        "Create a reminder" else "Schedule message"
     TGSendSheet.AI -> "Telegram AI"
     TGSendSheet.ONLINE -> "Send when online"
 })
@@ -645,7 +646,13 @@ internal fun TGSendSheets(store: TGStore, chat: TGChat, conversation: TGConversa
                 }
             } + TGChoice(store.t("Cancelar")) {})
         }
-        TGSendSheet.SCHEDULE -> TGScheduleSheet(store, modern, send = { stamp ->
+        TGSendSheet.SCHEDULE -> if (chat.isSelf && conversation.attachments.isEmpty()) {
+            TGDateDialog(store, System.currentTimeMillis() + 300000L, true, { set(null) }) { seconds, period, silent ->
+                val current = store.conversation.state.value
+                current.peer == chat.id && current.account == conversation.account &&
+                    store.conversation.submit(silent = silent, reminder = seconds, period = period)
+            }
+        } else TGScheduleSheet(store, modern, send = { stamp ->
             // Sent from the composer's scope: the sheet's own ends as it goes down.
             scope.launch { store.conversation.submit(schedule = stamp) }
             true
@@ -919,6 +926,9 @@ internal fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Uni
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     val shell by store.state.collectAsState()
+    val origin = remember { store.conversation.state.value }
+    val saved = origin.peer?.let { store.chats.state.value.chat(it)?.isSelf } == true
+    val title = store.t(if (saved) "Reminders" else "Scheduled messages")
     var items by remember { mutableStateOf<List<TGMessage>?>(null) }
     var chosen by remember { mutableStateOf<TGMessage?>(null) }
     var deleting by remember { mutableStateOf<TGMessage?>(null) }
@@ -930,7 +940,7 @@ internal fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Uni
         val list = store.conversation.scheduledMessages()
         when {
             list == null -> onGone()
-            list.isEmpty() -> {
+            list.isEmpty() && !saved -> {
                 store.showToast(store.t("No scheduled messages."))
                 onGone()
             }
@@ -952,7 +962,7 @@ internal fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Uni
             try {
                 store.conversation.scheduledAction(message.id, now)?.let { left ->
                     items = left
-                    if (left.isEmpty()) leave()
+                    if (left.isEmpty() && !saved) leave()
                 }
             } finally { acting = acting - message.id }
         }
@@ -985,7 +995,7 @@ internal fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Uni
     val list = items ?: return
     if (!modern) {
         val picked = chosen
-        TGSheet(onGone, sheet, picked?.let(whenSent) ?: store.t("Scheduled messages")) {
+        TGSheet(onGone, sheet, picked?.let(whenSent) ?: title) {
             if (picked != null) {
                 TGInlineLabel(store, picked.quote().take(200), picked.emoji, style = theme.small(0.9f, theme.muted),
                     modifier = Modifier.padding(horizontal = theme.emDp(0.6f)).padding(bottom = theme.emDp(0.4f)))
@@ -995,6 +1005,7 @@ internal fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Uni
                 TGSheetItem(store.t("Delete"), danger = true) { deleting = picked }
                 TGSheetItem(store.t("Volver")) { chosen = null }
             } else {
+                if (saved) TGReminderInput(store, origin) { items = it }
                 Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
                     list.forEach { message -> TGSheetItem(whenSent(message) + " · " + message.quote().take(70), store = store, emoji = message.emoji) { chosen = message } }
                 }
@@ -1012,10 +1023,11 @@ internal fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Uni
             ModalBottomSheet(onDismissRequest = onGone, sheetState = sheet, containerColor = theme.fill(theme.panel),
                 shape = theme.modernSheetShape, dragHandle = { BottomSheetDefaults.DragHandle(color = theme.muted) }) {
                 Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(store.t("Scheduled messages"), style = theme.style(TGTextStyle.TITLE3, bold = true, color = theme.strong),
+                    Text(title, style = theme.style(TGTextStyle.TITLE3, bold = true, color = theme.strong),
                         modifier = Modifier.tgHeading().weight(1f))
                     TextButton(leave) { Text(store.t("Cerrar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
                 }
+                if (saved) TGReminderInput(store, origin) { items = it }
                 Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
                     list.forEach { message ->
                         // 4.3: a tap edits it in the composer, as in Telegram; the clock changes when it goes.

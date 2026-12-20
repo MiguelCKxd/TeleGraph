@@ -648,6 +648,7 @@ private fun TGSettingsSheets(store: TGStore, settings: TGSettings, modern: Boole
             Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) { TGProfileStyleScreen(store, modern, sheet.field, close) }
         }
         TGSettingsSheet.TabOrder -> TGTabEditor(store, settings, gone)
+        TGSettingsSheet.ListHeader -> TGHeaderEditor(store, settings, gone)
         TGSettingsSheet.Folders -> key(sheet) { TGFoldersScreen(store, modern, gone) }
         TGSettingsSheet.News -> key(sheet) { TGNewsSettingsScreen(store, modern, gone) }
         is TGSettingsSheet.Pick -> key(sheet) {

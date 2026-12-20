@@ -59,6 +59,12 @@ def pack(build, platform):
     translations = i18n.TRANSLATIONS.copy()
     fallback = i18n._SPANISH_FALLBACK.copy()
     strings.install()
+    # Only the modules actually consumed by strings.install() are input tables.
+    # Shared tg_ascii catalogues, the loader and the source tree stay intact.
+    tables = [path for path in directory.parent.glob('translations*.py')
+              if 'tg_ascii_mobile.' + path.stem in sys.modules]
+    if not tables or any(path.is_symlink() for path in tables):
+        raise ValueError('Missing or linked mobile translation tables')
     if CATALOGUES['ro-MD'] is not CATALOGUES['ro']:
         raise ValueError('The Romanian language alias has changed')
     overlays = {code: differences(dict(labels), desktop.get(code, {}))
@@ -72,7 +78,7 @@ def pack(build, platform):
         'translations': differences(i18n.TRANSLATIONS, translations),
         'fallback': differences(i18n._SPANISH_FALLBACK, fallback),
     }))
-    for source in sources:
+    for source in sources + tables:
         source.unlink()
 
 

@@ -112,7 +112,9 @@ class Behaviour(unittest.TestCase):
             self.assertIn(f'"{key}"', search, key)
         conversation = read(ANDROID + 'TGConversation.kt')
         self.assertIn('val finder = TGChatFinder(', conversation)
-        self.assertRegex(conversation, r'fun close\(\) \{\s*// [^\n]*\n\s*finder\.end\(\)')
+        close = conversation.split('fun close() {', 1)[1].split('val peer = old.peer ?: return', 1)[0]
+        self.assertIn('discardStaleDrafts()', close)
+        self.assertLess(close.index('finder.end()'), close.index('settle()'))
         for name in ('TGChatView.kt', 'TGModernChatView.kt'):
             source = read(ANDROID + name)
             for view in ('TGChatSearchBar', 'TGChatSearchResults', 'rememberChatSearching'):

@@ -137,12 +137,12 @@ internal fun TGMessageBody(store: TGStore, message: TGMessage, style: TextStyle,
     val translation = if (look.translate == null || message.service) null
         else look.translated[message.id]?.takeIf { it.text.isNotBlank() }
     if (translation == null) {
-        TGRichText(theme, message.body, message.formats, style, linkColor = linkColor, store = store, emoji = message.emoji, quoteStyle = quoteStyle)
+        TGRichText(theme, message.body, message.formats, style, linkColor = linkColor, store = store, emoji = message.emoji, quoteStyle = quoteStyle, sourceMessage = message)
         return
     }
     val original = message.id in look.originals
     Column {
-        if (original) TGRichText(theme, message.body, message.formats, style, linkColor = linkColor, store = store, emoji = message.emoji, quoteStyle = quoteStyle)
+        if (original) TGRichText(theme, message.body, message.formats, style, linkColor = linkColor, store = store, emoji = message.emoji, quoteStyle = quoteStyle, sourceMessage = message)
         else TGRichText(theme, translation.text, translation.formats, style, linkColor = linkColor, store = store, quoteStyle = quoteStyle)
         Text(if (original) store.t("Translation") else store.t("Translation") + " · " + store.t("Show original"),
             style = theme.small(0.78f, quiet),

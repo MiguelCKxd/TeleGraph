@@ -2,6 +2,7 @@ from .timestamps import message_time
 """Modern interaction layer. Captures account/peer before every asynchronous action."""
 from pathlib import Path
 import asyncio
+from datetime import datetime, timedelta, timezone
 import time
 import uuid
 import tkinter as tk
@@ -20,6 +21,183 @@ from .interactions import DesktopInteractions
 from .desktop_bot_buttons import DesktopBotButtons
 from .resources import cache_entries, network_slots
 from .preferences import animated_emoji_enabled
+
+
+_LOCAL_MINUTE = '%Y-%m-%d %H:%M'
+_REPEAT = ((0, 'Never'), (1, 'Every day'), (7, 'Every week'), (14, 'Every two weeks'),
+           (30, 'Every month'), (91, 'Every three months'), (182, 'Every six months'), (365, 'Every year'))
+
+
+def _time_field(frame, initial):
+    ttk.Label(frame, text=tr('Local date and time (YYYY-MM-DD HH:MM)'), wraplength=420).pack(fill='x')
+    entry = ttk.Entry(frame)
+    entry.insert(0, initial.astimezone().strftime(_LOCAL_MINUTE))
+    entry.pack(fill='x', pady=8)
+    return entry
+
+
+def date_dialog(app, previous, apply):
+    stamp, _, flags = str(previous or '').partition(':')
+    initial = datetime.fromtimestamp(int(stamp), timezone.utc) if stamp else datetime.now()
+    window, frame = app.dialog('Date', '460x270')
+    value = _time_field(frame, initial)
+    def save():
+        try:
+            if previous and value.get() == initial.astimezone().strftime(_LOCAL_MINUTE):
+                window.destroy()
+                return
+            date = datetime.strptime(value.get().strip(), _LOCAL_MINUTE).astimezone()
+            if date.timestamp() < 0 or date.timestamp() > time.time() + 1098 * 86400:
+                raise ValueError
+        except (ValueError, OverflowError, OSError):
+            return messagebox.showerror(tr('Date'), tr('Invalid text formatting.'), parent=window)
+        if apply(str(int(date.timestamp())) + (':' + flags if flags else '')):
+            window.destroy()
+    ttk.Button(frame, text=tr('Save' if previous else 'Add date'), command=save).pack(fill='x', pady=4)
+    if previous:
+        ttk.Button(frame, text=tr('Remove date'), command=lambda: apply() and window.destroy()).pack(fill='x', pady=4)
+    ttk.Button(frame, text=tr('Cancel'), command=window.destroy).pack(fill='x', pady=4)
+
+
+async def _submit_reminder(backend, peer, when, days, silent, *, message=None, text='', formats=(), custom=(),
+                           reply=None, current=lambda: True):
+    # This operation always targets Saved Messages. Never enqueue an ambiguous
+    # write or convert a past schedule into an immediate send on reconnection.
+    from telethon import functions, types
+    from .secret_chats import is_secret_peer
+    from .message_tools import formatted_entities
+    if not current() or days not in dict(_REPEAT) or type(silent) is not bool or not peer or is_secret_peer(peer):
+        raise ValueError(tr('Invalid reminder.'))
+    if days and not await asyncio.wait_for(backend.premium_enabled(), 20):
+        raise ValueError(tr('Repeating reminders require Telegram Premium.'))
+    client = backend.client
+    if message is not None:
+        if not 0 < message < 2**31:
+            raise ValueError(tr('Invalid reminder.'))
+        origin = await asyncio.wait_for(client.get_input_entity(peer), 15)
+    elif peer != getattr(client, '_self_id', None) or not text.strip() or len(text.encode('utf-16-le')) // 2 > 4096:
+        raise ValueError(tr('Invalid reminder.'))
+    if not current() or not time.time() + 15 <= int(when.timestamp()) < 2**31 - 2:
+        raise ValueError(tr('Choose a later time.'))
+    params = dict(schedule_date=when.astimezone(timezone.utc), schedule_repeat_period=days * 86400 or None, silent=silent)
+    if message is not None:
+        request = functions.messages.ForwardMessagesRequest(from_peer=origin, id=[message], to_peer=types.InputPeerSelf(), **params)
+    else:
+        request = functions.messages.SendMessageRequest(peer=types.InputPeerSelf(), message=text,
+            entities=formatted_entities(text, formats, custom),
+            reply_to=types.InputReplyToMessage(reply) if reply else None, **params)
+    result = await asyncio.wait_for(client(request), 40)
+    for update in getattr(result, 'updates', ()):
+        if isinstance(update, types.UpdateNewScheduledMessage):
+            return update.message.id
+    raise ValueError(tr('Check your reminders in Saved Messages.'))
+
+
+def reminder_dialog(app, *, message=None, initial=None, draft=False, after=None):
+    account, peer, backend = app.ui_account, app.active, app.service.backend
+    window, frame = app.dialog('Reminder', '480x420')
+    note = None
+    if message is None and not draft:
+        ttk.Label(frame, text=tr('Message')).pack(anchor='w')
+        note = tk.Text(frame, height=4, wrap='word')
+        note.pack(fill='x', pady=4)
+        note.focus_set()
+    soon = datetime.now().astimezone() + timedelta(minutes=5)
+    value = _time_field(frame, initial if initial and initial.timestamp() >= time.time()+75 else soon)
+    ttk.Label(frame, text=tr('Repeat')).pack(anchor='w')
+    repeat = ttk.Combobox(frame, values=[tr(label) for _,label in _REPEAT], state='readonly')
+    repeat.current(0)
+    repeat.pack(fill='x', pady=4)
+    silent = ttk.Checkbutton(frame, text=tr('Send without sound'))
+    silent.pack(anchor='w', pady=4)
+    def current():
+        return (not getattr(app, 'closed', False) and app.ui_account == account and app.active == peer
+                and app.service.backend is backend and (not hasattr(app, 'valid') or app.valid()))
+    def snapshot():
+        return dict(text=app.editor.get('1.0', 'end-1c'), formats=app.snapshot_formats(),
+                    custom=app.snapshot_custom(), reply=getattr(app, 'reply_drafts', {}).get((account, peer)))
+    def submit():
+        if app.busy or not current(): return
+        from .messaging_features import parse_schedule
+        try: when = parse_schedule(value.get())
+        except ValueError as exc:
+            return messagebox.showerror(tr('Reminder'), str(exc), parent=window)
+        if message is not None:
+            row = next((item for item in app.messages if item.id == message.id), None)
+            if row is None or row.protected or row.edited_at != message.edited_at:
+                return messagebox.showerror(tr('Reminder'), tr('Invalid reminder.'), parent=window)
+            options = dict(message=message.id)
+        elif draft:
+            if app.attachment: return
+            options = snapshot()
+        else:
+            options = dict(text=note.get('1.0', 'end-1c'))
+        if not message and not options['text'].strip():
+            return messagebox.showerror(tr('Reminder'), tr('Invalid reminder.'), parent=window)
+        save.configure(state='disabled')
+        def completed(_):
+            if window.winfo_exists(): window.destroy()
+            if not current(): return
+            if draft and not app.attachment and snapshot() == options:
+                app.stop_typing()
+                for name in ('format_drafts', 'rich_drafts', 'reply_drafts'):
+                    getattr(app, name, {}).pop((account, peer), None)
+                app.drafts.pop(peer, None)
+                app.editor.delete('1.0', 'end')
+                app.editor.edit_reset()
+                app.format_tags = {}
+                app.update_reply()
+                app.draft_manager.sent(account, peer)
+            app.status.set(tr('You created a reminder in Saved Messages.'))
+            if after: after()
+        def failed(exc):
+            if save.winfo_exists(): save.configure(state='normal')
+            if current(): app.show_error(exc)
+        app.call(_submit_reminder(backend, peer, when, _REPEAT[repeat.current()][0], silent.instate(['selected']),
+                                  current=current, **options), completed, tr('Saving...'), failure=failed)
+    save = ttk.Button(frame, text=tr('Create a reminder'), command=submit)
+    save.pack(fill='x', pady=5)
+    ttk.Button(frame, text=tr('Cancel'), command=window.destroy).pack(fill='x', pady=4)
+
+
+def _calendar_text(date):
+    def stamp(value): return value.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    return '\r\n'.join(('BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//TeleGraph//Reminder//EN',
+        'BEGIN:VEVENT', 'UID:' + stamp(date) + '@telegraph.local', 'DTSTAMP:' + stamp(datetime.now(timezone.utc)),
+        'DTSTART:' + stamp(date), 'DTEND:' + stamp(date + timedelta(hours=1)), 'SUMMARY:TeleGraph',
+        'END:VEVENT', 'END:VCALENDAR', ''))
+
+
+def date_actions(app, message, argument):
+    from .app_dialogs import popup_menu
+    from .bubbles import format_date_label
+    from .chat_capabilities import chat_capabilities
+    from .native_open import launch
+    import tempfile
+    account, peer = app.ui_account, app.active
+    date = datetime.fromtimestamp(int(argument.partition(':')[0]), timezone.utc)
+    def current():
+        if (app.ui_account, app.active) != (account, peer): return False
+        return any(item.id == message.id and not item.protected and item.edited_at == message.edited_at for item in app.messages)
+    def copy():
+        if not current(): return
+        app.root.clipboard_clear()
+        app.root.clipboard_append(format_date_label(argument, '', full=True))
+        app.status.set(tr('Date copied to clipboard.'))
+    def calendar():
+        try:
+            folder = tempfile.TemporaryDirectory(prefix='telegraph-calendar-')
+            app.media_temps.append(folder)
+            path = Path(folder.name) / 'TeleGraph.ics'
+            path.write_bytes(_calendar_text(date).encode('utf-8'))
+            launch(path)
+        except OSError as exc: app.show_error(exc)
+    actions = [(tr('Add to calendar'), calendar)]
+    if current():
+        actions.insert(0, (tr('Copy date'), copy))
+        if not app.demo and chat_capabilities(app, peer).allows_message('forward', message):
+            actions.append((tr('Create a reminder'), lambda: current() and reminder_dialog(app, message=message, initial=date)))
+    popup_menu(app.root, actions)
 
 
 def privacy_global_fields(premium, config, settings):
@@ -657,11 +835,15 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
     def schedule_message(self):
         if self.busy or self.demo or self.active is None: return
         from .chat_capabilities import chat_capabilities
-        if not chat_capabilities(self).allows('schedule'):return
+        caps = chat_capabilities(self)
+        if not caps.allows('schedule'): return
+        if caps.kind == 'self' and not self.attachment:
+            return reminder_dialog(self, draft=True)
         from datetime import datetime,timedelta
         from .messaging_features import parse_schedule
         account,peer=self.ui_account,self.active
-        window,frame=self.dialog('Schedule message','480x220')
+        title = 'Create a reminder' if caps.kind == 'self' else 'Schedule message'
+        window,frame=self.dialog(title,'480x220')
         ttk.Label(frame,text=tr('Local date and time (YYYY-MM-DD HH:MM)'),wraplength=420).pack(fill='x')
         value=tk.StringVar(value=(datetime.now()+timedelta(hours=1)).strftime('%Y-%m-%d %H:%M'))
         ttk.Entry(frame,textvariable=value).pack(fill='x',pady=8)
@@ -670,19 +852,26 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             try:when=parse_schedule(value.get())
             except ValueError as exc:messagebox.showerror(tr('Schedule message'),str(exc),parent=window);return
             window.destroy();self.send(schedule=when)
-        ttk.Button(frame,text=tr('Schedule message'),command=submit).pack(anchor='e',pady=6)
+        ttk.Button(frame,text=tr(title),command=submit).pack(anchor='e',pady=6)
 
     def scheduled_messages(self):
         if self.busy or self.demo or self.active is None: return
         account,peer,backend=self.ui_account,self.active,self.service.backend
-        window,frame=self.dialog('Scheduled messages','560x440')
+        from .chat_capabilities import chat_capabilities
+        saved = chat_capabilities(self, peer).kind == 'self'
+        title = 'Reminders' if saved else 'Scheduled messages'
+        window,frame=self.dialog(title,'560x440')
+        if saved:
+            ttk.Button(frame, text=tr('Create a reminder'),
+                command=lambda: current() and reminder_dialog(self, after=refresh)).pack(fill='x', pady=4)
         listing=tk.Listbox(frame,exportselection=False);listing.pack(side='left',fill='both',expand=True)
         bar=ttk.Scrollbar(frame,command=listing.yview);bar.pack(side='right',fill='y');listing.configure(yscrollcommand=bar.set)
         records=[]
-        def current():return window.winfo_exists() and account==self.ui_account
+        def current():return window.winfo_exists() and account==self.ui_account and peer==self.active and self.service.backend is backend
         def loaded(items):
             if not current():return
             records[:]=items;listing.delete(0,'end')
+            if saved and not items: listing.insert('end', tr('No reminders yet.'))
             for item in items:listing.insert('end',item.date.astimezone().strftime('%Y-%m-%d %H:%M')+' · '+(item.raw_text or tr('Archivo adjunto')).replace('\n',' ')[:100])
         def refresh():
             if current():self.call(backend.scheduled_history(peer),loaded,tr('Loading...'))
@@ -697,7 +886,7 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             def apply(send_now):
                 if self.busy or not current():return
                 label=tr('Send now') if send_now else tr('Delete message')
-                if not messagebox.askyesno(tr('Scheduled messages'),label+'?',parent=window):return
+                if not messagebox.askyesno(tr(title),label+'?',parent=window):return
                 self.call(backend.change_scheduled(peer,ident,send_now),lambda _:refresh(),tr('Saving...'))
             from .app_dialogs import event_action
             return event_action(listing, lambda:popup_menu(window,[(tr('Send now'),lambda:apply(True)),(tr('Delete message'),lambda:apply(False))],event=event))

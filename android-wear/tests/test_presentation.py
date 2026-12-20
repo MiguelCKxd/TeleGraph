@@ -1,5 +1,6 @@
 """The same appearance API used by users must retain and reset local choices."""
 import asyncio
+import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -49,3 +50,19 @@ class PresentationSettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored['navigation'], 'menu')
         self.assertNotIn('private_data', stored)
         self.assertEqual(len(stored['list_title']), 80)
+
+    async def test_large_emoji_changes_reach_both_watches(self):
+        from tg_ascii_mobile.wear_sync import appearance_publisher, decode_appearance
+
+        updates = []
+        def capture(packet, complete):
+            updates.append(decode_appearance(json.dumps(packet)))
+            complete(True)
+
+        self.core.native_wear_appearance = appearance_publisher(self.core.loop, capture)
+        for enabled in (False, True):
+            await self.core.api_appearance({'presentation_changes': {'large_emoji': enabled}})
+            apple = await self.core.api_watch({'op': 'appearance'})
+            self.assertIs(apple['large_emoji'], enabled)
+            self.assertIs(updates[-1][1]['large_emoji'], enabled)
+        self.assertEqual(len(updates), 2)

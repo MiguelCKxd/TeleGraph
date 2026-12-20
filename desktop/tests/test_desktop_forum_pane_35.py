@@ -239,7 +239,15 @@ class ForumPaneWindowTests(unittest.TestCase):
         center = self.app._download_center
         self.wait(lambda: center.indicator is not None and center.indicator.winfo_manager() == 'pack')
         self.assertIn('informe.pdf', center.indicator.cget('text'))
+        # The download callback retains the closed view. Its Tk variable must
+        # already be gone before a worker drops the last reference to the view.
+        status_name = str(view.status)
+        self.assertTrue(self.root.getboolean(self.root.tk.call('info', 'exists', status_name)))
         self.app._forum_pane.back()  # keep navigating: the transfer is the window's, not the topic's
+        self.assertFalse(self.root.getboolean(self.root.tk.call('info', 'exists', status_name)))
+        late_request = mock.Mock()
+        view.call(late_request, self.fail, 'Loading...')
+        late_request.close.assert_called_once_with()
         self.settle(0.2)
         job = center.queue.jobs[-1]
         self.assertEqual(job.state, 'running')

@@ -24,11 +24,12 @@ internal class StickerStudio(
     val client = store.client.forAccount(tool.account)
     private val origin = store.conversation.state.value
     private val revision = store.state.value.revision
-    val source get() = client.resource("/media", buildMap {
+    val source get() = tool.selectedImage ?: client.resource("/media", buildMap {
+        val photo = requireNotNull(tool.photo)
         put("peer", tool.peer.toString())
-        put("id", tool.photo.id.toString())
+        put("id", photo.id.toString())
         put("thumb", "0")
-        tool.photo.editedAt?.let { put("v", it.toString()) }
+        photo.editedAt?.let { put("v", it.toString()) }
     })
     var cutout by mutableStateOf<Bitmap?>(null)
     var mode by mutableStateOf(StickerMode.MOVE)

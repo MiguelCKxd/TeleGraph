@@ -28,19 +28,56 @@ private func tgHex(_ value: String) -> Color? {
     return text.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) == nil ? nil : Color(hex: text)
 }
 
+/// iPad apps on Mac can receive just one "continuous" event, even for a single click.
+/// Coalesce drags and finish any outstanding save before starting the next one.
+@MainActor
+final class TGColourUpdates {
+    private let save: (String) async -> Bool
+    private var delay: Task<Void, Never>?
+    private var pending: String?
+    private var saved: String?
+    private var writing = false
+
+    init(save: @escaping (String) async -> Bool) { self.save = save }
+
+    func select(_ hex: String, continuous: Bool) {
+        delay?.cancel()
+        pending = hex
+        guard continuous else { flush(); return }
+        delay = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return }
+            self?.flush()
+        }
+    }
+
+    func flush() {
+        delay?.cancel()
+        delay = nil
+        guard !writing, let hex = pending else { return }
+        pending = nil
+        guard saved != hex else { return }
+        writing = true
+        Task {
+            if await save(hex) { saved = hex }
+            writing = false
+            if delay == nil { flush() }
+        }
+    }
+}
+
 /// The system's colour picker (UIColorPickerViewController) over whatever shows: each colour chosen (a touch
 /// that ends, a swatch, the eyedropper, a value typed) goes to `chosen` as #rrggbb.
 @MainActor
 final class TGColourPicker: NSObject, UIColorPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
     /// The one up, kept while it shows (the picker holds its delegate weakly).
     private static var shown: TGColourPicker?
-    private let chosen: (String) -> Void
+    private let updates: TGColourUpdates
 
-    private init(chosen: @escaping (String) -> Void) {
-        self.chosen = chosen
+    private init(chosen: @escaping (String) async -> Bool) {
+        updates = TGColourUpdates(save: chosen)
     }
 
-    static func present(title: String, colour: Color, chosen: @escaping (String) -> Void) {
+    static func present(title: String, colour: Color, chosen: @escaping (String) async -> Bool) {
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
         guard var top = (windows.first(where: \.isKeyWindow) ?? windows.first)?.rootViewController else { return }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
@@ -49,6 +86,17 @@ final class TGColourPicker: NSObject, UIColorPickerViewControllerDelegate, UIAda
         guard !(top is UIColorPickerViewController), !top.isBeingPresented, !top.isBeingDismissed else { return }
         let helper = TGColourPicker(chosen: chosen)
         let picker = UIColorPickerViewController()
+        if #available(iOS 14.0, *), ProcessInfo.processInfo.isiOSAppOnMac {
+            // macOS supplies its compact swatch grid even in a full iPad-sized sheet.
+            picker.modalPresentationStyle = .popover
+            picker.loadViewIfNeeded()
+            picker.preferredContentSize = CGSize(width: 274, height: 314)
+            if let popover = picker.popoverPresentationController {
+                popover.sourceView = top.view
+                popover.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 1, height: 1)
+                popover.permittedArrowDirections = []
+            }
+        }
         picker.title = title
         picker.supportsAlpha = false
         picker.selectedColor = UIColor(colour)
@@ -61,19 +109,24 @@ final class TGColourPicker: NSObject, UIColorPickerViewControllerDelegate, UIAda
     }
 
     func colorPickerViewController(_ viewController: UIColorPickerViewController, didSelect color: UIColor, continuously: Bool) {
-        guard !continuously else { return }
+        guard Self.shown === self else { return }
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-        color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return }
         func part(_ value: CGFloat) -> Int { Int((min(1, max(0, value)) * 255).rounded()) }
-        chosen(String(format: "#%02x%02x%02x", part(red), part(green), part(blue)))
+        updates.select(String(format: "#%02x%02x%02x", part(red), part(green), part(blue)), continuous: continuously)
     }
 
     func colorPickerViewControllerDidFinish(_ viewController: UIColorPickerViewController) {
-        Self.shown = nil
+        finish()
     }
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        Self.shown = nil
+        finish()
+    }
+
+    private func finish() {
+        updates.flush()
+        if Self.shown === self { Self.shown = nil }
     }
 }
 
@@ -781,7 +834,7 @@ private struct TGSettingsSheets: ViewModifier {
                 guard let row, case .colour(_, let label, let value, let fallback) = row else { return }
                 settings.colouring = nil
                 TGColourPicker.present(title: label, colour: tgHex(value) ?? store.theme.named(fallback)) { hex in
-                    Task { await settings.colour(row, hex) }
+                    await settings.colour(row, hex)
                 }
             }
             // Phase 3p: the interface's picture or the logo's.
@@ -834,7 +887,9 @@ private struct TGSettingsSheetView: View {
         switch sheet {
         case .choose, .download, .actions:
             if let choices {
-                TGSettingChoices(store: store, title: choices.title, modern: modern, items: choices.items,
+                let warning = choices.title == store.t(TGTab.overflowNotice)
+                TGSettingChoices(store: store, title: warning ? store.t("Pestañas inferiores") : choices.title,
+                                 note: warning ? choices.title : "", modern: modern, items: choices.items,
                                  then: settings.then, cancel: settings.dismiss)
             }
         case .prompt(let prompt):
@@ -864,6 +919,8 @@ private struct TGSettingsSheetView: View {
             TGProfileStyleScreen(store: store, modern: modern, field: field)
         case .folders:
             TGFoldersScreen(store: store, modern: modern)
+        case .listHeader:
+            TGListHeaderSheet(store: store, settings: settings, modern: modern)
         case .tabOrder:
             TGTabOrderSheet(store: store, settings: settings, modern: modern)
         case .newsSettings:
@@ -1646,6 +1703,31 @@ private struct TGTabOrderSheet: View {
         _hidden = State(initialValue: Set(omitted + store.hiddenTabs.compactMap(TGTab.init(rawValue:))))
     }
 
+    @State private var warning = false
+
+    private var selected: [TGTab] { order.filter { !hidden.contains($0) } }
+
+    private var overflows: Bool {
+        guard TGTab.usesSystemBar(store.theme) else { return false }
+        let visible = selected.filter { ($0 != .calls || store.calls.historyOn) && ($0 != .stories || store.storiesOn) }
+        let count = reset && theme.modern && visible.count > TGTab.systemRoom ? visible.count - 1 : visible.count
+        return TGTab.overflows(count, search: store.listOptions.tabSearch)
+    }
+
+    private func save(overflow: String? = nil) {
+        let value = reset ? "" : selected.map(\.rawValue).joined(separator: ",")
+        saving = true
+        Task {
+            var changes: [String: JSONValue] = ["tab_order": .string(value)]
+            if let overflow { changes["tab_overflow"] = .string(overflow) }
+            if await settings.saveLook(.object(["presentation_changes": .object(changes)])) {
+                store.hiddenTabs = []
+                dismiss()
+            }
+            saving = false
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -1687,15 +1769,12 @@ private struct TGTabOrderSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button(store.t("Cancelar")) { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(store.t("Listo")) {
-                        let value = reset ? "" : order.filter { !hidden.contains($0) }.map(\.rawValue).joined(separator: ",")
-                        saving = true
-                        Task {
-                            if await settings.set("p:tab_order", .string(value)) {
-                                store.hiddenTabs = []
-                                dismiss()
-                            }
-                            saving = false
-                        }
+                        if overflows { warning = true } else { save() }
+                    }
+                    .confirmationDialog(store.t(TGTab.overflowNotice), isPresented: $warning, titleVisibility: .visible) {
+                        Button(store.t(TGTab.customOption)) { save(overflow: "custom") }
+                        Button(store.t(TGTab.moreOption)) { save(overflow: "more") }
+                        Button(store.t(TGTab.chooseOption), role: .cancel) {}
                     }
                     .disabled(saving)
                 }

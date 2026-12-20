@@ -64,6 +64,7 @@ struct Look: Codable, Hashable {
     var name: String?
     var photo_previews: Bool?
     var show_seconds: Bool?
+    var large_emoji: Bool?
     var scale = 1.0, bold = false, italic = false, font = "", bubbles = false
     var reduce_animations: Bool?  // absent when the phone app is older
     var language: String?  // 3.5.1: the phone app's language (absent when the phone app is older)
@@ -90,7 +91,9 @@ struct Look: Codable, Hashable {
 
     /// Ask the phone again (at start and when the chat list is refreshed).
     func refresh() async {
-        guard let fresh = try? await Phone.shared.request(["op": "appearance"], as: Look.self), fresh != look else { return }
+        guard var fresh = try? await Phone.shared.request(["op": "appearance"], as: Look.self) else { return }
+        fresh.large_emoji = fresh.large_emoji ?? look.large_emoji
+        guard fresh != look else { return }
         UserDefaults.standard.set(fresh.language ?? "", forKey: "appLanguage")
         look = fresh  // a new language redraws every screen (.id(appearance.style))
         if let data = try? JSONEncoder().encode(fresh) { UserDefaults.standard.set(data, forKey: "look") }

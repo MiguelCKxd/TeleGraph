@@ -97,7 +97,10 @@ internal fun TGPackSheetHost(store: TGStore, id: String, modern: Boolean, onGone
 @Composable
 private fun TGMessageToolSheet(store: TGStore, tool: TGMessageTool, modern: Boolean, run: (suspend () -> Unit) -> Unit) {
     val scope = rememberCoroutineScope()
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = !modern)
+    // The picker already owns its two heights. Material's intermediate stop
+    // would otherwise push the bottom tabs below the viewport after expanding.
+    val picker = tool is TGMessageTool.Stickers || tool is TGMessageTool.Reactions
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = !modern || picker)
     // 5.1: only this sheet's own tool is taken down. invokeOnCompletion also runs when the scope is cancelled
     // because another tool replaced this one, and cleared that new tool before it was seen.
     val gone: () -> Unit = { if (store.conversation.state.value.tool == tool) store.conversation.showTool(null) }

@@ -4,6 +4,7 @@
 // As native/android/App/TGStickers.kt and TGStickerViews.kt.
 import SwiftUI
 import UIKit
+import PhotosUI
 
 /// A sticker or custom emoji the core can send or show by its id (Core.remember_documents), or a
 /// standard emoji among the recently used ones (`standard`: no id, it goes in as text).
@@ -43,6 +44,10 @@ public struct TGStickerPack: Hashable, Sendable {
     public var title: String
     public var count: Int
     public var emoji: Bool
+    // Opaque resource token, not a document ID. A cover must never be sent as a sticker.
+    public var cover: String?
+    public var shortName: String
+    public var hashKey: String
 
     init?(_ value: JSONValue?) {
         guard let id = value?["id"]?.string ?? value?["id"]?.int.map(String.init) else { return nil }
@@ -50,6 +55,9 @@ public struct TGStickerPack: Hashable, Sendable {
         title = value?["title"]?.string ?? ""
         count = Int(value?["count"]?.int ?? 0)
         emoji = value?["emoji"]?.bool == true
+        cover = value?["cover"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+        shortName = value?["short_name"]?.string ?? ""
+        hashKey = value?["hash"]?.string ?? ""
     }
 
     static func list(_ value: JSONValue?) -> [TGStickerPack] { value?.array?.compactMap { TGStickerPack($0) } ?? [] }
@@ -164,6 +172,10 @@ public enum TGStickerChoice: Hashable, Sendable {
 @MainActor
 public final class TGStickerPicker: ObservableObject {
     private let store: TGStore
+    private let account: String?
+    private let api: TGClient
+    private let continuous: Bool
+    @Published private(set) var generation = 0
     @Published public private(set) var custom: Bool
     @Published public private(set) var gifs = false
     @Published public private(set) var choices: [TGStickerChoice] = []
@@ -185,7 +197,10 @@ public final class TGStickerPicker: ObservableObject {
     // Keep only the last few packs of this picker. Recents and favourites are live.
     private var recentPacks: [(TGStickerPack, [TGStickerDoc])] = []
 
-    public init(store: TGStore, custom: Bool, reactions: [TGStickerDoc]? = nil) {
+    public init(store: TGStore, custom: Bool, reactions: [TGStickerDoc]? = nil, continuous: Bool = false) {
+        self.continuous = continuous
+        account = store.account
+        api = store.account.map { store.client.bound(to: $0) } ?? store.client
         self.reactions = reactions
         allowed = reactions.map(Set.init)
         self.store = store
@@ -193,12 +208,81 @@ public final class TGStickerPicker: ObservableObject {
         status = store.t("Cargando...")
     }
 
-    private var api: TGClient { store.client }
+    private var current: Bool { store.account == account && !store.locked }
+
+    /// The photo editor uses a single page. The keyboard uses the same queries, but only
+    /// sections in or near its viewport need actual documents. Avoid fetching a pack once
+    /// per cell. A cover and a section can share the same in-flight fallback on older cores.
+    private struct Loading {
+        let task: Task<[TGStickerDoc]?, Never>
+        var readers = Set<UUID>()
+    }
+    private var pending: [TGStickerChoice: Loading] = [:]
+
+    private func release(_ choice: TGStickerChoice, reader: UUID) {
+        guard pending[choice]?.readers.remove(reader) != nil, pending[choice]?.readers.isEmpty == true else { return }
+        pending.removeValue(forKey: choice)?.task.cancel()
+    }
+
+    private func invalidateSections() {
+        for request in pending.values { request.task.cancel() }
+        pending.removeAll()
+        recentPacks.removeAll()
+        generation += 1
+    }
+
+    func section(_ choice: TGStickerChoice) async -> [TGStickerDoc]? {
+        guard current, !Task.isCancelled else { return nil }
+        if choice == .reactions { return reactions }
+        if choice == .results { return documents }
+        if case .pack(let pack) = choice, let saved = recentPacks.first(where: { $0.0 == pack }) { return saved.1 }
+        let epoch = generation, reader = UUID()
+        if pending[choice] == nil {
+            pending[choice] = Loading(task: Task { [api, allowed] in
+                guard let page = try? await api.stickerDocuments(pack: choice.request), !Task.isCancelled else { return nil }
+                let docs = TGStickerDoc.unique(TGStickerDoc.list(page))
+                return allowed.map { allowed in docs.filter { !$0.standard || allowed.contains($0) } } ?? docs
+            })
+        }
+        guard let request = pending[choice]?.task else { return nil }
+        pending[choice]?.readers.insert(reader)
+        defer { release(choice, reader: reader) }
+        let docs = await withTaskCancellationHandler {
+            await request.value
+        } onCancel: {
+            Task { @MainActor in self.release(choice, reader: reader) }
+        }
+        guard generation == epoch, current, !Task.isCancelled else { return nil }
+        if let docs, case .pack(let pack) = choice, !recentPacks.contains(where: { $0.0 == pack }) {
+            if recentPacks.count == 8 { recentPacks.removeFirst() }
+            recentPacks.append((pack, docs))
+        }
+        return docs
+    }
+
+    func clearRecent() async throws {
+        guard current, let account else { return }
+        let tab = custom
+        let result = try await api.call("sticker_manage", ["action": "clear_recent", "account": .string(account),
+                                                            "custom": .bool(tab)])
+        guard result["ok"]?.bool == true else { throw TGClientError.core(store.t("Error")) }
+        if current, tab == custom, !gifs { invalidateSections() }
+    }
+
+    func refresh() async {
+        timer?.cancel()
+        query = ""
+        results = []
+        next = nil
+        more = false
+        documents = []
+        await start()
+    }
 
     /// The tab's packs, then the first choice (the recent ones).
     public func start() async {
         version += 1
-        recentPacks.removeAll()
+        invalidateSections()
         let mine = version, custom = custom
         status = store.t("Cargando...")
         if gifs {
@@ -209,41 +293,38 @@ public final class TGStickerPicker: ObservableObject {
             if mine == version { display(TGStickerDoc.list(page)) }
             return
         }
-        if let reactions { options([], searching: false); display(reactions) }
+        if continuous {
+            options([], searching: false)
+        } else if let reactions { options([], searching: false); display(reactions) }
         guard let list = try? await api.stickerPacks(custom: .bool(custom)) else {
             if mine == version { status = store.t("Pack unavailable.") }
             return
         }
-        guard mine == version else { return }
+        guard mine == version, current else { return }
         packs = TGStickerPack.list(list)
         options(packs, searching: false)
-        await change()
+        if continuous { status = "" } else { await change() }
     }
 
     /// «Custom emoji» or «Stickers»: the other tab, from its start.
     public func show(custom: Bool, gifs: Bool = false) async {
         guard custom != self.custom || gifs != self.gifs else { return }
-        timer?.cancel()
         self.custom = custom
         self.gifs = gifs
         packs = []
-        query = ""
-        results = []
-        next = nil
-        more = false
-        documents = []
         choices = []
-        await start()
+        await refresh()
     }
 
     private func options(_ list: [TGStickerPack], searching: Bool) {
         let first: [TGStickerChoice] = reactions != nil ? [.reactions, .recentEmoji] : custom ? [.recentEmoji] : [.recent, .favourites]
-        choices = (searching ? [.results] : first) + list.map { .pack($0) }
+        var ids = Set<String>()
+        choices = (searching ? [.results] : first) + list.filter { ids.insert($0.id).inserted }.map { .pack($0) }
         chosen = 0
     }
 
     func cover(_ pack: TGStickerPack) -> String? {
-        recentPacks.first { $0.0 == pack }?.1.first?.docID
+        pack.cover ?? recentPacks.first { $0.0 == pack }?.1.first?.docID
     }
 
     private func display(_ docs: [TGStickerDoc]) {
@@ -309,6 +390,11 @@ public final class TGStickerPicker: ObservableObject {
         next = nil
         query = text
         timer?.cancel()
+        if continuous {
+            status = store.t("Cargando...")
+            documents = []
+            choices = []
+        }
         timer = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled else { return }
@@ -322,8 +408,9 @@ public final class TGStickerPicker: ObservableObject {
         more = false
         let value = query.trimmingCharacters(in: .whitespaces)
         if value.isEmpty {
-            if gifs { return await start() }
+            if gifs || (continuous && packs.isEmpty) { return await start() }
             options(packs, searching: false)
+            if continuous { status = ""; return }
             return await change()
         }
         version += 1
@@ -343,12 +430,13 @@ public final class TGStickerPicker: ObservableObject {
         next = gifs ? found["next"]?.string.map(JSONValue.string) : found["next"]?.int.map { .number(Double($0)) }
         if !page && !gifs { options(TGStickerPack.list(found["packs"]), searching: true) }
         display(results)
+        if continuous && choices.count > 1 && documents.isEmpty { status = "" }
         more = next != nil
     }
 
     public func stop() {
         timer?.cancel()
-        recentPacks.removeAll()
+        invalidateSections()
         version += 1
     }
 }
@@ -504,6 +592,51 @@ struct TGStickerCell: View {
     }
 }
 
+@available(iOS 17.0, *)
+private extension View {
+    @ViewBuilder func stickerGlass<S: Shape>(_ theme: TGTheme, native: Bool, in shape: S) -> some View {
+        if native {
+            tgGlass(theme, in: shape)
+        } else {
+            background(.regularMaterial, in: shape)
+                .overlay(shape.stroke(theme.line.opacity(0.35), lineWidth: 0.5))
+        }
+    }
+}
+
+/// The same height binding drives the button next to the empty composer and the drag handle.
+/// When a draft needs the Send button, the handle remains available above the pack strip.
+@available(iOS 17.0, *)
+struct TGStickerExpandButton: View {
+    let store: TGStore
+    @Binding var height: CGFloat?
+    let lift: CGFloat
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        let expanded = (height ?? 0) > 360
+        Button {
+            withAnimation(theme.spring) { height = TGStickerDock.size(expanded: !expanded, lift: lift) }
+        } label: {
+            Image(systemName: "chevron.up")
+                .font(.system(size: 20, weight: .medium))
+                .rotationEffect(.degrees(expanded ? 180 : 0))
+                .foregroundStyle(theme.text)
+                .frame(width: 44, height: 44)
+                .stickerGlass(theme, native: store.settings["advanced_features"]?["native_liquid_glass"]?.bool == true, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(store.t(expanded ? "Collapse picker" : "Expand picker"))
+    }
+}
+
+/// The pinned-message strip and the native toolbar share the expanded keyboard's
+/// space. This preference is scoped to the chat owning the keyboard, including iPad.
+struct TGStickerExpanded: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
 /// Keep the emoji keyboard under the actual composer, including the draft, reply, edit and attachment bars.
 /// A short window or accessibility text size gets the resizable sheet so both controls and content fit.
 @available(iOS 17.0, *)
@@ -516,12 +649,13 @@ struct TGStickerDock: ViewModifier {
     let lift: CGFloat
     @Environment(\.verticalSizeClass) private var vertical
     @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.tgTheme) private var theme
     @State private var fieldHeight: CGFloat = 0
     @State private var searching = false
 
     static func preferredHeight(lift: CGFloat, compact: Bool, accessible: Bool, window: CGFloat) -> CGFloat? {
         guard !compact, !accessible, window >= 570 else { return nil }
-        return min(window * 0.43, 360, lift > 180 ? lift : max(254, window * 0.36))
+        return min(window * 0.43, 360, lift > 180 ? lift : max(254, window * 0.38))
     }
 
     static func visibleHeight(_ height: CGFloat, window: CGFloat, field: CGFloat, lift: CGFloat, searching: Bool) -> CGFloat {
@@ -535,17 +669,44 @@ struct TGStickerDock: ViewModifier {
         height = nil
     }
 
+    static func size(expanded: Bool, lift: CGFloat) -> CGFloat? {
+        let window = tgWindowHeight()
+        return expanded ? window : preferredHeight(lift: lift, compact: false, accessible: false, window: window)
+    }
+
+    private func availableHeight(_ height: CGFloat) -> CGFloat {
+        let window = tgWindowHeight()
+        if modern, height > 360, let insets = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+            .flatMap(\.windows).first(where: \.isKeyWindow)?.safeAreaInsets {
+            // The navigation chrome hides in the full keyboard. Keep the actual composer
+            // under the status area, including its reply/editor bars and software-keyboard lift.
+            return max(0, window - insets.top - insets.bottom - fieldHeight - lift)
+        }
+        return Self.visibleHeight(height, window: window, field: fieldHeight, lift: lift, searching: searching)
+    }
+
+    private func expand(_ value: Bool) {
+        height = Self.size(expanded: value, lift: lift)
+    }
+
     func body(content: Content) -> some View {
         VStack(spacing: 0) {
             content
                 .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { fieldHeight = $0 }
+                .background {
+                    if modern && (height ?? 0) > 360 {
+                        theme.background.ignoresSafeArea(.container, edges: .top)
+                    }
+                }
             if let height {
-                let visible = Self.visibleHeight(height, window: tgWindowHeight(), field: fieldHeight,
-                                                lift: lift, searching: searching)
+                let visible = availableHeight(height)
                 TGStickerSheet(store: store, conversation: conversation, custom: true, reactTo: nil,
                                modern: modern, then: { work in close(); work() },
-                               keyboard: { close(); focused = true }, searchFocus: $searching)
+                               keyboard: { close(); focused = true }, searchFocus: $searching,
+                               expanded: height > 360, expand: expand)
                     .frame(height: visible)
+                    .toolbar(modern && height > 360 ? .hidden : .automatic, for: .navigationBar)
+                    .preference(key: TGStickerExpanded.self, value: height > 360)
                     .opacity(visible > 0 ? 1 : 0)
                     .allowsHitTesting(visible > 0)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -592,11 +753,32 @@ struct TGStickerSheet: View {
     private let searchFocus: Binding<Bool>?
     @FocusState private var searching: Bool
     private var docked: Bool { keyboard != nil }
+    private let expanded: Bool
+    private let expand: ((Bool) -> Void)?
+    @Namespace private var selection
+    @Namespace private var scrollSpace
+    @State private var active: TGStickerChoice?
+    @State private var jump: TGStickerChoice?
+    private struct PageKey: Hashable { let choice: TGStickerChoice }
+    @GestureState private var browsingPacks = false
+    @State private var settings: SettingsDestination?
+    @State private var clearing = false
+    @State private var failed = false
+    @State private var photo: PhotosPickerItem?
+    @State private var request: TGStickerRequest?
+
+    private enum SettingsDestination: Int, Identifiable {
+        case featured, settings
+        var id: Int { rawValue }
+    }
 
     init(store: TGStore, conversation: TGConversation, custom: Bool, reactTo: Int64?, modern: Bool,
          then: @escaping (@escaping () -> Void) -> Void, pick: (@MainActor (String) -> Void)? = nil, pickTitle: String? = nil, reactionValues: [String]? = nil,
          pickEmoji: (@MainActor (String, String) -> Void)? = nil,
-         keyboard: (() -> Void)? = nil, searchFocus: Binding<Bool>? = nil) {
+         keyboard: (() -> Void)? = nil, searchFocus: Binding<Bool>? = nil,
+         expanded: Bool = false, expand: ((Bool) -> Void)? = nil) {
+        self.expanded = expanded
+        self.expand = expand
         self.keyboard = keyboard
         self.searchFocus = searchFocus
         self.store = store
@@ -608,15 +790,14 @@ struct TGStickerSheet: View {
         self.pickTitle = pickTitle
         self.pickEmoji = pickEmoji
         _picker = StateObject(wrappedValue: TGStickerPicker(store: store, custom: custom || reactTo != nil,
-                                                            reactions: reactionValues?.map(TGStickerDoc.init(reaction:))))
+                                                            reactions: reactionValues?.map(TGStickerDoc.init(reaction:)), continuous: true))
     }
 
     /// Only custom emoji count: reacting with one or choosing one.
     private var choosing: Bool { reactTo != nil || pick != nil || pickEmoji != nil }
 
     private var side: CGFloat {
-        if docked { return picker.custom ? 32 : picker.gifs ? 96 : 66 }
-        return picker.custom ? 36 : picker.gifs ? 104 : 72
+        picker.custom ? 39 : picker.gifs ? 96 : 65
     }
 
     private func close() {
@@ -625,6 +806,7 @@ struct TGStickerSheet: View {
     }
 
     private func use(_ doc: TGStickerDoc) {
+        if pick != nil && (doc.standard || doc.docID == nil) { return }
         let close = choosing || theme.closePicker
         if close { picker.stop() }
         let choose: (@escaping () -> Void) -> Void = close ? then : { $0() }
@@ -655,87 +837,409 @@ struct TGStickerSheet: View {
 
     private var title: String { pickTitle ?? (picker.gifs ? "GIF" : store.t(picker.custom ? "Custom emoji" : "Stickers")) }
 
+    private var nativeGlass: Bool { store.settings["advanced_features"]?["native_liquid_glass"]?.bool == true }
+    private var hasTabs: Bool { !choosing && conversation.editing == nil }
+    private var selectedTab: Int { picker.gifs ? 0 : picker.custom ? 2 : 1 }
+    private var clearTitle: String { store.t(picker.custom ? "Clear recent emoji" : "Clear recent stickers") }
+
     private func tab(_ index: Int) {
+        guard selectedTab != index else { return }
         text = ""
+        active = nil
+        jump = nil
         Task { await picker.show(custom: index == 2, gifs: index == 0) }
     }
 
-    @ViewBuilder private var tabs: some View {
-        if !choosing, conversation.editing == nil {
-            if modern {
-                HStack(spacing: 10) {
-                    Button(action: keyboard ?? close) { Image(systemName: "keyboard").frame(width: 40, height: 40) }
-                        .accessibilityLabel(store.t("Cerrar"))
-                        .background(.regularMaterial, in: Circle())
-                    Picker("", selection: Binding(get: { picker.gifs ? 0 : picker.custom ? 2 : 1 }, set: tab)) {
-                        Text("GIF").tag(0)
-                        Text(store.t("Stickers")).tag(1)
-                        Text(store.t("Emoji")).tag(2)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 280)
-                    .padding(4).background(.regularMaterial, in: Capsule())
-                    if picker.custom {
-                        Button { conversation.deleteLastCharacter() } label: {
-                            Image(systemName: "delete.left").frame(width: 40, height: 40)
-                        }
-                        .accessibilityLabel(store.t("Eliminar"))
-                        .background(.regularMaterial, in: Circle())
+    private func segment(_ index: Int, _ name: String) -> some View {
+        let on = selectedTab == index
+        return Button { tab(index) } label: {
+            Text(name)
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+                .font(modern ? theme.font(.subheadline, bold: on) : theme.ems(0.9, bold: on))
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .contentShape(Capsule())
+                .background {
+                    if on {
+                        Capsule().fill(theme.text.opacity(0.14))
+                            .matchedGeometryEffect(id: "tab", in: selection)
                     }
                 }
-                .foregroundStyle(theme.text)
-                .padding(.horizontal, 12).padding(.bottom, 6)
-            } else {
-                HStack(spacing: theme.emLength(0.3)) {
-                    TGButton("GIF", primary: picker.gifs) { tab(0) }
-                    TGButton(store.t("Stickers"), primary: !picker.custom && !picker.gifs) { tab(1) }
-                    TGButton(store.t("Emoji"), primary: picker.custom) { tab(2) }
+        }
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private var settingsButton: some View {
+        Button { settings = .settings } label: {
+            Image(systemName: "gearshape").font(.system(size: 22)).frame(width: 44, height: 44)
+                .stickerGlass(theme, native: nativeGlass, in: Circle())
+        }
+        .accessibilityLabel(store.t("Stickers and emojis"))
+    }
+
+    @ViewBuilder private var tabs: some View {
+        if hasTabs && !searching {
+            HStack(spacing: 8) {
+                if picker.custom || !docked {
+                    Button(action: keyboard ?? close) {
+                        Image(systemName: docked ? "globe" : "xmark")
+                            .font(.system(size: 21)).frame(width: 44, height: 44)
+                            .stickerGlass(theme, native: nativeGlass, in: Circle())
+                    }
+                    .accessibilityLabel(store.t("Cerrar"))
+                } else {
+                    Color.clear.frame(width: 44, height: 44).allowsHitTesting(false)
+                }
+                Spacer(minLength: 0)
+                HStack(spacing: 0) {
+                    segment(0, "GIF")
+                    segment(1, store.t("Stickers"))
+                    segment(2, store.t("Emojis"))
+                }
+                .padding(3)
+                .frame(maxWidth: 204)
+                .stickerGlass(theme, native: nativeGlass, in: Capsule())
+                .animation(theme.spring, value: selectedTab)
+                Spacer(minLength: 0)
+                if picker.custom {
+                    Button { conversation.deleteLastCharacter() } label: {
+                        Image(systemName: "delete.left").font(.system(size: 19)).frame(width: 44, height: 44)
+                            .stickerGlass(theme, native: nativeGlass, in: Circle())
+                    }
+                    .accessibilityLabel(store.t("Eliminar"))
+                } else {
+                    settingsButton
                 }
             }
+            .buttonStyle(.plain)
+            .foregroundStyle(theme.text)
+            .frame(maxWidth: 354)
+            .padding(.horizontal, 8).padding(.bottom, 8)
         }
     }
 
     private var field: some View {
-        TextField("", text: $text, prompt: TGPrompt(store.t("Search packs, keywords or an emoji"), theme))
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .submitLabel(.search)
-            .focused($searching)
-            .onChange(of: searching) { _, value in searchFocus?.wrappedValue = value }
-            .font(modern ? theme.font(.body) : theme.ems(1))
-            .foregroundStyle(theme.text)
-            .tint(theme.text)
-            .onChange(of: text) { _, value in picker.search(value) }
-            .accessibilityLabel(store.t("Search packs, keywords or an emoji"))
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(theme.muted)
+            TextField("", text: $text, prompt: TGPrompt(store.t("Buscar"), theme))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .focused($searching)
+                .onChange(of: searching) { _, value in searchFocus?.wrappedValue = value }
+                .font(modern ? theme.font(.body) : theme.ems(1))
+                .foregroundStyle(theme.text)
+                .tint(theme.controlStrong)
+                .onChange(of: text) { _, value in active = nil; picker.search(value) }
+                .accessibilityLabel(store.t("Search packs, keywords or an emoji"))
+                .frame(minWidth: 78)
+            if text.isEmpty && !searching {
+                // Real queries, including the text representation of each symbol. Leave
+                // room for the localized prompt on narrow windows or large text sizes.
+                ViewThatFits(in: .horizontal) {
+                    shortcuts(7)
+                    shortcuts(5)
+                    shortcuts(3)
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .layoutPriority(1)
+            } else {
+                Button { text = ""; searching = false } label: {
+                    Image(systemName: "xmark.circle.fill").frame(width: 30, height: 36)
+                }
+                .accessibilityLabel(store.t("Cerrar"))
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(theme.muted)
+        .padding(.horizontal, 12).frame(minHeight: 38)
+        .background(theme.text.opacity(0.085), in: Capsule())
     }
 
-    private var grid: some View {
-        // 5.1: each sticker is its own identity. Keyed by position, a new search or tab handed one cell's
-        // animation and picture to another (wrong sticker for a moment) and `.id` then rebuilt every cell.
-        let documents = TGStickerDoc.unique(picker.documents)
-        let chosen = Set(reactTo.flatMap { conversation.message($0) }?.reactions.filter(\.chosen).map(\.value) ?? [])
+    private func shortcuts(_ count: Int) -> some View {
+        let symbols = [("❤️", "heart"), ("👍", "hand.thumbsup"), ("👎", "hand.thumbsdown"),
+                       ("🎉", "party.popper"), ("👋", "hand.wave"), ("😂", "face.smiling"), ("😭", "cloud.rain")]
+        return HStack(spacing: 0) {
+            ForEach(0..<count, id: \.self) { i in
+                Button { text = symbols[i].0 } label: {
+                    Image(systemName: symbols[i].1).font(.system(size: 18)).frame(width: 34, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(symbols[i].0)
+            }
+        }
+    }
+
+    private var resize: some View {
+        Button {
+            withAnimation(theme.spring) { expand?(!expanded) }
+        } label: {
+            Capsule().fill(theme.muted.opacity(0.52))
+                .frame(width: 36, height: 4)
+                .frame(maxWidth: .infinity, minHeight: 13)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(store.t(expanded ? "Collapse picker" : "Expand picker"))
+    }
+
+    private var resizeGesture: some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .global).onEnded { value in
+            let change = value.predictedEndTranslation
+            guard abs(change.height) > 46, abs(change.height) > 1.5 * abs(change.width) else { return }
+            withAnimation(theme.spring) {
+                if change.height > 0 && !expanded { close() }
+                else { expand?(change.height < 0) }
+            }
+        }
+    }
+
+    private func packStrip(_ vertical: ScrollViewProxy) -> some View {
+        ScrollViewReader { horizontal in
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 1) {
+                    if hasTabs && !picker.custom && !picker.gifs {
+                        Button { settings = .featured } label: {
+                            Image(systemName: "plus.square.on.square")
+                                .font(.system(size: 19)).frame(width: 42, height: 44)
+                        }
+                        .accessibilityLabel(store.t("Add stickers"))
+                    }
+                    ForEach(picker.choices, id: \.self) { choice in
+                        let on = choice == (active ?? picker.choices.first)
+                        Button {
+                            jump = choice
+                            active = choice
+                            if choice == picker.choices.first {
+                                vertical.scrollTo("start", anchor: .top)
+                            } else {
+                                vertical.scrollTo(PageKey(choice: choice), anchor: .top)
+                            }
+                        } label: {
+                            VStack(spacing: 0) {
+                                TGStickerIcon(store: store, picker: picker, choice: choice, large: browsingPacks)
+                                    .font(.system(size: 20))
+                                    .frame(width: browsingPacks ? 38 : 32, height: browsingPacks ? 38 : 32)
+                                    .background(theme.text.opacity(on ? 0.15 : 0), in: Circle())
+                                if browsingPacks {
+                                    Text(choice.label(store)).lineLimit(1).font(.system(size: 10, weight: .medium))
+                                }
+                            }
+                            .frame(width: browsingPacks ? 58 : 36, height: browsingPacks ? 62 : 44)
+                            .contentShape(Rectangle())
+                        }
+                        .id(choice)
+                        .accessibilityLabel(choice.label(store))
+                        .accessibilityAddTraits(on ? .isSelected : [])
+                    }
+                }
+            }
+            .frame(height: browsingPacks ? 62 : 44)
+            .contentMargins(.horizontal, 10, for: .scrollContent)
+            .buttonStyle(.plain)
+            .foregroundStyle(theme.text)
+            .onChange(of: active) { _, choice in
+                guard let choice else { return }
+                withAnimation(theme.spring) {
+                    horizontal.scrollTo(choice, anchor: choice == picker.choices.first ? .trailing : .center)
+                }
+            }
+        }
+    }
+
+    private func heading(_ choice: TGStickerChoice, canClear: Bool) -> some View {
+        ZStack(alignment: .trailing) {
+            Text(choice.label(store).uppercased())
+                .lineLimit(1)
+                .font(modern ? theme.font(.caption, bold: true) : theme.ems(0.8, bold: true))
+                .padding(.horizontal, canClear ? 34 : 0)
+                .frame(maxWidth: .infinity)
+            if canClear {
+                Button { clearing = true } label: {
+                    Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
+                        .frame(width: 32, height: 30).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(clearTitle)
+                .confirmationDialog(clearTitle, isPresented: $clearing, titleVisibility: .visible) {
+                    Button(store.t("Eliminar"), role: .destructive) {
+                        Task {
+                            do { try await picker.clearRecent() }
+                            catch { failed = true }
+                        }
+                    }
+                    Button(store.t("Cancelar"), role: .cancel) {}
+                }
+            }
+        }
+        .foregroundStyle(theme.muted)
+        .frame(minHeight: 30)
+    }
+
+    private var create: some View {
+        let title = store.t("Create sticker"), theme = theme, side = side
+        return PhotosPicker(selection: $photo, matching: .images, photoLibrary: .shared()) {
+            VStack(spacing: 2) {
+                Image(systemName: "plus").font(.system(size: 22, weight: .medium))
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(theme.muted)
+            .frame(width: side, height: side)
+            .background(theme.text.opacity(0.09), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .accessibilityLabel(title)
+    }
+
+    private func loadPhoto() async {
+        guard let photo else { return }
+        let account = store.account, peer = conversation.peer, thread = conversation.threadRoot, topic = conversation.topic?.id
+        let image = try? await photo.loadTransferable(type: Data.self)
+        guard !Task.isCancelled, self.photo == photo else { return }
+        self.photo = nil
+        guard store.account == account, peer == conversation.peer, thread == conversation.threadRoot,
+              topic == conversation.topic?.id else { return }
+        guard let image, !image.isEmpty, let source = TGStickerRequest(store: store, photo: image) else {
+            failed = true
+            return
+        }
+        request = source
+    }
+
+    private var columns: [GridItem] {
         let gap: CGFloat = picker.gifs ? 2 : 6
-        let minSide = side + (picker.gifs ? 0 : 6)
-        return LazyVGrid(columns: [GridItem(.adaptive(minimum: minSide), spacing: gap)], spacing: gap) {
+        return [GridItem(.adaptive(minimum: side), spacing: gap)]
+    }
+
+    private func grid(_ documents: [TGStickerDoc], createSticker: Bool) -> some View {
+        // Each sticker is its own identity within its section, including across search pages.
+        let chosen = Set(reactTo.flatMap { conversation.message($0) }?.reactions.filter(\.chosen).map(\.value) ?? [])
+        return LazyVGrid(columns: columns, spacing: picker.gifs ? 2 : 6) {
+            if createSticker { create }
             ForEach(documents, id: \.self) { doc in
+                let selected = chosen.contains(doc.docID ?? doc.emoji)
                 TGStickerCell(store: store, doc: doc, side: side, use: { use(doc) },
                               hold: { pinned = false; previewing = doc },
                               packAction: doc.standard || choosing || picker.gifs ? nil : { pack(doc) }, gif: picker.gifs,
                               release: { if !pinned && previewing == doc { previewing = nil } })
-                    .background(chosen.contains(doc.docID ?? doc.emoji) ? theme.strong.opacity(0.22) : .clear, in: Circle())
-                    .accessibilityAddTraits(chosen.contains(doc.docID ?? doc.emoji) ? .isSelected : [])
+                    .background(selected ? theme.strong.opacity(0.22) : .clear, in: Circle())
+                    .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
+    }
+
+    private var results: some View {
+        // A single scroll target owns both the grid and the paging control. Without
+        // the stack a multi-view section can lay the button over the first row.
+        VStack(spacing: 0) {
+            grid(TGStickerDoc.unique(picker.documents), createSticker: false)
+            if picker.more {
+                Button(store.t("More")) { Task { await picker.runSearch(page: true) } }
+                    .frame(maxWidth: .infinity, minHeight: 44).foregroundStyle(theme.controlStrong)
+            }
+        }
+    }
+
+    @ViewBuilder private func section(_ choice: TGStickerChoice) -> some View {
+        if choice == .results {
+            results
+        } else {
+            TGStickerPage(store: store, picker: picker, choice: choice, generation: picker.generation,
+                          columns: columns, side: side) { page in
+                let documents = pick == nil ? page : page.filter { !$0.standard && $0.docID != nil }
+                let createSticker = choice == .recent && hasTabs && conversation.composesAttachments
+                if !documents.isEmpty || createSticker {
+                    heading(choice, canClear: hasTabs && !documents.isEmpty && (choice == .recent || choice == .recentEmoji))
+                    grid(documents, createSticker: createSticker)
+                }
+            }
+        }
+    }
+
+    private var pages: some View {
+        let space = scrollSpace
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                field.padding(.top, 5).padding(.bottom, 7).id("start")
+                if picker.gifs { results }
+                ForEach(picker.choices, id: \.self) { choice in
+                    section(choice)
+                        .padding(.bottom, 8)
+                        .id(PageKey(choice: choice))
+                        .onGeometryChange(for: Bool.self) { proxy in
+                            let frame = proxy.frame(in: .named(space))
+                            return frame.minY <= 18 && frame.maxY > 18
+                        } action: { atTop in
+                            if atTop, jump == nil, active != choice { active = choice }
+                        }
+                }
+                if !picker.status.isEmpty {
+                    Text(picker.status).font(theme.font(.footnote)).foregroundStyle(theme.muted)
+                        .padding(.vertical, 12)
+                }
+                if picker.custom {
+                    Text(store.t("Some emoji require Telegram Premium.")).font(theme.font(.footnote)).foregroundStyle(theme.muted)
+                        .padding(.vertical, 8)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, hasTabs && !searching ? 68 : 10)
+        }
+        .coordinateSpace(name: scrollSpace)
+        .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in
+            if jump != nil { jump = nil }
+        })
+        .scrollDismissesKeyboard(.immediately)
+        .overlay(alignment: .bottom) { tabs }
+    }
+
+    private var browser: some View {
+        ScrollViewReader { vertical in
+            VStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    if docked && !searching { resize }
+                    if !searching && !picker.gifs { packStrip(vertical) }
+                }
+                .simultaneousGesture(resizeGesture, including: docked ? .all : .subviews)
+                .simultaneousGesture(DragGesture(minimumDistance: 12).updating($browsingPacks) { drag, browsing, _ in
+                    browsing = abs(drag.translation.width) > abs(drag.translation.height)
+                })
+                pages
+            }
+            .task(id: jump) {
+                guard let target = jump else { return }
+                // LazyVStack's first offscreen jump estimates the heights of intervening
+                // packs. Align once after their placeholders are laid out, unless a newer
+                // gesture or a tab change has taken over.
+                try? await Task.sleep(for: .milliseconds(90))
+                guard !Task.isCancelled, jump == target else { return }
+                jump = nil
+                if target != picker.choices.first {
+                    vertical.scrollTo(PageKey(choice: target), anchor: .top)
+                }
+            }
+        }
+    }
+
+    private func refresh() {
+        active = nil
+        text = ""
+        Task { await picker.refresh() }
     }
 
     var body: some View {
         Group {
             if docked {
-                VStack(spacing: 2) {
-                    browser
-                    if !searching { tabs }
-                }
-                .background(theme.translucent && modern ? AnyShapeStyle(.regularMaterial) : theme.fill(theme.bar))
+                let shape = UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24, style: .continuous)
+                browser
+                    .clipShape(shape)
+                    .background {
+                        shape.fill(theme.translucent && modern ? AnyShapeStyle(.regularMaterial) : theme.fill(theme.bar))
+                            .ignoresSafeArea(.container, edges: .bottom)
+                    }
             } else if modern { modernBody } else { classicBody }
         }
         .overlay(alignment: .bottom) {
@@ -748,126 +1252,30 @@ struct TGStickerSheet: View {
         }
         .animation(theme.reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82), value: previewing)
         .task { await picker.start() }
+        .task(id: photo) { await loadPhoto() }
         .onDisappear { picker.stop() }
+        .sheet(item: $settings, onDismiss: refresh) { target in
+            TGStickerSettingsSheet(store: store, featured: target == .featured, custom: picker.custom)
+                .environment(\.tgTheme, theme)
+        }
+        .fullScreenCover(item: $request) { item in
+            TGPhotoEditor(store: store, sticker: item).environment(\.tgTheme, theme)
+        }
+        .alert(store.t("Media unavailable."), isPresented: $failed) { Button(store.t("Cerrar")) {} }
     }
 
     private var classicBody: some View {
         TGSheet(title: choosing ? title : nil) {
-            VStack(alignment: .leading, spacing: theme.emLength(0.4)) {
-                field
-                    .padding(.horizontal, theme.emLength(0.6))
-                    .padding(.vertical, theme.emLength(0.45))
-                    .background(theme.fill(theme.panel), in: theme.buttonShape)
-                    .overlay(theme.buttonShape.stroke(theme.line, lineWidth: 1))
-                if !picker.gifs {
-                Menu {
-                    let choices = picker.choices
-                    ForEach(choices.indices, id: \.self) { index in
-                        Button(choices[index].label(store)) { Task { await picker.choose(index) } }
-                    }
-                } label: {
-                    HStack {
-                        Text(picker.choices.indices.contains(picker.chosen) ? picker.choices[picker.chosen].label(store) : "")
-                            .lineLimit(1)
-                        Spacer()
-                        Text("▾")
-                    }
-                    .font(theme.ems(0.95)).foregroundStyle(theme.text)
-                    .padding(.horizontal, theme.emLength(0.6)).padding(.vertical, theme.emLength(0.35))
-                    .overlay(theme.buttonShape.stroke(theme.line, lineWidth: 1))
-                }
-                .disabled(picker.choices.isEmpty)
-                }
-                // A line kept even when empty, so the grid does not move when a status comes and goes.
-                Text(picker.status.isEmpty ? " " : picker.status).font(theme.ems(0.82)).foregroundStyle(theme.muted)
-                ScrollView { grid }
-                    .frame(height: tgWindowHeight() * 0.36)
-                tabs
-                if picker.more {
-                    TGButton(store.t("More")) { Task { await picker.runSearch(page: true) } }
-                }
-                if picker.custom {
-                    Text(store.t("Some emoji require Telegram Premium.")).font(theme.ems(0.82)).foregroundStyle(theme.muted)
-                }
-            }
-            .padding(.horizontal, theme.emLength(0.4))
+            browser
+                .frame(height: tgWindowHeight() * 0.52)
+                .padding(.horizontal, theme.emLength(0.4))
             TGSheetItem(store.t("Cancelar"), action: close).padding(.top, theme.emLength(0.3))
         }
-    }
-
-    private var browser: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: docked ? 7 : 12) {
-                if !picker.choices.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 5) {
-                            let choices = picker.choices
-                            ForEach(choices.indices, id: \.self) { index in
-                                let choice = choices[index]
-                                let on = index == picker.chosen
-                                Button { Task { await picker.choose(index) } } label: {
-                                    Group {
-                                        switch choice {
-                                        case .favourites: Image(systemName: "star")
-                                        case .recent, .recentEmoji: Image(systemName: "clock")
-                                        case .results: Image(systemName: "magnifyingglass")
-                                        case .reactions: Image(systemName: "hand.thumbsup")
-                                        case .pack(let pack):
-                                            if let id = picker.cover(pack) {
-                                                TGStickerImage(store: store, id: id, emoji: "", side: 29, animated: false)
-                                            } else { Text(String(pack.title.prefix(2))) }
-                                        }
-                                    }
-                                    .font(modern ? theme.font(.subheadline, bold: on) : theme.ems(0.9, bold: on))
-                                    .frame(width: 36, height: 36).foregroundStyle(theme.text)
-                                    .background(theme.text.opacity(on ? 0.15 : 0), in: Circle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(choice.label(store))
-                                .accessibilityAddTraits(on ? .isSelected : [])
-                            }
-                        }
-                    }
-                }
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(theme.muted)
-                    field
-                    if text.isEmpty && !searching {
-                        ForEach(["❤️", "👍", "😂", "😭", "😍"], id: \.self) { emoji in
-                            Button(emoji) { text = emoji }.buttonStyle(.plain)
-                        }
-                    } else {
-                        Button { text = ""; searching = false } label: { Image(systemName: "xmark.circle.fill") }
-                            .accessibilityLabel(store.t("Cerrar"))
-                    }
-                }
-                .padding(.horizontal, 12).padding(.vertical, 9)
-                .background(theme.text.opacity(0.08), in: Capsule())
-                if picker.choices.indices.contains(picker.chosen) {
-                    Text(picker.choices[picker.chosen].label(store).uppercased())
-                        .lineLimit(1).font(modern ? theme.font(.caption, bold: true) : theme.ems(0.8, bold: true)).foregroundStyle(theme.muted)
-                }
-                if !picker.status.isEmpty {
-                    Text(picker.status).font(theme.font(.footnote)).foregroundStyle(theme.muted)
-                }
-                grid
-                if picker.more {
-                    Button(store.t("More")) { Task { await picker.runSearch(page: true) } }
-                        .frame(maxWidth: .infinity).foregroundStyle(theme.controlStrong)
-                }
-                if picker.custom {
-                    Text(store.t("Some emoji require Telegram Premium.")).font(theme.font(.footnote)).foregroundStyle(theme.muted)
-                }
-            }
-            .padding(docked ? 8 : 16)
-        }
-        .scrollDismissesKeyboard(.immediately)
     }
 
     private var modernBody: some View {
         NavigationStack {
             browser
-                .safeAreaInset(edge: .bottom) { tabs }
                 .background(theme.fill(theme.background))
                 .toolbar(choosing || conversation.editing != nil ? .visible : .hidden, for: .navigationBar)
                 .navigationTitle(title)
@@ -883,6 +1291,91 @@ struct TGStickerSheet: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(theme.translucent ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(theme.background))
         .presentationCornerRadius(theme.modernSheetRadius)
+    }
+}
+
+/// A thumbnail is available immediately from the pack directory. Only a pack without
+/// artwork needs a document request, and only while the strip actually displays it.
+@available(iOS 17.0, *)
+private struct TGStickerIcon: View {
+    let store: TGStore
+    let picker: TGStickerPicker
+    let choice: TGStickerChoice
+    let large: Bool
+    @State private var fallback: String?
+
+    @ViewBuilder var body: some View {
+        switch choice {
+        case .favourites: Image(systemName: "star")
+        case .recent, .recentEmoji: Image(systemName: "clock")
+        case .results: Image(systemName: "magnifyingglass")
+        case .reactions: Image(systemName: "hand.thumbsup")
+        case .pack(let pack):
+            if let id = picker.cover(pack) ?? fallback {
+                TGStickerImage(store: store, id: id, emoji: "", side: large ? 34 : 27, animated: false)
+            } else {
+                Image(systemName: "square.stack").opacity(0.35)
+                    .task(id: choice) {
+                        try? await Task.sleep(for: .milliseconds(90))
+                        guard !Task.isCancelled else { return }
+                        fallback = await picker.section(choice)?.first?.docID
+                    }
+            }
+        }
+    }
+}
+
+/// One stable vertical scroll target per pack. Empty places use Telegram's count
+/// so loading a neighbouring pack does not move the chosen one. LazyVStack ends
+/// these tasks when the section leaves the viewport, including quick strip jumps.
+@available(iOS 17.0, *)
+private struct TGStickerPage<Content: View>: View {
+    let store: TGStore
+    let picker: TGStickerPicker
+    let choice: TGStickerChoice
+    let generation: Int
+    let columns: [GridItem]
+    let side: CGFloat
+    @ViewBuilder let content: ([TGStickerDoc]) -> Content
+    @Environment(\.tgTheme) private var theme
+    @State private var documents: [TGStickerDoc]?
+    @State private var failed = false
+    @State private var retry = 0
+
+    private var count: Int {
+        if case .pack(let pack) = choice { return max(1, min(200, pack.count)) }
+        return 1
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let documents {
+                content(documents)
+            } else if failed {
+                Button(store.t("Reintentar")) { retry += 1 }
+                    .foregroundStyle(theme.controlStrong).frame(maxWidth: .infinity, minHeight: 44)
+            } else {
+                LazyVGrid(columns: columns, spacing: 6) {
+                    ForEach(0..<count, id: \.self) { _ in
+                        RoundedRectangle(cornerRadius: side * 0.26, style: .continuous)
+                            .fill(theme.text.opacity(0.04)).frame(width: side, height: side)
+                    }
+                }
+                .padding(.top, 30)
+                .accessibilityHidden(true)
+            }
+        }
+        .task(id: [generation, retry]) {
+            failed = false
+            if case .pack = choice {
+                try? await Task.sleep(for: .milliseconds(45))
+                guard !Task.isCancelled else { return }
+            }
+            let page = await picker.section(choice)
+            guard !Task.isCancelled else { return }
+            documents = page
+            failed = page == nil
+        }
     }
 }
 

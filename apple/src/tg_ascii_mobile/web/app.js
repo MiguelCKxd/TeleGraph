@@ -145,7 +145,7 @@ const t = (key, vars) => {
 const state = {
   stage: 'loading', error: '', connection: 'connecting', accounts: [], settings: {}, version: '',
   chats: [], archived: null, archiveSummary: null, view: 'chats', open: null, reply: null, editing: null, search: '',
-  qr: null, busy: false, selected: null, forwarding: null, results: null, attachments: [], uploading: 0, formats: {}, formatBar: false,
+  qr: null, busy: false, selected: null, forwarding: null, results: null, attachments: [], uploading: 0, formats: {},
   folders: [], folder: null, global: null, contacts: null, profile: null, drafts: {},
   customEmoji: {}, locked: false, lock_enabled: false, selection: null, accountRevision: 0, me: null, keepUnlocked: false,
   list: 'chats', shared: null, appearance: {}, lock: {}, windows: [],
@@ -154,6 +154,8 @@ const state = {
 // -- plumbing -----------------------------------------------------------------
 // Calls that create something are not repeated (a lost answer could mean done).
 const NO_RETRY = new Set(['mini_app_open', 'mini_app_session', 'business_intro', 'profile_music_save', 'story_react', 'story_reply', 'story_share', 'story_hide', 'story_pin', 'story_delete', 'story_report', 'reply_to_notice', 'delete', 'delete_many', 'news_page', 'news_ad_event', 'native_dialog', 'download_open', 'download_cancel', 'download_retry', 'react', 'window_send', 'send_article', 'send_checklist', 'save_to_saved', 'share_contacts', 'bot_button', 'forum_create', 'forum_manage', 'contact_photo', 'suggest_birthday', 'forum_send', 'forum_forward', 'move_pin', 'scheduled_action', 'account.add', 'login.qr', 'restart', 'reset_settings', 'report_message', 'apply_chat_wallpaper', 'publish_story', 'voice_start', 'voice_stop', 'notify_reset', 'group_call_action', 'group_call_manage', 'send', 'send_files', 'send_voice', 'send_sticker', 'send_poll', 'poll_answer', 'poll_close', 'send_contact', 'forward', 'forward_many', 'create_group', 'create_community', 'member_admin', 'member_restrict', 'members_add', 'set_discussion', 'group_change', 'call_action', 'secret_start', 'secret_ttl', 'secret_rekey', 'secret_screenshot', 'secret_discard']);
+NO_RETRY.add('date_reminder');
+NO_RETRY.add('note_reminder');
 async function api(method, params = {}, signal) {
   const revision = state.accountRevision;
   let response;
@@ -230,6 +232,11 @@ function pumpImages() {
   const limit = detached ? IMAGE_SLOTS + 1 : IMAGE_SLOTS;
   if (loadingImages.size >= limit) return;
   const ready = [...imageQueue].reverse();  // the most recently shown first
+  // Small visible covers must not queue behind a whole grid of sticker art.
+  if (currentSheetPanel?.classList.contains('sticker-panel')) {
+    const cover = ready.findIndex(img => img.classList.contains('pack-cover'));
+    if (cover > 0) ready.unshift(...ready.splice(cover, 1));
+  }
   for (const img of ready) {
     if (loadingImages.size >= limit) return;
     imageQueue.delete(img);
@@ -1051,7 +1058,7 @@ function render(direction = 'forward') {
   state.lastScreen = screen;
   state.lastSection = section;
   const previousList = document.getElementById('chatlist');
-  const listTop = previousList?.scrollTop || 0;
+  const listTop = previousList?.parentElement.scrollTop || 0;
   const settingsTop = document.getElementById('settings-scroll')?.scrollTop || 0;
   const previousScroll = document.getElementById('scroll');
   const sameChat = !changed && state.view === 'chat' && !open?.forumList && root.mountedConversation === open;
@@ -1076,7 +1083,7 @@ function render(direction = 'forward') {
   // every restored position to zero, including the side pane of an open chat.
   if (list) {
     drawFolderTabs(); drawChatList(); drawChatSelection();
-    if (listTop && previousList.listScope === list.listScope) list.scrollTop = listTop;
+    if (listTop && previousList.listScope === list.listScope) list.parentElement.scrollTop = listTop;
   }
   if (settings && settingsTop) settings.scrollTop = settingsTop;
   updateConnectionIndicator();
@@ -1105,6 +1112,8 @@ function renderContent(kept = null) {
         }
         const prompt = kept.composer.querySelector('.composer-prompt');
         if (prompt) prompt.textContent = node.querySelector('.composer-prompt').textContent;
+        const format = kept.composer.querySelector('#selection-format');
+        if (format) format.textContent = t('Format');
         const controls = '.line > button, .format-bar > button';
         const updatedButtons = [...node.querySelectorAll(controls)];
         kept.composer.querySelectorAll(controls).forEach((button, index) => {
@@ -1331,19 +1340,30 @@ function shortTime(seconds, formats = {}) {
 
 function chatListView(forwarding = false, archived = false) {
   const title = forwarding ? (state.forwarding?.people ? t('Share contact') : t('Reenviar a...')) : archived ? t('Archivados') : (state.appearance?.presentation?.list_title || state.settings?.app_display_name || 'TeleGraph');
-  const bar = h('div', { class: 'bar' },
-    forwarding || archived ? backButton() : null,
-    h('div', { class: 'title' }, title), statusNode(),
-    forwarding || archived ? null : (state.appearance?.presentation?.primary_action === 'compose'
-      ? symbolButton('✎', t('Nuevo chat'), newChat) : symbolButton('≡', t('More options'), chatsMenu)),
-    !forwarding && !archived && state.appearance?.presentation?.primary_action === 'compose'
-      ? symbolButton('⋯', t('More options'), chatsMenu) : null);
   const search = h('div', { class: 'search' }, h('input', {
     type: 'search', 'data-search-scope': forwarding ? 'forward' : archived ? 'archived' : 'chats', placeholder: t('Buscar'), value: state.search,
-    oninput: (event) => { state.search = event.target.value; drawChatList(); },
+    oninput: (event) => { state.search = event.target.value; scroll.scrollTop = 0; drawChatList(); },
   }));
-  const list = h('div', { class: 'scroll', id: 'chatlist' });
-  const tabs = forwarding || archived ? null : h('div', { class: 'tabs', id: 'tabs', role: 'tablist', 'aria-label': t('Carpetas') });
+  const main = !forwarding && !archived;
+  const tabs = main ? h('div', { class: 'tabs', id: 'tabs', role: 'tablist', 'aria-label': t('Carpetas') }) : null;
+  const list = h('div', { id: 'chatlist' });
+  // Only reconcile the rows. Search keeps its focus, and the folder strip docks
+  // under the title as a single scroll moves all three surfaces.
+  const scroll = h('div', { class: 'scroll chat-list-scroll' }, main ? search : null, tabs, list);
+  const controls = main ? window.tgPresentation?.listHeader(() => {
+    scroll.scrollTop = 0;
+    search.querySelector('input').focus();
+  }) : null;
+  const compose = main && state.appearance?.presentation?.primary_action === 'compose' && !controls?.compose;
+  const bar = h('div', { class: 'bar' + (controls ? ' custom-chat-header' : '') },
+    main ? controls?.left : backButton(),
+    h('div', { class: 'title' }, title), statusNode(), controls?.right,
+    compose ? symbolButton('✎', t('Nuevo chat'), newChat) : null,
+    main ? symbolButton(compose ? '⋯' : '≡', t('More options'), chatsMenu) : null);
+  if (controls) {
+    const count = bar.querySelectorAll('[data-header-action], .chat-header-actions:not(.pair) > [aria-haspopup]').length;
+    bar.classList.toggle('many-actions', count + Number(compose) > 3);
+  }
   const selectionBar = forwarding ? null : h('div', { class: 'selection-bar', id: 'chat-selection-bar', hidden: true });
   if (!forwarding && !archived && !state.foldersLoaded) {
     state.foldersLoaded = true;
@@ -1354,22 +1374,24 @@ function chatListView(forwarding = false, archived = false) {
   // Only these controls belong to this list. The conversation beside it keeps its own header.
   const surfaces = [bar, selectionBar, search, tabs].filter(Boolean);
   for (const node of surfaces) node.classList.add('chat-list-header');
+  list.pinFraction = 0;
   list.refreshEdge = () => {
-    if (list.edgeFrame) return;
+    if (list.edgeFrame || (!list.pinnedEnd && !list.pinFraction)) return;
     list.edgeFrame = requestAnimationFrame(() => {
       list.edgeFrame = 0;
       if (!list.isConnected) return;
       const end = list.pinnedEnd;
-      const fraction = end?.isConnected ? Math.max(0, Math.min(1,
-        (end.getBoundingClientRect().bottom - list.getBoundingClientRect().top) /
-        Math.max(1, Math.min(end.offsetHeight, bar.offsetHeight + search.offsetHeight + (tabs?.offsetHeight || 0))))) : 0;
+      // Stop shading exactly when the last pinned row leaves the visible
+      // list. A proportional fade would create two shades on either side of the tabs.
+      const edge = tabs?.offsetHeight ? tabs.getBoundingClientRect().bottom : scroll.getBoundingClientRect().top;
+      const fraction = end?.isConnected && end.getBoundingClientRect().bottom > edge ? 1 : 0;
       if (fraction === list.pinFraction) return;
       list.pinFraction = fraction;
       for (const node of surfaces) node.style.setProperty('--pin-coverage', String(fraction));
     });
   };
-  list.addEventListener('scroll', () => { if (list.pinnedEnd) list.refreshEdge(); }, {passive:true});
-  return [bar, selectionBar, search, tabs, list];
+  scroll.addEventListener('scroll', () => { if (list.pinnedEnd) list.refreshEdge(); }, {passive:true});
+  return [bar, selectionBar, main ? null : search, scroll];
 }
 
 async function fetchArchived() {
@@ -1698,7 +1720,7 @@ function drawChatList() {
     list.replaceChildren(h('div', { class: 'empty' }, loading ? t('Cargando...') : t('No hay chats.')), ...(global ? [global] : []));
     return;
   }
-  const top = list.scrollTop;
+  const scroll = list.parentElement, top = scroll.scrollTop;
   const selecting = mode !== 'forward' && state.chatSelection;
   const activity = feature('chat_list_activity');
   const today = new Date().toDateString();
@@ -1737,7 +1759,7 @@ function drawChatList() {
   list.refreshEdge?.();
   watchImages(list);
   reviveAnimations(list);
-  if (list.scrollTop !== top) list.scrollTop = top;
+  if (scroll.scrollTop !== top) scroll.scrollTop = top;
 }
 
 // 5.1.1 (2): the «Archivados» row over the chat list while the archive holds a chat, as in Telegram and the native
@@ -1923,7 +1945,7 @@ function chatTools(chat, inChat) {
     PLATFORM === 'iOS' ? [t('Desconectar Apple TV'), () => attempt(() => api('tv_disconnect'))] : null,
     [t('Shared media'), () => openShared(chat, 'photos')],
     !isSecret ? [t('Pinned messages'), () => pinnedList(chat)] : null,
-    !isSecret ? [t('Scheduled messages'), () => scheduledList(chat)] : null,
+    !isSecret ? [t(isSavedChat(chat) ? 'Reminders' : 'Scheduled messages'), () => scheduledList(chat)] : null,
     [t('Chat background'), () => chatBackgroundMenu(chat)],
     !isSecret && inChat && feature('chat_translation') ? [(state.open && state.open.translate ? '✓ ' : '') + t('Automatic translation (Premium)'), translateChat] : null,
     [t('Open chat in new window'), () => openChatWindow(chat)],
@@ -2062,18 +2084,38 @@ async function pinnedList(chat, thread_root) {
     async () => { if (!state.open || state.open.peer !== chat.id) await openChat(chat.id, true, chat); jumpTo(message.id); }]));
 }
 
-// Scheduled messages: send now or delete (desktop: Scheduled messages).
+function isSavedChat(chat) {
+  return !!chat && (chat.self || chat.is_self || (chat.id === state.open?.peer && state.open?.isSelf));
+}
+
+// Scheduled messages: send now or delete. A new note never replaces the
+// existing composer draft when opened from the Reminders list.
 async function scheduledList(chat, thread_root) {
-  const revision = state.accountRevision;
+  const revision = state.accountRevision, saved = !thread_root && isSavedChat(chat);
+  const valid = () => revision === state.accountRevision && !state.locked;
   const list = await attempt(() => api('scheduled', {peer: chat.id, thread_root}));
-  if (!list || revision !== state.accountRevision || state.locked) return;
-  if (!list.length) { toast(t('No scheduled messages.')); return; }
-  const when = (seconds) => seconds ? new Date(seconds * 1000).toLocaleString(state.language || undefined, { dateStyle: 'short', timeStyle: 'short' }) : '';
-  sheet(t('Scheduled messages'), list.map((message) => [when(message.scheduled) + ' · ' + ((message.visual ? message.caption : message.text) || message.kind || '').replace(/\s+/g, ' ').slice(0, 70),
-    () => sheet(when(message.scheduled), [
-      [t('Send now'), () => attempt(() => api('scheduled_action', { peer: chat.id, id: message.id, send_now: true }), () => toast(t('Enviado.')))],
-      [t('Delete'), () => confirmThen(t('Delete') + '?', () => attempt(() => api('scheduled_action', { peer: chat.id, id: message.id, send_now: false }), () => toast(t('Saved.')))), 'danger'],
-    ])]));
+  if (!list || !valid()) return;
+  if (!saved && !list.length) { toast(t('No scheduled messages.')); return; }
+  const when = seconds => seconds ? new Date(seconds * 1000).toLocaleString(state.language || undefined, {dateStyle:'short', timeStyle:'short'}) : '';
+  const items = list.map(message => [when(message.scheduled) + ' · ' + ((message.visual ? message.caption : message.text) || message.kind || '').replace(/\s+/g, ' ').slice(0, 70),
+    () => {
+      const act = send_now => valid() && attempt(() => api('scheduled_action', {peer:chat.id, id:message.id, send_now}), () => {
+        if (!valid()) return;
+        toast(t(send_now ? 'Enviado.' : 'Saved.'));
+        if (saved) scheduledList(chat);
+      });
+      sheet(when(message.scheduled), [
+        [t('Send now'), () => act(true)],
+        [t('Delete'), () => confirmThen(t('Delete') + '?', () => act(false)), 'danger'],
+      ]);
+    }]);
+  if (saved) items.unshift([t('Create a reminder'), () => {
+    if (!valid()) return;
+    const note = h('textarea', {rows:3, maxlength:4096, placeholder:t('Escribe un mensaje')});
+    reminderSheet(null, options => api('note_reminder', {account:state.account, peer:chat.id, text:note.value, ...options}), note,
+      () => { if (valid()) scheduledList(chat); });
+  }]);
+  sheet(saved ? t('Reminders') + (!list.length ? ' · ' + t('No reminders yet.') : '') : t('Scheduled messages'), items);
 }
 
 // Selecting several chats in the list (desktop: Select, then the selection's Actions).
@@ -2088,9 +2130,11 @@ function drawChatSelection() {
   if (!bar) return;
   if (!state.chatSelection) { bar.hidden = true; bar.replaceChildren(); return; }
   const clear = () => { state.chatSelection = null; drawChatSelection(); drawChatList(); };
+  const actions = button(t('Actions'), () => chatSelectionMenu(clear), 'primary');
+  actions.disabled = !state.chatSelection.size;
   bar.replaceChildren(h('span', { class: 'count' }, t('Selected') + ': ' + state.chatSelection.size),
     bulkButtons(() => { state.chatSelection = new Set(state.visibleChats || []); drawChatSelection(); drawChatList(); }, clear),
-    button(t('Actions'), () => chatSelectionMenu(clear), 'primary'), symbolButton('x', t('Cancelar'), clear));
+    actions, symbolButton('x', t('Cancelar'), clear));
   bar.hidden = false;
 }
 function chatSelectionMenu(clear) {
@@ -2373,17 +2417,24 @@ function insertDraftEmoji(field, item) {
   field.dispatchEvent(new CustomEvent('input', {detail: {emoji: [item.id, item.emoji, at]}}));
 }
 
+function draftSpans(record) {
+  if (!record.formats.length) return [];
+  const chars = [...record.text];
+  const offset = index => chars.slice(0, index).join('').length;
+  return record.formats.map(([start, end, style, argument]) =>
+    ({start: offset(start), end: offset(end), style, argument, text: chars.slice(start, end).join('')}));
+}
+
 function restoreComposer(field, record) {
   if (!field || !state.open) return;
   record = record || emptyDraft();
   const peer = composerPeer();
-  const chars = [...record.text];
+  const chars = record.custom.length ? [...record.text] : [];
   const offset = (index) => chars.slice(0, index).join('').length;
   if (field.value !== record.text) field.value = record.text;
   if (state.editing) state.editing.currentText = record.text;
   resizeComposer(field);
-  state.formats[peer] = record.formats.map(([start, end, style, argument]) =>
-    ({ start: offset(start), end: offset(end), style, argument, text: chars.slice(start, end).join('') }));
+  state.formats[peer] = draftSpans(record);
   state.customEmoji[peer] = record.custom.map(([start, , id, alt]) => [id, alt, offset(start)]);
   state.reply = record.reply ? state.open.messages.find(item => item.id === record.reply) ||
     {id: record.reply, sender: '', text: t('Mensaje')} : null;
@@ -2803,19 +2854,40 @@ function quickReact(message, node) {
 
 // A WebView can emit contextmenu before or after the long-press timer. Both
 // signals belong to the same press; a later pointer or keyboard starts anew.
-function holdContextMenu(action, delay) {
-  let timer, fired = false;
-  const clear = () => clearTimeout(timer);
+function holdContextMenu(action, delay, replacement = null) {
+  let timer, fired = false, untrack;
+  const clear = () => { clearTimeout(timer); untrack?.(); untrack = null; };
   function open(node, vibrate) {
     clear();
-    if (fired || !node.isConnected) return;
+    if (fired || (!node.isConnected && !replacement?.())) return;
     fired = true;
     action(vibrate);
   }
   return {
     get fired() { return fired; },
     events: {
-      onpointerdown: () => { fired = false; },
+      onpointerdown: event => {
+        clear(); fired = false;
+        if (!replacement || event.pointerType === 'touch' || event.button !== 0 ||
+            event.target.closest('button, a, input, [role=button]')) return;
+        const node = event.currentTarget, x = event.clientX, y = event.clientY;
+        // Observe the press outside the old node too. An edited bubble can be
+        // replaced while the mouse is still down. Never capture a text drag.
+        const move = event => {
+          if (Math.hypot(event.clientX - x, event.clientY - y) > 8) clear();
+        };
+        const stops = ['pointerup', 'pointercancel', 'scroll'];
+        window.addEventListener('pointermove', move, {capture:true, passive:true});
+        for (const name of stops) window.addEventListener(name, clear, {capture:true, passive:true});
+        // Only the owning window's blur, not the capture phase of child events.
+        window.addEventListener('blur', clear);
+        untrack = () => {
+          window.removeEventListener('pointermove', move, true);
+          for (const name of stops) window.removeEventListener(name, clear, true);
+          window.removeEventListener('blur', clear);
+        };
+        timer = setTimeout(() => open(node, false), delay);
+      },
       onkeydown: () => { fired = false; },
       oncontextmenu: event => { event.preventDefault(); open(event.currentTarget, false); },
       ontouchstart: event => {
@@ -2838,6 +2910,7 @@ function messageActionKey(event, action) {
 // Emoji-only text follows Telegram's scale by row/column count, including ZWJ and flags.
 const graphemes = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, {granularity: 'grapheme'}) : null;
 function bigEmoji(message) {
+  if (state.appearance?.presentation?.large_emoji === false) return null;
   const text = message.text;
   if (!text || message.visual || message.service || message.poll || message.webpage ||
       message.formats?.length || state.settings?.ascii_text || ['audio', 'file'].includes(message.kind)) return null;
@@ -2936,11 +3009,13 @@ function messageNode(message) {
   const open = state.open;
   if (message.service) return h('div', { class: 'msg service', id: 'm' + message.id }, message.text);
   const replied = message.reply_to ? open.messages.find((item) => item.id === message.reply_to) : null;
+  const current = () => state.open === open && !state.locked && open.messages.find(row => row.id === message.id);
   const hold = holdContextMenu(vibrate => {
-    if (state.selection) return;
+    const target = current();
+    if (state.selection || !target || target.service) return;
     if (vibrate && navigator.vibrate) navigator.vibrate(12);
-    messageMenu(message);
-  }, 500);
+    messageMenu(target);
+  }, 500, () => current() && document.getElementById('m' + message.id));
   let held = false;
   // Swipe a message to the side (left; right in RTL languages) to reply.
   let startX = 0, startY = 0, shift = 0, swiping = false, scrolling = false;
@@ -2957,8 +3032,10 @@ function messageNode(message) {
     },
     ...hold.events,
     onkeydown: (event) => messageActionKey(event, () => {
-      if (state.selection) toggleSelected(message);
-      else messageMenu(message);
+      const target = current();
+      if (!target || target.service) return;
+      if (state.selection) toggleSelected(target);
+      else messageMenu(target);
     }),
     ontouchstart: (event) => {
       held = false; swiping = scrolling = false; shift = 0;
@@ -3024,8 +3101,8 @@ function messageText(message, open = state.open) {
   const toggle = (label) => h('div', { class: 'meta translation-toggle', dir: document.documentElement.dir, role: 'button',
     onclick: (event) => { event.stopPropagation(); if (open !== state.open || !state.selection) toggleOriginal(message, open); } }, '⇄ ' + label);
   if (translated && translated.text.trim() && !(open.originals && open.originals.has(message.id))) return h('div', { class: 'text translated', dir: 'auto' },
-    formatText(translated.text, translated.formats, translated.emojis), toggle(t('Translation') + ' · ' + t('Show original')));
-  const original = h('div', { class: 'text', dir: 'auto' }, formatText(message.visual ? message.caption : message.text, message.formats, message.custom_emojis));
+    formatText(translated.text, translated.formats, translated.emojis, true, message, open), toggle(t('Translation') + ' · ' + t('Show original')));
+  const original = h('div', { class: 'text', dir: 'auto' }, formatText(message.visual ? message.caption : message.text, message.formats, message.custom_emojis, true, message, open));
   if (translated && translated.text.trim()) original.append(toggle(t('Translation')));
   return original;
 }
@@ -3710,8 +3787,108 @@ const WEB_LINK = /\b(?:https?:\/\/|t\.me\/|www\.)[^\s<>"]+[^\s<>".,;:!?)\]'»]/g
 // Text with Telegram's custom emoji drawn as images (each one replaces its fallback emoji, in order).
 // Text with its formatting (bold, italic, underline, strikethrough, spoiler, code,
 // links, quotes) and custom emoji, as Telegram shows it.
+function codeBlock(text, language, interactive, message, view) {
+  const copyable = interactive && !message?.protected && !view?.chat?.protected;
+  return h('span', {class:'code-block', dir:'ltr'},
+    h('span', {class:'code-head'}, h('span', {class:'small'}, language || t('Code')),
+      copyable ? button(t('Copiar'), event => {
+        event.stopPropagation();
+        if (!message || accessibleMessage(view, message)) copy(text);
+      }, 'bare') : null), h('code', {}, text));
+}
+
+function parseFormattedDate(argument) {
+  const match = /^(\d{1,10})(?::(\d{1,2}))?$/.exec(argument);
+  if (!match || Number(match[1]) > 2147483647) return null;
+  const flags = Number(match[2] || 0);
+  if (flags > 63 || (flags & 1 && flags !== 1) || (flags & 6) === 6 || (flags & 24) === 24) return null;
+  return {date: new Date(Number(match[1]) * 1000), flags};
+}
+
+function dateLabel(date, flags, original) {
+  const locale = state.language || undefined;
+  if (!flags) return original;
+  if (flags === 1 && typeof Intl.RelativeTimeFormat === 'function') {
+    const delta = (date.getTime() - Date.now()) / 1000;
+    for (const [seconds, unit] of [[31536000,'year'],[2592000,'month'],[86400,'day'],[3600,'hour'],[60,'minute'],[0,'second']]) {
+      if (Math.abs(delta) >= seconds) return new Intl.RelativeTimeFormat(locale, {numeric:'auto'}).format(Math.round(delta / (seconds || 1)), unit);
+    }
+  }
+  const parts = [];
+  if (flags & 32) parts.push(date.toLocaleDateString(locale, {weekday:'long'}));
+  if (flags & 6) parts.push(date.toLocaleTimeString(locale, {timeStyle:flags & 2 ? 'short' : 'medium'}));
+  if (flags & 24) parts.push(date.toLocaleDateString(locale, {dateStyle:flags & 8 ? 'short' : 'long'}));
+  return parts.join(' ') || original;
+}
+
+let dateTimer;
+function refreshRelativeDates() {
+  dateTimer = null;
+  const nodes = document.querySelectorAll('[data-relative-time]');
+  if (!nodes.length || document.hidden) return;
+  let delay = 60000;
+  for (const node of nodes) {
+    const date = new Date(Number(node.dataset.relativeTime));
+    if (Math.abs(date.getTime() - Date.now()) < 60000) delay = 1000;
+    const label = dateLabel(date, 1, node.textContent);
+    if (node.textContent !== label) node.textContent = label;
+  }
+  dateTimer = setTimeout(refreshRelativeDates, delay);
+}
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(dateTimer); refreshRelativeDates();
+});
+
+function formattedDateNode(text, argument, interactive, message, view) {
+  const value = parseFormattedDate(argument);
+  if (!value) return text;
+  const {date, flags} = value;
+  const label = dateLabel(date, flags, text);
+  const title = date.toLocaleString(state.language || undefined, {dateStyle:'long', timeStyle:'short'});
+  const relative = flags === 1 ? date.getTime() : null;
+  if (relative != null && !dateTimer && !document.hidden) dateTimer = setTimeout(refreshRelativeDates, 1000);
+  return h(interactive ? 'button' : 'span', {class:'formatted-date', title, 'data-relative-time':relative,
+    onclick: interactive ? event => {
+      event.stopPropagation();
+      dateActions(view, message, date, title);
+    } : null}, label);
+}
+
+function accessibleMessage(view, message) {
+  if (!view || state.locked || (view !== state.open && !(view.account === state.account && state.windows.includes(view)))) return false;
+  const latest = view.messages.find(row => row.id === message.id);
+  return !!latest && !latest.protected && !view.chat?.protected && latest.text === message.text &&
+    latest.caption === message.caption && JSON.stringify(latest.formats) === JSON.stringify(message.formats);
+}
+
+function dateActions(view, message, date, title) {
+  const allowed = () => !message || accessibleMessage(view, message);
+  const actions = [[t('Add to calendar'), () => calendarFile(date)]];
+  if (allowed()) actions.unshift([t('Copy date'), () => { if (allowed()) copy(title); }]);
+  if (message && allowed() && (view.chat?.kind || view.kind) !== 'secret' && message.id > 0) {
+    actions.push([t('Create a reminder'), () => reminderSheet(date, async options => {
+      if (!allowed()) throw new Error(t('Error'));
+      return api('date_reminder', {account:state.account, peer:view.peer, message:message.id, ...options});
+    })]);
+  }
+  sheet(title, actions);
+}
+
+// Local import only. Do not send chat content to an external calendar service.
+function calendarFile(date) {
+  const stamp = d => d.toISOString().replace(/[-:]|\.\d{3}/g, '');
+  const lines = ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//TeleGraph//Reminder//EN','BEGIN:VEVENT',
+    'UID:' + stamp(date) + '@telegraph.local', 'DTSTAMP:' + stamp(new Date()), 'DTSTART:' + stamp(date),
+    'DTEND:' + stamp(new Date(date.getTime() + 3600000)), 'SUMMARY:' + t('Reminder').replace(/[\r\n,;\\]/g, ' '),
+    'END:VEVENT','END:VCALENDAR',''];
+  const url = URL.createObjectURL(new Blob([lines.join('\r\n')], {type:'text/calendar;charset=utf-8'}));
+  const link = h('a', {download:'TeleGraph-' + stamp(date) + '.ics', href:url});
+  document.body.append(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
 const FORMAT_TAGS = { bold: 'b', italic: 'i', underline: 'u', strike: 's', code: 'code' };
-function formatText(text, formats, emojis, open = true) {
+function formatText(text, formats, emojis, open = true, message = null, view = null) {
   if (!formats || !formats.length || (state.settings && state.settings.ascii_text)) return richText(text, emojis, open);
   const placed = [];
   let from = 0;
@@ -3728,6 +3905,17 @@ function formatText(text, formats, emojis, open = true) {
   for (let i = 0; i < points.length - 1; i++) {
     const a = points[i], b = points[i + 1];
     if (a >= b) continue;
+    const block = formats.find(([x, y, style]) => (style === 'date' || style === 'pre') && x <= a && y >= b);
+    if (block) {
+      // Keep code (including literal URLs) and date labels intact across all
+      // cuts. In particular custom-emoji boundaries must not duplicate them.
+      const [x, y, style, argument] = block;
+      if (a !== Math.max(0, x)) continue;
+      const label = text.slice(a, y);
+      if (style === 'pre') parts.push(codeBlock(label, argument, open, message, view));
+      else parts.push(formattedDateNode(label, argument, open, message, view));
+      continue;
+    }
     const emoji = placed.find(([x, y]) => x <= a && y >= b);
     const link = open && feature('links') && formats.find(([x, y, style]) => style === 'link' && x <= a && y >= b);
     let node = emoji ? (emoji[0] === a ? customEmoji(emoji[2], emoji[3], open && !link) : null)
@@ -4674,7 +4862,7 @@ function emptyHistory(view) {
 function messageContext(open) {
   const settings = state.settings || {};
   return [state.language, state.rtl, !!state.selection, !!state.groupCallsAvailable, settings.inline_media, settings.photo_previews,
-    settings.ascii_text, settings.show_seconds, animationEnabled(), open.translate || ''].join('|');
+    settings.ascii_text, settings.show_seconds, state.appearance?.presentation?.large_emoji, animationEnabled(), open.translate || ''].join('|');
 }
 // A message's JSON, once per object: messages are replaced, never changed in place, so a redraw of a
 // long history (a new message in a group) does not serialize all of them again.
@@ -4904,6 +5092,7 @@ function composer() {
   const context = h('div', { class: 'context', id: 'context' });
   const prompt = t('Escribe un mensaje');
   const field = h('textarea', { id: 'field', dir: 'auto', rows: 1, placeholder: prompt, 'aria-label': prompt,
+    ...draftGestures(),
     readonly: !!state.open && draftSends.has(draftKey(composerPeer())),
     oninput: (event) => {
       resizeComposer(event.target);
@@ -4926,42 +5115,158 @@ function composer() {
       }
     } });
   return h('div', { class: 'composer' }, context, h('div', { class: 'attachments', id: 'attachments' }),
-    h('div', { class: 'format-bar', id: 'format-bar', hidden: !state.formatBar }, FORMAT_BUTTONS.map(([style, label, title]) =>
-      h('button', { class: 'btn', title: t(title), 'aria-label': t(title),
-        onmousedown: (event) => event.preventDefault(), onclick: () => applyFormat(style) },
-      h('span', { 'data-format': style }, label)))),
+    formatBar(field),
     h('div', { class: 'format-preview', id: 'format-preview', hidden: true }),
     h('div', { class: 'line', id: 'composer-line' }, symbolButton('+', t('Adjuntar'), attachMenu),
       iconButton('emoji', t('Custom emoji') + ' / ' + t('Stickers'), () => stickerPicker(true), 'sticker-button'),
-      iconButton('format', t('Formatting'), () => { state.formatBar = !state.formatBar; document.getElementById('format-bar').hidden = !state.formatBar; composerMode(); }, 'format-button'),
-      h('div', { class: 'composer-field' }, field, h('span', { class: 'composer-prompt', 'aria-hidden': 'true' }, prompt)),
+      h('div', { class: 'composer-field' }, field, h('span', { class: 'composer-prompt', 'aria-hidden': 'true' }, prompt),
+        selectionFormat(field)),
       iconButton('mic', t('Voice message'), voiceRecorder, 'voice-button'), sendButton()));
 }
 
-// Formatting while writing (desktop: editor formats): select text, then a style.
-const FORMAT_BUTTONS = [['bold', 'B', 'Bold'], ['italic', 'I', 'Italic'], ['underline', 'U', 'Underline'], ['strike', 'S', 'Strikethrough'],
-  ['spoiler', '▒', 'Spoiler'], ['code', '</>', 'Monospace'], ['link', '🔗', 'Link'], ['quote', '❝', 'Quote'],
+// The browser's native Edit menu cannot accept app actions. In menu-only
+// mode show one small, selection-anchored trigger and keep the usual menu.
+const FORMAT_BUTTONS = [['quote', '❝', 'Quote'], ['spoiler', '▒', 'Spoiler'], ['bold', 'B', 'Bold'],
+  ['italic', 'I', 'Italic'], ['code', '<>', 'Mono'], ['link', '🔗', 'Link'], ['date', '▣', 'Date'],
+  ['strike', 'S', 'Strikethrough'], ['underline', 'U', 'Underline'], ['pre', '</>', 'Code'],
   ['collapsed_quote', '❝…', 'Collapsed quote'], ['clear', '✕', 'Clear formatting']];
-function applyFormat(style) {
-  const field = document.getElementById('field');
-  if (!field || !state.open) return;
-  const open = state.open, peer = composerPeer(open);
+function formatBar(field, win = null) {
+  return h('div', { class: 'format-bar', id: win ? null : 'format-bar', hidden: true, role: 'toolbar', 'aria-label': t('Formatting') },
+    FORMAT_BUTTONS.map(([style, label, title]) => h('button', { class: 'btn', title: t(title), 'aria-label': t(title),
+      onmousedown: event => event.preventDefault(), onclick: () => applyFormat(style, field, win) },
+      h('span', { 'data-format': style }, label))));
+}
+function selectionFormat(field, win = null) {
+  return h('button', { class: 'selection-format', id: win ? null : 'selection-format', hidden: true, 'aria-haspopup': 'dialog',
+    onmousedown: event => event.preventDefault(), onclick: () => showFormatMenu(field, win) }, t('Format'));
+}
+function draftGestures() {
+  let tap, previous, count = 0, scheduled = 0;
+  const refresh = event => {
+    const field = event.currentTarget;
+    if (scheduled) return;
+    scheduled = requestAnimationFrame(() => { scheduled = 0; if (field.isConnected) updateFormatUI(field); });
+  };
+  const selectAll = field => {
+    if (field.readOnly || !field.value || document.activeElement !== field) return;
+    field.setSelectionRange(0, field.value.length);
+    updateFormatUI(field);
+  };
+  const cancel = () => { count = 0; previous = tap = null; };
+  return {
+    onfocus: refresh, onblur: refresh, onselect: refresh, onkeyup: refresh, onscroll: refresh,
+    onselectionchange: refresh, onpointercancel: cancel,
+    onpointerdown: event => {
+      if (!event.isPrimary || event.button !== 0) return cancel();
+      tap = { x: event.clientX, y: event.clientY, at: event.timeStamp };
+    },
+    onpointerup: event => {
+      if (!tap || Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > 10 || event.timeStamp - tap.at > 330) return cancel();
+      count = previous && tap.at - previous.at < 370 && Math.hypot(previous.x - tap.x, previous.y - tap.y) <= 23 ? count + 1 : 1;
+      previous = tap; tap = null;
+      const field = event.currentTarget;
+      if (count === 3) {
+        cancel();
+        // Wait for WebKit/Chromium's paragraph selection before replacing it.
+        requestAnimationFrame(() => selectAll(field));
+      } else refresh(event);
+    },
+    onclick: event => { if (event.detail === 3) selectAll(event.currentTarget); },
+  };
+}
+
+function updateFormatUI(field) {
+  const root = field.closest('.composer, .wincompose');
+  const bar = root?.querySelector('.format-bar'), trigger = root?.querySelector('.selection-format');
+  if (!bar || !trigger) return;
+  const prefs = state.appearance?.presentation || {};
+  const focused = document.activeElement === field || document.activeElement === trigger || bar.contains(document.activeElement);
+  const selected = focused && field.selectionStart !== field.selectionEnd;
+  const visible = {always: true, keyboard: focused, typing: field.value.length > 0, selection: selected}[prefs.format_visibility] ?? selected;
+  const menu = prefs.format_position === 'menu';
+  bar.hidden = menu || !visible;
+  bar.classList.toggle('below', prefs.format_position !== 'above');
+  trigger.hidden = !menu || !selected || field.readOnly;
+  if (!trigger.hidden) positionFormatTrigger(field, trigger);
+}
+
+function positionFormatTrigger(field, button) {
+  // A textarea exposes UTF-16 offsets but no DOM Range. Measure one marker
+  // with the same wrapping, only while the menu affordance is visible.
+  const style = getComputedStyle(field);
+  const mirror = h('div', {'aria-hidden': 'true', class: 'selection-mirror'});
+  for (const key of ['font', 'lineHeight', 'letterSpacing', 'wordSpacing', 'padding', 'textAlign', 'direction', 'tabSize']) mirror.style[key] = style[key];
+  mirror.style.width = field.clientWidth + 'px';
+  const marker = h('span', {}, '\u200b');
+  mirror.append(field.value.slice(0, field.selectionStart), marker, field.value.slice(field.selectionStart));
+  document.body.append(mirror);
+  const x = marker.offsetLeft + field.clientLeft - field.scrollLeft;
+  const y = marker.offsetTop + field.clientTop - field.scrollTop;
+  mirror.remove();
+  button.style.left = Math.max(0, Math.min(field.offsetWidth - button.offsetWidth, x - button.offsetWidth / 2)) + 'px';
+  button.style.top = Math.max(0, Math.min(field.clientHeight, y)) - button.offsetHeight - 6 + 'px';
+}
+
+function showFormatMenu(field, win) {
+  const start = field.selectionStart, end = field.selectionEnd, value = field.value;
+  const open = win || state.open;
+  if (start === end || !open || field.readOnly) return;
+  sheet(t('Format'), FORMAT_BUTTONS.map(([style, , title]) => [t(title), () => {
+    if (!field.isConnected || field.value !== value || (win || state.open) !== open) return;
+    field.setSelectionRange(start, end);
+    applyFormat(style, field, win);
+  }]));
+}
+
+function applyFormat(style, field, win) {
+  const open = win || state.open;
+  if (!field.isConnected || field.readOnly || !open) return;
+  const peer = win ? win.peer : composerPeer(open), draft = field.value, revision = state.accountRevision;
   const start = field.selectionStart, end = field.selectionEnd;
-  const list = state.formats[peer] = state.formats[peer] || [];
+  const list = win ? draftSpans(win.draft) : state.formats[peer] || [];
+  const save = spans => {
+    if (win) {
+      win.draft = {...win.draft, formats: spans.map(({start, end, style, argument}) =>
+        [codePointOffset(draft, start), codePointOffset(draft, end), style, argument || ''])};
+      saveWindowDraft(win);
+    } else {
+      state.formats[peer] = spans;
+      drawFormatPreview(); saveDraft();
+    }
+  };
+  const outside = span => span.end <= start || span.start >= end;
+  const existing = list.find(span => span.start === start && span.end === end && span.style === style);
   if (style === 'clear') {
-    state.formats[peer] = start === end ? [] : list.filter((span) => span.end <= start || span.start >= end);
-    drawFormatPreview(); saveDraft(); return;
+    save(start === end ? [] : list.filter(outside)); return;
   }
   if (start === end) { toast(t('Select the text to format first.')); return; }
   const add = (argument = '') => {
-    if (state.open !== open || document.getElementById('field') !== field) return;
-    const text = field.value.slice(start, end);
-    if (!text) return;
-    const same = list.findIndex((span) => span.start === start && span.end === end && span.style === style);
-    if (same >= 0) list.splice(same, 1); else list.push({ start, end, style, argument, text });
-    drawFormatPreview(); saveDraft(); field.focus(); field.setSelectionRange(end, end);
+    if (state.accountRevision !== revision || field.value !== draft || !field.isConnected || field.readOnly ||
+        (win ? win.peer !== peer || !state.windows.includes(win) : state.open !== open || composerPeer(open) !== peer)) return;
+    const exclusive = ['pre', 'code', 'date'];
+    if (exclusive.includes(style) && !existing) {
+      const first = codePointOffset(draft, start), last = codePointOffset(draft, end);
+      const custom = win ? win.draft.custom : draftContents(peer, draft).custom;
+      if (custom.some(([a,b]) => a < last && first < b)) {
+        toast(t('Remove overlapping formatting first.'), 'error'); return;
+      }
+    }
+    const rest = list.filter(span => span !== existing && (outside(span) || (!exclusive.includes(style) && !exclusive.includes(span.style))));
+    if (!existing && rest.some(span => !outside(span) && (
+      !(start <= span.start && end >= span.end || span.start <= start && span.end >= end) ||
+      (style === 'link' && span.style === style) ||
+      (['quote','collapsed_quote'].includes(style) && ['quote','collapsed_quote'].includes(span.style))))) {
+      toast(t('Remove overlapping formatting first.'), 'error'); return;
+    }
+    if (!existing || (argument && argument !== existing.argument)) rest.push({start, end, style, argument, text: draft.slice(start, end)});
+    save(rest); field.focus(); field.setSelectionRange(end, end);
+    updateFormatUI(field);
   };
-  if (style === 'link') promptThen(t('Link'), { value: 'https://', inputmode: 'url' }, (url) => {
+  if (style === 'date') {
+    if (end - start > 127) return toast(t('Select up to 127 characters for a date.'), 'error');
+    return formatDateSheet(existing?.argument, add);
+  }
+  if (style === 'link' && !existing) promptThen(t('Link'), { value: 'https://', inputmode: 'url' }, (url) => {
     if (!/^(https?|tg):\/\/\S+$/i.test(url.trim())) { toast(t('Use an https://, http:// or tg:// link.'), 'error'); return false; }
     add(url.trim());
   });
@@ -4991,13 +5296,13 @@ function drawFormatPreview() {
 }
 
 // Like Telegram: an empty composer offers stickers and the microphone; while
-// writing (or with attachments, or editing) the formatting and send buttons
-// take their place, so the text field keeps room for its prompt.
+// writing (or with attachments, or editing) the send button
+// takes its place, so the text field keeps room for its prompt.
 function composerMode() {
   const line = document.getElementById('composer-line');
   const field = document.getElementById('field');
   if (!line || !field) return;
-  const writing = Boolean(field.value.trim() || state.attachments.length || state.editing || state.formatBar);
+  const writing = Boolean(field.value.trim() || state.attachments.length || state.editing);
   line.classList.toggle('writing', writing);
   line.firstElementChild.hidden = !!state.editing && !state.editing.edit_media;
   const submit = line.querySelector('.send-button');
@@ -5006,6 +5311,7 @@ function composerMode() {
     submit.title = t(state.editing ? 'Guardar' : 'Enviar');
     submit.setAttribute('aria-label', submit.title);
   }
+  updateFormatUI(field);
   fitPrompt();
   window.tgAIWriter?.update(field);
 }
@@ -5030,23 +5336,96 @@ function sendButton() {
     onclick: () => { if (!hold.fired) send(); }}, '>');
 }
 
+function localMinute(date) {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+function dateInput(initial, min) {
+  const max = new Date(Date.now() + 1098 * 86400000);
+  return h('input', {type:'datetime-local', value:localMinute(initial), min:localMinute(min), max:localMinute(max), required:true});
+}
+function formatDateSheet(argument, apply) {
+  const previous = parseFormattedDate(argument);
+  const input = dateInput(previous?.date || new Date(), new Date(0));
+  const remove = previous ? button(t('Remove date'), () => { closeSheet(); apply(); }, 'danger') : null;
+  formSheet(t('Date'), [labelled(t('Date'), input), remove], t(previous ? 'Guardar' : 'Add date'), () => {
+    if (!input.reportValidity()) return false;
+    if (previous && input.value === localMinute(previous.date)) return;
+    const seconds = Math.floor(new Date(input.value).getTime() / 1000);
+    apply(String(seconds) + (previous?.flags ? ':' + previous.flags : ''));
+  });
+}
+
+function reminderSheet(initial, submit, note = null, after = null) {
+  const account = state.account, revision = state.accountRevision, now = Date.now();
+  const earliest = new Date(now + 15000);
+  const input = dateInput(initial && initial.getTime() >= now + 75000 ? initial : new Date(now + 300000), earliest);
+  const intervals = [[0,'Never'], [1,'Every day'], [7,'Every week'], [14,'Every two weeks'], [30,'Every month'],
+    [91,'Every three months'], [182,'Every six months'], [365,'Every year']];
+  const repeat = h('select', {}, intervals.map(([days, label]) => h('option', {value:days * 86400}, t(label))));
+  const [toggle, silent] = check(t('Send without sound'));
+  let panel, saving = false;
+  const valid = () => !state.locked && account === state.account && revision === state.accountRevision && currentSheetPanel === panel;
+  const nodes = [note ? labelled(t('Mensaje'), note) : null, labelled(t('Date'), input), labelled(t('Repeat'), repeat), toggle];
+  formSheet(t('Reminder'), nodes, t('Create a reminder'), async () => {
+    if (!valid() || saving || !input.reportValidity()) return false;
+    if (note && !note.value.trim()) { note.focus(); return false; }
+    const when = Math.floor(new Date(input.value).getTime() / 1000);
+    if (!Number.isFinite(when) || when < Date.now() / 1000 + 15) {
+      toast(t('Choose a later time.'), 'error'); return false;
+    }
+    const options = {when:String(when), repeat_period:Number(repeat.value), silent:silent.checked};
+    saving = true;
+    const controls = panel.querySelectorAll('input, select, textarea, .primary');
+    for (const control of controls) control.disabled = true;
+    try {
+      if (options.repeat_period && !(await api('premium'))?.premium) {
+        if (valid()) toast(t('Repeating reminders require Telegram Premium.'), 'error');
+        return false;
+      }
+      if (!valid() || !(await submit(options))) return false;
+      if (valid()) {
+        closeSheet();
+        toast(t('You created a reminder in Saved Messages.'));
+        after?.();
+      }
+    } catch (error) {
+      if (valid()) toast(error.message, 'error');
+      return false;
+    } finally {
+      saving = false;
+      for (const control of controls) control.disabled = false;
+    }
+  });
+  panel = currentSheetPanel;
+  note?.focus();
+}
+
 function sendOptions() {
   const isSecret = state.open && state.open.chat && state.open.chat.kind === 'secret';
   sheet(t('Enviar'), [
     !isSecret ? [t('Telegram AI'), composeAI] : null,
     ...(window.tgAIWriter?.options() || []),
     !state.editing ? [t('Send without sound'), () => send({ silent: true })] : null,
-    !isSecret && !state.editing ? [t('Schedule message'), scheduleSheet] : null,
+    !isSecret && !state.editing ? [t(isSavedChat(state.open?.chat) ? 'Create a reminder' : 'Schedule message'), scheduleSheet] : null,
   ].filter(Boolean));
 }
 
 function scheduleSheet() {
+  const open = state.open, field = document.getElementById('field');
+  const saved = isSavedChat(open?.chat);
+  if (saved && !state.attachments.length && !open.thread && field?.value.trim()) {
+    const text = field.value;
+    return reminderSheet(null, options => {
+      if (state.open !== open || state.editing || state.attachments.length || field.value !== text || !field.isConnected) return false;
+      return send({reminder:options});
+    });
+  }
   const layer = document.getElementById('sheet-layer');
   const soon = new Date(Date.now() + 3600000);
   const local = new Date(soon.getTime() - soon.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   const input = h('input', { type: 'datetime-local', value: local });
   layer.replaceChildren(h('div', { class: 'sheet', onclick: (event) => event.stopPropagation() },
-    h('h3', {}, t('Schedule message')), h('div', { class: 'quick' }, input),
+    h('h3', {}, t(saved ? 'Create a reminder' : 'Schedule message')), h('div', { class: 'quick' }, input),
     h('button', { class: 'item', onclick: () => { closeSheet(); send({ schedule: input.value }); } }, t('Enviar')),
     h('button', { class: 'item', onclick: closeSheet }, t('Cancelar'))));
   activateSheet(layer);
@@ -5304,7 +5683,7 @@ function drawWindow(win, asColumn = false) {
   const docked = asColumn;
   const prompt = t('Escribe un mensaje');
   const field = h('textarea', { dir: 'auto', rows: 1, placeholder: prompt, 'aria-label': prompt,
-    oninput: () => saveWindowDraft(win),
+    ...draftGestures(), oninput: () => { saveWindowDraft(win); updateFormatUI(field); },
     onkeydown: (event) => { if (event.key === 'Enter' && !event.shiftKey && !TOUCH && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); sendFromWindow(win); } } });
   field.value = win.draft?.text || '';
   field.readOnly = !win.opened || !win.draftReady || draftSends.has(draftKey(win.peer));
@@ -5323,7 +5702,9 @@ function drawWindow(win, asColumn = false) {
     bar, h('div', { class: 'winbody' }, win.forumChat ? button(t('Todos los temas'), () => openFloatingForum(win.forumChat, win))
       : win.opened ? null : win.loadFailed ? button(t('Reintentar'), () => refreshFloatingWindow(win, true, true)) : t('Cargando...')),
     win.opened ? h('div', { class: 'wincompose' }, h('div', { class: 'context' }),
-      h('div', { class: 'line' }, field, h('button', { class: 'btn primary', onclick: () => sendFromWindow(win) }, '>'))) : null,
+      formatBar(field, win),
+      h('div', { class: 'line' }, h('div', { class: 'composer-field' }, field, selectionFormat(field, win)),
+        h('button', { class: 'btn primary', onclick: () => sendFromWindow(win) }, '>'))) : null,
     docked ? null : h('div', { class: 'grip', onpointerdown: (event) => resizeWindow(event, win) }));
   if (!docked) {
     win.x = Math.max(0, Math.min(win.x, innerWidth - 120)); win.y = Math.max(0, Math.min(win.y, innerHeight - 50));
@@ -5331,6 +5712,7 @@ function drawWindow(win, asColumn = false) {
   }
   const old = win.node;
   win.node = node;
+  updateFormatUI(field);
   paintChatWallpaper(node.querySelector('.winbody'), win.peer);
   if (!docked) { if (old && old.isConnected && !old.classList.contains('docked')) old.replaceWith(node); else { old?.remove(); windowLayer.append(node); } }
   drawWindowMessages(win, true);
@@ -5365,9 +5747,15 @@ function drawWindowMessages(win, toBottom) {
 function windowMessage(win, message) {
   if (message.service) return h('div', { class: 'msg service' }, message.text);
   const text = message.visual ? message.caption : message.text;
+  const showMenu = () => {
+    if (state.locked || win.account !== state.account || !state.windows.includes(win)) return;
+    const target = win.messages.find(row => row.id === message.id);
+    if (target && !target.service) windowMessageMenu(win, target);
+  };
+  const hold = holdContextMenu(showMenu, 500, () => win.nodeCache?.nodes.get(message.id)?.node.isConnected);
   const node = h('article', { tabindex: 0, 'aria-haspopup': 'dialog', class: 'msg' + (message.out ? ' out' : ''),
-    onkeydown: (event) => messageActionKey(event, () => windowMessageMenu(win, message)),
-    onclick: () => windowMessageMenu(win, message), oncontextmenu: (event) => { event.preventDefault(); windowMessageMenu(win, message); } },
+    ...hold.events, onkeydown: (event) => messageActionKey(event, showMenu),
+    onclick: () => { if (!hold.fired) showMenu(); } },
     h('div', { class: 'head' }, h('span', { class: 'who', style:peerInk(message) ? 'color:' + peerInk(message) : null }, message.sender), h('time', {class: 'header-clock'}, messageClock(message))),
     message.visual ? h('div', { class: 'media ' + message.kind, onclick: (event) => { event.stopPropagation(); if (message.kind !== 'sticker') viewer(message, win.peer, null, win); } },
       state.settings?.photo_previews === false && message.kind !== 'sticker' ? t(message.kind === 'video' ? 'Vídeo' : 'Foto') : mediaImage(message, mediaUrl(win.peer, message.id, true))) : null,
@@ -5421,6 +5809,7 @@ function restoreWindowDraft(win, record) {
   const field = win.node?.querySelector('textarea');
   if (field) {
     if (field.value !== win.draft.text) field.value = win.draft.text;
+    updateFormatUI(field);
     field.readOnly = !win.opened || !win.draftReady || draftSends.has(draftKey(win.peer));
   }
   drawWindowContext(win);
@@ -5914,16 +6303,18 @@ async function send(options = {}) {
   const params = {peer: open.peer, account: state.account, reply_to: reply, thread_root: open.thread?.root, topic_id: open.topic?.id, ...options};
   try {
     if (!(await write) || state.open !== open) return;
-    const result = files.length
-      ? await api('send_files', {...params, keys: files, caption: text, spans: formats, custom, photo_quality})
+    const result = options.reminder
+      ? await api('note_reminder', {account, peer:open.peer, text, spans:formats, custom, reply_to:reply, clear_draft:true, ...options.reminder})
+      : files.length ? await api('send_files', {...params, keys: files, caption: text, spans: formats, custom, photo_quality})
       : await api('send', {...params, text, spans: formats, custom});
     if (result && state.open === open) {
       for (const file of state.attachments) if (file.preview?.startsWith('blob:')) URL.revokeObjectURL(file.preview);
       state.drafts[peer] = emptyDraft();
       restoreComposer(document.getElementById('field'), state.drafts[peer]);
       drawChatList();
-      if (options.schedule) toast(t('Schedule message') + ' ✓');
+      if (options.schedule) toast(t(isSavedChat(open.chat) ? 'Create a reminder' : 'Schedule message') + ' ✓');
     }
+    return result;
   } catch (error) { toast(error.message, 'error'); }
   finally {
     open.sending = false;
@@ -5969,33 +6360,62 @@ function stickerGridCell(doc, custom, use, viewPack = null) {
     ...hold.events, onclick: () => { if (!hold.fired) use(); }}, art);
 }
 
-function stickerPicker(custom, onChoose = null, gifs = false) {
-  const open = state.open, revision = state.accountRevision;
+NO_RETRY.add('sticker_manage');
+NO_RETRY.add('sticker_create');
+
+// A cover is a versioned, opaque image token. It is never a sendable document.
+function stickerCover(pack) {
+  const fallback = () => h('span', {class: 'pack-initial'}, Array.from(pack.title || '?')[0]);
+  return pack.cover ? lazySrc(h('img', {class: 'pack-cover', alt: '', decoding: 'async',
+    onerror: event => event.target.replaceWith(fallback())}), stickerUrl(pack.cover)) : fallback();
+}
+
+function stickerConfirm(panel, label, action) {
+  const previous = document.activeElement;
+  const cancel = () => { overlay.remove(); previous?.focus({preventScroll: true}); };
+  const yes = button(t('Confirm'), () => { cancel(); action(); }, 'danger');
+  const no = button(t('Cancelar'), cancel);
+  const overlay = h('div', {class: 'sticker-preview', role: 'alertdialog', 'aria-label': label,
+    onclick: event => { if (event.target === overlay) cancel(); },
+    onkeydown: event => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel(); }
+      if (event.key === 'Tab') { event.preventDefault(); (event.target === no ? yes : no).focus(); }
+    }}, h('div', {class: 'picker-confirm'}, h('strong', {}, label), h('div', {class: 'actions'}, no, yes)));
+  panel.append(overlay); no.focus({preventScroll: true});
+}
+
+function stickerPicker(custom, onChoose = null, gifs = false, expanded = false, onDismiss = null) {
+  const open = state.open, revision = state.accountRevision, account = state.account;
   if (!open && !onChoose) return;
   const layer = document.getElementById('sheet-layer');
-  const search = h('input', { type: 'search', placeholder: t('Search packs, keywords or an emoji') });
-  const chooser = h('div', {class: 'pack-choices'});
-  let choice = 0;
-  const status = h('div', { class: 'muted small' }, t('Cargando...'));
-  const grid = h('div', { class: 'sticker-grid' + (custom ? ' emoji' : gifs ? ' gifs' : '') });
-  const current = () => grid.isConnected && !layer.hidden && !state.locked && revision === state.accountRevision;
+  const panel = h('div', {class: 'sheet tall sticker-panel', 'aria-label': gifs ? 'GIF' : t(custom ? 'Emojis' : 'Stickers'),
+    onclick: event => event.stopPropagation()});
+  const owner = () => !state.locked && account === state.account && revision === state.accountRevision &&
+    (onChoose || state.open === open);
+  const lifetime = new AbortController();
+  const recent = new Set();
+  panel.classList.toggle('reduce-motion', !!state.settings?.reduce_animations);
+  const current = () => owner() && panel.isConnected && !layer.hidden && currentSheetPanel === panel;
+  const search = h('input', {type: 'search', placeholder: t('Buscar'), 'aria-label': t('Search packs, keywords or an emoji')});
+  const rail = h('div', {class: 'pack-choices'});
+  const feed = h('div', {class: 'picker-feed'});
+  const scroll = h('div', {class: 'picker-scroll'});
+  const status = h('div', {class: 'muted small', role: 'status'});
   const more = button(t('More'), () => runSearch(true)); more.hidden = true;
-  let packs = [], choices = [], results = [], next = null, timer = null, version = 0;
-  const use = (doc) => {
-    if (!current()) return;
-    if (!onChoose && (state.open !== open || (!custom && state.editing))) return;
-    if (doc.standard) {  // a standard emoji from "Recently used"
-      if (onChoose) return;
-      const field = document.getElementById('field');
-      const at = field.selectionStart ?? field.value.length;
-      field.value = field.value.slice(0, at) + doc.emoji + field.value.slice(field.selectionEnd ?? at);
-      field.dispatchEvent(new Event('input')); closeSheet(); field.focus();
-      return;
-    }
-    if (onChoose) { closeSheet(); onChoose(doc); return; }
+  const reload = () => { if (owner()) stickerPicker(custom, onChoose, gifs, expanded, onDismiss); };
+  const settings = featured => { if (current()) stickerLibrary(featured ? 'featured' : 'main', reload); };
+  let packs = null, timer = null, railTimer = null, version = 0, results = [], next = null;
+  let sections = [], active, frame = 0, observer;
+  const use = doc => {
+    if (!current() || (!onChoose && (!custom && state.editing || open.sending))) return;
+    if (onChoose) { if (!doc.standard) { closeSheet(); onChoose(doc); } return; }
     if (custom) {
       const field = document.getElementById('field');
-      insertDraftEmoji(field, doc);
+      if (!field) return;
+      if (doc.standard) {
+        field.setRangeText(doc.emoji, field.selectionStart, field.selectionEnd, 'end');
+        field.dispatchEvent(new Event('input'));
+      } else insertDraftEmoji(field, doc);
       closeSheet(); field.focus();
     } else {
       const destination = sendDestination(open);
@@ -6005,68 +6425,604 @@ function stickerPicker(custom, onChoose = null, gifs = false) {
   };
   const cell = doc => stickerGridCell(doc, custom, () => use(doc),
     doc.standard || onChoose || gifs ? null : () => packView(doc, custom));
-  const show = (docs) => {
-    grid.replaceChildren(...docs.map(cell));
-    status.textContent = docs.length ? '' : t('No results.');
-  };
-  // Like Telegram: open on the recent / most used ones, then favourites, then each pack.
-  const SPECIAL = { recent_emoji: 'Recent', favourites: 'Favorites' };
-  const options = (list, searching) => {
-    choice = 0;
-    choices = gifs ? ['gifs'] : (searching ? [null] : custom ? ['recent_emoji'] : [null, 'favourites']).concat(list);
-    chooser.hidden = gifs;
-    chooser.replaceChildren(...choices.map((pack, index) => h('button', {
-      class: 'tab' + (!index ? ' on' : ''), onclick: () => { choice = index; change(); }},
-      pack === null ? t(searching ? 'Search results' : 'Recent') : typeof pack === 'string' ? t(SPECIAL[pack] || 'GIF') : pack.title)));
-  };
-  const change = () => {
+  const clearRecent = () => stickerConfirm(panel, t(custom ? 'Clear recent emoji' : 'Clear recent stickers'), async () => {
     if (!current()) return;
-    Array.from(chooser.children).forEach((item, index) => item.classList.toggle('on', index === choice));
-    const pack = choices[choice];
-    if (pack === undefined) return show([]);
-    if (pack === null && search.value.trim()) { show(results); more.hidden = next === null; return; }
-    const mine = ++version; status.textContent = t('Cargando...'); more.hidden = true;
-    api('sticker_documents', { pack: pack === null ? null : typeof pack === 'string' ? pack : pack.id }).then((docs) => {
-      if (mine !== version || !current()) return;
-      // Nothing used yet: start on the first pack instead of an empty page.
-      if (!docs.length && typeof pack === 'string' && pack === 'recent_emoji' && choices.length > 1) { choice = 1; change(); return; }
-      show(docs);
-    },
-      () => { if (mine === version) status.textContent = t('Search failed.'); });
+    const result = await attempt(() => api('sticker_manage', {action: 'clear_recent', account, custom}));
+    if (current() && result?.ok) reset(packs || []);
+  });
+  const select = entry => {
+    if (!entry || active === entry) return;
+    active?.jump.removeAttribute('aria-current');
+    active = entry;
+    entry.jump.setAttribute('aria-current', 'true');
+    const rect = entry.jump.getBoundingClientRect(), box = rail.getBoundingClientRect();
+    if (rect.left < box.left || rect.right > box.right) rail.scrollLeft += rect.left - box.left + (rect.width - box.width) / 2;
   };
-  const runSearch = (page = false) => {
+  function track() {
+    frame = 0;
+    if (!current() || !sections.length) return;
+    const y = scroll.scrollTop + 12;
+    let low = 0, high = sections.length;
+    while (low + 1 < high) {
+      const mid = (low + high) >> 1;
+      if (sections[mid].node.offsetTop <= y) low = mid; else high = mid;
+    }
+    const last = scroll.scrollHeight > scroll.clientHeight && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 2;
+    select(last ? sections[sections.length - 1] : sections[low]);
+    if (!observer) for (const entry of sections) {
+      const section = entry.node;
+      visible(entry, section.offsetTop < y + scroll.clientHeight + 260 && section.offsetTop + section.offsetHeight >= y - 260);
+    }
+  }
+  const schedule = () => { if (!frame) frame = requestAnimationFrame(track); };
+  scroll.addEventListener('scroll', schedule, {passive: true});
+
+  // Keep the entire scroll extent, but only mount and animate nearby packs.
+  // Never fetch every sticker in order to draw the horizontal rail.
+  const reserve = entry => {
+    const count = Math.max(1, entry.size ?? entry.pack?.count ?? 1);
+    entry.grid.style.aspectRatio = (custom ? 8 : 5) + '/' + Math.ceil(count / (custom ? 8 : 5));
+  };
+  function visible(entry, show) {
+    if (entry.shown === show) return;
+    entry.shown = show;
+    if (!show) {
+      if (entry.pack && !entry.grid.contains(document.activeElement)) {
+        entry.grid.replaceChildren(); reserve(entry);
+        if (entry.docs) {
+          recent.add(entry);
+          if (recent.size > 8) {
+            const oldest = recent.values().next().value;
+            oldest.docs = null; recent.delete(oldest);
+          }
+        }
+      }
+    } else {
+      recent.delete(entry); load(entry);
+    }
+  }
+  async function load(entry) {
+    if (!current() || entry.pending || !entry.node.isConnected) return;
+    if (!entry.docs) {
+      entry.pending = true;
+      entry.grid.setAttribute('aria-busy', 'true');
+      try {
+        if (entry.pack) {
+          // A fast fling past dozens of sets should not trigger dozens of requests.
+          await new Promise(resolve => setTimeout(resolve, 55));
+          if (!current() || !entry.node.isConnected || !entry.shown) return;
+        }
+        const docs = await api('sticker_documents', {pack: entry.id}, lifetime.signal);
+        if (!entry.shown || !entry.node.isConnected) return;
+        entry.docs = docs; entry.size = docs.length;
+      } catch {
+        if (current() && entry.node.isConnected) {
+          entry.grid.replaceChildren(button(t('Reintentar'), () => load(entry)));
+          entry.grid.style.aspectRatio = '';
+        }
+        return;
+      } finally { entry.pending = false; entry.grid.removeAttribute('aria-busy'); }
+    }
+    if (!current() || !entry.node.isConnected || !entry.shown) return;
+    const docs = onChoose ? entry.docs.filter(doc => !doc.standard) : entry.docs;
+    const create = entry.id === null && !onChoose && !state.editing && state.open.chat?.kind !== 'secret';
+    if (!docs.length && !create && !entry.pack) {
+      observer?.unobserve(entry.node);
+      entry.jump.remove(); entry.node.remove();
+      sections = sections.filter(item => item !== entry);
+      if (!sections.length && !search.value.trim()) status.textContent = t('No results.');
+      schedule(); return;
+    }
+    entry.grid.style.aspectRatio = '';
+    entry.grid.replaceChildren(...docs.map(cell));
+    if (create) entry.grid.prepend(h('button', {class: 'sticker-cell create-sticker', onclick: () => createWebSticker(current, reload)},
+      h('span', {}, '+'), t('Create sticker')));
+    if (entry.clear) entry.clear.hidden = !docs.length;
+    schedule();
+  }
+  function section(id, title, symbol = null, pack = null, docs = null) {
+    const grid = h('div', {class: 'sticker-grid' + (custom ? ' emoji' : gifs ? ' gifs' : '')});
+    const clear = (id === null || id === 'recent_emoji') ? h('button', {hidden: true,
+      title: t(custom ? 'Clear recent emoji' : 'Clear recent stickers'), onclick: clearRecent}, '×') : null;
+    const node = h('section', {class: 'picker-section'},
+      h('div', {class: 'picker-title'}, h('bdi', {}, title), clear), grid);
+    const jump = h('button', {class: 'pack-jump', title, 'aria-label': title, onclick: () => {
+      if (!current()) return;
+      scroll.scrollTop = node.offsetTop; select(entry); visible(entry, true);
+    }}, pack ? stickerCover(pack) : symbol, h('small', {dir: 'auto'}, title));
+    const entry = {node, grid, jump, id, pack, docs, clear};
+    node.pickerSection = entry;
+    if (pack) reserve(entry);
+    sections.push(entry); rail.append(jump); feed.append(node);
+    // The first section is always visible after reset. Start its read in the
+    // catalogue callback, without waiting for a later IntersectionObserver frame.
+    if (docs || sections.length === 1) visible(entry, true);
+    if (!docs) observer?.observe(node);
+    return entry;
+  }
+  function reset(list, found = null) {
+    observer?.disconnect(); recent.clear(); sections = []; active = null;
+    rail.replaceChildren(); feed.replaceChildren();
+    scroll.scrollTop = 0; rail.scrollLeft = 0;
+    status.textContent = ''; more.hidden = true;
+    if (gifs) rail.hidden = true;
+    else if (!custom && !onChoose)
+      rail.append(h('button', {class: 'pack-jump', title: t('Add stickers'), onclick: () => settings(true)}, '⊞'));
+    if (found) {
+      if (found.documents.length) section('results', t('Search results'), '⌕', null, found.documents);
+      if (!list.length && !found.documents.length) status.textContent = t('No results.');
+      more.hidden = found.next == null;
+    } else if (gifs) section('gifs', 'GIF', 'GIF');
+    else {
+      section(custom ? 'recent_emoji' : null, t('Recent'), '◷');
+      if (!custom) section('favourites', t('Favorites'), '☆');
+    }
+    for (const pack of list) section(pack.id, pack.title, null, pack);
+    select(sections[0]); schedule();
+  }
+  async function runSearch(page = false) {
     if (!current()) return;
-    const value = search.value.trim();
-    if (!value) { options(packs, false); change(); return; }
-    const mine = ++version; status.textContent = t('Cargando...');
-    api('sticker_search', { query: value, custom: gifs ? 'gifs' : custom, offset: page ? next : 0 }).then((found) => {
-      if (mine !== version || !current()) return;
-      results = page ? results.concat(found.documents) : found.documents; next = found.next;
-      if (!page) options(found.packs, true);
-      show(results); more.hidden = next === null;
-    }, () => { if (mine === version) status.textContent = t('Search failed.'); });
-  };
-  search.oninput = () => { version++; more.hidden = true; clearTimeout(timer); timer = setTimeout(() => runSearch(false), 350); };
-  const tabs = onChoose || state.editing ? null : h('div', {class: 'tabs picker-tabs'},
-    h('button', {class: 'tab' + (gifs ? ' on' : ''), onclick: () => { if (!gifs) stickerPicker(false, null, true); }}, 'GIF'),
-    h('button', {class: 'tab' + (!custom && !gifs ? ' on' : ''), onclick: () => { if (custom || gifs) stickerPicker(false); }}, t('Stickers')),
-    h('button', {class: 'tab' + (custom ? ' on' : ''), onclick: () => { if (!custom) stickerPicker(true); }}, t('Emoji')));
+    const value = search.value.trim(), mine = ++version;
+    if (!value) {
+      if (packs) reset(packs);
+      else {
+        status.textContent = t('Cargando...');
+        try {
+          const list = await api('sticker_packs', {custom}, lifetime.signal);
+          if (!current() || mine !== version) return;
+          packs = list; reset(list);
+        } catch { if (current() && mine === version) fail(); }
+      }
+      return;
+    }
+    status.textContent = t('Cargando...'); more.hidden = true;
+    try {
+      const found = await api('sticker_search', {query: value, custom: gifs ? 'gifs' : custom, offset: page ? next : 0}, lifetime.signal);
+      if (!current() || mine !== version) return;
+      next = found.next;
+      if (page && results.length) {
+        results.push(...found.documents);
+        sections[0].grid.append(...found.documents.map(cell));
+        status.textContent = ''; more.hidden = next == null;
+      } else {
+        results = found.documents; reset(found.packs || [], found);
+      }
+    } catch { if (current() && mine === version) fail(page); }
+  }
+  function fail(page = false) {
+    status.replaceChildren(t('Search failed.'), button(t('Reintentar'), () => runSearch(page)));
+  }
+  search.oninput = () => { version++; more.hidden = true; clearTimeout(timer); timer = setTimeout(() => runSearch(), 280); };
+  const tabs = onChoose || state.editing ? null : h('div', {class: 'picker-tabs'},
+    ...[['GIF', false, true], [t('Stickers'), false, false], [t('Emojis'), true, false]].map(([label, isCustom, isGif]) =>
+      h('button', {'aria-pressed': String(custom === isCustom && gifs === isGif), onclick: () => {
+        if (current() && (custom !== isCustom || gifs !== isGif)) stickerPicker(isCustom, null, isGif, expanded);
+      }}, label)));
   const filters = h('div', {class: 'picker-search'}, search,
     ...['❤️', '👍', '😂', '😭', '😍'].map(value => h('button', {onclick: () => {
       search.value = value; search.oninput();
     }}, value)));
-  layer.replaceChildren(h('div', {class: 'sheet tall sticker-panel', onclick: event => event.stopPropagation()},
-    onChoose ? h('h3', {}, t(custom ? 'Custom emoji' : 'Stickers')) : null,
-    chooser, filters, status, grid, more,
-    custom ? h('div', {class: 'muted small'}, t('Some emoji require Telegram Premium.')) : null,
-    h('div', {class: 'picker-bar'}, tabs, button(t('Cerrar'), closeSheet))));
-  activateSheet(layer); layer.onclick = closeSheet;
-  if (currentSheetPanel) currentSheetPanel.onDismiss = () => {clearTimeout(timer); version++;};
-  if (gifs) { options([], false); change(); return; }
-  api('sticker_packs', { custom }).then((list) => { if (!current()) return; packs = list;
-    if (!search.value.trim()) { options(packs, false); change(); } },
-    () => { status.textContent = t('Search failed.'); });
+  const resize = h('button', {class: 'picker-resize', onclick: () => expand(!expanded)});
+  function expand(value) {
+    expanded = value;
+    panel.classList.toggle('expanded', value);
+    resize.title = t(value ? 'Collapse picker' : 'Expand picker');
+    resize.setAttribute('aria-label', resize.title);
+    resize.setAttribute('aria-expanded', String(value));
+    resize.textContent = value ? '⌄' : '⌃';
+    schedule();
+  }
+  let drag = null, suppressClick = false;
+  resize.addEventListener('click', event => {
+    if (suppressClick && event.detail) event.stopImmediatePropagation();
+    suppressClick = false;
+  }, true);
+  resize.onpointerdown = event => { drag = event.clientY; suppressClick = false; resize.setPointerCapture(event.pointerId); };
+  resize.onpointercancel = () => { drag = null; };
+  resize.onpointerup = event => {
+    if (drag !== null && Math.abs(event.clientY - drag) > 24) {
+      expand(event.clientY < drag);
+      suppressClick = true;
+    }
+    drag = null;
+  };
+  const magnify = () => {
+    rail.classList.add('browsing'); clearTimeout(railTimer);
+    railTimer = setTimeout(() => rail.classList.remove('browsing'), 1400);
+  };
+  rail.addEventListener('wheel', magnify, {passive: true});
+  rail.addEventListener('touchmove', magnify, {passive: true});
+  const close = h('button', {class: 'picker-close', title: t('Cerrar'), onclick: () => {
+    closeSheet();
+    if (custom && !onChoose && owner()) document.getElementById('field')?.focus();
+  }}, custom && !onChoose ? '⌨︎' : '×');
+  const erase = custom && !onChoose ? h('button', {class: 'picker-gear', title: t('Delete'), onclick: () => {
+    const field = document.getElementById('field');
+    if (!current() || !field || field.readOnly || !field.selectionEnd) return;
+    let start = field.selectionStart;
+    if (start === field.selectionEnd) {
+      const prefix = field.value.slice(0, start);
+      start = graphemes ? graphemes.segment(prefix).containing(start - 1).index : start - Array.from(prefix).pop().length;
+    }
+    field.setRangeText('', start, field.selectionEnd, 'end');
+    field.dispatchEvent(new Event('input'));
+  }}, '⌫') : null;
+  const gear = h('button', {class: 'picker-gear', title: t('Stickers and emojis'), onclick: () => settings(false)}, '⚙︎');
+  scroll.append(filters, status, feed, more);
+  if (custom) scroll.append(h('div', {class: 'muted small'}, t('Some emoji require Telegram Premium.')));
+  panel.append(h('div', {class: 'picker-top'}, rail, erase ? gear : null, resize), scroll,
+    h('div', {class: 'picker-bar'}, close, tabs, erase || gear));
+  layer.replaceChildren(panel); activateSheet(layer); layer.onclick = closeSheet;
+  if (!current()) return;
+  if ('IntersectionObserver' in window) observer = new IntersectionObserver(entries => {
+    for (const event of entries) if (event.target.isConnected) visible(event.target.pickerSection, event.isIntersecting);
+  }, {root: scroll, rootMargin: '260px 0px'});
+  panel.onDismiss = () => {
+    lifetime.abort(); observer?.disconnect(); cancelAnimationFrame(frame); clearTimeout(timer); clearTimeout(railTimer); version++;
+    if (onDismiss) queueMicrotask(() => { if (layer.hidden && !currentSheetPanel) onDismiss(); });
+  };
+  expand(expanded);
+  if (gifs) { packs = []; reset([]); } else runSearch();
 }
+
+// Keep all library actions scoped to the account that supplied the sticker sets.
+function stickerLibrary(start, returnToPicker) {
+  const account = state.account, revision = state.accountRevision;
+  const layer = document.getElementById('sheet-layer');
+  const panel = h('div', {class: 'sheet tall sticker-library', onclick: event => event.stopPropagation()});
+  const title = h('h3');
+  const current = () => currentSheetPanel === panel && panel.isConnected && !layer.hidden &&
+    !state.locked && account === state.account && revision === state.accountRevision;
+  let timer, page, version = 0, sets = [], offset = '', busy = false, editing = false, drag;
+  const stack = [], selected = new Set(), read = new Set();
+  let visiting = new AbortController();
+  const fetchPage = params => api('sticker_library', {account, ...params}, visiting.signal);
+  const back = () => { if (!busy && current()) stack.length ? visit(stack.pop(), true) : returnToPicker(); };
+  const nav = h('button', {class: 'library-back', title: t('Volver'), onclick: back}, '‹');
+  const edit = h('button', {class: 'library-edit', onclick: () => { editing = !editing; selected.clear(); draw(); }});
+  const scroll = h('div', {class: 'library-scroll'});
+  const search = h('input', {type: 'search', placeholder: t('Search stickers'), 'aria-label': t('Search stickers')});
+  const settings = h('div', {class: 'library-settings'});
+  const list = h('div', {class: 'library-list'});
+  const actions = h('div', {class: 'library-actions'});
+  const status = h('div', {class: 'small muted', role: 'status'});
+  const more = button(t('More'), () => load(true));
+  const help = h('button', {class: 'library-help', onclick: () => openUrl('https://t.me/stickers')},
+    t('Create your own packs with @stickers'));
+  const description = h('div', {class: 'muted small'}, t('Tap a pack to preview it.'));
+  const labels = {main: 'Stickers and emojis', emoji: 'Emojis', featured: 'Featured stickers',
+    archived: 'Archived stickers', archivedEmoji: 'Archived emojis'};
+  const custom = () => page === 'emoji' || page === 'archivedEmoji';
+  const installed = () => page === 'main' || page === 'emoji';
+  const section = name => name === 'featured' ? 'featured' : name.startsWith('archived') ? 'archived' : 'installed';
+  const link = pack => /^[a-zA-Z0-9_]+$/.test(pack.short_name || '') ?
+    'https://t.me/' + (custom() ? 'addemoji/' : 'addstickers/') + pack.short_name : '';
+  const row = (label, action, trailing) => h('button', {class: 'library-option', onclick: action},
+    h('span', {}, label), trailing, h('span', {'aria-hidden': 'true'}, '›'));
+  function setup() {
+    const prefs = state.appearance?.presentation || {};
+    const mine = version;
+    const save = async (key, value) => {
+      if (busy || !current()) return;
+      block(true);
+      try { await saveLook({presentation_changes: {[key]: value}}); }
+      finally { block(false); }
+      if (!current() || version !== mine) return;
+      const control = settings.querySelector('[data-pref="' + key + '"]');
+      const actual = state.appearance?.presentation?.[key] ?? prefs[key] ?? (key === 'large_emoji' || key === 'suggest_animated_emoji');
+      if (key === 'sticker_suggestions') control.value = actual || 'all';
+      else {
+        control.setAttribute('aria-checked', String(!!actual));
+        control.textContent = actual ? 'x' : ' ';
+      }
+    };
+    const toggle = (key, label, initial = true) => {
+      const on = prefs[key] ?? initial;
+      const setting = switchSetting(t(label), on, () => save(key, control.getAttribute('aria-checked') !== 'true'));
+      const control = setting.querySelector('button');
+      control.dataset.pref = key;
+      return setting;
+    };
+    const folder = name => {
+      const count = h('span', {class: 'muted'});
+      const destination = row(t(labels[name]), () => visit(name), count);
+      fetchPage({section: section(name), custom: name === 'emoji' || name === 'archivedEmoji'})
+        .then(data => {
+          if (!current() || !count.isConnected || version !== mine) return;
+          count.textContent = String(data.unread || data.count || 0);
+          count.classList.toggle('library-badge', !!data.unread);
+        }).catch(() => {});
+      return destination;
+    };
+    settings.replaceChildren();
+    if (page === 'main') {
+      const reaction = h('span', {}, reactionEmoji(String(state.settings?.quick_reaction || '👍')));
+      fetchPage({section: 'settings'}).then(data => {
+        if (!current() || version !== mine || !reaction.isConnected || !data?.current) return;
+        reaction.replaceChildren(reactionEmoji(String(data.current)));
+      }).catch(() => {});
+      const choices = h('select', {'data-pref': 'sticker_suggestions', 'aria-label': t('Suggest stickers by emoji'),
+        onchange: () => save('sticker_suggestions', choices.value)},
+        ...[['all', 'All'], ['installed', 'Installed packs'], ['none', 'None']].map(([value, name]) =>
+          h('option', {value, selected: value === (prefs.sticker_suggestions || 'all')}, t(name))));
+      settings.append(h('div', {class: 'library-group'}, folder('featured'), folder('emoji'),
+        row(t('Quick reaction'), chooseDefaultReaction, reaction), folder('archived')),
+        h('div', {class: 'library-group'}, h('label', {class: 'setting'}, h('span', {}, t('Suggest stickers by emoji')), choices),
+          toggle('large_emoji', 'Large emojis'), toggle('dynamic_pack_order', 'Dynamic pack order', false)),
+        h('div', {class: 'small muted'}, t('Recently used sticker packs appear above older ones.')),
+        h('div', {class: 'picker-title'}, t('My sticker packs')));
+    } else if (page === 'emoji') {
+      settings.append(h('div', {class: 'library-group'}, folder('archivedEmoji')),
+        h('div', {class: 'library-group'}, toggle('suggest_animated_emoji', 'Suggest animated emojis')),
+        h('div', {class: 'small muted'}, t('When you type an emoji, you can replace it with an animated one.')));
+    }
+  }
+  function visit(name, returning = false) {
+    if (!current() || busy) return;
+    if (page && !returning) stack.push(page);
+    visiting.abort(); visiting = new AbortController();
+    page = name; version++; clearTimeout(timer);
+    title.textContent = t(labels[name]);
+    edit.hidden = name === 'featured'; editing = name === 'main';
+    search.hidden = name !== 'featured'; search.value = '';
+    help.hidden = description.hidden = !installed();
+    scroll.scrollTop = 0; selected.clear(); sets = [];
+    load(false); setup();
+  }
+  function block(value) {
+    busy = value; panel.setAttribute('aria-busy', String(value));
+    scroll.inert = value; actions.inert = value; search.disabled = edit.disabled = nav.disabled = value;
+  }
+  async function load(append) {
+    if (!current() || busy) return;
+    const mine = ++version;
+    if (!append) { offset = ''; sets = []; selected.clear(); draw(); }
+    status.textContent = t('Cargando...'); more.hidden = true;
+    try {
+      const result = await fetchPage({section: section(page), custom: custom(),
+        query: search.value.trim(), offset: append ? offset : ''});
+      if (!current() || version !== mine) return;
+      const seen = new Set(sets.map(pack => pack.id));
+      for (const pack of result.packs) if (!seen.has(pack.id)) { sets.push(pack); seen.add(pack.id); }
+      offset = result.next;
+      more.hidden = offset == null;
+      status.textContent = sets.length ? '' : t('No results.');
+      draw();
+      if (page === 'featured') {
+        const ids = result.packs.filter(pack => pack.unread && !read.has(pack.id)).map(pack => pack.id);
+        if (ids.length) {
+          ids.forEach(id => read.add(id));
+          api('sticker_manage', {account, custom: false, action: 'read', ids}).catch(() => ids.forEach(id => read.delete(id)));
+        }
+      }
+    } catch (error) {
+      if (current() && version === mine) status.replaceChildren(error.message, button(t('Reintentar'), () => load(append)));
+    }
+  }
+  async function change(action, ids, patched = null) {
+    if (!current() || busy || !ids.length) return;
+    block(true);
+    try {
+      const result = await api('sticker_manage', {account, action, custom: custom(), ids});
+      if (!current()) return;
+      if (result?.archived) toast(t('Older packs were archived.'));
+      if (patched) sets = patched;
+      else if (page === 'featured') sets = sets.map(pack => ids.includes(pack.id) ? {...pack, installed: true} : pack);
+      else sets = sets.filter(pack => !ids.includes(pack.id));
+      selected.clear(); draw();
+      if (!sets.length && offset != null) { block(false); load(false); }
+    } catch (error) {
+      if (current()) {
+        toast(error.message, 'error');
+        block(false); load(false);
+      }
+    } finally { block(false); }
+  }
+  function move(from, to) {
+    if (!installed() || !editing || busy || !Number.isInteger(from) || from === to || to < 0 || to >= sets.length) return;
+    const sorted = sets.slice(); sorted.splice(to, 0, ...sorted.splice(from, 1));
+    change('reorder', sorted.map(pack => pack.id), sorted);
+  }
+  function controls() {
+    const picked = sets.filter(pack => selected.has(pack.id));
+    const links = picked.map(link).filter(Boolean);
+    const share = button(t('Share'), async () => {
+      if (!current() || !links.length) return;
+      const text = links.join('\n');
+      try { if (navigator.share) await navigator.share({text}); else await copy(text); }
+      catch (error) { if (error.name !== 'AbortError') await copy(text); }
+    });
+    share.disabled = !links.length || links.length !== picked.length;
+    const command = (label, action) => {
+      const run = button(t(label), () => stickerConfirm(panel, t(label) + ' · ' + picked.length,
+        () => change(action, picked.map(item => item.id))));
+      run.disabled = !picked.length; return run;
+    };
+    actions.hidden = !editing;
+    actions.replaceChildren(command('Delete', 'uninstall'), installed() ? command('Archive', 'archive') : command('Add', 'unarchive'), share);
+  }
+  async function preview(pack, container) {
+    if (!current() || busy) return;
+    if (container.hasChildNodes()) { container.hidden = !container.hidden; return; }
+    container.textContent = t('Cargando...');
+    try {
+      const docs = await api('sticker_documents', {pack: pack.id}, visiting.signal);
+      if (!current() || !container.isConnected) return;
+      const grid = h('div', {class: 'sticker-grid' + (custom() ? ' emoji' : '')});
+      for (const doc of docs) grid.append(h('div', {class: 'sticker-cell'}, customEmoji(doc.id, doc.emoji, false)));
+      container.replaceChildren(grid);
+    } catch (error) { container.replaceChildren(); if (current() && container.isConnected) toast(error.message, 'error'); }
+  }
+  function packRow(pack, index) {
+    const content = h('div', {class: 'library-preview'});
+    const info = h('button', {class: 'library-name', onclick: () => preview(pack, content)},
+      page === 'featured' ? null : stickerCover(pack),
+      h('span', {}, h('bdi', {}, pack.title), h('small', {}, pack.count + ' ' + t(custom() ? 'Emojis' : 'Stickers'))));
+    const row = h('div', {class: 'library-row'}, info);
+    if (editing) {
+      const check = h('input', {type: 'checkbox', 'aria-label': pack.title, checked: selected.has(pack.id),
+        onchange: () => { if (check.checked) selected.add(pack.id); else selected.delete(pack.id); controls(); }});
+      row.prepend(check);
+    }
+    if (!installed() && !editing) {
+      const add = button(t(pack.installed ? 'Sticker pack added' : 'Add'), () => change('install', [pack.id]), 'primary');
+      add.disabled = !!pack.installed; row.append(add);
+    }
+    if (editing && installed()) {
+      row.draggable = true;
+      row.ondragstart = event => { drag = index; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', ''); };
+      row.ondragover = event => { if (drag != null) event.preventDefault(); };
+      row.ondrop = event => { event.preventDefault(); move(drag, index); drag = null; };
+      row.ondragend = () => { drag = null; };
+      row.append(...[-1, 1].map(delta => h('button', {class: 'pack-move', title: t(delta < 0 ? 'Move up' : 'Move down'),
+        disabled: delta < 0 ? !index : index === sets.length - 1, onclick: () => move(index, index + delta)}, delta < 0 ? '↑' : '↓')));
+    }
+    const group = h('div', {class: 'library-pack'}, row);
+    if (page === 'featured') {
+      const previews = pack.previews?.slice(0, 5) || [];
+      group.append(h('button', {class: 'library-samples', title: t('View pack'), onclick: () => preview(pack, content)},
+        previews.length ? previews.map(doc => lazySrc(h('img', {alt: doc.emoji || '', decoding: 'async'}), stickerUrl(doc.id))) : stickerCover(pack)));
+    }
+    group.append(content); return group;
+  }
+  function draw() {
+    edit.textContent = t(editing ? 'Done' : 'Editar');
+    list.replaceChildren(...sets.map(packRow));
+    controls();
+  }
+  search.oninput = () => { version++; clearTimeout(timer); timer = setTimeout(() => load(false), 300); };
+  panel.append(h('div', {class: 'library-heading'}, nav, title, edit), search, scroll, actions);
+  scroll.append(settings, list, status, more, help, description);
+  layer.replaceChildren(panel); activateSheet(layer); layer.onclick = back;
+  panel.onDismiss = () => { visiting.abort(); clearTimeout(timer); version++; };
+  visit(start);
+}
+
+// The chosen image stays local until a sticker action is explicitly confirmed.
+function createWebSticker(current, reload) {
+  if (!current() || !state.open || state.open.chat?.kind === 'secret') return;
+  const destination = sendDestination(), open = state.open, revision = state.accountRevision;
+  const input = h('input', {type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif'});
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!current() || !file) return;
+    const canvas = h('canvas', {class: 'sticker-composition', width: 512, height: 512});
+    const src = URL.createObjectURL(file);
+    try {
+      const img = new Image(); img.src = src; await img.decode();
+      const ratio = 512 / Math.max(img.naturalWidth, img.naturalHeight);
+      const width = img.naturalWidth * ratio, height = img.naturalHeight * ratio;
+      canvas.getContext('2d').drawImage(img, (512 - width) / 2, (512 - height) / 2, width, height);
+    } catch { if (current()) toast(t('Error'), 'error'); return; }
+    finally { URL.revokeObjectURL(src); }
+    if (!current()) return;
+    const owner = () => currentSheetPanel === panel && state.open === open && state.account === destination.account &&
+      state.accountRevision === revision && !state.locked && !state.editing;
+    const layer = document.getElementById('sheet-layer');
+    const emoji = h('input', {maxlength: 64, placeholder: t('Choose emoji for your sticker'), 'aria-label': t('Choose emoji for your sticker')});
+    const title = h('input', {maxlength: 64, hidden: true, placeholder: t('Pack name'), 'aria-label': t('Pack name')});
+    const packs = h('select', {'aria-label': t('Add to pack'), hidden: true});
+    const modes = h('select', {'aria-label': t('Create sticker'), onchange: () => {
+      title.hidden = modes.value !== 'create'; packs.hidden = modes.value !== 'add';
+    }}, ...[['send', 'Send sticker'], ['favorite', 'Add to Favorites'], ['create', 'New pack']].map(([value, name]) =>
+      h('option', {value}, t(name))));
+    const submit = button(t('Confirm'), async () => {
+      if (!owner() || submit.disabled) return;
+      if (!emoji.value.trim()) { emoji.focus(); return; }
+      const action = modes.value;
+      if (action === 'create' && !title.value.trim()) { title.focus(); return; }
+      submit.disabled = true;
+      const result = await attempt(() => api('sticker_create', {...destination, action, png: canvas.toDataURL('image/png').split(',')[1],
+        emoji: emoji.value.trim(), pack: packs.value || null, title: title.value.trim()}));
+      submit.disabled = false;
+      if (result?.ok && owner()) {
+        if (action === 'send') { consumeReply(open, destination.reply_to); closeSheet(); }
+        else { toast(t('Saved.')); reload(); }
+      }
+    }, 'primary');
+    const back = () => { if (owner() && !submit.disabled) reload(); };
+    const panel = h('div', {class: 'sheet form', onclick: event => event.stopPropagation()}, h('h3', {}, t('Create sticker')),
+      canvas, emoji, modes, title, packs, h('div', {class: 'actions'}, button(t('Cancelar'), back), submit));
+    layer.replaceChildren(panel); activateSheet(layer); layer.onclick = back;
+    api('sticker_owned').then(owned => {
+      if (!owner() || !owned?.length) return;
+      modes.append(h('option', {value: 'add'}, t('Add to pack')));
+      packs.append(...owned.map(pack => h('option', {value: pack.id}, pack.title)));
+    }).catch(() => {});
+  };
+  input.click();
+}
+
+// A composer replacement, a different caret, or a switch of account invalidates pending matches.
+let suggestionTimer, suggestionRequest;
+function draftStickerSuggestions(field) {
+  const box = field.closest('.composer'), open = state.open, revision = state.accountRevision, account = state.account;
+  clearTimeout(suggestionTimer); suggestionRequest?.abort();
+  box?.querySelector('.draft-stickers')?.remove();
+  if (!box || !open || !account || field.readOnly || field.selectionStart !== field.selectionEnd || !field.selectionStart) return;
+  const text = field.value, end = field.selectionStart;
+  // Examine only the immediate suffix, never a long draft on every keystroke.
+  const tail = text.slice(Math.max(0, end - 64), end);
+  if (!/[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}\u20e3\ufe0f]$/u.test(tail)) return;
+  const mark = graphemes ? graphemes.segment(tail).containing(tail.length - 1)?.segment : Array.from(tail).pop();
+  if (!mark || !/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(mark)) return;
+  const start = end - mark.length, peer = composerPeer();
+  if (state.customEmoji[peer]?.some(([, , at]) => at === start)) return;
+  const prefs = state.appearance?.presentation || {};
+  const animated = prefs.suggest_animated_emoji !== false;
+  const stickers = text === mark && !state.editing && !state.attachments.length ? prefs.sticker_suggestions || 'all' : 'none';
+  if (!animated && stickers === 'none') return;
+  const request = suggestionRequest = new AbortController();
+  const valid = () => !request.signal.aborted && field.isConnected && !state.locked && revision === state.accountRevision &&
+    state.account === account && state.open === open && field.value === text && field.selectionStart === end && field.selectionEnd === end;
+  suggestionTimer = setTimeout(async () => {
+    if (!valid() || document.activeElement !== field) return;
+    const strip = h('div', {class: 'draft-stickers', onmousedown: event => event.preventDefault()});
+    const use = async (item, custom) => {
+      if (!valid() || open.sending || field.readOnly) return;
+      if (custom) {
+        field.setSelectionRange(start, end);
+        insertDraftEmoji(field, {...item, emoji: mark}); field.focus();
+      } else if (!state.editing && !state.attachments.length) {
+        const destination = sendDestination(open);
+        strip.inert = true;
+        const sent = await attempt(() => api('send_sticker', {...destination, id: item.id}));
+        strip.inert = false;
+        if (!sent || state.open !== open || state.accountRevision !== revision) return;
+        consumeReply(open, destination.reply_to);
+        if (!valid() || state.editing) return;
+        field.value = ''; field.dispatchEvent(new Event('input'));
+      }
+    };
+    await Promise.all([true, false].map(async custom => {
+      if (custom ? !animated : stickers === 'none') return;
+      try {
+        const docs = await api('sticker_suggestions', {account, emoji: mark, custom, installed: !custom && stickers === 'installed'}, request.signal);
+        if (!valid() || !docs?.length || document.activeElement !== field) return;
+        if (!strip.isConnected) box.prepend(strip);
+        const cells = docs.filter(item => item.id).map(item => {
+          const own = h('button', {class: custom ? 'suggested-emoji' : 'suggested-sticker', title: t(custom ? 'Custom emoji' : 'Sticker'),
+            onclick: () => use(item, custom)}, lazySrc(h('img', {alt: item.emoji || mark, decoding: 'async'}), stickerUrl(item.id)));
+          return own;
+        });
+        if (custom) strip.prepend(...cells); else strip.append(...cells);
+      } catch { /* Optional, so a failed suggestion never interrupts the draft. */ }
+    }));
+  }, 240);
+}
+document.addEventListener('input', event => {
+  if (event.target.id !== 'field' || event.isComposing) return;
+  // The field's input handler first updates custom emoji spans and the draft.
+  queueMicrotask(() => { if (event.target.isConnected) draftStickerSuggestions(event.target); });
+}, true);
+document.addEventListener('focusout', event => {
+  if (event.target.id !== 'field' && !event.target.closest?.('.draft-stickers')) return;
+  if (event.target.id === 'field' && !event.relatedTarget?.closest('.draft-stickers')) {
+    clearTimeout(suggestionTimer); suggestionRequest?.abort();
+  }
+  const strip = event.target.closest('.composer')?.querySelector('.draft-stickers');
+  if (strip && !strip.contains(event.relatedTarget)) strip.remove();
+});
 
 // The pack of a sticker / custom emoji, with Save pack (desktop: show_pack).
 function packView(doc, custom, loaded = null) {

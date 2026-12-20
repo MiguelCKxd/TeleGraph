@@ -117,6 +117,40 @@ class MobileLogoTests(IsolatedAsyncioTestCase):
                 self.assertEqual(self.core.appearance(), before)
             self.core.native_icon.assert_called_once()
 
+    async def test_ios_can_restore_default_after_interrupted_system_confirmation(self):
+        import asyncio
+        from unittest.mock import Mock
+
+        self.core.loop = asyncio.get_running_loop()
+        self.core.system = 'iOS'
+        original = self.core.appearance()
+        self.assertEqual(original['icon'], 'default')
+        # UIKit changed the launcher before the process was closed. No preference write ran.
+        launcher = ['blue']
+        def apply(key, done):
+            launcher[0] = key
+            done(True)
+        self.core.native_icon = Mock(side_effect=apply)
+        await self.core.api_appearance({'icon': 'default'})
+        self.core.native_icon.assert_not_called()
+        options = dict(variant='title-short', theme='dark', color='default')
+        request = {'brand_logo': options, 'apply_native_logo': True}
+        result = await self.core.api_appearance(request)
+        self.assertEqual(launcher, ['default'])
+        self.assertEqual(result['icon'], 'default')
+        self.core.native_icon.assert_called_once()
+        self.core.native_icon = Mock(side_effect=lambda key, done: done(False))
+        with self.assertRaises(RuntimeError):
+            await self.core.api_appearance(request)
+        self.assertEqual(self.core.appearance()['icon'], 'default')
+
+    async def test_android_does_not_restart_the_launcher_on_a_repeat(self):
+        from unittest.mock import Mock
+        self.core.native_icon = Mock()
+        options = dict(variant='title-short', theme='dark', color='default')
+        await self.core.api_appearance({'brand_logo': options, 'apply_native_logo': True})
+        self.core.native_icon.assert_not_called()
+
     async def test_mac_attempts_launcher_and_explains_application_only_fallback(self):
         import asyncio
         from unittest.mock import Mock

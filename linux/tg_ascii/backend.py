@@ -218,6 +218,12 @@ class TelegramBackend(ForumTopics, CommunityManagement, AdvancedMessagingMixin, 
         elif isinstance(update, types.UpdateConfig):
             self._config_epoch += 1
             self._reaction_epoch += 1
+        elif isinstance(update, (types.UpdateStickerSets, types.UpdateStickerSetsOrder,
+                                 types.UpdateNewStickerSet, types.UpdateMoveStickerSetToTop,
+                                 types.UpdateFavedStickers, types.UpdateRecentStickers,
+                                 types.UpdateReadFeaturedStickers, types.UpdateReadFeaturedEmojiStickers)):
+            from .sticker_search import invalidate
+            invalidate(self)
         elif isinstance(update, types.UpdateRecentReactions):
             self._reaction_epoch += 1
         message = getattr(update, 'message', None)

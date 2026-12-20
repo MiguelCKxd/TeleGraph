@@ -77,12 +77,15 @@ html[data-hide-list-badges] :is(#chatlist, .presentation-preview-list) .row .bad
 /* 5.1.1: «Tamaño de los chats» and «Líneas de previsualización» (presentation.js sets --list-text, --list-pad,
    --list-avatar and --ui-preview-lines): the row's text fits the lines chosen; the photo and the room around it
    follow the size. Every row of a list reserves the same lines, so all of them are equally tall. */
-:is(#chatlist, .presentation-preview-list) .row { font-size: calc(1em * var(--list-text, 1)); padding-block: var(--list-pad, .3em); min-height: var(--ui-row-height, 0); }
+:is(#chatlist, .presentation-preview-list) .row { font-size: calc(1em * var(--list-text, 1)); padding-block:.12em;
+  min-height:max(var(--ui-row-height, 0px), var(--list-row, 56px)); }
+:is(#chatlist, .presentation-preview-list) .row .body { gap:.08em; }
+:is(#chatlist, .presentation-preview-list) .row :is(.top .name, .preview) { line-height:1.25; }
 :is(#chatlist, .presentation-preview-list) .row .avatar { width: var(--ui-avatar-size, var(--list-avatar, 2.3em)); height: var(--ui-avatar-size, var(--list-avatar, 2.3em)); flex: none; }
 :is(#chatlist, .presentation-preview-list) .preview {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--ui-preview-lines, 2);
   white-space: normal; overflow-wrap: anywhere; overflow: hidden;
-  min-block-size: calc(var(--ui-preview-lines, 2) * 1lh);
+  min-block-size: calc(var(--ui-preview-lines, 2) * 1.25em);
 }
 /* 5.1.1 (2): the «Archivados» row over the list: the archive's box in the muted colour, as tall as a chat's row. */
 #chatlist .archive-row { cursor: pointer; }
@@ -129,7 +132,22 @@ html[data-hide-list-avatars] #chatlist .row { --list-text-start:var(--inset); }
 .folder-tag { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:.1em .45em; border-radius:.35em;
   font-weight:600; color:var(--strong); background:var(--selected); background:color-mix(in srgb,currentColor 14%,transparent); }
 html[data-folder-tags] #chatlist .preview { --ui-preview-lines:var(--ui-message-lines-with-tags); }
-#chatlist .folder-tags { min-height:1.55em; }
+/* The name already has a whole-row hit target (.peer-open::after). A 44px
+   minimum on the first line made touch rows taller even with no title. */
+#chatlist .row .peer-open { min-height:0; min-width:0; }
+#chatlist .row .emoji-status { height:1.25em; min-height:0; }
+#chatlist .row .preview .custom-emoji { width:1em; height:1em; vertical-align:-.14em; }
+@media (pointer:coarse) {
+  #chatlist .row .name.with-status { overflow:visible; }
+  #chatlist .row .emoji-status::after { content:''; position:absolute; inset-inline:0; top:0;
+    height:min(44px, calc(var(--list-row, 56px) - 6px)); }
+}
+#chatlist .folder-tags { font-size:.75em; line-height:1.2; height:1.4em; }
+#chatlist .folder-tag .custom-emoji { font-size:inherit; width:1em; height:1em; margin:0; vertical-align:-.14em; }
+.chat-list-scroll { overscroll-behavior-y:none; overflow-x:hidden; }
+.chat-list-scroll > #chatlist { overflow:visible; }
+.chat-list-scroll > .tabs { position:sticky; top:0; z-index:4; background-color:var(--bg); }
+.chat-list-scroll > .tabs:not(:empty) + #chatlist .row { scroll-margin-block-start:calc(var(--control) + .65em); }
 :root { --pin-rgb:28,28,29; }
 html[data-theme=light] { --pin-rgb:247,247,247; }
 #chatlist .tg-pinned:not(.on):not(.selected):not(:active) { background-color:rgb(var(--pin-rgb)); }
@@ -156,3 +174,34 @@ html[data-list-gradient] #chatlist::before { background:var(--ui-panel, var(--pa
 .tab-editor .tab-choice { display:flex; align-items:center; gap:.15em; min-width:0; }
 .tab-editor .tab-choice .setting { flex:1; min-width:0; overflow-wrap:anywhere; }
 .tab-editor .tab-choice > button { padding:.3em; min-width:36px; }
+
+
+/* The user may add actions on either side. Keep the menu accessible even
+   inside a narrow side pane and use the pane width, not the window width. */
+.custom-chat-header { container:chat-header / inline-size; --bar-gap:min(.3em, 6px);
+  flex-wrap:wrap; justify-content:space-between; row-gap:0; }
+.custom-chat-header .btn { min-inline-size:44px; padding-inline:.15em; }
+.chat-header-actions { display:flex; flex:none; gap:var(--bar-gap); }
+.chat-header-actions.pair > .btn[data-header-action] { display:none; }
+@container chat-header (min-width:330px) and (min-width:24em) {
+  .custom-chat-header:not(.many-actions) .pair > .btn[data-header-action] { display:inline-flex; }
+  .custom-chat-header:not(.many-actions) .pair > .btn[aria-haspopup] { display:none; }
+}
+@container chat-header (min-width:450px) and (min-width:30em) {
+  .custom-chat-header.many-actions .pair > .btn[data-header-action] { display:inline-flex; }
+  .custom-chat-header.many-actions .pair > .btn[aria-haspopup] { display:none; }
+}
+@container chat-header (max-width:365px) or (max-width:24em) {
+  .custom-chat-header .status-word { display:none; }
+  .custom-chat-header .btn { inline-size:44px; font-size:min(1em, 28px); }
+  .custom-chat-header .btn::before, .custom-chat-header .btn::after { content:none; }
+}
+@container chat-header (max-width:16em) {
+  .custom-chat-header .title { flex:1 0 100%; order:-1; padding-inline:0 !important; }
+  .custom-chat-header .status { --bar-control:44px; }
+  .custom-chat-header .btn { min-height:var(--ui-button-height, 44px); }
+}
+.header-editor-side .tab-choice { display:flex; align-items:center; gap:.3em; }
+.header-editor-side .tab-choice > span { flex:1; min-width:0; overflow-wrap:anywhere; }
+.header-editor-side .btn { min-width:44px; }
+.header-editor-side .btn:disabled { opacity:.45; }

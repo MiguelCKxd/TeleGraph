@@ -86,6 +86,9 @@ extension View {
 final class TGListOptions {
     private(set) var pinnedBackground = false
     private(set) var tabSearch = false
+    private(set) var tabOverflow = "custom"
+    private(set) var headerLeft = ""
+    private(set) var headerRight = ""
     private(set) var tabLabels = true
     private(set) var tabColor: Color?
 
@@ -96,6 +99,12 @@ final class TGListOptions {
         let color = presentation?["tab_color"]?.string.flatMap { $0.count == 7 ? Color(hex: $0) : nil }
         if pinnedBackground != pinned { pinnedBackground = pinned }
         if tabSearch != search { tabSearch = search }
+        let overflow = presentation?["tab_overflow"]?.string ?? "custom"
+        let left = presentation?["header_left"]?.string ?? ""
+        let right = presentation?["header_right"]?.string ?? ""
+        if tabOverflow != overflow { tabOverflow = overflow }
+        if headerLeft != left { headerLeft = left }
+        if headerRight != right { headerRight = right }
         if tabLabels != labels { tabLabels = labels }
         if tabColor != color { tabColor = color }
     }
@@ -288,6 +297,7 @@ public final class TGStore: ObservableObject {
                 started = true
                 chats.follow()
                 conversation.follow()
+                if !first { conversation.recoverDrafts() }
                 secrets.follow()
                 exports.follow()
                 wallpapers.follow()
@@ -639,6 +649,46 @@ public final class TGStore: ObservableObject {
 
     /// The catalogue keys the native screens use. Kept beside `t()` so a test can check them.
     static let keys = [
+        "Sticker pack added",
+        "Copied.",
+        "Chat list header buttons",
+        "The main menu stays available. Extra buttons are grouped when space is limited.",
+        "When tabs do not fit",
+        "The system bar fits five buttons, including Search. Choose how to show the rest.",
+        "Use the custom bar only on overflow",
+        "Use the system More tab",
+        "Choose visible tabs",
+        "Emojis",
+        "Stickers and emojis",
+        "Featured stickers",
+        "Archived emojis",
+        "Archived stickers",
+        "Quick reaction",
+        "Suggest stickers by emoji",
+        "Large emojis",
+        "Dynamic pack order",
+        "Installed packs",
+        "My sticker packs",
+        "Suggest animated emojis",
+        "When you type an emoji, you can replace it with an animated one.",
+        "Recently used sticker packs appear above older ones.",
+        "Create your own packs with @stickers",
+        "Tap a pack to preview it.",
+        "Older packs were archived.",
+        "Search stickers",
+        "Expand picker",
+        "Collapse picker",
+        "Add stickers",
+        "Clear recent stickers",
+        "Clear recent emoji",
+        "Reminders",
+        "No reminders yet.",
+        "Invalid reminder.",
+        "Check your reminders in Saved Messages.",
+        "Sticker packs changed. Refresh and try again.",
+        "Sticker pack update failed.",
+        "None",
+        "Archive",
         "Iniciar sesion", "Numero de telefono", "Continuar", "Entrar con codigo QR", "New account",
         "Include + and your country calling code. Example: +1 202 555 0123", "Codigo de Telegram",
         "Te hemos enviado el codigo a Telegram o por SMS.", "Contraseña de verificacion en dos pasos",
@@ -719,6 +769,16 @@ public final class TGStore: ObservableObject {
         "Search failed.", "Some emoji require Telegram Premium.", "View pack", "Save pack", "Pack saved",
         "Telegram archived older packs to make room for this pack.", "Pack unavailable.",
         // Phase 3i: formatting, links and searching the chat.
+        "Mono", "Code", "Remove overlapping formatting first.",
+        "Add date", "Remove date", "Time",
+        "Copy date", "Date copied to clipboard.", "Add to calendar",
+        "Create a reminder", "Reminder", "Remind {date}",
+        "You created a reminder in Saved Messages.", "Select up to 127 characters for a date.", "Choose a later time.",
+        "Repeating reminders require Telegram Premium.", "Every day", "Every week",
+        "Every two weeks", "Every month", "Every three months",
+        "Every six months", "Every year",
+        "Format bar position", "Selection menu only", "Above the message field", "Below the message field",
+        "Show format bar", "Always", "When the message field has focus", "From the first character", "Only when selecting text",
         "Formatting", "Underline", "Strikethrough", "Spoiler", "Monospace", "Link", "Quote", "Collapsed quote",
         "Clear formatting", "Select the text to format first.", "Use an https://, http:// or tg:// link.",
         "Buscar en el chat", "Buscar", "Date", "Hoy", "Ayer", "Error",

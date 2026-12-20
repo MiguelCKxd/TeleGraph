@@ -791,6 +791,11 @@ public final class TGWallpapers: ObservableObject {
 
     /// The account's appearance (the `state` snapshot and the `appearance` event): what each chat shows.
     func update(_ appearance: JSONValue?) {
+        // A stage-only or partial event is not a request to restore the default.
+        // A complete snapshot includes empty dictionaries for an explicit reset.
+        if lookOwner == store.account, lookOwner != nil,
+           appearance?["chat_wallpapers"]?.object == nil, appearance?["chat_themes"]?.object == nil,
+           appearance?["chats"]?.object == nil { return }
         let updated = TGWallpaperLook(appearance)
         if lookOwner != store.account {
             lookOwner = store.account
@@ -812,7 +817,8 @@ public final class TGWallpapers: ObservableObject {
             // A service message may have also changed a followed Telegram wallpaper.
             for key in Set(look.themes.keys).union(updated.themes.keys) where key != "all" && follows(key) {
                 guard look.themes[key] != updated.themes[key] else { continue }
-                remote.removeValue(forKey: key)
+                // Keep the last confirmed picture during a theme refresh. An explicit
+                // wallpaper change above, a server answer or an account switch replaces it.
                 if let owner = lookOwner { asked.removeValue(forKey: owner + "/" + key) }
                 refreshRevision += 1
             }

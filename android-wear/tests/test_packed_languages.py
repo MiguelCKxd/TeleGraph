@@ -58,6 +58,8 @@ class PackedLanguages(unittest.TestCase):
             expected = invoke('-c', COMPARE, app)
             invoke(TOOLS / 'pack_languages.py', build, 'ios')
             self.assertFalse(any((mobile / 'locales').glob('*.json')))
+            self.assertFalse(list(mobile.glob('translations*.py')))
+            self.assertTrue((app / 'tg_ascii/translations.py').is_file())
             CHECK(mobile)
             invoke(TOOLS / 'pack_languages.py', build, 'ios')
             self.assertEqual(invoke('-c', COMPARE, app), expected)
@@ -86,12 +88,25 @@ assert i18n.tr('Settings') == 'Settings'
 i18n.set_language('da')
 assert i18n.tr('Settings') != 'Settings'
 ''', app)
+            (mobile / 'locales/index.zlib').write_bytes(b'broken')
+            invoke('-c', '''
+import sys
+sys.path.insert(0, sys.argv[1])
+from tg_ascii import i18n
+from tg_ascii_mobile import strings
+strings.install()
+i18n.set_language('es')
+assert i18n.tr('Settings') == 'Ajustes'
+''', app)
 
     def test_android_archive_keeps_every_language_and_detects_missing_packs(self):
         with tempfile.TemporaryDirectory() as temp:
             build = Path(temp)
             mobile = stage(build / 'android/gradle/app/src/main/python')
+            expected = invoke('-c', COMPARE, mobile.parent)
             invoke(TOOLS / 'pack_languages.py', build, 'android')
+            self.assertFalse(list(mobile.glob('translations*.py')))
+            self.assertEqual(invoke('-c', COMPARE, mobile.parent), expected)
             path = build / 'app.imy'
             with ZipFile(path, 'w') as archive:
                 for file in (mobile / 'locales').iterdir():

@@ -40,10 +40,10 @@ const server = http.createServer((req, res) => {
     await page.waitForFunction(() => state.started);
     await page.evaluate(() => source.close());
     const late = await page.evaluate(async () => {
-      const original = fetch, language = chooseLanguage, profile = openProfile, copied = copy, output = {};
+      const original = fetch, language = chooseLanguage, profile = openProfile, copied = copy, output = {}, writer = window.tgAIWriter;
       chooseLanguage = (title, done) => done('en');
       const tick = () => new Promise(resolve => setTimeout(resolve, 0));
-      for (const method of ['translate', 'summarize', 'transcribe', 'compose_ai', 'bot_button']) {
+      for (const method of ['translate', 'summarize', 'transcribe', 'compose_ai', 'ai_write', 'bot_button']) {
         let finish, opened = 0;
         window.fetch = url => url === '/api/' + method ? new Promise(resolve => {finish = resolve;}) : original(url);
         openProfile = () => {opened++;}; copy = () => {opened++;};
@@ -53,7 +53,8 @@ const server = http.createServer((req, res) => {
         if (method === 'translate') translateMessage(message);
         if (method === 'summarize') summarizeMessage(message);
         if (method === 'transcribe') transcribeMessage(message);
-        if (method === 'compose_ai') {
+        if (method === 'compose_ai' || method === 'ai_write') {
+          window.tgAIWriter = method === 'compose_ai' ? null : writer;
           document.getElementById('field')?.remove();
           const field = document.createElement('textarea'); field.id = 'field'; field.value = 'Private draft'; document.body.append(field);
           composeAI(); document.querySelector('#sheet-layer .item').click();
@@ -62,6 +63,7 @@ const server = http.createServer((req, res) => {
         state.account = 'b'; state.accountRevision++; state.open = {peer: 99}; closeSheet(true);
         const value = method === 'translate' ? {'2': {text: 'Private result'}} : method === 'bot_button'
           ? {profile: 123, copy: 'Private'} : {text: 'Private result', emojis: []};
+        if (!finish) throw Error('Missing fixture RPC for ' + method);
         finish({ok:true,json:async()=>({ok:true,result:value})}); await tick();
         output[method] = {shown: !document.getElementById('sheet-layer').hidden, opened};
       }

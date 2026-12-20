@@ -62,6 +62,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case context = "context"
     case createCommunity = "create_community"
     case createGroup = "create_group"
+    case dateReminder = "date_reminder"
     case defaultReactionChoices = "default_reaction_choices"
     case delete = "delete"
     case deleteAll = "delete_all"
@@ -188,6 +189,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case newsPreview = "news_preview"
     case newsSettings = "news_settings"
     case newsUpdate = "news_update"
+    case noteReminder = "note_reminder"
     case notificationHistory = "notification_history"
     case notificationHistoryClear = "notification_history_clear"
     case notificationHistoryDelete = "notification_history_delete"
@@ -307,10 +309,13 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case stickerCreate = "sticker_create"
     case stickerCutout = "sticker_cutout"
     case stickerDocuments = "sticker_documents"
+    case stickerLibrary = "sticker_library"
+    case stickerManage = "sticker_manage"
     case stickerOwned = "sticker_owned"
     case stickerPackOf = "sticker_pack_of"
     case stickerPacks = "sticker_packs"
     case stickerSearch = "sticker_search"
+    case stickerSuggestions = "sticker_suggestions"
     case stories = "stories"
     case storyDelete = "story_delete"
     case storyHide = "story_hide"
@@ -814,6 +819,18 @@ public extension TGClient {
         params["title"] = title
         params["people"] = people
         return try await call("create_group", params)
+    }
+    /// Forward exactly the selected message, never to any other destination.
+    @discardableResult
+    func dateReminder(account: JSONValue, peer: JSONValue, message: JSONValue, when: JSONValue, repeatPeriod: JSONValue? = nil, silent: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["peer"] = peer
+        params["message"] = message
+        params["when"] = when
+        if let repeatPeriod { params["repeat_period"] = repeatPeriod }
+        if let silent { params["silent"] = silent }
+        return try await call("date_reminder", params)
     }
     /// Standard reactions and recently used custom emoji (desktop: Reactions picker).
     @discardableResult
@@ -1807,6 +1824,22 @@ public extension TGClient {
         params["account"] = account
         params["changes"] = changes
         return try await call("news_update", params)
+    }
+    /// A new note composed in the Reminders screen, independent of the current draft.
+    @discardableResult
+    func noteReminder(account: JSONValue, peer: JSONValue, text: JSONValue, when: JSONValue, repeatPeriod: JSONValue? = nil, silent: JSONValue? = nil, spans: JSONValue? = nil, custom: JSONValue? = nil, replyTo: JSONValue? = nil, clearDraft: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["peer"] = peer
+        params["text"] = text
+        params["when"] = when
+        if let repeatPeriod { params["repeat_period"] = repeatPeriod }
+        if let silent { params["silent"] = silent }
+        if let spans { params["spans"] = spans }
+        if let custom { params["custom"] = custom }
+        if let replyTo { params["reply_to"] = replyTo }
+        if let clearDraft { params["clear_draft"] = clearDraft }
+        return try await call("note_reminder", params)
     }
     @discardableResult
     func notificationHistory(account: JSONValue? = nil) async throws -> JSONValue {
@@ -2830,6 +2863,25 @@ public extension TGClient {
         if let pack { params["pack"] = pack }
         return try await call("sticker_documents", params)
     }
+    @discardableResult
+    func stickerLibrary(account: JSONValue, section: JSONValue? = nil, custom: JSONValue? = nil, query: JSONValue? = nil, offset: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        if let section { params["section"] = section }
+        if let custom { params["custom"] = custom }
+        if let query { params["query"] = query }
+        if let offset { params["offset"] = offset }
+        return try await call("sticker_library", params)
+    }
+    @discardableResult
+    func stickerManage(action: JSONValue, account: JSONValue, custom: JSONValue? = nil, ids: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["action"] = action
+        params["account"] = account
+        if let custom { params["custom"] = custom }
+        if let ids { params["ids"] = ids }
+        return try await call("sticker_manage", params)
+    }
     /// Only normal sticker sets created by the active account, including uninstalled sets.
     @discardableResult
     func stickerOwned() async throws -> JSONValue {
@@ -2855,6 +2907,15 @@ public extension TGClient {
         if let custom { params["custom"] = custom }
         if let offset { params["offset"] = offset }
         return try await call("sticker_search", params)
+    }
+    @discardableResult
+    func stickerSuggestions(account: JSONValue, emoji: JSONValue, custom: JSONValue? = nil, installed: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["emoji"] = emoji
+        if let custom { params["custom"] = custom }
+        if let installed { params["installed"] = installed }
+        return try await call("sticker_suggestions", params)
     }
     @discardableResult
     func stories(account: JSONValue, hidden: JSONValue? = nil) async throws -> JSONValue {

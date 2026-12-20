@@ -215,6 +215,7 @@ internal fun PhotoEditor(
     sticker: StickerStudio? = null, apply: (suspend (File?, String, String, Boolean) -> Boolean)? = null
 ) {
     val cache = LocalContext.current.cacheDir
+    val resolver = LocalContext.current.contentResolver
     // All editor sources are local. Only the server address and token change on resume.
     // Retry an unfinished download, but keep the decoded file, edits and caption for this photo.
     val asset = remember(source) {
@@ -243,10 +244,16 @@ internal fun PhotoEditor(
             val decoded = withContext(Dispatchers.IO) {
                 val local = File.createTempFile("photo-source-", ".img", cache)
                 file = local
-                val connection = URI(source).toURL().openConnection()
-                connection.connectTimeout = 8_000
-                connection.readTimeout = 30_000
-                connection.getInputStream().use { input -> local.outputStream().use { output -> input.copyTo(output) } }
+                val stream = if (sticker != null && source.startsWith("content://")) {
+                    // Android grants access to this one image through the system picker.
+                    requireNotNull(resolver.openInputStream(android.net.Uri.parse(source)))
+                } else {
+                    val connection = URI(source).toURL().openConnection()
+                    connection.connectTimeout = 8_000
+                    connection.readTimeout = 30_000
+                    connection.getInputStream()
+                }
+                stream.use { input -> local.outputStream().use { output -> input.copyTo(output) } }
                 decodePhoto(local, if (sticker == null) 1120 else 1024)
             }
             base = decoded

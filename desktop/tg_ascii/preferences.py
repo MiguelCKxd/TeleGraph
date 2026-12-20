@@ -55,6 +55,7 @@ DEFAULTS['offline_copy'] = True
 DEFAULTS['open_at_login'] = False
 DEFAULTS['account_aliases'] = {}
 DEFAULTS['mobile_quick_reactions'] = {}
+DEFAULTS['local_reaction_override'] = {}
 DEFAULTS['show_seconds'] = False
 # 1.4: open enlarged photos directly in the operating system's viewer.
 DEFAULTS['native_image_viewer'] = False
@@ -64,8 +65,12 @@ DEFAULTS['native_file_preview'] = False
 DEFAULTS['history_retention_days'] = 90
 # 5.1.1: the search window of earlier versions instead of the search bar in the chat header.
 DEFAULTS['classic_chat_search'] = False
+DEFAULTS.update(large_emoji=True, suggest_animated_emoji=True, dynamic_pack_order=False)
 # 1.4.1/1.5 choice settings: value must be one of the listed options.
 CHOICES = {
+    'format_position': ('below', ('menu', 'above', 'below')),
+    'format_visibility': ('selection', ('always', 'keyboard', 'typing', 'selection')),
+    'sticker_suggestions': ('all', ('all', 'installed', 'none')),
     # Composer shortcuts; '' = automatic (follows "Enter sends messages").
     'shortcut_send': ('', ('', 'Return', 'Shift+Return', 'Mod+Return', 'Alt+Return', 'Ctrl+Return')),
     'shortcut_newline': ('', ('', 'Return', 'Shift+Return', 'Mod+Return', 'Alt+Return', 'Ctrl+Return')),
@@ -194,6 +199,10 @@ class Preferences:
             result['logo_color'] = values['logo_color']
         reaction = values.get('quick_reaction', '👍')
         if (type(reaction) is int and reaction > 0) or (isinstance(reaction, str) and 0 < len(reaction) <= 32): result['quick_reaction'] = reaction
+        local = values.get('local_reaction_override')
+        if isinstance(local, dict):
+            result['local_reaction_override'] = {key: True for key, value in local.items()
+                                                 if value is True and isinstance(key, str) and 0 < len(key) <= 40}
         mobile_reactions = values.get('mobile_quick_reactions')
         if isinstance(mobile_reactions, dict):
             result['mobile_quick_reactions'] = {account: reaction for account, reaction in mobile_reactions.items()

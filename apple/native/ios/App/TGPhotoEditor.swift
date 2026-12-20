@@ -11,7 +11,7 @@ struct TGPhotoEditor: View {
     }
 
     @ObservedObject private var store: TGStore
-    let source: URL
+    let source: URL?
     private let apply: ((URL) async -> Bool)?
     private let sticker: TGStickerRequest?
     private let staged: TGAttachment?
@@ -142,9 +142,15 @@ struct TGPhotoEditor: View {
         panel = .photo
     }
 
+    private func original() async -> Data? {
+        if let bytes = sticker?.localPhoto { return bytes }
+        guard let source, let (bytes, response) = try? await URLSession.shared.data(from: source),
+              (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true else { return nil }
+        return bytes
+    }
+
     private func load() async {
-        guard let (bytes, response) = try? await URLSession.shared.data(from: source),
-              (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
+        guard let bytes = await original(),
               let image = await Task.detached(operation: { TGPhotoRender.decode(bytes, limit: 1280) }).value else {
             if !Task.isCancelled { failed = true }
             return

@@ -35,7 +35,20 @@ class AppleTVSharingTests(IsolatedAsyncioTestCase):
         self.assertEqual(packet, {'id': 12, 'title': 'QA', 'messages': ['first', 'latest']})
         self.assertEqual(appearance['name'], 'Nombre QA')
         self.assertEqual(appearance['font'], 'sf')
+        self.assertIs(appearance['large_emoji'], True)
         self.assertTrue(appearance['logo'].startswith('iVBOR'))
+
+    async def test_tv_honours_the_same_emoji_preference_as_the_phone(self):
+        from tg_ascii_mobile.core import Core
+        presentation = {}
+        self.core.prefs = NS(values={})
+        self.core.appearance = lambda: dict(self.look, effects={}, icon='default', presentation=presentation)
+        self.core.watch_appearance = lambda: Core.watch_appearance(self.core)
+        for enabled in (False, True):
+            presentation['large_emoji'] = enabled
+            self.assertTrue(await share_chat(self.core, 12, 'a'))
+            payload, _ = self.link.share_connection_.call_args.args
+            self.assertIs(json.loads(payload)['appearance']['large_emoji'], enabled)
 
     async def test_disconnected_phone_does_not_fetch_chat(self):
         self.link.connectionID.return_value = None

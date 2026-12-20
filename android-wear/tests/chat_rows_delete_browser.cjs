@@ -88,12 +88,12 @@ async function checkUpdates(page) {
     const svg = row.querySelector('.emoji-status svg'), oldPhoto = row.querySelector('.avatar img');
     const changed = () => row.querySelector('.avatar img');
     const result = {};
-    list.scrollTop = 90;
+    list.parentElement.scrollTop = 90;
     chat.photo = '54321';
     drawChatList();
     const photo = changed();
     result.photoOnly = photo !== oldPhoto && svg === row.querySelector('.emoji-status svg') &&
-      (photo.dataset.src || photo.src).includes('p=54321') && list.scrollTop === 90;
+      (photo.dataset.src || photo.src).includes('p=54321') && list.parentElement.scrollTop === 90;
     EVENTS.emoji_status({peer:chat.id,status:'402',until:Date.now()/1000+.25});
     drawChatList();
     result.statusOnly = !svg.isConnected && photo === changed() && !!row.querySelector('.emoji-status');

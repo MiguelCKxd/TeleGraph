@@ -18,8 +18,11 @@ class MacNavigation(unittest.TestCase):
 
     def test_mac_keeps_the_tab_controller_when_search_moves_out(self):
         stacks = source('TGWide')
-        self.assertIn('TGMac.running || !store.listOptions.tabSearch', stacks)
-        self.assertIn('systemHost && !store.listOptions.tabSearch', stacks)
+        host = stacks.split('private var systemHost: Bool {', 1)[1].split('}', 1)[0]
+        self.assertNotIn('tabSearch', host)
+        self.assertIn('tabs.count <= TGTab.systemRoom', host)
+        self.assertIn('systemTabs && store.listOptions.tabSearch', stacks)
+        self.assertIn('if !systemTabs { ZStack(alignment: .bottom)', stacks)
         self.assertIn('if #available(iOS 26.0, *), systemHost {', stacks)
         self.assertIn('!systemTabs || barHidden || !router.atRoot', stacks)
 

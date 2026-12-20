@@ -3,6 +3,7 @@
 // automatically (app.js messageText: «Traducción · Mostrar original»), in «Clásico» and «Moderno».
 // TGWallpapers.swift and TGConversation.swift do the work.
 import CoreMotion
+import ImageIO
 import PhotosUI
 import SwiftUI
 
@@ -38,7 +39,7 @@ struct TGMessageBody: View {
             VStack(alignment: .leading, spacing: modern ? 3 : 2) {
                 TGRichTextView(store: store, conversation: conversation, text: original ? message.body : translation.text,
                                formats: original ? message.formats : translation.formats, font: font, ink: ink, linkColor: linkColor,
-                               emoji: original ? message.emoji : [], quoteStyle: quoteStyle)
+                               emoji: original ? message.emoji : [], quoteStyle: quoteStyle, messageID: message.id)
                 Button { conversation.toggleOriginal(message.id) } label: {
                     Text(original ? store.t("Translation") : store.t("Translation") + " · " + store.t("Show original"))
                         .font(modern ? theme.font(.footnote) : theme.ems(0.78)).foregroundStyle(quiet)
@@ -55,7 +56,7 @@ struct TGMessageBody: View {
             }
         } else {
             TGRichTextView(store: store, conversation: conversation, text: message.body, formats: message.formats, font: font, ink: ink,
-                           linkColor: linkColor, emoji: message.emoji, quoteStyle: quoteStyle)
+                           linkColor: linkColor, emoji: message.emoji, quoteStyle: quoteStyle, messageID: message.id)
         }
     }
 }
@@ -63,16 +64,17 @@ struct TGMessageBody: View {
 // MARK: the background behind a chat's messages
 
 /// The picture or pattern files already read, by address (the last few).
+@available(iOS 17.0, *)
 @MainActor
 private enum TGWallpaperCache {
-    static let pictures: NSCache<NSURL, UIImage> = {
-        let cache = NSCache<NSURL, UIImage>()
+    static let pictures: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 6
         cache.totalCostLimit = 32 * 1024 * 1024
         return cache
     }()
-    static let patterns: NSCache<NSURL, TGPatternBox> = {
-        let cache = NSCache<NSURL, TGPatternBox>()
+    static let patterns: NSCache<NSString, TGPatternBox> = {
+        let cache = NSCache<NSString, TGPatternBox>()
         cache.countLimit = 8
         return cache
     }()
@@ -84,8 +86,12 @@ private enum TGWallpaperCache {
         return cache
     }()
 
-    static func drawnKey(_ url: URL, _ size: CGSize, _ scale: CGFloat) -> NSString {
-        "\(url.absoluteString)|\(Int((size.width * scale).rounded()))x\(Int((size.height * scale).rounded()))" as NSString
+    // The local server can reopen on a different port with a new token after suspension.
+    // Keep the account, window, file and preview flag in the key, never the temporary transport.
+    @MainActor static func asset(_ url: URL) -> NSString { TGPictureCache.key(url, side: 0) }
+
+    @MainActor static func drawnKey(_ url: URL, _ size: CGSize, _ scale: CGFloat) -> NSString {
+        "\(asset(url))|\(Int((size.width * scale).rounded()))x\(Int((size.height * scale).rounded()))" as NSString
     }
 }
 
@@ -110,7 +116,9 @@ struct TGChatBackdropView: View {
     let peer: Int64
 
     var body: some View {
-        Group {
+        // The interface backdrop is an empty view when the user has no global image.
+        // Keep a real host for the refresh task even before a synced background exists.
+        Color.clear.overlay {
             switch wallpapers.backdrop(peer) {
             case .interface:
                 TGBackdrop(store: store)
@@ -121,6 +129,7 @@ struct TGChatBackdropView: View {
                     .ignoresSafeArea()
             }
         }
+        .allowsHitTesting(false)
         .task(id: "\(peer)/\(store.connection)/\(store.account ?? "")/\(wallpapers.refreshRevision)") { wallpapers.refresh(peer) }
     }
 }
@@ -136,6 +145,7 @@ struct TGWallpaperPicture: View {
     @Environment(\.displayScale) private var scale
     @State private var picture: UIImage?
     @State private var pattern: TGPattern?
+    @State private var loadedAsset: NSString?
     /// The pattern drawn once at the size it is shown (5.1: the canvas drew every path again on each frame of a
     /// rotation, a divider's drag or a window's resize, and on every move of the tilt).
     @State private var drawn: UIImage?
@@ -153,7 +163,7 @@ struct TGWallpaperPicture: View {
             }
             .frame(width: size.width, height: size.height)
             .clipped()
-            .task(id: vector ? "\(TGWallpaperCache.drawnKey(url, size, scale))|\(pattern != nil)" : "") { await draw(size) }
+            .task(id: vector ? "\(TGWallpaperCache.drawnKey(url, size, scale))|\(loadedAsset == TGWallpaperCache.asset(url))" : "") { await draw(size) }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -171,15 +181,16 @@ struct TGWallpaperPicture: View {
     /// for a frame on every chat opened, then the background).
     @ViewBuilder
     private func content(_ size: CGSize) -> some View {
+        let asset = TGWallpaperCache.asset(url)
         if vector {
             let key = TGWallpaperCache.drawnKey(url, size, scale)
-            if let image = TGWallpaperCache.drawn.object(forKey: key) ?? (drawnKey?.hasPrefix(url.absoluteString + "|") == true ? drawn : nil) {
+            if let image = TGWallpaperCache.drawn.object(forKey: key) ?? (drawnKey?.hasPrefix((asset as String) + "|") == true ? drawn : nil) {
                 // While a new size is drawn, the last drawing stretched over it (as the web's SVG slice).
                 Image(uiImage: image).resizable().scaledToFill().frame(width: size.width, height: size.height)
-            } else if let pattern = pattern ?? TGWallpaperCache.patterns.object(forKey: url as NSURL)?.pattern {
+            } else if let pattern = (loadedAsset == asset ? pattern : nil) ?? TGWallpaperCache.patterns.object(forKey: asset)?.pattern {
                 TGPatternCanvas(pattern: pattern)
             }
-        } else if let image = TGWallpaperCache.pictures.object(forKey: url as NSURL) ?? picture {
+        } else if let image = (loadedAsset == asset ? picture : nil) ?? TGWallpaperCache.pictures.object(forKey: asset) {
             Image(uiImage: image).resizable().scaledToFill()
                 .frame(width: size.width, height: size.height)
         }
@@ -196,7 +207,7 @@ struct TGWallpaperPicture: View {
         }
         // During a resize or a divider's drag the size changes every frame: only the last one is drawn.
         if drawn != nil { try? await Task.sleep(for: .milliseconds(150)) }
-        guard !Task.isCancelled, let pattern else { return }
+        guard !Task.isCancelled, loadedAsset == TGWallpaperCache.asset(url), let pattern else { return }
         let scale = scale
         let image = await Task.detached(priority: .userInitiated) { pattern.image(size: size, scale: scale) }.value
         guard let image, !Task.isCancelled else { return }
@@ -206,32 +217,53 @@ struct TGWallpaperPicture: View {
         drawnKey = key
     }
 
-    /// The file, from the cache or the core; the last one stays until the new one is ready.
+    /// Rebinding to the local server must not clear a decoded wallpaper. Only retry
+    /// transient failures while this particular chat or preview is still visible.
     private func load() async {
-        let key = url as NSURL
-        if vector {
-            if let known = TGWallpaperCache.patterns.object(forKey: key) {
-                pattern = known.pattern
-                return
-            }
-            guard let (data, response) = try? await URLSession.shared.data(from: url),
-                  (response as? HTTPURLResponse)?.statusCode == 200, data.count <= TGPattern.limit else { return }
-            let read = await Task.detached(priority: .userInitiated) { TGPattern.parse(data) }.value
-            guard let read, !Task.isCancelled else { return }
-            TGWallpaperCache.patterns.setObject(TGPatternBox(read), forKey: key)
-            pattern = read
-        } else {
-            if let known = TGWallpaperCache.pictures.object(forKey: key) {
-                picture = known
-                return
-            }
-            guard let (data, response) = try? await URLSession.shared.data(from: url),
-                  (response as? HTTPURLResponse)?.statusCode == 200, let image = UIImage(data: data), !Task.isCancelled else { return }
-            let ready = await image.byPreparingForDisplay() ?? image
+        let key = TGWallpaperCache.asset(url)
+        if loadedAsset == key && (vector ? pattern != nil : picture != nil) { return }
+        if vector, let known = TGWallpaperCache.patterns.object(forKey: key) {
+            pattern = known.pattern
+            loadedAsset = key
+            return
+        }
+        if !vector, let known = TGWallpaperCache.pictures.object(forKey: key) {
+            picture = known
+            loadedAsset = key
+            return
+        }
+        for delay in [0, 250, 950] {
+            if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
             guard !Task.isCancelled else { return }
-            let bytes = ready.cgImage.map { $0.height * $0.bytesPerRow } ?? 0
-            TGWallpaperCache.pictures.setObject(ready, forKey: key, cost: bytes)
-            picture = ready
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 5
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                  let http = response as? HTTPURLResponse else { continue }
+            if http.statusCode >= 500 { continue }
+            guard http.statusCode == 200, !Task.isCancelled else { return }
+            if vector {
+                guard data.count <= TGPattern.limit else { return }
+                let read = await Task.detached(priority: .userInitiated) { TGPattern.parse(data) }.value
+                guard let read, !Task.isCancelled else { return }
+                TGWallpaperCache.patterns.setObject(TGPatternBox(read), forKey: key)
+                pattern = read
+            } else {
+                // Bound decoding at source. A high-resolution photo should not allocate its full bitmap.
+                let pixels = min(3072, max(1440, Int(max(UIScreen.main.bounds.width, UIScreen.main.bounds.height) * scale * 1.15)))
+                let ready = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+                    let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true,
+                        kCGImageSourceThumbnailMaxPixelSize: pixels]
+                    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0) }
+                }.value
+                guard let ready, !Task.isCancelled else { return }
+                let bytes = ready.cgImage.map { $0.height * $0.bytesPerRow } ?? 0
+                TGWallpaperCache.pictures.setObject(ready, forKey: key, cost: bytes)
+                picture = ready
+            }
+            loadedAsset = key
+            return
         }
     }
 }

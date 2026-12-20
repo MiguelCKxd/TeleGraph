@@ -1,4 +1,4 @@
-"""Wear OS reads the phone's clock preference without changing its own settings or draft."""
+"""Wear OS reads the phone's clock and emoji preferences without changing its own settings or draft."""
 import json
 from datetime import datetime
 from pathlib import Path
@@ -8,7 +8,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from tg_ascii_mobile.wear_sync import decode_appearance
-from tg_ascii_watch.app import TgAsciiWatch, message_clock
+from tg_ascii_watch.app import TgAsciiWatch, message_clock, watch_emoji_size
 
 
 def packet(revision, **fields):
@@ -64,6 +64,25 @@ class WearSecondsTests(TestCase):
         self.assertEqual(message_clock(self.row, Watch(self.path).look), '01:23:45')
         watch.receive_wear_look(packet(4, show_seconds=False))
         self.assertEqual(message_clock(dict(self.row, time='01:23:45'), watch.look), '01:23')
+
+    def test_large_emoji_survives_older_phones_and_respects_the_link_switch(self):
+        watch = Watch(self.path)
+        row = dict(text='👩‍🎤')
+        default = watch_emoji_size(row)
+        self.assertGreater(default, 0)
+        watch.receive_wear_look(packet(1, large_emoji=False))
+        self.assertEqual(watch_emoji_size(row, watch.look), 0)
+        watch.receive_wear_look(packet(2, show_seconds=True))
+        watch.receive_wear_look(packet(3, large_emoji='false'))
+        self.assertEqual(watch_emoji_size(row, Watch(self.path).look), 0)
+        self.assertIs(watch.look['show_seconds'], True)
+        watch.change_wear_link(NS(value=False))
+        self.assertEqual(watch_emoji_size(row, watch.look), default)
+        watch.change_wear_link(NS(value=True))
+        self.assertEqual(watch_emoji_size(row, watch.look), 0)
+        watch.receive_wear_look(packet(4, large_emoji=True))
+        self.assertEqual(watch_emoji_size(row, watch.look), default)
+        self.assertEqual(watch.chat_draft, 'sin enviar 🕰️')
 
     def test_chat_redraw_preserves_draft_position_and_local_preferences(self):
         watch = Watch(self.path)

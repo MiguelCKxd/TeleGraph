@@ -31,6 +31,7 @@ public enum TGMessageTool: Identifiable, Hashable, Sendable {
     /// Phase 3i: «Buscar en el chat» (a #hashtag's words), and the address of a link over the composer's words.
     case search(String)
     case formatLink(start: Int, end: Int)
+    case formatDate(start: Int, end: Int)
     /// Phase 3l: the language «Traducción automática (Premium)» translates the chat into.
     case chatLanguages
     /// 4.3: «Scheduled messages», from the chat's «⋯» or from its menu in the chat list (no longer from «Enviar»).
@@ -122,6 +123,10 @@ struct TGMessageToolSheet: View {
     @State private var selection = NSRange(location: 0, length: 0)
     @State private var written = ""
 
+    private func argument(_ style: String, _ start: Int, _ end: Int) -> String? {
+        conversation.composerFormats.first { $0.style == style && $0.start == start && $0.end == end }?.argument
+    }
+
     private func close() { then {} }
 
     /// A choice: closes the sheet, then starts `work`.
@@ -172,7 +177,9 @@ struct TGMessageToolSheet: View {
                           submit: { conversation.formatLink(start: start, end: end, address: written) }, close: close) {
                 TGComposeField(label: store.t("Link"), text: $written, modern: modern, keyboard: .URL)
             }
-            .onAppear { written = "https://" }
+            .onAppear { written = argument("link", start, end) ?? "https://" }
+        case .formatDate(let start, let end):
+            TGFormatDateSheet(store: store, conversation: conversation, start: start, end: end, close: close)
         case .editPending(let pending):
             TGComposeForm(store: store, title: store.t("Editar"), action: store.t("Guardar"), modern: modern,
                           ready: !written.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -356,7 +363,10 @@ extension TGTheme {
         case "serif", "classic", "book", "new_york", "noto_serif", "handwriting": design = .serif
         default: return .monospacedSystemFont(ofSize: size, weight: .regular)
         }
-        let base = UIFont.systemFont(ofSize: size)
-        return base.fontDescriptor.withDesign(design).map { UIFont(descriptor: $0, size: size) } ?? base
+        let weight: UIFont.Weight = font == "light" ? .light : font == "medium" ? .medium : .regular
+        let base = UIFont.systemFont(ofSize: size, weight: weight)
+        var descriptor = base.fontDescriptor.withDesign(design) ?? base.fontDescriptor
+        if font == "handwriting" { descriptor = descriptor.withSymbolicTraits(.traitItalic) ?? descriptor }
+        return UIFont(descriptor: descriptor, size: size)
     }
 }

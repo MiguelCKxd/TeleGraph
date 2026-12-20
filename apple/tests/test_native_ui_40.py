@@ -494,7 +494,7 @@ class NativeTexts(TestCase):
         # Exact English spellings also used in these languages: cognates (e.g. French
         # "message"), units and established UI loanwords. A match in a different locale fails.
         identical = {
-            'es': 'Alias|Audio|Bot|Chat|Chats|Color|Error|Normal|Spoiler|Stickers|Web|%d chats|1 chat',
+            'es': 'Alias|Audio|Bot|Chat|Chats|Color|Error|Mono|Normal|Spoiler|Stickers|Web|%d chats|1 chat',
             'pl': 'Administrator|Album|Alias|Audio|Bot|Link|Menu|Offline|Online|Quiz|Spoiler|Status|Web|Emoji',
             'ca': 'Article|Articles|Bot|Color|Error|Format|Modern|Normal|Participants|Text|Web|Colors',
             'it': 'Account|Album|Alias|Audio|Bot|Cache|Chat|File|Menu|Privacy|Quiz|SD · Standard|Spoiler|Video|Volume (%)|Web|1 chat|Emoji',

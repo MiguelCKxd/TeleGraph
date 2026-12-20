@@ -619,6 +619,13 @@ struct TGModernChatListView: View {
     @Environment(\.layoutDirection) private var direction
     @Namespace private var tabs
 
+    @State private var storyPicker = false
+    private var header: TGListHeader {
+        TGListHeader(store: store, edit: { withAnimation(theme.spring) { editing = .active } },
+                     search: { searchPresented = true }, compose: compose, camera: { storyPicker = true }, push: push)
+    }
+    private var editingList: Bool { !archive && editing.isEditing }
+
     @State private var archiveQuery = ""
     @State private var searchRevision: Int?
     @StateObject private var history = TGChatHistory()
@@ -653,6 +660,9 @@ struct TGModernChatListView: View {
     private var showPins: Bool { store.listOptions.pinnedBackground && !searching && !searchPresented }
     private var listBody: some View {
         List {
+            if !searchPresented {
+                TGListSearchRow(prompt: store.t("Buscar"), query: query) { searchPresented = true }
+            }
             if showingHistory {
                 TGChatSearchHistory(store: store, history: history, scope: scope, choose: { value in
                     search(value); remember(value)
@@ -693,12 +703,22 @@ struct TGModernChatListView: View {
                             Button { store.showArchiveRow(false) } label: { Label(store.t("Hide archived chats"), systemImage: "eye.slash") }
                         }
                         .listRowBackground(showPins ? theme.pinnedFill : rowFill)
-                        .background { if showPins { TGPinMarker(edge: pinEdge) } }
+                        .background {
+                            if showPins {
+                                TGPinMarker(edge: pinEdge)
+                                TGPinStartMarker(edge: pinEdge.start)
+                            }
+                        }
                         .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 14))
                 }
                 let first = rows.first?.id
                 ForEach(rows) { chat in
                     row(chat)
+                        .background {
+                            if chat.id == first && chat.pinned && showPins && !showsArchiveRow {
+                                TGPinStartMarker(edge: pinEdge.start)
+                            }
+                        }
                         .onAppear { if chat.id == first { topShown = true; syncHold() } }
                         .onDisappear { if chat.id == first { topShown = false; syncHold() } }
                 }
@@ -712,9 +732,7 @@ struct TGModernChatListView: View {
                     }
                 }
                 .background {
-                    if !glassFolders || showPins {
-                        TGListSurface(edge: pinEdge, base: glassFolders ? .clear : rowFill, pins: showPins)
-                    }
+                    if !glassFolders { TGListSurface(edge: pinEdge, base: rowFill, pins: showPins) }
                 }
                 // 5.1: another folder starts at its top, not at the place the last one was scrolled to.
                 .background(TGScrollToTop(value: chats.folder))
@@ -729,7 +747,9 @@ struct TGModernChatListView: View {
         }
         .task(id: archive ? nil : chats.folder) { if !archive { await unjoined.load(store, chats: chats) } }
         .listStyle(.plain)
+        .listSectionSpacing(0)
         .scrollContentBackground(.hidden)
+        .background(alignment: .top) { if showPins { TGPinUnderlay(edge: pinEdge.start) } }
         .background { ZStack { theme.background; TGBackdrop(store: store) }.ignoresSafeArea() }
         .coordinateSpace(name: TGPinMarker.space)
         .overlay(alignment: .top) {
@@ -738,6 +758,8 @@ struct TGModernChatListView: View {
             }
         }
         .environment(\.editMode, $editing)
+        // The default List minimum (44 pt) would silently override a 70% row (39 pt).
+        .environment(\.defaultMinListRowHeight, 1)
         // A new folder replaces the rows at once; only a chat moving within the same folder animates.
         .transaction(value: chats.folder) { $0.animation = nil }
         // The first rows (launch, another account, the lock opening) appear in place instead of springing in.
@@ -762,9 +784,20 @@ struct TGModernChatListView: View {
         .toolbar { toolbar }
         .modifier(TGListNavigationSurface(theme: theme, pins: store.listOptions.pinnedBackground))
         .tint(theme.controlStrong)
-        .searchable(text: Binding(get: { query }, set: search), isPresented: $searchPresented,
-                    placement: .navigationBarDrawer(displayMode: .automatic), prompt: store.t("Buscar"))
-        .onSubmit(of: .search) { remember() }
+        .toolbar(searchPresented ? .hidden : .visible, for: .navigationBar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if searchPresented {
+                TGListSearchField(prompt: store.t("Buscar"), query: Binding(get: { query }, set: search),
+                                  submit: { remember() }, cancel: {
+                                      remember()
+                                      search("")
+                                      searchPresented = false
+                                  })
+                    .frame(height: 54)
+                    .padding(.horizontal, 8)
+                    .background(theme.background, ignoresSafeAreaEdges: .top)
+            }
+        }
         .onChange(of: searchPresented) { _, isPresented in
             if isPresented { searchRevision = store.revision } else { remember(); searchRevision = nil }
             if !archive, searchFocused != isPresented { searchFocused = isPresented }
@@ -793,6 +826,12 @@ struct TGModernChatListView: View {
         }
         // 5.1: the archive refreshes the archive (it refreshed the main list under it).
         .refreshable { if archive { await chats.loadArchived() } else { await chats.refresh() } }
+        .background {
+            if !archive && (header.left.contains(.camera) || header.right.contains(.camera)) {
+                TGListStoryPicker(store: store, presented: $storyPicker).id(store.revision)
+            }
+        }
+        .onChange(of: store.revision) { storyPicker = false }
         .task(id: showingHistory ? store.revision : nil) { await history.load(store, scope: scope, active: showingHistory) }
         .task { if archive { await chats.loadArchived() } }
         // 5.1: the archive is only forgotten when it leaves the path. Opening one of its chats covers it, and
@@ -901,11 +940,11 @@ struct TGModernChatListView: View {
         let fill = pinned ? theme.pinnedFill : rowFill
         let insets = EdgeInsets(top: room, leading: 16, bottom: room, trailing: 14)
         return Button {
-            if !chats.selection.isEmpty { chats.toggleSelection(chat.id) }
+            if editingList || !chats.selection.isEmpty { chats.toggleSelection(chat.id) }
             else if path.isEmpty || archive && path.count == 1 { remember(); opened = chat.id; path.append(.chat(chat)) }
         } label: {
             HStack {
-                if !chats.selection.isEmpty {
+                if editingList || !chats.selection.isEmpty {
                     Image(systemName: chats.selection.contains(chat.id) ? "checkmark.circle.fill" : "circle")
                         .transition(.move(edge: .leading).combined(with: .opacity))
                 }
@@ -1196,7 +1235,10 @@ struct TGModernChatListView: View {
     private var canReorder: Bool { rows.contains(where: \.pinned) && !searching }
 
     private func toggleEditing() {
-        withAnimation(theme.spring) { editing = editing.isEditing ? .inactive : .active }
+        withAnimation(theme.spring) {
+            if editingList { chats.selection.removeAll() }
+            editing = editing.isEditing ? .inactive : .active
+        }
     }
 
     /// The list's title («List title», «Title colour», «Title weight», «Header size») over the
@@ -1228,6 +1270,9 @@ struct TGModernChatListView: View {
     private var toolbar: some ToolbarContent {
         // «Header alignment»: centred in the bar, or at its start, on the same line as «Edit» and
         // before it, without a glass capsule of its own.
+        if !archive && !editingList && chats.selection.isEmpty && !header.left.isEmpty {
+            ToolbarItemGroup(placement: .topBarLeading) { TGHeaderButtons(header: header, leading: true) }
+        }
         if centred {
             ToolbarItem(placement: .principal) { heading }
         } else if #available(iOS 26, *) {
@@ -1250,7 +1295,12 @@ struct TGModernChatListView: View {
                     .font(theme.font(.body, bold: editing.isEditing))
             }
         }
-        if !archive && theme.presentation.primaryAction == "compose" {
+        if !archive && !editingList && chats.selection.isEmpty && !header.right.isEmpty {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                TGHeaderButtons(header: header, leading: false, limit: header.primaryCompose ? 1 : 2)
+            }
+        }
+        if !archive && header.primaryCompose {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { compose() } label: { Image(systemName: "square.and.pencil").accessibilityLabel(store.t("Nuevo chat")) }
             }
@@ -1421,7 +1471,7 @@ struct TGModernChatRow: View {
                                    online: theme.listActivity && chat.online, ring: ring)
                     .tgHeroSource(hero, chat.id)
             }
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: tags.isEmpty ? 3 * look.listScale : look.listScale) {
                 // 5.1: the name and the time on one baseline, whatever their sizes.
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     if chat.kind == "group" || chat.kind == "channel" {
@@ -1438,7 +1488,7 @@ struct TGModernChatRow: View {
                         TGVerificationIcon(store: store, id: id)
                             .padding(.trailing, 0)
                     }
-                    TGInlineLabel(store: store, text: chat.isSelf ? store.t("Saved Messages") : chat.name, emoji: chat.nameEmoji, status: chat.emojiStatus)
+                    TGInlineLabel(store: store, text: chat.isSelf ? store.t("Saved Messages") : chat.name, emoji: chat.nameEmoji, status: chat.emojiStatus, glyphSize: theme.em)
                         .font(look.nameFontSize > 0 ? theme.ems(1, px: look.nameFontSize) : theme.font(.body))
                         .fontWeight(TGTheme.weight(look.titleWeight))
                         .foregroundStyle(chat.isSelf ? theme.title : chat.kind == "secret" ? theme.secretGreen
@@ -1481,7 +1531,7 @@ struct TGModernChatRow: View {
     }
 
     /// 5.1.1: the counters and their marks grow and shrink with the row's text («Tamaño de los chats»).
-    private var badgeSide: CGFloat { min(max((22 * theme.listText).rounded(), 16), 32) }
+    private var badgeSide: CGFloat { min(max((22 * theme.listText).rounded(), 12), 32) }
 
     private var previewFont: Font { look.previewFontSize > 0 ? theme.ems(1, px: look.previewFontSize) : theme.font(.subheadline) }
 
@@ -1509,13 +1559,13 @@ struct TGModernChatRow: View {
             Text(doing ?? store.t("Typing…")).font(previewFont).foregroundStyle(theme.strong)
                 .transition(.opacity)
         } else if !chat.draft.isEmpty {
-            TGInlineLabel(store: store, text: chat.draft, emoji: chat.draftEmoji, prefix: Text(store.t("Draft") + ": ").foregroundStyle(theme.danger)).foregroundStyle(theme.secondary)
+            TGInlineLabel(store: store, text: chat.draft, emoji: chat.draftEmoji, prefix: Text(store.t("Draft") + ": ").foregroundStyle(theme.danger), glyphSize: theme.em * 15 / 17).foregroundStyle(theme.secondary)
                 .font(previewFont)
         } else {
             // 5.1: «Ana: …» in groups, as in Telegram.
             TGInlineLabel(store: store, text: chat.preview, emoji: chat.previewEmoji,
                           prefix: Text(chat.out && !chat.preview.isEmpty ? store.t("Tu") + ": " : chat.previewAuthor.map { $0 + ": " } ?? "")
-                              .foregroundStyle(theme.text))
+                              .foregroundStyle(theme.text), glyphSize: theme.em * 15 / 17)
                 .foregroundStyle(theme.secondary)
                 .font(previewFont)
         }

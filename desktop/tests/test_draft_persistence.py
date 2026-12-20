@@ -122,13 +122,23 @@ class CloudDraftTests(unittest.IsolatedAsyncioTestCase):
         self.manager.persist_async = Mock()
         self.manager.pull(force=True)
         coroutine, loaded, failed = self.app.worker.submit.call_args.args
-        return await coroutine, loaded
+        async def apply_snapshot(snapshot):
+            loaded(snapshot)
+            # The real worker also runs the disk flush queued by loaded().
+            # Drain it here and check persistence after reopening the store.
+            self.assertEqual(self.app.worker.submit.call_count, 2)
+            flush, success, _ = self.app.worker.submit.call_args.args
+            success(await flush)
+            return DraftStore(self.temp.name)
+        return await coroutine, apply_snapshot
 
     async def test_complete_snapshot_clears_missing_server_draft_but_keeps_pending_local(self):
         self.manager.store.put('account', 42, {'text': 'deleted on phone'}, pending=False)
         self.manager.store.put('account', 43, {'text': 'new offline edit'}, pending=True)
         records, loaded = await self.prepare_pull({})
-        loaded(records)
+        restored = await loaded(records)
+        self.assertIsNone(restored.get('account', 42))
+        self.assertEqual(restored.get('account', 43)['text'], 'new offline edit')
         self.assertIsNone(self.manager.store.get('account', 42))
         self.assertEqual(self.app.drafts[42][0], '')
         self.assertEqual(self.manager.store.get('account', 43)['text'], 'new offline edit')
@@ -136,7 +146,8 @@ class CloudDraftTests(unittest.IsolatedAsyncioTestCase):
     async def test_push_that_arrives_during_snapshot_wins_over_old_snapshot(self):
         records, loaded = await self.prepare_pull({42: {'text': 'older snapshot'}})
         self.manager.remote('account', 42, {'text': 'newer push'})
-        loaded(records)
+        restored = await loaded(records)
+        self.assertEqual(restored.get('account', 42)['text'], 'newer push')
         self.assertEqual(self.app.drafts[42][0], 'newer push')
         self.assertEqual(self.manager.store.get('account', 42)['text'], 'newer push')
 
@@ -232,7 +243,8 @@ class CloudDraftTests(unittest.IsolatedAsyncioTestCase):
     async def test_pull_preserves_local_draft_with_attachments(self):
         self.manager.store.put('account', 42, {'text': 'attachment draft', 'files': ['photo.png']}, pending=False)
         records, loaded = await self.prepare_pull({})
-        loaded(records)
+        restored = await loaded(records)
+        self.assertEqual(restored.get('account', 42)['files'], ['photo.png'])
         record = self.manager.store.get('account', 42)
         self.assertIsNotNone(record)
         self.assertEqual(record['files'], ['photo.png'])

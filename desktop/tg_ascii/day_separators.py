@@ -37,30 +37,31 @@ def message_day(message):
         return None
 
 
-def day_label(day, today=None, language=None):
+def day_label(day, today=None, language=None, *, absolute=False):
     if not isinstance(day, Date):
         return ''
     today = today or datetime.now().astimezone().date()
-    if day == today:
+    if not absolute and day == today:
         return tr('Today')
-    if day == today - timedelta(days=1):
+    if not absolute and day == today - timedelta(days=1):
         return tr('Yesterday')
     language = language or get_language()
+    short = not absolute and day.year == today.year
     months = MONTHS.get(language)
     if months is None:
-        return day.isoformat() if day.year != today.year else f'{day.day:02d}/{day.month:02d}'
+        return f'{day.day:02d}/{day.month:02d}' if short else day.isoformat()
     month = months[day.month - 1]
     if language == 'en':
         text = f'{month} {day.day}'
-        return text if day.year == today.year else f'{text}, {day.year}'
+        return text if short else f'{text}, {day.year}'
     if language in ('ca', 'ca-valencia'):
         text = f'{day.day} {month}'
-        return text if day.year == today.year else f'{text} de {day.year}'
+        return text if short else f'{text} de {day.year}'
     if language in ('es', 'es-419'):
         text = f'{day.day} de {month}'
-        return text if day.year == today.year else f'{text} de {day.year}'
+        return text if short else f'{text} de {day.year}'
     text = f'{day.day} {month}'
-    return text if day.year == today.year else f'{text} {day.year}'
+    return text if short else f'{text} {day.year}'
 
 
 def day_headers(messages, today=None):

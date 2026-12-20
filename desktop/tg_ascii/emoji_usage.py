@@ -68,6 +68,12 @@ def _save(backend, data):
         pass
 
 
+def clear(backend):
+    """Forget locally ranked emoji for this account, preserving Telegram reactions."""
+    backend._emoji_usage = {}
+    _save(backend, {})
+
+
 def score(entry, now=None):
     count, last = entry
     age = max(0.0, (now or time.time()) - last)

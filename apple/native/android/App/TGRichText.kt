@@ -85,7 +85,7 @@ data class TGTextLink(val kind: Kind, val target: String) {
 }
 
 /** A stretch of a text with one formatting (app.js formatText's parts); [link]: where a tap on it goes. */
-data class TGTextRun(val start: Int, val end: Int, val styles: Set<String> = emptySet(), val link: TGTextLink? = null) {
+data class TGTextRun(val start: Int, val end: Int, val styles: Set<String> = emptySet(), val link: TGTextLink? = null, val date: String? = null, val blockCode: Boolean = false) {
     val spoiler: Boolean get() = "spoiler" in styles
 }
 
@@ -93,7 +93,7 @@ data class TGTextRun(val start: Int, val end: Int, val styles: Set<String> = emp
  *  with a tap). */
 data class TGTextBlock(val start: Int, val end: Int, val runs: List<TGTextRun>, val quote: Boolean = false, val collapsed: Boolean = false) {
     /** Nothing to draw but the words: the plain text's own view will do. */
-    val plain: Boolean get() = !quote && runs.all { it.styles.isEmpty() && it.link == null }
+    val plain: Boolean get() = !quote && runs.all { it.styles.isEmpty() && it.link == null && it.date == null && !it.blockCode }
 }
 
 object TGRichText {
@@ -141,6 +141,7 @@ object TGRichText {
             if (span.end in start..end) cuts += span.end
         }
         for ((range, _) in found) {
+            if (spans.any { it.style in setOf("date", "pre") && it.start <= range.last && it.end > range.first }) continue
             if (range.first in start..end) cuts += range.first
             if (range.last + 1 in start..end) cuts += range.last + 1
         }
@@ -157,7 +158,9 @@ object TGRichText {
                 formatted != null -> TGTextLink.browserUrl(formatted.argument)?.let { TGTextLink(TGTextLink.Kind.WEB, it) }
                 else -> found.firstOrNull { (range, _) -> range.first <= a && range.last + 1 >= b }?.second
             }
-            TGTextRun(a, b, styles, link)
+            val date = covering.firstOrNull { it.style == "date" }?.argument
+            val pre = covering.any { it.style == "pre" }
+            TGTextRun(a, b, if (pre) styles + "code" else styles, link.takeUnless { pre || date != null }, date, pre)
         }
     }
 }
@@ -167,9 +170,9 @@ object TGRichText {
 data class TGDraftFormat(val start: Int, val end: Int, val style: String, val argument: String = "", val text: String) {
     companion object {
         /** The composer's styles and their names (app.js FORMAT_BUTTONS), then «Clear formatting». */
-        val STYLES = listOf("bold" to "Bold", "italic" to "Italic", "underline" to "Underline", "strike" to "Strikethrough",
-            "spoiler" to "Spoiler", "code" to "Monospace", "link" to "Link", "quote" to "Quote",
-            "collapsed_quote" to "Collapsed quote", "clear" to "Clear formatting")
+        val STYLES = listOf("quote" to "Quote", "spoiler" to "Spoiler", "bold" to "Bold", "italic" to "Italic",
+            "code" to "Mono", "link" to "Link", "date" to "Date", "strike" to "Strikethrough",
+            "underline" to "Underline", "pre" to "Code", "collapsed_quote" to "Collapsed quote", "clear" to "Clear formatting")
         /** What a link's address may be (app.js applyFormat). */
         val ADDRESS = Regex("^(https?|tg)://\\S+$", RegexOption.IGNORE_CASE)
 
@@ -177,6 +180,9 @@ data class TGDraftFormat(val start: Int, val end: Int, val style: String, val ar
         fun applied(list: List<TGDraftFormat>, text: String, start: Int, end: Int, style: String, argument: String = ""): List<TGDraftFormat> {
             if (start < 0 || end > text.length || start >= end) return list
             val same = list.indexOfFirst { it.start == start && it.end == end && it.style == style }
+            if (same >= 0 && list[same].argument != argument) {
+                return list.mapIndexed { i, span -> if (i == same) span.copy(argument = argument) else span }
+            }
             return if (same >= 0) list.filterIndexed { index, _ -> index != same }
             else list + TGDraftFormat(start, end, style, argument, text.substring(start, end))
         }

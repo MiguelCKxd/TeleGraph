@@ -1,4 +1,6 @@
 """Telegram entities, translation and AI. No third-party AI services or auto-send."""
+from datetime import datetime, timezone
+import time
 from urllib.parse import urlsplit
 from telethon import functions, types
 from .i18n import tr
@@ -9,8 +11,26 @@ from .media_quality import photo_paths, is_photo_path, is_video_path, is_media_p
 STYLES = {'bold': types.MessageEntityBold, 'italic': types.MessageEntityItalic,
           'underline': types.MessageEntityUnderline, 'strike': types.MessageEntityStrike,
           'spoiler': types.MessageEntitySpoiler, 'code': types.MessageEntityCode,
+          'date': types.MessageEntityFormattedDate, 'pre': types.MessageEntityPre,
           'link': types.MessageEntityTextUrl, 'quote': types.MessageEntityBlockquote,
           'collapsed_quote': types.MessageEntityBlockquote}
+
+
+DATE_FLAGS = ('relative', 'short_time', 'long_time', 'short_date', 'long_date', 'day_of_week')
+
+
+def formatted_date(offset, length, argument):
+    stamp, separator, raw = str(argument).partition(':')
+    if not stamp.isascii() or not stamp.isdecimal() or len(stamp) > 10 or (
+            separator and (not raw.isascii() or not raw.isdecimal() or len(raw) > 2)):
+        raise ValueError(tr('Invalid text formatting.'))
+    flags = int(raw or 0)
+    if (int(stamp) > min(2 ** 31 - 1, time.time() + 1098 * 86400) or flags > 63
+            or flags & 1 and flags != 1 or flags & 6 == 6 or flags & 24 == 24
+            or length > (31 if flags else 127)):
+        raise ValueError(tr('Invalid text formatting.'))
+    options = {name: True for bit, name in enumerate(DATE_FLAGS) if flags & (1 << bit)}
+    return types.MessageEntityFormattedDate(offset, length, datetime.fromtimestamp(int(stamp), timezone.utc), **options)
 
 
 def formatted_entities(text, spans=(), emojis=()):
@@ -24,15 +44,23 @@ def formatted_entities(text, spans=(), emojis=()):
         for a, b, previous in ranges:
             overlaps = start < b and end > a
             nested = start <= a and end >= b or a <= start and b >= end
-            if overlaps and (not nested or style == 'code' or previous == 'code' or style == previous == 'link'
+            if overlaps and (not nested or style in ('code', 'pre', 'date') or previous in ('code', 'pre', 'date')
+                             or style == previous == 'link'
                              or style in ('quote','collapsed_quote') and previous in ('quote','collapsed_quote')):
                 raise ValueError(tr('Remove overlapping formatting first.'))
-        if style == 'code' and any(start < b and end > a for a, b, _, _ in emojis):
+        if style in ('code', 'pre', 'date') and any(start < b and end > a for a, b, _, _ in emojis):
             raise ValueError(tr('Remove overlapping formatting first.'))
         offset = len(text[:start].encode('utf-16-le')) // 2
         length = len(text[start:end].encode('utf-16-le')) // 2
         if style in ('quote','collapsed_quote'):
             entities.append(types.MessageEntityBlockquote(offset,length,collapsed=style=='collapsed_quote'))
+        elif style == 'date':
+            entities.append(formatted_date(offset, length, argument))
+        elif style == 'pre':
+            language = str(argument or '').strip()
+            if any(c.isspace() for c in language):
+                language = ''
+            entities.append(types.MessageEntityPre(offset, length, language[:32]))
         else:entities.append(STYLES[style](offset, length, argument) if style == 'link' else STYLES[style](offset, length))
         ranges.append((start, end, style))
     return sorted(entities, key=lambda e: (e.offset, -e.length))
@@ -53,6 +81,15 @@ def entity_spans(text, entities):
             emojis.append((start, end, entity.document_id, text[start:end]))
         if isinstance(entity,types.MessageEntityBlockquote):
             spans.append((start,end,'collapsed_quote' if entity.collapsed else 'quote',''))
+            continue
+        if isinstance(entity, types.MessageEntityPre):
+            spans.append((start, end, 'pre', entity.language or ''))
+            continue
+        if isinstance(entity, types.MessageEntityFormattedDate):
+            if entity.date is not None:
+                stamp = int(entity.date.timestamp()) if isinstance(entity.date, datetime) else int(entity.date)
+                flags = sum(1 << bit for bit, name in enumerate(DATE_FLAGS) if getattr(entity, name, False))
+                spans.append((start, end, 'date', f'{stamp}:{flags}' if flags else str(stamp)))
             continue
         for style, cls in STYLES.items():
             if isinstance(entity, cls): spans.append((start, end, style, getattr(entity, 'url', '')))
