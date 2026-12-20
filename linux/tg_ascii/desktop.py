@@ -322,7 +322,7 @@ class Desktop(DesktopFeatures):
     def configure_style(self):
         global FONT, BG, PANEL, GREEN, MUTED, LINE
         from .themes import set_palette
-        from .appearance import app_palette,configure_shapes
+        from .appearance import app_palette,configure_shapes,local_gradients
         colors = app_palette(self.preferences.values)
         set_palette(colors)
         BG, PANEL, GREEN, MUTED, LINE = [colors[k] for k in ("bg", "panel", "text", "muted", "line")]
@@ -343,10 +343,11 @@ class Desktop(DesktopFeatures):
         style.configure('TLabel', background=BG, foreground=GREEN)
         style.configure('Muted.TLabel', foreground=MUTED)
         style.configure('Title.TLabel', font=(FONT[0], 22, 'bold'), foreground=self.preferences.values.get('title_color') or GREEN)
-        style.configure('TButton', background=PANEL, foreground=GREEN,
+        accent = local_gradients(self.preferences.values).get('accent')
+        style.configure('TButton', background=PANEL, foreground=accent['ink'] if accent else GREEN,
                         bordercolor=LINE, focuscolor=GREEN, padding=(7, 4))
         style.map('TButton', background=[('active', colors['selected']), ('disabled', BG)],
-                  foreground=[('disabled', '#496652')])
+                  foreground=[('disabled', accent['ink'] if accent else '#496652')])
         style.configure('TEntry', fieldbackground=PANEL, foreground=GREEN,
                         insertcolor=GREEN, bordercolor=LINE, padding=5)
         style.configure('TCombobox', fieldbackground=PANEL, foreground=GREEN, padding=4)
@@ -368,6 +369,8 @@ class Desktop(DesktopFeatures):
                         bordercolor=BG, arrowcolor=GREEN)
         style.configure('TProgressbar', background=GREEN, troughcolor=PANEL)
         configure_shapes(style_root,style,self.preferences.values,colors)
+        from .chat_separators import configure_chat_separators
+        configure_chat_separators(style_root, style, self.preferences.values, PANEL)
 
     def pump(self):
         if self.closed:
@@ -725,7 +728,8 @@ class Desktop(DesktopFeatures):
             remember_pane_share(self, panes)
             sidebar = ttk.Frame(panes, width=280)
             panes.add(sidebar, weight=1)
-            ttk.Label(sidebar, text=tr('Buscar chats'), style='Muted.TLabel').pack(anchor='w', pady=(0, 3))
+            from .desktop_list_heading import ListHeading
+            self.list_heading = ListHeading(self, sidebar)
             self.search = tk.StringVar()
             from .native_emoji import search_entry
             search_entry(sidebar,self,self.search)
@@ -959,11 +963,16 @@ class Desktop(DesktopFeatures):
     def render_chats(self):
         if getattr(self, '_chat_only', False):
             return
+        heading = getattr(self, 'list_heading', None)
+        if heading is not None:
+            heading.refresh()
         from .offline_store import schedule_save
         schedule_save(self)  # 1.5.3: at most one background save every few seconds.
         term = self.search.get().casefold()
         rows=[]
         self._chat_by_id={chat.id:chat for chat in self.chats}
+        if hasattr(self, 'reaction_nav'):
+            self.reaction_nav.sync()
         archive_view = bool(getattr(self, 'archive_view', False))
         folder = None if archive_view else self.selected_folder()
         compiled=compile_folder(folder)
@@ -990,6 +999,8 @@ class Desktop(DesktopFeatures):
             if term and term not in chat.name.casefold() and term not in single_line(chat.name).casefold():
                 continue
             badge = f' [{chat.unread}]' if chat.unread else ''
+            if getattr(chat, 'unread_reactions', 0):
+                badge += f' ♡{chat.unread_reactions}'
             if self.drafts.get(chat.id, ('', None))[0]:
                 from .interface_layout import caption
                 badge += caption(' [Draft]', ' [Borrador]')
@@ -1411,6 +1422,8 @@ class Desktop(DesktopFeatures):
             sync_greeting(self)
         from .desktop_forums import sync_pane
         sync_pane(self)
+        if hasattr(self, 'reaction_nav'):
+            self.reaction_nav.sync()
         from .rtl_ui import align_message
         spacing=self.preferences.values.get('message_line_spacing',0)
         # Setting a line option re-measures the whole Text: only when it changes.
@@ -1613,8 +1626,9 @@ class Desktop(DesktopFeatures):
             return
         from .attachments import paths_in
         paths=paths_in(path)
-        from .attachments import photo_quality_for
-        quality=photo_quality_for(self) if paths else None
+        from .attachments import photo_quality_for, video_options
+        quality=photo_quality_for(self, paths) if paths else None
+        video = video_options(self, paths) if paths and quality != "original" else {}
         from .attachments import attachments_allowed
         if paths and not attachments_allowed(self,paths):return
         if getattr(self, 'outbox', None) is not None:
@@ -1630,14 +1644,14 @@ class Desktop(DesktopFeatures):
                 if value != self.progress_value:
                     self.progress_value = value
                     self.worker.events.put((self.upload_progress, value))
-            operation = self.service.backend.send_batch(chat_id,paths,text,format_spans,custom_spans,progress,reply_to=getattr(self,'reply_drafts',{}).get((self.ui_account,chat_id)),silent=silent,schedule=schedule,photo_quality=quality) if len(paths)>1 else self.service.backend.send_custom(chat_id, text, custom_spans, path, progress) if custom_spans else self.service.backend.send_attachment(chat_id, path, progress, caption=text)
+            operation = self.service.backend.send_batch(chat_id,paths,text,format_spans,custom_spans,progress,reply_to=getattr(self,'reply_drafts',{}).get((self.ui_account,chat_id)),silent=silent,schedule=schedule,photo_quality=quality,**video) if len(paths)>1 else self.service.backend.send_custom(chat_id, text, custom_spans, path, progress) if custom_spans else self.service.backend.send_attachment(chat_id, path, progress, caption=text)
         else:
             operation = self.service.backend.send_custom(chat_id, text, custom_spans) if custom_spans else self.service.backend.send(chat_id, text)
         reply_to = getattr(self, 'reply_drafts', {}).get((getattr(self, 'ui_account', None), chat_id))
         photo = len(paths)==1 and paths[0].suffix.lower() in ('.jpg','.jpeg','.png','.webp')
-        if len(paths)<=1 and (format_spans or reply_to or photo or silent or schedule) and not self.demo:
+        if len(paths)<=1 and (format_spans or reply_to or photo or video or silent or schedule) and not self.demo:
             operation.close()
-            operation = self.service.backend.send_formatted(chat_id, text, format_spans, custom_spans, path, progress if path else None, reply_to=reply_to, as_photo=bool(photo), silent=silent, schedule=schedule,photo_quality=quality)
+            operation = self.service.backend.send_formatted(chat_id, text, format_spans, custom_spans, path, progress if path else None, reply_to=reply_to, as_photo=bool(photo), silent=silent, schedule=schedule,photo_quality=quality,**video)
         def done(message):
             if getattr(self,'ui_account',None)!=account:
                 self.progress.pack_forget();return
@@ -1672,13 +1686,13 @@ class Desktop(DesktopFeatures):
 
     def queue_send(self, account, chat_id, text, paths, format_spans, custom_spans, silent=False, schedule=None):
         from .outbox import Pending
-        from .attachments import photo_quality_for
+        from .attachments import photo_quality_for, video_options
         reply_to = getattr(self, 'reply_drafts', {}).get((account, chat_id))
         item = Pending(account=account, peer=chat_id, text=text, paths=[str(value) for value in paths],
                        format_spans=[list(span) for span in format_spans],
                        custom_spans=[list(span) for span in custom_spans], reply_to=reply_to,
                        silent=bool(silent), schedule=schedule.isoformat() if schedule is not None else None,
-                       photo_quality=photo_quality_for(self) if paths else None)
+                       photo_quality=photo_quality_for(self, paths) if paths else None, **video_options(self, paths))
         try:
             self.outbox.add(item, require_persistence=True)
         except (OSError, TypeError, ValueError) as exc:

@@ -68,6 +68,14 @@ class TGForums(private val store: TGStore, private val scope: CoroutineScope) {
 
     private fun next(page: JSONObject?): Any? = page?.opt("next_cursor")?.takeIf { it != JSONObject.NULL }
 
+    internal fun reactionCount(peer: Long, topic: Long, count: Int) {
+        mutable.update { old ->
+            if (old.peer != peer) old else old.copy(topics = old.topics?.map {
+                if (it.id == topic) it.copy(reactions = count) else it
+            })
+        }
+    }
+
     fun remember(peer: Long) = mutable.update { it.copy(known = it.known + peer) }
 
     /** Follows the shell: another account, the lock or signing out empties everything. */

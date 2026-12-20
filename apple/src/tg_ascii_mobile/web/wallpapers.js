@@ -10,15 +10,17 @@ function resolveChatBackdrop(peer) {
   const look = state.appearance || {}, choices = look.chat_wallpapers || {};
   const key = String(peer), local = choices[key];
   const legacy = look.chats?.[key];
-  let chosen = local || choices.all;
+  let chosen = local;
   const follow = local ? !!local.sync : !legacy && choices._follow;
-  if (follow && state.account && state.connection === 'online') {
+  if (follow && state.account) {
     const account = state.account, cacheKey = account + '/' + key;
     let entry = remoteWallpapers.get(cacheKey);
-    if (!entry || entry.until < Date.now()) {
+    if (state.connection === 'online' && (!entry || entry.until < Date.now())) {
       entry = {until: Date.now() + 60000, result: entry?.result};
       remoteWallpapers.set(cacheKey, entry);
-      api('remote_chat_wallpaper', {account, peer}).then(result => {
+      const revision = state.accountRevision;
+      api('remote_chat_wallpaper', {account, peer, themes:true}).then(result => {
+        if (state.accountRevision !== revision) return;
         if (state.account !== account || state.locked || remoteWallpapers.get(cacheKey) !== entry) return;
         entry.result = result;
         for (const node of document.querySelectorAll('[data-wallpaper-peer]')) {
@@ -26,11 +28,18 @@ function resolveChatBackdrop(peer) {
         }
       }).catch(() => { entry.until = Date.now() + 10000; });
     }
-    if (entry.result !== undefined) chosen = entry.result || choices.all;
+    // Retain Telegram's last rendered wallpaper while offline or reconnecting.
+    if (entry?.result !== undefined) chosen = entry.result;
   }
   if (!local && legacy) return {background: backdrop(legacy === 'interface' ? look.background : legacy)};
   if (chosen?.interface) return {background: backdrop(look.background)};
-  if (!chosen?.file) return {background: ''};
+  const mode = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+  const theme = look.chat_themes?.[key]?.[mode], all = look.chat_themes?.all?.[mode];
+  if (!chosen?.file) {
+    // Match the native precedence: photo > peer theme > global photo > global theme.
+    chosen = [theme, choices.all, all, (!theme && !all) ? choices.fallback : null].find(item => item?.file);
+  }
+  if (!chosen?.file) return {background:tgChatThemes.background(theme || all)};
   const url = wallpaperUrl(chosen.file);
   return {background: 'url("' + url + '")', motion: chosen.motion};
 }
@@ -39,7 +48,8 @@ function paintChatWallpaper(node, peer) {
   const look = resolveChatBackdrop(peer);
   node.dataset.wallpaperPeer = String(peer);
   node.style.backgroundImage = look.background;
-  node.classList.toggle('moving-wallpaper', !!look.motion);
+  tgChatThemes.paint(node, peer);
+  node.classList.toggle('moving-wallpaper', !!look.motion && !state.settings?.reduce_animations);
   if (!node.dataset.wallpaperAttached) {
     node.dataset.wallpaperAttached = '1';
     node.addEventListener('pointermove', event => {
@@ -89,6 +99,9 @@ function openWallpaperMenu(chat) {
     [t('Color / gradient'), () => edit('fill')],
     [t('Telegram backgrounds'), gallery],
   ];
+  if (!chat || (!chat.self && chat.kind !== 'secret')) {
+    actions.push([t('Telegram chat themes'), () => { if (alive()) tgChatThemes.open(chat); }]);
+  }
   if (current?.source) actions.unshift([t('Preview and edit'), async () => {
     let record = {};
     if (current.source === 'gallery') {

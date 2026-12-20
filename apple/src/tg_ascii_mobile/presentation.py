@@ -3,10 +3,11 @@ import re
 
 DEFAULTS = {
     'controls': 'brackets', 'navigation': 'menu', 'header_alignment': 'left',
-    'separators': 'dashed', 'separator_inset': 0, 'row_height': 0,
+    'separators': 'dashed', 'separator_inset': 0, 'separator_intensity': 10, 'row_height': 0,
     'avatar_size': 0, 'title_weight': 700, 'title_color': '', 'secondary_color': '',
     'panel_color': '', 'separator_color': '', 'badge_color': '', 'control_color': '',
     'show_online': True, 'private_sender_names': True, 'bubble_border': True,
+    'list_title_mode': 'app', 'list_status': True,
     'bubble_width': 88, 'list_title': '', 'primary_action': 'menu', 'text_decoration': True,
     'message_font_size': 0, 'header_font_size': 0, 'name_font_size': 0,
     'preview_font_size': 0, 'metadata_font_size': 0, 'message_line_height': 0,
@@ -20,8 +21,10 @@ DEFAULTS = {
     # 5.1.1 (2): the «Archivados» row over the chat list; hidden from its menu, as in Telegram, and back from the list's.
     'archive_row': True,
     # 5.2: preserve the old bar and the list's own surface unless explicitly requested.
+    'chat_top_gradient': False,
     'top_gradient': False, 'pinned_background': False, 'telegram_blur': False, 'peer_colors': True,
     'tab_overflow': 'custom', 'header_left': '', 'header_right': '',
+    'default_photo_quality': 'sd', 'default_video_quality': 'original',
     'format_position': 'below', 'format_visibility': 'selection',
     'large_emoji': True, 'suggest_animated_emoji': True, 'sticker_suggestions': 'all',
     'dynamic_pack_order': False,
@@ -33,15 +36,18 @@ DEFAULTS = {
 }
 CHOICES = {'controls': ('brackets', 'plain', 'icons'), 'navigation': ('menu', 'tabs'),
            'header_alignment': ('left', 'center'), 'separators': ('dashed', 'solid', 'none'),
+           'list_title_mode': ('app', 'chats', 'account', 'custom'),
            'primary_action': ('menu', 'compose'),
            'bubble_alignment': ('direction', 'start', 'end', 'center'),
            'tab_overflow': ('custom', 'more'),
+           'default_photo_quality': ('sd', 'hd', 'original'),
+           'default_video_quality': ('original', '480', '720', '1080'),
            'format_position': ('menu', 'above', 'below'),
            'format_visibility': ('always', 'keyboard', 'typing', 'selection'),
            'sticker_suggestions': ('all', 'installed', 'none'),
            'tab_style': ('current', 'telegram', 'custom'),
            'margin_bands': ('none', 'top', 'bottom', 'both')}
-RANGES = {'separator_inset': (0, 160), 'row_height': (0, 160), 'avatar_size': (0, 96),
+RANGES = {'separator_inset': (0, 160), 'separator_intensity': (0, 100), 'row_height': (0, 160), 'avatar_size': (0, 96),
           'title_weight': (400, 800), 'bubble_width': (50, 100),
           'message_gap': (0, 48), 'message_padding_x': (0, 40), 'message_padding_y': (0, 32),
           'button_height': (44, 80), 'preview_lines': (1, 4), 'list_avatar_size': (70, 150)}
@@ -99,6 +105,10 @@ def validated(value):
             used.update(result[key].split(','))
     if isinstance(source.get('list_title'), str):
         result['list_title'] = ' '.join(source['list_title'].split())[:80]
+        # Before 5.3 a nonempty string was the whole choice. Keep the text even
+        # while another title is selected, so switching back never erases it.
+        if result['list_title'] and 'list_title_mode' not in source:
+            result['list_title_mode'] = 'custom'
     for key, choices in CHOICES.items():
         if source.get(key) in choices:
             result[key] = source[key]
@@ -117,6 +127,9 @@ def validated(value):
             color = source.get(key)
             if isinstance(color, str) and re.fullmatch(r'#[0-9a-fA-F]{6}', color):
                 result[key] = color.lower()
+    # Up through 5.2.1 custom separator colours were opaque.
+    if 'separator_intensity' not in source and result['separator_color']:
+        result['separator_intensity'] = 100
     # 5.1.1: «Lista de chats compacta» became «Tamaño de los chats»: a compact list kept from 5.0.1.1 is the
     # smaller size, and the old switch stays off so the size alone decides.
     result['list_size'] = list_size(source)

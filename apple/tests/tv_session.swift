@@ -90,6 +90,16 @@ extension Television {
         precondition(focused() == .message("uno", 1) && controller.tableView.visibleCells.first(where: \.isFocused) === cell,
                      "An update from the iPhone keeps the focused message")
         precondition(controller.title == "QA 2 bis", "The open chat's title follows the iPhone")
+        // A remote jump crosses a full page, including duplicate text, and skips phone actions.
+        controller.receiveSharedChat(SharedChat(id: 2, topic_id: nil, title: "QA 2",
+                                                messages: Array(repeating: "uno", count: 50), appearance: nil,
+                                                export_token: UUID()))
+        controller.jumpToMessage(last: true, in: "2/")
+        try await wait { focused() == .message("uno", 49) }
+        controller.jumpToMessage(last: false, in: "2/")
+        try await wait { focused() == .message("uno", 0) }
+        controller.jumpToMessage(last: true, in: "1/")
+        precondition(focused() == .message("uno", 0), "A stale action cannot navigate a different chat")
         controller.goBack()
         try await wait { focused() == .shared("2/") }
         controller.remove("2/")
@@ -234,13 +244,13 @@ extension Television {
         precondition(controller.selectionGeneration != generation, "Old endpoint must be invalidated")
         precondition(controller.chats.isEmpty && controller.selected == nil, "Clear releases shared messages")
         precondition(controller.connection == nil, "Clear disconnects")
-        let result = ["passed": 31, "large_emoji_sizing": true, "large_emoji_preference": true,
+        let result = ["passed": 34, "shared_history_jumps": true, "large_emoji_sizing": true, "large_emoji_preference": true,
                       "duplex_actions_on_loopback": true, "appearance_restored_on_new_controller": true,
                       "platform": "tvOS Simulator", "real_device_pairing": false] as [String: Any]
         let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("tv-session-result.json")
         try JSONSerialization.data(withJSONObject: result, options: .prettyPrinted).write(to: file, options: .atomic)
-        print("TeleGraph TV lifecycle: 31 checks passed")
+        print("TeleGraph TV lifecycle: 34 checks passed")
     }
 }
 

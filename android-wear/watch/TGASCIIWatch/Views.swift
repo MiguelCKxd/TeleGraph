@@ -34,11 +34,20 @@ struct ChatListView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
                             Text(chat.name).font(Theme.mono(14, bold: true)).foregroundStyle(Theme.strong).lineLimit(1)
-                            if chat.unread > 0 {
+                            if let label = chat.unreadLabel {
                                 Spacer(minLength: 2)
-                                Text("\(chat.unread)").font(Theme.mono(11, bold: true))
-                                    .foregroundStyle(Theme.background).padding(.horizontal, 4).background(Theme.text)
+                                Text(label).font(Theme.mono(11, bold: true)).lineLimit(1)
+                                    .minimumScaleFactor(0.75).layoutPriority(1)
+                                    .foregroundStyle(Theme.accentPaint?.foreground ?? Theme.background)
+                                    .padding(.horizontal, 4)
+                                    .background {
+                                        if let paint = Theme.accentPaint { paint.style } else { Theme.text }
+                                    }
                             }
+                        }
+                        if !chat.badges.caption.isEmpty {
+                            Text(chat.badges.caption).font(Theme.mono(11, bold: true))
+                                .foregroundStyle(Theme.strong).privacySensitive()
                         }
                         if let audience = chat.audience {
                             Text(audience).font(Theme.mono(10)).foregroundStyle(Theme.muted).privacySensitive()
@@ -50,7 +59,7 @@ struct ChatListView: View {
                     }
                     // 5.1: VoiceOver says what the number is.
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel([chat.name, chat.audience ?? "", chat.unread > 0 ? "\(chat.unread) " + L("sin leer", "unread") : "", chat.preview]
+                    .accessibilityLabel([chat.name, chat.audience ?? "", chat.spokenUnread, chat.badges.spoken, chat.preview]
                         .filter { !$0.isEmpty }.joined(separator: ", "))
                 }
                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
@@ -196,6 +205,10 @@ struct WatchTopicsView: View {
                     VStack(alignment: .leading) {
                         Text(topic.title)
                         if topic.unread_count > 0 { Text("\(topic.unread_count) " + L("sin leer", "unread")).font(.caption2) }
+                        if !topic.badges.caption.isEmpty {
+                            Text(topic.badges.caption).font(.caption2).privacySensitive()
+                                .accessibilityLabel(topic.badges.spoken)
+                        }
                         if topic.closed { Text(L("Tema cerrado", "Closed topic")).font(.caption2) }
                     }
                 }
@@ -394,6 +407,8 @@ struct ChatView: View {
                     let group = chat.kind == "group" && !message.out
                     let size = appearance.look.large_emoji != false && translations[String(message.id)] == nil
                         ? message.emojiSize : nil
+                    let bubble = appearance.look.bubbles && size == nil && message.preview_kind != "sticker"
+                    let paint = bubble ? appearance.look.gradients?[message.out ? "bubble_out" : "bubble_in"] : nil
                     let clock = message.clock(seconds: appearance.look.show_seconds)
                     let first = !group || !message.joins(index > 0 ? messages[index - 1] : nil)
                     let last = group && (index == messages.count - 1 || !messages[index + 1].joins(message))
@@ -405,47 +420,48 @@ struct ChatView: View {
                     }
                     VStack(alignment: .leading, spacing: 1) {
                         if first {
-                            Text(message.sender).font(Theme.mono(10, bold: group)).foregroundStyle(Theme.muted)
+                            Text(message.sender).font(Theme.mono(10, bold: group)).foregroundStyle(paint?.foreground ?? Theme.muted)
                         }
                         if !appearance.look.bubbles { Text(clock).font(Theme.mono(9)).foregroundStyle(Theme.muted) }
                         if !isSecret, appearance.look.photo_previews != false, message.preview_kind != nil {
                             WatchMessagePreview(chat: chat, message: message).id(message.edited_at)
                         }
                         Text(translations[String(message.id)] ?? message.text)
-                            .font(size.map { .system(size: $0) } ?? Theme.mono(13)).foregroundStyle(message.out ? Theme.strong : Theme.text)
+                            .font(size.map { .system(size: $0) } ?? Theme.mono(13)).foregroundStyle(paint?.foreground ?? (message.out ? Theme.strong : Theme.text))
                             .privacySensitive()  // 5.1: hidden with the wrist down (Always On)
                             // 5.1: VoiceOver opens the details too (the row's tap gesture is invisible to it).
                             .accessibilityAddTraits(.isButton)
                             .accessibilityAction { readDetails = nil; selectedMessage = message }
                         if appearance.look.bubbles {
                             Text(clock + (message.out ? (message.read == true ? "  ✓✓" : "  ✓") : ""))
-                                .font(Theme.mono(9)).foregroundStyle(Theme.muted)
+                                .font(Theme.mono(9)).foregroundStyle(paint?.foreground ?? Theme.muted)
                         }
                         if !isSecret {
                             if translations[String(message.id)] != nil {
                                 Button(L("Mostrar original", "Show original")) {
                                     translations.removeValue(forKey: String(message.id))
                                 }
-                                .font(Theme.mono(10)).buttonStyle(.plain)
+                                .font(Theme.mono(10)).foregroundStyle(paint?.foreground ?? Theme.text).buttonStyle(.plain)
                             } else if message.translatable ?? !message.text.isEmpty {
                                 Button(L("Traducir", "Translate")) { Task { await translate([message.id]) } }
-                                    .font(Theme.mono(10)).buttonStyle(.plain).disabled(translating)
+                                    .font(Theme.mono(10)).foregroundStyle(paint?.foreground ?? Theme.text).buttonStyle(.plain).disabled(translating)
                             }
                         }
                     }
                     }
                     .contentShape(Rectangle())
                     .onTapGesture { readDetails = nil; selectedMessage = message }
-                    .listRowBackground(appearance.look.bubbles && size == nil && message.preview_kind != "sticker" ? Theme.panel : Color.clear)
+                    .listRowBackground(Theme.bubbleBackground(paint, visible: bubble))
                     .id(message.id)
                 }
                 ForEach(pending) { item in
+                    let paint = appearance.look.bubbles ? appearance.look.gradients?["bubble_out"] : nil
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(item.text).font(Theme.mono(13)).foregroundStyle(Theme.strong.opacity(0.7)).privacySensitive()
-                        Text(L("Enviando...", "Sending...")).font(Theme.mono(9)).foregroundStyle(Theme.muted)
+                        Text(item.text).font(Theme.mono(13)).foregroundStyle(paint?.foreground ?? Theme.strong.opacity(0.7)).privacySensitive()
+                        Text(L("Enviando...", "Sending...")).font(Theme.mono(9)).foregroundStyle(paint?.foreground ?? Theme.muted)
                     }
                     .accessibilityElement(children: .combine)
-                    .listRowBackground(appearance.look.bubbles ? Theme.panel : Color.clear)
+                    .listRowBackground(Theme.bubbleBackground(paint, visible: appearance.look.bubbles))
                 }
                 if let problem {
                     Text(problem).font(Theme.mono(11)).foregroundStyle(Theme.muted)

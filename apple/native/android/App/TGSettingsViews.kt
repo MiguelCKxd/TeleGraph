@@ -115,7 +115,18 @@ private fun TGTheme.named(name: String): Color = when (name) {
     "selected" -> selected
     "muted" -> muted
     "line" -> line
+    "chatSeparator" -> chatSeparatorColor
     else -> text
+}
+
+private fun Modifier.settingSwatch(row: TGSettingRow.Colour, theme: TGTheme): Modifier {
+    val paint = when (row.key) {
+        "s:accent_end_color" -> theme.accentPaint
+        "s:bubble_in_end_color" -> theme.incomingPaint
+        "s:bubble_out_end_color" -> theme.outgoingPaint
+        else -> null
+    }
+    return paint?.let { background(it.brush) } ?: background(tgHex(row.value) ?: theme.named(row.fallback))
 }
 
 private fun tgHex(value: String): Color? = runCatching { Color(android.graphics.Color.parseColor(value)) }.getOrNull()
@@ -288,7 +299,7 @@ private fun TGClassicSettingRow(store: TGStore, settings: TGSettings, row: TGSet
             // The swatch opens the picker (TGColourPicker.kt); a colour chosen can go back to the theme's under it.
             is TGSettingRow.Colour -> Column(verticalArrangement = Arrangement.spacedBy(theme.emDp(0.2f))) {
                 line {
-                    Box(Modifier.size(28.dp).clip(theme.buttonShape).background(tgHex(row.value) ?: theme.named(row.fallback))
+                    Box(Modifier.size(28.dp).clip(theme.buttonShape).settingSwatch(row, theme)
                         .border(1.dp, theme.line, theme.buttonShape).clickable(role = Role.Button, onClickLabel = row.label, onClick = tap)
                         .semantics { contentDescription = row.label })
                 }
@@ -536,7 +547,7 @@ private fun TGModernSettingRow(store: TGStore, settings: TGSettings, row: TGSett
             }
             is TGSettingRow.Colour -> {
                 val controls: @Composable () -> Unit = {
-                    Box(Modifier.size(26.dp).clip(CircleShape).background(tgHex(row.value) ?: theme.named(row.fallback))
+                    Box(Modifier.size(26.dp).clip(CircleShape).settingSwatch(row, theme)
                         .border(1.dp, theme.line, CircleShape))
                     if (row.value.isNotEmpty()) TextButton({ store.launch { settings.colour(row, "") } },
                         modifier = Modifier.semantics { contentDescription = store.t("Restablecer") + ": " + row.label }) {

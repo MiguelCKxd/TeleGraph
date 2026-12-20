@@ -222,6 +222,7 @@ val TG_METHODS: List<String> = listOf(
     "profile",
     "profile_music_ids",
     "profile_music_save",
+    "profile_music_search",
     "profile_photos",
     "profile_tab",
     "publish_story",
@@ -346,6 +347,7 @@ val TG_METHODS: List<String> = listOf(
     "unlock",
     "unlock_biometric",
     "unread",
+    "unread_reactions",
     "voice_cancel",
     "voice_level",
     "voice_start",
@@ -1116,8 +1118,13 @@ class TGApi(private val client: TGClient) {
     /**
      * Add a song from a playlist or an accessible audio message, or remove it from this profile.
      */
-    suspend fun profileMusicSave(account: Any?, id: Any?, remove: Any? = Unset, peer: Any? = Unset): Any? =
-        client.call("profile_music_save", params("account" to account, "id" to id, "remove" to remove, "peer" to peer))
+    suspend fun profileMusicSave(account: Any?, id: Any?, remove: Any? = Unset, peer: Any? = Unset, expected: Any? = Unset): Any? =
+        client.call("profile_music_save", params("account" to account, "id" to id, "remove" to remove, "peer" to peer, "expected" to expected))
+    /**
+     * Recent shareable music or matching songs, without downloading audio.
+     */
+    suspend fun profileMusicSearch(account: Any?, query: Any? = Unset): Any? =
+        client.call("profile_music_search", params("account" to account, "query" to query))
     suspend fun profilePhotos(peer: Any?, account: Any?, offset: Any? = Unset): Any? =
         client.call("profile_photos", params("peer" to peer, "account" to account, "offset" to offset))
     /**
@@ -1529,6 +1536,11 @@ class TGApi(private val client: TGClient) {
      */
     suspend fun unread(peer: Any?, account: Any? = Unset, limit: Any? = Unset): Any? =
         client.call("unread", params("peer" to peer, "account" to account, "limit" to limit))
+    /**
+     * A tap locates a message. Only a separate visibility acknowledgement reads it.
+     */
+    suspend fun unreadReactions(peer: Any?, action: Any? = Unset, ids: Any? = Unset, topicId: Any? = Unset, account: Any? = Unset, windowPeer: Any? = Unset): Any? =
+        client.call("unread_reactions", params("peer" to peer, "action" to action, "ids" to ids, "topic_id" to topicId, "account" to account, "window_peer" to windowPeer))
     suspend fun voiceCancel(keys: Any? = Unset, capture: Any? = Unset): Any? =
         client.call("voice_cancel", params("keys" to keys, "capture" to capture))
     suspend fun voiceLevel(capture: Any? = Unset): Any? =

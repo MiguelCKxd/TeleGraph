@@ -25,6 +25,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -174,6 +176,91 @@ internal fun TGTrackRow(store: TGStore, song: JSONObject, color: Color = LocalTG
     }
 }
 
+/** Music always comes from a permitted Telegram audio document, never a voice note or a local path. */
+@Composable
+internal fun TGAddProfileMusic(model: TGProfileModel, modern: Boolean) {
+    val store = model.store
+    val owner = model.account ?: return
+    val theme = LocalTGTheme.current
+    val scope = rememberCoroutineScope()
+    var open by remember(model) { mutableStateOf(false) }
+    var saving by remember(model) { mutableStateOf(false) }
+    val page = model.tabPages["profile_music"]
+    ProfileButton(store, "Add music", modern, enabled = !saving && page?.busy != true) { open = true }
+    if (!open) return
+    val shell by store.state.collectAsState()
+    if (shell.locked || shell.account != owner || !model.current()) {
+        LaunchedEffect(Unit) { open = false }
+        return
+    }
+    var query by remember { mutableStateOf("") }
+    var request by remember { mutableStateOf(0) }
+    var reading by remember { mutableStateOf(true) }
+    var failed by remember { mutableStateOf(false) }
+    var songs by remember { mutableStateOf(emptyList<JSONObject>()) }
+    LaunchedEffect(request) {
+        reading = true
+        failed = false
+        songs = emptyList()
+        val rows = model.answer {
+            model.client.call("profile_music_search", mapOf("account" to owner, "query" to query))
+        }?.getOrNull() as? JSONArray
+        if (rows == null) failed = true else songs = (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
+        reading = false
+    }
+    fun add(row: JSONObject) {
+        if (saving || !model.current() || reading) return
+        saving = true
+        scope.launch {
+            try {
+                val ok = model.answer {
+                    model.client.call("profile_music_save", mapOf("account" to owner, "peer" to row.optLong("peer"),
+                        "id" to row.optString("message"), "expected" to row.optString("id")))
+                }?.getOrNull() == true
+                if (!ok) { failed = true; return@launch }
+                model.tabPages["profile_music"]?.apply {
+                    items = emptyList()
+                    next = 0
+                    tried = false
+                    error = null
+                }
+                model.updateMusic(row)
+                open = false
+                store.showToast(store.t("Saved."))
+                model.load()
+            } finally { saving = false }
+        }
+    }
+    Dialog(onDismissRequest = { if (!saving) open = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxSize().background(theme.background).imePadding().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(store.t("Add music"), Modifier.weight(1f), style = theme.style(TGTextStyle.HEADLINE, color = theme.text))
+                TextButton({ open = false }, enabled = !saving) { Text(store.t("Cerrar")) }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(query, { query = it.take(160) }, Modifier.weight(1f), singleLine = true,
+                    enabled = !saving, label = { Text(store.t("Search music in your chats")) })
+                TextButton({ request++ }, enabled = !saving) { Text(store.t("Buscar")) }
+            }
+            if (reading || saving) TGSpinner(theme.controlStrong)
+            if (failed) Text(store.t("Error"), style = theme.small(0.9f, theme.danger))
+            else if (!reading && songs.isEmpty()) Text(store.t("No results."), style = theme.small(0.9f, theme.muted))
+            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                items(songs, key = { it.optString("id") }) { row ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(row.songName(store), Modifier.weight(1f), style = theme.style(TGTextStyle.BODY, color = theme.text),
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        TextButton({ add(row) }, enabled = !saving, modifier = Modifier.widthIn(max = 144.dp)) {
+                            Text(store.t("Add to profile"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** Reuse the chat player's MediaSession, audio focus, headphone removal and lock-screen support. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -232,7 +319,7 @@ private fun Playlist(model: TGProfileModel, first: JSONObject, modern: Boolean, 
     LaunchedEffect(model) {
         if (!mine) launch {
             val ids = model.answer { model.client.api.profileMusicIds(owner) }?.getOrNull() as? JSONArray
-            if (ids != null) owned = (0 until ids.length()).map { ids.optString(it) }.toSet()
+            if (model.current()) owned = if (ids == null) emptySet() else (0 until ids.length()).map { ids.optString(it) }.toSet()
         }
         if (!page.tried) more()
     }
@@ -270,6 +357,7 @@ private fun Playlist(model: TGProfileModel, first: JSONObject, modern: Boolean, 
                 owned = if (included) owned.orEmpty() - id else owned.orEmpty() + id
                 if (mine && included) {
                     page.items = page.items.filterNot { it.optString("id") == id }
+                    if (page.next != null) page.next = page.items.size
                     if (page.items.isEmpty() && page.next != null) more()
                     model.updateMusic(page.items.firstOrNull())
                     if (page.items.isEmpty()) close() else select(page.items[minOf(index, page.items.lastIndex)])
@@ -306,7 +394,7 @@ private fun Playlist(model: TGProfileModel, first: JSONObject, modern: Boolean, 
                 if (index + 1 == tracks.size && page.next != null) scope.launch {
                     more()
                     page.items.getOrNull(index + 1)?.let { select(it) }
-                } else select(if (random) tracks.filterNot { it.optString("id") == id }.random() else tracks[(index + 1) % tracks.size])
+                } else select(if (random && tracks.size > 1) tracks.filterNot { it.optString("id") == id }.random() else tracks[(index + 1) % tracks.size])
             }
             control("↻", "Repeat", repeat) { repeat = !repeat }
         }

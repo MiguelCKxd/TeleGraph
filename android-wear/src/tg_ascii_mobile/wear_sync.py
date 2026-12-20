@@ -19,6 +19,15 @@ def decode_appearance(data):
         palette = {key: values[key] for key in PALETTE_FIELDS}
         if not all(re.fullmatch(r'#[0-9a-fA-F]{6}', value) for value in palette.values()):
             return None
+        # Copy only the expected colour fields, never wallpaper image data or paths.
+        gradients = values.get('gradients')
+        if isinstance(gradients, dict):
+            for role in ('accent', 'bubble_in', 'bubble_out'):
+                paint = gradients.get(role)
+                stops = ('start', 'end', 'ink')
+                if isinstance(paint, dict) and all(isinstance(paint.get(key), str) and
+                                                   re.fullmatch(r'#[0-9a-fA-F]{6}', paint[key]) for key in stops):
+                    palette.setdefault('gradients', {})[role] = {key: paint[key] for key in stops}
         # Older phones omit these preferences. An explicit False is different.
         for key in ('show_seconds', 'large_emoji'):
             if type(values.get(key)) is bool:

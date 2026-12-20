@@ -965,7 +965,7 @@ struct TGScheduledSheet: View {
                         .padding(.horizontal, 16).padding(.vertical, 11).background(.regularMaterial, in: Capsule())
                     Button { composing = true } label: {
                         Image(systemName: "bell.badge.fill").frame(width: 44, height: 44)
-                            .foregroundStyle(theme.background).background(theme.controlStrong, in: Circle())
+                            .foregroundStyle(theme.accentInk).background(theme.accentFill(theme.controlStrong), in: Circle())
                     }.accessibilityLabel(store.t("Create a reminder"))
                         .disabled(reminderText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }.padding(10)

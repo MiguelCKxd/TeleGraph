@@ -8,7 +8,20 @@ def paths_in(value):
     return tuple(value) if isinstance(value,(tuple,list)) else (Path(value),)
 
 
-def photo_quality_for(owner):
+def _quality_defaults(owner):
+    prefs = getattr(owner, 'preferences', None) or getattr(getattr(owner, 'app', None), 'preferences', None)
+    return getattr(prefs, 'values', {})
+
+
+def video_options(owner, paths):
+    from .media_quality import is_video_path
+    video = _quality_defaults(owner).get('default_video_quality')
+    if video in ('480', '720', '1080') and any(map(is_video_path, paths)):
+        return {'video_quality': video}
+    return {}
+
+
+def photo_quality_for(owner, paths=None):
     """One choice per composer context; captured by the outbox before clearing it."""
     scope=(getattr(owner,'ui_account',None),getattr(owner,'active',None),
            getattr(owner,'topic_id',None),getattr(owner,'thread_id',None))
@@ -22,10 +35,17 @@ def photo_quality_for(owner):
             # A new linked composer initially copies the main chat draft.
             record=store.get(scope[0],scope[1])
         if isinstance(record,dict) and record.get('photo_quality') in ('sd','hd','original'):return record['photo_quality']
+    from .media_quality import is_photo_path
+    value = _quality_defaults(owner).get('default_photo_quality')
+    if value in ('hd','original') and (paths is None or any(map(is_photo_path, paths))):
+        return value
     return 'sd'
 
 
 def update_quality_control(owner,paths):
+    if not paths:
+        getattr(owner, '_photo_qualities', {}).pop((getattr(owner,'ui_account',None),getattr(owner,'active',None),
+            getattr(owner,'topic_id',None),getattr(owner,'thread_id',None)),None)
     bar=getattr(owner,'attachment_bar',None)
     if bar is None:return
     control=getattr(owner,'_photo_quality_control',None)
@@ -47,7 +67,7 @@ def update_quality_control(owner,paths):
             job=getattr(owner,'draft_job',None)
             if job is not None:job.request()
         control.bind('<<ComboboxSelected>>',changed)
-    control.current(values.index(photo_quality_for(owner)))
+    control.current(values.index(photo_quality_for(owner, paths)))
     control.pack(side='left',padx=4)
 
 

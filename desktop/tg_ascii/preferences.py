@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 from .visual_effects import EFFECT_DEFAULTS, validated_effects
+from .color_gradients import GRADIENT_KEYS
 from .contact_appearance import CONTACT_DEFAULTS, validated_contact
 
 MAX_SETTINGS_BYTES = 2 * 1024 * 1024
@@ -43,10 +44,11 @@ DEFAULTS = {'interface_background':'', 'custom_icon':'', 'official_icon_label':'
             'list_size': 100,
             # 5.1.1 (2): «Tamaño de las fotos», the photo of a chat list row in percent of Telegram's.
             'list_avatar_size': 100, 'pinned_background': False, 'peer_colors': True}
+DEFAULTS.update(separators='dashed', separator_color='', separator_intensity=10, separator_inset=0)
 DEFAULTS.update(EFFECT_DEFAULTS)
 DEFAULTS.update(CONTACT_DEFAULTS)
 DEFAULTS.update({key: bounds[2] for key, bounds in LAYOUT_RANGES.items()})
-DEFAULTS.update({key: '' for key in PALETTE_OVERRIDES})
+DEFAULTS.update({key: '' for key in (*PALETTE_OVERRIDES, *GRADIENT_KEYS)})
 DEFAULTS['sync_customizations'] = True
 DEFAULTS['ask_account_startup'] = True
 # 1.5.3: keep a copy of the chat list and recent messages to open offline.
@@ -65,9 +67,13 @@ DEFAULTS['native_file_preview'] = False
 DEFAULTS['history_retention_days'] = 90
 # 5.1.1: the search window of earlier versions instead of the search bar in the chat header.
 DEFAULTS['classic_chat_search'] = False
+DEFAULTS.update(list_title='', list_status=True, chat_top_gradient=False)
 DEFAULTS.update(large_emoji=True, suggest_animated_emoji=True, dynamic_pack_order=False)
 # 1.4.1/1.5 choice settings: value must be one of the listed options.
 CHOICES = {
+    'default_photo_quality': ('sd', ('sd', 'hd', 'original')),
+    'default_video_quality': ('original', ('original', '480', '720', '1080')),
+    'list_title_mode': ('app', ('app', 'chats', 'account', 'custom')),
     'format_position': ('below', ('menu', 'above', 'below')),
     'format_visibility': ('selection', ('always', 'keyboard', 'typing', 'selection')),
     'sticker_suggestions': ('all', ('all', 'installed', 'none')),
@@ -217,9 +223,18 @@ class Preferences:
         name = values.get('app_display_name', '')
         if isinstance(name, str) and len(name) <= 64 and name.isprintable():
             result['app_display_name'] = name.strip()
-        for key in ('text_color','background_color','accent_color','bubble_in_color','bubble_out_color',*PALETTE_OVERRIDES):
+        title = values.get('list_title')
+        if isinstance(title, str):
+            result['list_title'] = ' '.join(title.split())[:80]
+        for key in ('text_color','background_color','accent_color','bubble_in_color','bubble_out_color','separator_color',*PALETTE_OVERRIDES,*GRADIENT_KEYS):
             color=values.get(key,'')
             if isinstance(color,str) and re.fullmatch(r'#[0-9a-fA-F]{6}',color):result[key]=color.lower()
+        if values.get('separators') in ('dashed', 'solid', 'none'):
+            result['separators'] = values['separators']
+        for key, maximum in (('separator_intensity', 100), ('separator_inset', 160)):
+            value = values.get(key)
+            if type(value) is int and 0 <= value <= maximum:
+                result[key] = value
         for key in ('button_radius','menu_radius','bubble_radius'):
             value=values.get(key,0)
             if type(value) is int and RADIUS_RANGE[0]<=value<=RADIUS_RANGE[1]:result[key]=value

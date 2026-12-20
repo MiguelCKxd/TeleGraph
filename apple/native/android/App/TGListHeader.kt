@@ -17,7 +17,52 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import org.json.JSONObject
+
+private val TGState.headingAccount: TGAccount?
+    get() = if (locked) null else accounts.firstOrNull { it.current && it.key == account }
+
+internal fun TGState.listHeading(store: TGStore, theme: TGTheme): String =
+    when (theme.presentation.listTitleMode) {
+        "chats" -> store.t("Chats")
+        "account" -> headingAccount?.takeIf { it.alias.isNotEmpty() || it.label.isNotEmpty() }?.title ?: theme.name
+        "custom" -> theme.presentation.listTitle.ifEmpty { theme.name }
+        else -> theme.name
+    }
+
+internal fun TGState.listHeadingStatus(theme: TGTheme): TGEmojiStatus? =
+    if (theme.presentation.listStatus) headingAccount?.emojiStatus else null
+
+// Measure status before title. Long names truncate without consuming the account's status.
+@Composable
+internal fun TGListHeadingLabel(
+    store: TGStore, text: String, status: TGEmojiStatus?, account: String?,
+    style: TextStyle, modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val badge by produceState(status?.active(), status, account) {
+        value = status?.active()
+        status?.until?.let { until ->
+            kotlinx.coroutines.delay((until * 1000 - System.currentTimeMillis()).coerceAtLeast(0))
+            value = null
+        }
+    }
+    val lines = if (density.fontScale >= 1.3f && (!style.fontSize.isSp || style.fontSize.value <= 28f)) 2 else 1
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Text(text, style = style, modifier = Modifier.weight(1f, fill = false),
+            maxLines = lines, overflow = TextOverflow.Ellipsis)
+        val active = badge?.takeIf { it == status && !store.state.value.asciiText }
+        if (active != null) {
+            val client = remember(store.client, account) { account?.let { store.client.forAccount(it) } ?: store.client }
+            val side = if (style.fontSize.isSp) with(density) { style.fontSize.toDp().coerceIn(12.dp, 40.dp) } else 20.dp
+            TGStickerImage(store, active.id, "★", side, Modifier.padding(start = 4.dp), client = client)
+        }
+    }
+}
 
 internal enum class TGHeaderAction(val label: String, val icon: ImageVector) {
     Edit("Editar", TGModernIcons.Checklist),

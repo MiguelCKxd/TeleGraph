@@ -445,6 +445,22 @@ class DesktopTools:
         path = Path(directory.name) / 'voice.ogg'
         self.audio_dialog(path, voice=True, recording=True)
 
+    def add_profile_audio(self, owner, backend, peer, ident, expected):
+        from .peer_tools import profile_music_source
+        def current():
+            return self.ui_account == owner and self.service.backend is backend
+        if self.busy or self.demo or not current():
+            return
+
+        async def save():
+            document = await profile_music_source(backend, peer, ident, expected)
+            return await backend.save_profile_music(document) if current() else False
+
+        def done(ok):
+            if current():
+                self.status.set(tr('Saved.') if ok else tr('Error'))
+        self.call(save(), done, tr('Guardando...'))
+
     def audio_dialog(self, path, voice=False, recording=False, sending=True, filename=None,media_lease=None):
         from .chat_capabilities import chat_capabilities
         permission = 'send_voices' if voice else 'send_audios'
@@ -521,6 +537,15 @@ class DesktopTools:
         send = ttk.Button(frame, text=tr('Enviar >'), command=transmit, state='disabled' if recording else 'normal')
         if sending: send.pack(fill='x', pady=4)
         else:
+            if media_lease is not None and not media_lease.export_blocked and not media_lease.restricted and not self.demo:
+                from .peer_tools import music_document
+                source = media_lease.message
+                song = music_document(source, getattr(source, 'chat', None))
+                if song is not None:
+                    def add_song():
+                        if media_lease.active() and not media_lease.restricted:
+                            self.add_profile_audio(account, backend, media_lease.peer, media_lease.ident, song.id)
+                    ttk.Button(frame, text=tr('Add to profile'), command=add_song).pack(fill='x', pady=4)
             def save_audio():
                 if media_lease is not None and (not media_lease.active() or media_lease.export_blocked):return
                 import shutil

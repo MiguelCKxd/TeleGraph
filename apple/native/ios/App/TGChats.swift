@@ -946,6 +946,10 @@ public final class TGChatList: ObservableObject {
 
     private static func peer(_ chat: TGChat) -> JSONValue { .number(Double(chat.id)) }
 
+    func reactionCount(_ count: Int, for peer: Int64) {
+        if chat(peer)?.reactions != count { patch(peer) { $0.reactions = count } }
+    }
+
     public func markRead(_ chat: TGChat) async {
         await act({ patch(chat.id) { $0.unread = 0; $0.unreadMark = false } }) {
             try await self.api.markReadChat(peer: Self.peer(chat))

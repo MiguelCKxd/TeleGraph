@@ -122,6 +122,7 @@ class Pending:
     photo_quality: str | None = None
     # A mobile writing preference is snapshotted at enqueue time. Ordinary messages have no style.
     ai_style: dict | None = None
+    video_quality: str | None = None
 
     def reserve_ids(self):
         """Allocate before persisting, including before the first upload/RPC."""
@@ -159,6 +160,8 @@ def build_operation(backend, item, progress=None, demo=False):
     custom = [tuple(span) for span in item.custom_spans]
     schedule = item.schedule_date()
     quality={'photo_quality':item.photo_quality} if getattr(item,'photo_quality',None) is not None and not demo else {}
+    if not demo and not item.voice and getattr(item, 'video_quality', None) not in (None, 'original'):
+        quality['video_quality'] = item.video_quality
     if item.topic_id is not None:
         return backend.forum_send(item.peer, item.topic_id, text, formats, custom, paths=paths,
                                   reply_to=item.reply_to, progress=progress, silent=item.silent,

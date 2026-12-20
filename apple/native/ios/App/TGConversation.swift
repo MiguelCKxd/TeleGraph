@@ -158,6 +158,7 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
     public var round = false
     public var protected = false
     public var reactions: [TGReaction] = []
+    public var unseenReaction = false
     /// Phase 3f: its poll, and when a message for later goes (seconds since 1970).
     public var poll: TGPoll?
     public var scheduled: Double?
@@ -316,6 +317,7 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
         editedAt = value["edited_at"]?.double
         round = value["round"]?.bool ?? false
         protected = value["protected"]?.bool ?? false
+        unseenReaction = value["unseen_reaction"]?.bool == true
         reactions = value["reactions"]?.array?.compactMap { entry in
             guard let value = entry[0]?.string else { return nil }
             return TGReaction(value: value, count: Int(entry[1]?.int ?? 0), chosen: entry[2]?.bool ?? false)
@@ -1918,7 +1920,8 @@ public final class TGConversation: ObservableObject {
     /// The draft's files and their quality, as the core answers them.
     private func adoptFiles(_ record: JSONValue?) {
         attachments = TGAttachment.list(record?["files"])
-        let quality = record?["photo_quality"]?.string ?? "sd"
+        let quality = record?["photo_quality"]?.string
+            ?? (attachments.contains(where: \.isPhoto) ? store.theme.presentation.defaultPhotoQuality : "sd")
         photoQuality = TGAttachment.qualities.contains { $0.0 == quality } ? quality : "sd"
         draftFiles = attachments.map(\.key)
         draftQuality = photoQuality
@@ -1974,7 +1977,11 @@ public final class TGConversation: ObservableObject {
             TGHaptics.error()
             return false
         }
-        if asFile { photoQuality = "original" } else if attachments.isEmpty { photoQuality = "sd" }
+        if asFile {
+            photoQuality = "original"
+        } else if attachments.isEmpty || (added.isPhoto && photoQuality != "original" && !attachments.contains(where: \.isPhoto)) {
+            photoQuality = added.isPhoto ? store.theme.presentation.defaultPhotoQuality : "sd"
+        }
         attachments.append(added)
         saveDraftSoon()
         return true
@@ -3214,6 +3221,72 @@ public final class TGConversation: ObservableObject {
             }
             try? await Task.sleep(nanoseconds: 100_000_000)
             if Task.isCancelled { return }
+        }
+    }
+
+    /// Reading reactions never advances message history. In a topic the badge
+    /// belongs to the topic, not to the total of every thread in the forum.
+    var unreadReactionCount: Int {
+        guard let peer, let account, current(peer, account), !store.locked, !preview,
+              discussion == nil, !topicGone else { return 0 }
+        return max(0, topic?.reactions ?? store.chats.chat(peer)?.reactions ?? 0)
+    }
+
+    enum ReactionRead: String { case next, seen, all }
+
+    func readReactions(_ action: ReactionRead, ids: Set<Int64> = []) async {
+        guard let peer, let account, !loading, !finding, unreadReactionCount > 0, !Task.isCancelled else { return }
+        let session = composeSession
+        let scope = place
+        var body: [String: JSONValue] = ["peer": Self.number(peer), "account": .string(account),
+                                        "action": .string(action.rawValue)]
+        if let topicValue { body["topic_id"] = topicValue }
+        let seen = ids.filter { !snapshotOnly.contains($0) && message($0)?.unseenReaction == true }
+        if action == .seen {
+            guard !seen.isEmpty else { return }
+            body["ids"] = .array(seen.sorted().map(Self.number))
+        }
+        let result: JSONValue
+        do {
+            result = try await api.bound(to: account).call("unread_reactions", body)
+        } catch {
+            if action != .seen, !Task.isCancelled, session == composeSession, current(peer, account, place: scope) {
+                store.toast = store.failureText(error) ?? store.toast
+            }
+            return
+        }
+        guard !Task.isCancelled, session == composeSession, current(peer, account, place: scope),
+              !store.locked, !preview, let remaining = result["count"]?.int, remaining >= 0 else { return }
+        let count = Int(remaining)
+        if let topicID = topic?.id {
+            if topic?.reactions != count { topic?.reactions = count }
+            store.forums.reactionCount(count, for: peer, topic: topicID)
+        } else {
+            store.chats.reactionCount(count, for: peer)
+        }
+        if action == .next, count > 0, let id = result["id"]?.int, id > 0 {
+            await jump(id)
+            // An older cached page can predate the reaction. The explicit
+            // server target, once present, must still be measured on screen.
+            if !Task.isCancelled, session == composeSession, current(peer, account, place: scope),
+               focus == id, var target = message(id), !target.unseenReaction {
+                target.unseenReaction = true
+                replace(target)
+            }
+        } else if count == 0 || action == .all {
+            var changed = false
+            var page = messages
+            for index in page.indices where page[index].unseenReaction {
+                page[index].unseenReaction = false
+                changed = true
+            }
+            if changed { messages = page }
+        } else {
+            for id in seen {
+                guard var item = message(id), item.unseenReaction else { continue }
+                item.unseenReaction = false
+                replace(item)
+            }
         }
     }
 

@@ -389,10 +389,16 @@ class BubbleView(tk.Canvas):
         runs=positions(messages,headers) if authors else [(True,True)]*len(messages)
         gutter=AUTHOR_AVATAR+8 if authors else 0
         base_palette = c
+        from .appearance import local_gradients, gradient_surface
+        paints = local_gradients(values) if use_bubbles else {}
         bubble_palettes = {}
         for outgoing, key in ((True, 'bubble_out_color'), (False, 'bubble_in_color')):
             color = self.app.preferences.values.get(key) if use_bubbles else None
-            if color:
+            if paint := paints.get('bubble_out' if outgoing else 'bubble_in'):
+                ink = paint['ink']
+                bubble_palettes[outgoing] = dict(c, text=ink, muted=ink, strong=ink,
+                                                  selected=paint['start'], panel=paint['start'])
+            elif color:
                 rgb = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
                 linear = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4 for v in rgb]
                 ink = '#000000' if sum(a*b for a, b in zip(linear, (.2126,.7152,.0722))) > .179 else '#ffffff'
@@ -552,6 +558,7 @@ class BubbleView(tk.Canvas):
             for value,count,chosen in getattr(m,'reactions',()):
                 custom=isinstance(value,int)
                 item=canvas_text(self,x+14+(18 if custom else 0),y,text=('' if custom else value)+f' {count}'+(' ✓' if chosen else ''),anchor='nw',fill=c['text'],font=small,tags=tag)
+                self.addtag_withtag(f'reaction:{m.id}', item)
                 action=lambda msg=m,v=value:self.app.send_reaction(msg,v)
                 self.interactive(item,action)
                 if custom:
@@ -568,8 +575,13 @@ class BubbleView(tk.Canvas):
                 canvas_text(self,x+bw-12,y,text=stamp,anchor='ne',font=small,fill=c['muted'],tags=tag)
                 y+=27
             if use_bubbles and not bare or selected:
-                bg=self.rounded(x,bubble_top,bw,y-bubble_top,c['selected'] if m.outgoing else c['panel'],tag); self.tag_lower(bg)
-                if selected:self.itemconfigure(bg,outline=c['text'],width=2)
+                paint = None if bare else paints.get('bubble_out' if m.outgoing else 'bubble_in')
+                if selected or not paint:
+                    fill = '' if paint else c['selected'] if m.outgoing else c['panel']
+                    bg=self.rounded(x,bubble_top,bw,y-bubble_top,fill,tag); self.tag_lower(bg)
+                    if selected:self.itemconfigure(bg,outline=c['text'],width=2)
+                if paint:
+                    gradient_surface(self,x,bubble_top,bw,y-bubble_top,paint,values.get('bubble_radius',0),tag)
             if authors and last and not m.outgoing and m.sender_id is not None:
                 picture=self.create_image(x-author_gutter+4,y-AUTHOR_AVATAR,anchor='nw',tags=(tag,'sender_profile'))
                 self.sender_avatar(picture,m,epoch)

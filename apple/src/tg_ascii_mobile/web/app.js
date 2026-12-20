@@ -154,8 +154,17 @@ const state = {
 // -- plumbing -----------------------------------------------------------------
 // Calls that create something are not repeated (a lost answer could mean done).
 const NO_RETRY = new Set(['mini_app_open', 'mini_app_session', 'business_intro', 'profile_music_save', 'story_react', 'story_reply', 'story_share', 'story_hide', 'story_pin', 'story_delete', 'story_report', 'reply_to_notice', 'delete', 'delete_many', 'news_page', 'news_ad_event', 'native_dialog', 'download_open', 'download_cancel', 'download_retry', 'react', 'window_send', 'send_article', 'send_checklist', 'save_to_saved', 'share_contacts', 'bot_button', 'forum_create', 'forum_manage', 'contact_photo', 'suggest_birthday', 'forum_send', 'forum_forward', 'move_pin', 'scheduled_action', 'account.add', 'login.qr', 'restart', 'reset_settings', 'report_message', 'apply_chat_wallpaper', 'publish_story', 'voice_start', 'voice_stop', 'notify_reset', 'group_call_action', 'group_call_manage', 'send', 'send_files', 'send_voice', 'send_sticker', 'send_poll', 'poll_answer', 'poll_close', 'send_contact', 'forward', 'forward_many', 'create_group', 'create_community', 'member_admin', 'member_restrict', 'members_add', 'set_discussion', 'group_change', 'call_action', 'secret_start', 'secret_ttl', 'secret_rekey', 'secret_screenshot', 'secret_discard']);
+NO_RETRY.add('scheduled_edit');
+for (const method of ['save_folder', 'delete_folder', 'reorder_folders', 'set_folder_tags', 'save_folder_link',
+  'delete_folder_link', 'join_folder_link', 'answer_folder_updates']) NO_RETRY.add(method);
+for (const method of ['scan_qr', 'scan_qr_photo', 'approve_login', 'qr_export']) NO_RETRY.add(method);
 NO_RETRY.add('date_reminder');
 NO_RETRY.add('note_reminder');
+// Do not replay a privacy or exception change when a response was lost.
+for (const method of ['set_auto_download', 'reset_auto_download', 'set_auto_save', 'set_auto_save_exception',
+  'remove_auto_save_exception', 'clear_auto_save_exceptions', 'set_privacy_rule', 'set_account_notifications',
+  'remove_notify_exception', 'clear_notify_exceptions', 'set_birthday', 'set_profile_privacy', 'set_personal_channel',
+  'set_style', 'set_my_photo', 'delete_my_photo', 'set_emoji_photo', 'save_chat_theme', 'apply_chat_theme']) NO_RETRY.add(method);
 async function api(method, params = {}, signal) {
   const revision = state.accountRevision;
   let response;
@@ -419,10 +428,26 @@ function applySettings() {
     style.setProperty('--selected', blend(colors.bg, settings.accent_color, .35));
   } else style.removeProperty('--accent');
   document.title = settings.app_display_name || 'TeleGraph';
+  const gradients = settings.color_gradients?.[theme] || {};
+  function applyGradient(name, prefix) {
+    const paint = gradients[name];
+    const valid = paint && [paint.start, paint.end, paint.ink].every(value => /^#[0-9a-f]{6}$/i.test(value));
+    document.documentElement.toggleAttribute('data-' + name.replace('_', '-') + '-gradient', !!valid);
+    if (!valid) return false;
+    style.setProperty(prefix, 'linear-gradient(135deg, ' + paint.start + ', ' + paint.end + ')');
+    style.setProperty(prefix + '-ink', paint.ink);
+    return true;
+  }
+  if (!applyGradient('accent', '--accent-gradient')) {
+    style.removeProperty('--accent-gradient');
+    style.removeProperty('--accent-gradient-ink');
+  }
   for (const direction of ['in', 'out']) {
     const color = settings['bubble_' + direction + '_color'];
     const prefix = '--bubble-' + direction;
-    document.documentElement.toggleAttribute('data-bubble-' + direction, !!color);
+    const gradient = applyGradient('bubble_' + direction, prefix);
+    document.documentElement.toggleAttribute('data-bubble-' + direction, !!color || gradient);
+    if (gradient) continue;
     if (!color) {
       style.removeProperty(prefix);
       style.removeProperty(prefix + '-ink');
@@ -593,7 +618,11 @@ const EVENTS = {
     openAndroidNotification().catch(() => {});
   },
   connection(value) { state.connection = value; updateStatus(); drawHeaderStatus(); },
-  accounts(list) { state.accounts = list; if (state.view === 'settings') render(); },
+  accounts(list) {
+    state.accounts = list;
+    if (state.view === 'settings') render();
+    else if (document.getElementById('chat-list-title')) queueChatList();
+  },
   settings(values) { state.settings = values; applySettings(); },
   appearance(values) { state.appearance = values; applySettings(); if (state.view === 'settings') render(); },
   native_call(snapshot) { receiveCall(snapshot); },
@@ -606,7 +635,7 @@ const EVENTS = {
     }
     if (state.open && !state.open.thread) {
       const current = list.find(item => item.id === state.open.peer);
-      if (current) Object.assign(state.open.chat, current);
+      if (current) { Object.assign(state.open.chat, current); updateReactionButton(); }
     }
     if (state.view === 'archived') fetchArchived().catch(() => {});
     queueChatList();
@@ -615,6 +644,12 @@ const EVENTS = {
       state.foldersAt = Date.now();
       fetchFolders(false).catch(() => {});
     }
+  },
+  folders(list) {
+    if (state.locked || !Array.isArray(list)) return;
+    state.folders = list;
+    drawFolderTabs();
+    queueChatList();
   },
   // 5.1.1 (2): how many archived chats have news, for the «Archivados» row over the list.
   archived_unread(summary) { state.archiveSummary = summary; queueChatList(); },
@@ -625,6 +660,7 @@ const EVENTS = {
     if (index < 0) return;
     state.chats[index] = chat;
     if (state.open && !state.open.thread && state.open.peer === chat.id) Object.assign(state.open.chat, chat);
+    updateReactionButton();
     queueChatList();
   },
   chat(chat) {
@@ -634,6 +670,7 @@ const EVENTS = {
     const pinned = state.chats.filter((item) => item.pinned).length;
     if (!chat.archived) state.chats.splice(chat.pinned ? (index >= 0 ? index : 0) : pinned, 0, chat);
     if (state.open && !state.open.thread && state.open.peer === chat.id) Object.assign(state.open.chat, chat);
+    updateReactionButton();
     queueChatList();
   },
   forum_topics({peer, topic_id}) { return refreshOpenForum(peer, topic_id); },
@@ -1338,8 +1375,28 @@ function shortTime(seconds, formats = {}) {
   return formats.date.format(date);
 }
 
+// Refresh only the changed heading. Keep focus, scroll and the playing badge
+// while an account event or a typing update refreshes the other rows.
+function updateListHeading(node) {
+  if (!node) return 0;
+  const p = state.appearance?.presentation || {};
+  const account = !state.locked && state.accounts?.find(item => item.current && item.key === state.account);
+  const mode = p.list_title_mode || (p.list_title ? 'custom' : 'app');
+  const app = state.settings?.app_display_name || 'TeleGraph';
+  const text = mode === 'chats' ? t('Chats') : mode === 'account' ? account?.alias || account?.label || app :
+    mode === 'custom' ? p.list_title || app : app;
+  const until = Number(account?.emoji_status_until || 0) * 1000;
+  const status = p.list_status !== false && !state.settings?.ascii_text && (!until || until > Date.now()) ?
+    account?.emoji_status : null;
+  if (text !== node.heading || status !== node.status || state.account !== node.account) {
+    node.replaceChildren(nameWithStatus(text, status));
+    Object.assign(node, {heading:text, status, account:state.account});
+  }
+  return status ? until : 0;
+}
+
 function chatListView(forwarding = false, archived = false) {
-  const title = forwarding ? (state.forwarding?.people ? t('Share contact') : t('Reenviar a...')) : archived ? t('Archivados') : (state.appearance?.presentation?.list_title || state.settings?.app_display_name || 'TeleGraph');
+  const title = forwarding ? (state.forwarding?.people ? t('Share contact') : t('Reenviar a...')) : archived ? t('Archivados') : '';
   const search = h('div', { class: 'search' }, h('input', {
     type: 'search', 'data-search-scope': forwarding ? 'forward' : archived ? 'archived' : 'chats', placeholder: t('Buscar'), value: state.search,
     oninput: (event) => { state.search = event.target.value; scroll.scrollTop = 0; drawChatList(); },
@@ -1357,9 +1414,10 @@ function chatListView(forwarding = false, archived = false) {
   const compose = main && state.appearance?.presentation?.primary_action === 'compose' && !controls?.compose;
   const bar = h('div', { class: 'bar' + (controls ? ' custom-chat-header' : '') },
     main ? controls?.left : backButton(),
-    h('div', { class: 'title' }, title), statusNode(), controls?.right,
+    h('div', { class: 'title', id:main ? 'chat-list-title' : null }, title), statusNode(), controls?.right,
     compose ? symbolButton('✎', t('Nuevo chat'), newChat) : null,
     main ? symbolButton(compose ? '⋯' : '≡', t('More options'), chatsMenu) : null);
+  if (main) updateListHeading(bar.querySelector('#chat-list-title'));
   if (controls) {
     const count = bar.querySelectorAll('[data-header-action], .chat-header-actions:not(.pair) > [aria-haspopup]').length;
     bar.classList.toggle('many-actions', count + Number(compose) > 3);
@@ -1562,7 +1620,7 @@ function chatRow(chat, mode, selecting, formats) {
   const described = 'row-' + mode + '-' + chat.id;
   bottom.id = described + '-text'; when.id = described + '-when';
   label.setAttribute('aria-describedby', bottom.id + ' ' + when.id);
-  let activity = null, tick = null, flags = null, unread = null;
+  let activity = null, tick = null, flags = null, unread = null, heart = null;
   let tags = null, verified = null, verification = null, openApp = null;
   const body = h('div', {class:'body'}, top, bottom);
   const row = peerControl({class:'row peer-control', ...hold.events,
@@ -1679,6 +1737,11 @@ function chatRow(chat, mode, selecting, formats) {
       flags = rowIndicator(flags, bottom, unread, 'flags', symbols);
       last.flags = symbols;
     }
+    if (last.reactions !== chat.reactions) {
+      heart = rowIndicator(heart, bottom, unread, 'badge reaction-count', chat.reactions > 0 ? '♥' : '');
+      heart?.setAttribute('aria-label', t('Unread reactions') + ' · ' + chat.reactions);
+      last.reactions = chat.reactions;
+    }
     const count = chat.unread || (chat.unread_mark ? '•' : '');
     if (last.count !== count || last.muted !== chat.muted) {
       unread = rowIndicator(unread, bottom, null, chat.muted ? 'badge muted' : 'badge', count);
@@ -1712,8 +1775,9 @@ function drawChatList() {
   }
   const chats = source.filter((chat) => !query || chat.name.toLowerCase().includes(query));
   state.visibleChats = chats.map(chat => chat.id);
+  let nextExpiry = updateListHeading(document.getElementById('chat-list-title'));
   if (!chats.length) {
-    chatRows.rows.clear(); setChatListExpiry(0);
+    chatRows.rows.clear(); setChatListExpiry(nextExpiry);
     list.pinnedEnd = null; list.refreshEdge?.();
     const loading = !source.length && !folder && state.connection !== 'offline' && (mode !== 'archived' || state.archived === null);
     const global = query.length >= 2 && mode === 'chats' ? globalSection(query) : null;
@@ -1729,7 +1793,6 @@ function drawChatList() {
   if (context !== chatRows.context) { chatRows.context = context; chatRows.rows.clear(); }
   // Date formatters share the current language and time zone for this draw only.
   const now = Date.now(), kept = new Map(), formats = {tags:tagsForChatList(mode)};
-  let nextExpiry = 0;
   const rows = chats.map(chat => {
     const typingUntil = state.listTyping?.[chat.id];
     if (typingUntil && typingUntil <= now) delete state.listTyping[chat.id];
@@ -1839,6 +1902,7 @@ function globalSection(query) {
 
 function chatsMenu() {
   sheet(t('Chats'), [
+    [t('Edit folders'), () => folderManager()],
     [t('Descargas'), () => downloads.show()],
     [t('Contactos'), () => go('contacts', { contacts: null, search: '' })],
     [t('Noticias'), tgNews.open],
@@ -2060,7 +2124,7 @@ function folderSheet(peers, done) {
   const revision = state.accountRevision, account = state.account;
   attempt(() => fetchFolders(true), (folders) => {
     if (!folders || revision !== state.accountRevision) return;
-    if (!folders.length) { toast(t('No folders yet. Create one in Folders.')); return; }
+    if (!folders.length) { folderManager(); return; }
     sheet(t('Add to folder'), folders.map((folder) => {
       const inside = peers.length === 1 && folder.chats.includes(peers[0]);
       return [(inside ? '✓ ' : '') + folder.title, () => attempt(() => peers.length === 1
@@ -2088,7 +2152,7 @@ function isSavedChat(chat) {
   return !!chat && (chat.self || chat.is_self || (chat.id === state.open?.peer && state.open?.isSelf));
 }
 
-// Scheduled messages: send now or delete. A new note never replaces the
+// Scheduled messages use their own id space. A new note never replaces the
 // existing composer draft when opened from the Reminders list.
 async function scheduledList(chat, thread_root) {
   const revision = state.accountRevision, saved = !thread_root && isSavedChat(chat);
@@ -2097,15 +2161,41 @@ async function scheduledList(chat, thread_root) {
   if (!list || !valid()) return;
   if (!saved && !list.length) { toast(t('No scheduled messages.')); return; }
   const when = seconds => seconds ? new Date(seconds * 1000).toLocaleString(state.language || undefined, {dateStyle:'short', timeStyle:'short'}) : '';
-  const items = list.map(message => [when(message.scheduled) + ' · ' + ((message.visual ? message.caption : message.text) || message.kind || '').replace(/\s+/g, ' ').slice(0, 70),
+  const title = m => m.when_online ? t('Send when online') : when(m.scheduled);
+  const target = state.open;
+  const canEdit = () => valid() && target && target === state.open && target.peer === chat.id &&
+    (target.thread?.root ?? null) === (thread_root ?? null) && !state.editing && !target.sending && !state.uploading;
+  const reschedule = message => {
+    if (!valid()) return;
+    const min = new Date(Date.now() + 60000);
+    const prior = message.when_online || !message.scheduled ? Date.now() + 3600000 : message.scheduled * 1000;
+    const input = dateInput(new Date(Math.max(prior, Date.now() + 120000)), min);
+    let busy = false;
+    formSheet(t('Schedule message'), [input], t('Guardar'), async () => {
+      if (busy || !valid() || !input.reportValidity()) return false;
+      busy = true;
+      // Leave text, formatting and custom emoji untouched on a time-only edit.
+      const result = await attempt(() => api('scheduled_edit', {peer:chat.id, id:message.id, schedule:input.value}));
+      busy = false;
+      if (result === undefined) return false;
+      if (valid() && input.isConnected && currentSheetPanel?.contains(input)) scheduledList(chat, thread_root);
+    });
+  };
+  const items = list.map(message => [title(message) + ' · ' + ((message.visual ? message.caption : message.text) || message.kind || '').replace(/\s+/g, ' ').slice(0, 70),
     () => {
       const act = send_now => valid() && attempt(() => api('scheduled_action', {peer:chat.id, id:message.id, send_now}), () => {
         if (!valid()) return;
         toast(t(send_now ? 'Enviado.' : 'Saved.'));
         if (saved) scheduledList(chat);
       });
-      sheet(when(message.scheduled), [
+      if (!valid()) return;
+      sheet(title(message), [
         [t('Send now'), () => act(true)],
+        ...(message.words != null && message.scheduled && canEdit() ? [[t('Editar'), () => {
+          if (canEdit()) beginMessageEdit({...message, edit_text:message.words, edit_until:null,
+            editSchedule:message.when_online ? 'online' : new Date(message.scheduled * 1000).toISOString()});
+        }]] : []),
+        [t('Schedule message'), () => reschedule(message)],
         [t('Delete'), () => confirmThen(t('Delete') + '?', () => act(false)), 'danger'],
       ]);
     }]);
@@ -2501,7 +2591,7 @@ function chatView(kept = null) {
   if (open.forumList) return forumListView(open);
   const {chat, thread} = open;
   const wide = WIDE() && !listCoversAll();
-  const bar = h('div', { class: 'bar' }, WINDOW_CHAT !== null && !thread ? null
+  const bar = h('div', { class: 'bar conversation-header' }, WINDOW_CHAT !== null && !thread ? null
       : backButton(),
     peerControl({ class: 'title with-avatar peer-control', onclick: () => openProfile(chat) }, avatar(chat.id, chat.name, 'small'),
       h('div', { class: 'names' }, nameWithStatus(open.topic?.title || (thread ? t('Comments') : chat.name), thread ? null : chat.emoji_status, true), h('span', { class: 'sub', id: 'chat-status' }, thread?.channel.name || ''))),
@@ -2513,7 +2603,7 @@ function chatView(kept = null) {
     h('span', {}, '👁 ' + t('Preview: not marked as read')),
     button(t('Mark as read'), () => attempt(() => api('read', { peer }), (result) => {
       queuedNote(result); if (state.open && state.open.peer === peer) state.open.preview = false;
-      document.getElementById('preview-bar')?.remove();
+      document.getElementById('preview-bar')?.remove(); updateReactionButton();
     }))) : null;
   const scroll = h('div', { class: 'scroll chat-scroll' + (state.settings.bubbles ? ' bubbles' : ''), id: 'scroll',
     onscroll: (event) => chatScrolled(event.target),
@@ -2530,7 +2620,7 @@ function chatView(kept = null) {
   const selectionBar = h('div', { class: 'selection-bar', id: 'selection-bar', hidden: true });
   const joinBar = h('div', { class: 'join-bar', id: 'join-bar', hidden: true },
     h('button', { class: 'btn primary', type: 'button', title: t('Unirse al grupo o canal'), onclick: joinOpenChat }, t('Unirse')));
-  return [bar, previewBar, pinned, selectionBar, scroll, down, joinBar, readonly ? h('div', { class: 'readonly' }, t('Este chat es de solo lectura.')) : composer()].filter(Boolean);
+  return [bar, previewBar, pinned, selectionBar, scroll, down, reactionButton(open), joinBar, readonly ? h('div', { class: 'readonly' }, t('Este chat es de solo lectura.')) : composer()].filter(Boolean);
 }
 
 // Complete the mounted conversation in the same task as the new DOM. Restoring
@@ -2575,7 +2665,87 @@ function chatScrolled(box) {
   });
 }
 
+function reactionSource(open) {
+  return open && !open.preview && !open.forumList && (!open.thread || open.topic) ? open.topic || open.chat : null;
+}
+
+function reactionButton(open) {
+  const title = t('Next reaction');
+  const menu = holdContextMenu(() => {
+    if (open !== state.open || !reactionSource(open)?.reactions) return;
+    sheet(t('Unread reactions'), [[t('Mark all reactions as read'), () => acknowledgeReactions(open, 'all')]]);
+  }, 480);
+  return h('button', {class:'btn down unread-reaction', id:'next-reaction', hidden:true, title, 'aria-label':title,
+    ...menu.events, onclick: () => { if (!menu.fired) acknowledgeReactions(open, 'next'); }},
+    h('span', {'aria-hidden':'true'}, '♡'), h('span', {class:'badge'}));
+}
+
+function visibleReaction(open, id) {
+  const node = document.getElementById('m' + id), box = document.getElementById('scroll');
+  if (!node || !box || !box.contains(node)) return null;
+  const chip = node.querySelector('.reactions') || node;
+  const bounds = box.getBoundingClientRect(), rect = chip.getBoundingClientRect();
+  const y = rect.top + rect.height / 2;
+  if (!rect.height || y < bounds.top || y >= bounds.bottom || y < 0 || y >= innerHeight) return null;
+  const at = document.elementFromPoint(rect.left + rect.width / 2, y);
+  return node.contains(at) ? chip : null;
+}
+
+async function acknowledgeReactions(open, action, ids = []) {
+  const account = state.account, revision = state.accountRevision;
+  const current = () => open === state.open && account === state.account && revision === state.accountRevision &&
+    state.view === 'chat' && !state.locked && !document.hidden && reactionSource(open);
+  if (!current() || open.reactionBusy) return;
+  const invoke = (action, ids) => api('unread_reactions', {account, peer:open.peer, action, ids,
+    topic_id:open.topic?.id, window_peer:WINDOW_CHAT});
+  clearTimeout(open.reactionTimer);
+  open.reactionBusy = true;
+  try {
+    let result = await invoke(action, ids);
+    if (!current()) return;
+    if (action === 'next' && result.id) {
+      await jumpTo(result.id);
+      if (!current()) return;
+      const chip = visibleReaction(open, result.id);
+      if (!chip) return;
+      if (!state.settings.reduce_animations) chip.animate?.([{transform:'scale(1)'},{transform:'scale(1.14)'},
+        {transform:'scale(1)'}], {duration:350});
+      ids = [result.id];
+      result = await invoke('seen', ids);
+      if (!current()) return;
+    }
+    for (const m of open.messages) if (action === 'all' || ids.includes(m.id)) m.unseen_reaction = false;
+    reactionSource(open).reactions = result.count;
+    updateReactionButton();
+  } catch (error) {
+    if (current() && action !== 'seen') toast(error.message, 'error');
+  } finally { open.reactionBusy = false; }
+}
+
+function updateReactionButton() {
+  const open = state.open, node = document.getElementById('next-reaction');
+  if (!open || !node) return;
+  const count = reactionSource(open)?.reactions || 0;
+  node.hidden = count < 1;
+  if (!count) return;
+  const badge = node.lastElementChild;
+  if (badge.textContent !== String(count)) {
+    badge.textContent = String(count);
+    node.setAttribute('aria-label', t('Next reaction') + ' · ' + count);
+  }
+  if (open.reactionBusy || state.locked || document.hidden) return;
+  clearTimeout(open.reactionTimer);
+  open.reactionTimer = setTimeout(() => {
+    if (open !== state.open || !reactionSource(open)?.reactions || document.hidden || state.locked || open.reactionBusy) return;
+    const ids = open.messages.filter(m => m.unseen_reaction && visibleReaction(open, m.id)).map(m => m.id);
+    if (ids.length) acknowledgeReactions(open, 'seen', ids.slice(0, 100));
+  }, 350);
+}
+
+document.addEventListener('visibilitychange', updateReactionButton);
+
 function updateDownButton() {
+  updateReactionButton();
   const box = document.getElementById('scroll'), down = document.getElementById('down');
   if (!box || !down) return;
   const hidden = nearBottom(box) && !state.open?.detached;
@@ -3088,11 +3258,41 @@ function messageNode(message) {
 function reactionEmoji(value) {
   return /^\d+$/.test(String(value)) ? customEmoji(String(value), '◆', false) : value;
 }
+// A tap toggles the reaction. Holding its chip opens a read-only list, never the bubble menu.
 function messageReactions(message, peer) {
   if (!message.reactions?.length) return null;
-  return h('div', {class: 'reactions'}, message.reactions.map(([value, count, chosen]) =>
-    h('button', {class: 'reaction' + (chosen ? ' chosen' : ''), 'aria-pressed': String(!!chosen),
-      onclick: (event) => { event.stopPropagation(); react(message, value, peer); }}, reactionEmoji(value), ' ' + count)));
+  const revision = state.accountRevision;
+  return h('div', {class:'reactions'}, message.reactions.map(([value, count, chosen]) => {
+    let chip, pending = false;
+    const valid = () => state.accountRevision === revision && !state.locked && chip.isConnected;
+    const show = async (offset = '') => {
+      if (!valid() || pending || message.id <= 0) return;
+      const chat = state.open?.peer === peer ? state.open.chat : state.chats?.find?.(c => c.id === peer);
+      if (chat?.kind === 'secret' || chat?.kind === 'channel') return;
+      pending = true;
+      const data = await attempt(() => api('reaction_list', {account:state.account, peer, id:message.id, value, offset}));
+      pending = false;
+      if (!valid() || !data || currentSheetPanel) return;
+      const items = data.people.map(person => [person.name + ' · ' + new Date(person.date * 1000)
+        .toLocaleString(state.language || undefined, {dateStyle:'short', timeStyle:'short'}), () => {
+          if (valid()) openProfile({id:person.peer, name:person.name});
+        }]);
+      if (data.next && data.next !== offset) items.push([t('Next page'), () => show(data.next)]);
+      sheet(t('Reactions') + ' · ' + data.total, items);
+    };
+    const hold = holdContextMenu(() => show(), 480);
+    const events = {};
+    for (const [name, handle] of Object.entries(hold.events)) events[name] = event => {
+      event.stopPropagation();
+      handle(event);
+    };
+    chip = h('button', {class:'reaction' + (chosen ? ' chosen' : ''), 'aria-pressed':String(!!chosen),
+      ...events, onclick:event => {
+        event.stopPropagation();
+        if (!hold.fired && valid()) react(message, value, peer);
+      }}, reactionEmoji(value), ' ' + count);
+    return chip;
+  }));
 }
 
 // The message's text, or its translation while the chat is being translated.
@@ -4402,14 +4602,97 @@ function editBusinessIntro(data) {
   load();
 }
 
+// A song is chosen from the account's own chats. Never share a local file or send a message to pick it.
+function chooseProfileSong() {
+  const account = state.account, revision = state.accountRevision;
+  const query = h('input', {type:'search', maxlength:160, placeholder:t('Search music in your chats')});
+  const list = h('div', {class:'profile-music-picker', style:'max-height:42vh;overflow:auto;overscroll-behavior:contain'});
+  const valid = () => list.isConnected && state.account === account && state.accountRevision === revision && !state.locked;
+  let saving = false, previous;
+  const add = async (item, target) => {
+    if (!valid() || saving) return;
+    saving = target.disabled = true;
+    try {
+      await api('profile_music_save', {account, peer:item.peer, id:String(item.message), expected:item.id});
+      if (state.account !== account || state.accountRevision !== revision || state.locked) return;
+      if (valid()) closeSheet();
+      musicChanged();
+      toast(t('Saved.'));
+    } catch (error) { if (valid()) toast(error.message, 'error'); }
+    finally { saving = target.disabled = false; }
+  };
+  const search = async () => {
+    if (!valid() || saving) return false;
+    previous?.abort();
+    const request = previous = new AbortController();
+    list.replaceChildren(h('div', {class:'muted'}, t('Cargando...')));
+    try {
+      const songs = await api('profile_music_search', {account, query:query.value.trim()}, request.signal);
+      if (!valid() || request.signal.aborted) return false;
+      list.replaceChildren(...songs.map(item => h('div', {class:'setting', style:'flex-wrap:wrap'},
+        h('span', {style:'min-width:8em;overflow-wrap:anywhere'},
+          [item.performer,item.title].filter(Boolean).join(' – ') || t('Music')),
+        button(t('Add to profile'), event => add(item, event.currentTarget)))));
+      if (!songs.length) list.append(h('div', {class:'muted'}, t('No results.')));
+      list.scrollTop = 0;
+    } catch (error) {
+      if (valid() && !request.signal.aborted) list.replaceChildren(h('div', {role:'alert'}, error.message));
+    }
+    return false;
+  };
+  query.onkeydown = event => {
+    if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); search(); }
+  };
+  formSheet(t('Add music'), [labelled(t('Search music in your chats'), query), list], t('Buscar'), search);
+  search();
+}
+
+function musicChanged() {
+  for (const key of Object.keys(state.profileTabs || {}))
+    if (key.endsWith(':profile_music')) delete state.profileTabs[key];
+  if (state.profile?.is_self) refreshProfile();
+}
+
+function addSongFromChat(message, peer) {
+  const account = state.account, revision = state.accountRevision;
+  const valid = () => state.account === account && state.accountRevision === revision && !state.locked;
+  let saving = false;
+  return async () => {
+    if (saving || !valid()) return;
+    saving = true;
+    try {
+      await api('profile_music_save', {account, peer, id:String(message.id)});
+      if (valid()) { musicChanged(); toast(t('Saved.')); }
+    } catch (error) { if (valid()) toast(error.message, 'error'); }
+    finally { saving = false; }
+  };
+}
+
+// A download, thumbnail, muted loop or failed attempt never marks the note as heard.
+function notePlayed(message, peer, account, revision) {
+  if (!message.media_unread || message.out || (!message.voice && !message.round) || state.locked ||
+      state.account !== account || revision !== state.accountRevision || state.open?.preview) return;
+  message.media_unread = false;
+  api('played', {account, peer, id:message.id}).catch(() => {});
+}
+
 function musicQueue(items, account, profile, redraw) {
   const audio = h('audio', {controls:true, preload:'none', class:'profile-song'});
   const now = h('strong', {}, t('Music'));
-  let current = -1, shuffle = false;
-  const owner = () => audio.isConnected && account === state.account && !state.locked && state.profile?.id === profile.id;
+  let current = -1, shuffle = false, saving = false;
+  const revision = state.accountRevision;
+  const action = button(t('Add to profile'), () => buttons[current]?.click());
+  const update = () => {
+    const row = buttons[current];
+    action.hidden = !row;
+    if (row) { action.textContent = row.textContent; action.disabled = row.disabled || saving; }
+  };
+  action.hidden = true;
+  const owner = () => audio.isConnected && revision === state.accountRevision && account === state.account && !state.locked && state.profile?.id === profile.id;
   const play = index => {
     if (!owner() || !items[index]) return;
     current = index;
+    update();
     const item = items[index];
     now.textContent = [item.performer,item.title].filter(Boolean).join(' – ') || t('Music');
     audio.src = '/profile-music?' + resourceAuth() + '&account=' + encodeURIComponent(account) + '&id=' + encodeURIComponent(item.id);
@@ -4423,28 +4706,32 @@ function musicQueue(items, account, profile, redraw) {
   const buttons = [];
   const songs = items.map((item, index) => {
     const toggle = button('', async () => {
-      if (toggle.disabled || !owner()) return;
-      toggle.disabled = true;
+      if (saving || toggle.disabled || !owner()) return;
+      saving = toggle.disabled = true;
+      update();
       try {
         await api('profile_music_save', {account,id:item.id,remove:toggle.saved});
         if (!owner()) return;
         toggle.update(!toggle.saved);
-        if (profile.is_self) { items.splice(index,1); redraw(); refreshProfile(); }
+        if (profile.is_self) { items.splice(index,1); redraw(true); refreshProfile(); }
+        else toast(t('Saved.'));
       } catch (err) { if (owner()) toast(err.message, 'error'); }
-      finally { toggle.disabled = false; }
+      finally { saving = toggle.disabled = false; update(); }
     });
     toggle.update = saved => { toggle.saved = saved; toggle.textContent = t(saved ? 'Remove from profile' : 'Add to profile'); };
-    toggle.disabled = true;
+    toggle.update(!!profile.is_self);
+    toggle.disabled = !profile.is_self;
     buttons.push(toggle);
-    return h('div', {class:'setting'}, button('▶ ' + ([item.performer,item.title].filter(Boolean).join(' – ') || t('Audio')), () => play(index)),
+    return h('div', {class:'setting',style:'flex-wrap:wrap;overflow-wrap:anywhere'}, button('▶ ' + ([item.performer,item.title].filter(Boolean).join(' – ') || t('Audio')), () => play(index)),
       h('span', {class:'muted'}, item.duration ? clockTime(item.duration) : ''), toggle);
   });
-  api('profile_music_ids', {account}).then(ids => {
+  if (!profile.is_self) api('profile_music_ids', {account}).catch(() => []).then(ids => {
     if (!owner()) return;
     const known = new Set(ids);
     buttons.forEach((b,i) => { b.update(known.has(items[i].id)); b.disabled = false; });
-  }).catch(() => buttons.forEach(b => b.remove()));
-  return [now, audio, controls, ...songs];
+    update();
+  });
+  return [now, audio, controls, action, ...songs];
 }
 
 async function openUrl(url) {
@@ -4476,7 +4763,22 @@ function fileNode(message) {
   if (message.visual || !['file', 'audio'].includes(message.kind) || message.service) return null;
   const peer = state.open.peer;
   const box = h('div', { class: 'file', onclick: (event) => event.stopPropagation() });
-  if (message.kind === 'audio') box.append(h('audio', { controls: true, preload: message.voice ? 'metadata' : 'none', src: audioUrl(peer, message.id) }));
+  if (message.kind === 'audio') {
+    const account = state.account, revision = state.accountRevision;
+    const player = h('audio', { controls: true, preload: message.voice ? 'metadata' : 'none', src: audioUrl(peer, message.id) });
+    box.append(player);
+    if (message.voice && message.media_unread) {
+      const dot = h('span', {'aria-hidden':true}, '•');
+      box.append(dot);
+      player.addEventListener('playing', () => {
+        if (!player.isConnected || player.muted || player.volume === 0) return;
+        notePlayed(message, peer, account, revision);
+        if (!message.media_unread) dot.remove();
+      });
+    } else if (!message.voice && !message.protected && !state.open.chat?.protected && state.open.chat?.kind !== 'secret') {
+      box.append(button(t('Add to profile'), addSongFromChat(message, peer)));
+    }
+  }
   const label = message.voice ? t('Voice message') + (message.duration ? ' · ' + clockTime(message.duration) : '')
     : message.kind === 'audio' && (message.title || message.performer) ? [message.performer, message.title].filter(Boolean).join(' – ')
     : (message.filename || t('File')) + (message.size ? ' · ' + humanSize(message.size) : '');
@@ -4784,7 +5086,8 @@ function viewer(message, peer = state.open.peer, shared = null, floating = null)
       item.kind === 'video' || item.kind === 'gif' ? stream : ''), olderStep: -1, hasMore: more, loadPage: load,
     goToMessage: (item, close) => revealGalleryMessage(item, origin, close), allowSystemPlayer: true,
     exportItem: (initialOpen?.chat || state.chats.find(chat => chat.id === peer))?.protected ? null :
-      (item, action, report) => openFile(item, peer, action, report), active, onSelected: syncChat});
+      (item, action, report) => openFile(item, peer, action, report), active, onSelected: syncChat,
+    onPlaying: item => { if (active() && item.round) notePlayed(item, peer, account, revision); }});
 }
 
 function imageViewer(url, title, onError) {
@@ -4975,6 +5278,7 @@ function drawMessages(toBottom) {
   cache.nodes = kept; open.dayNodes = keptDays;
   if (!nodes.length) nodes.push(emptyHistory(open));
   reconcile(container, nodes);
+  updateReactionButton();
   watchImages(container);
   reviveAnimations(container);
   if (open.translate) translatePending();
@@ -5423,10 +5727,19 @@ function scheduleSheet() {
   const layer = document.getElementById('sheet-layer');
   const soon = new Date(Date.now() + 3600000);
   const local = new Date(soon.getTime() - soon.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  const input = h('input', { type: 'datetime-local', value: local });
+  const input = h('input', { type: 'datetime-local', value: local, required:true, min:localMinute(new Date(Date.now()+60000)) });
   layer.replaceChildren(h('div', { class: 'sheet', onclick: (event) => event.stopPropagation() },
     h('h3', {}, t(saved ? 'Create a reminder' : 'Schedule message')), h('div', { class: 'quick' }, input),
-    h('button', { class: 'item', onclick: () => { closeSheet(); send({ schedule: input.value }); } }, t('Enviar')),
+    h('button', { class: 'item', onclick: () => {
+      if (!input.value || !input.reportValidity()) return;
+      closeSheet();
+      if (state.open === open && !state.editing) send({schedule:input.value});
+    } }, t('Enviar')),
+    open.chat?.kind === 'user' && open.chat.send_when_online && !open.thread && !saved ?
+      h('button', {class:'item', onclick:() => {
+        closeSheet();
+        if (state.open === open && !state.editing) send({schedule:'online'});
+      }}, t('Send when online')) : null,
     h('button', { class: 'item', onclick: closeSheet }, t('Cancelar'))));
   activateSheet(layer);
   layer.onclick = closeSheet;
@@ -5953,7 +6266,7 @@ function appearanceSection(save) {
   const settings = state.settings, look = state.appearance || {};
   const theme = document.documentElement.dataset.theme || 'dark';
   const color = (key, label, fallback) => h('div', { class: 'setting' }, h('span', {}, label),
-    h('input', { type: 'color', 'aria-label':label,
+    h('input', { type: 'color', 'aria-label':label, 'data-color': key,
       value: settings[key] || getComputedStyle(document.documentElement).getPropertyValue('--' + fallback).trim() || PALETTES[theme][fallback],
       onchange: (event) => save({ [key]: event.target.value }) }),
     settings[key] ? button('x', () => save({ [key]: '' })) : null);
@@ -5974,13 +6287,17 @@ function appearanceSection(save) {
   const brightness = numericSlider(t('Brightness'), 100 - Number(look.dim ?? 55), 0, 100, value => saveLook({dim: 100 - value}));
   return {
     colors: [color('text_color', t('Text color'), 'text'), color('background_color', t('Background color'), 'bg'), color('accent_color', t('Accent color'), 'strong'),
+      color('accent_end_color', t('Accent gradient end'), 'strong'),
       color('bubble_in_color', t('Color de burbujas recibidas'), 'panel'),
-      color('bubble_out_color', t('Color de burbujas enviadas'), 'selected')],
+      color('bubble_in_end_color', t('Incoming bubble gradient end'), 'panel'),
+      color('bubble_out_color', t('Color de burbujas enviadas'), 'selected'),
+      color('bubble_out_end_color', t('Outgoing bubble gradient end'), 'selected')],
     corners: [slider('bubble_radius', t('Bubble corners')), slider('button_radius', t('Button corners')), slider('menu_radius', t('Menu corners'))],
     typeface: h('div', { class: 'setting' }, h('span', {}, t('Typeface')), fonts),
     backgrounds: [
       h('div', { class: 'setting' }, h('span', {}, t('All chats in this app')),
         button(t('Chat background'), () => openWallpaperMenu(null))),
+      button(t('Telegram chat themes'), () => tgChatThemes.open(null)),
       switchSetting(t('Use Telegram chat backgrounds when available'), !!look.chat_wallpapers?._follow,
         () => setWallpaperFollowing(!look.chat_wallpapers?._follow)),
       h('div', { class: 'setting' }, h('span', {}, t('Interface background image')),
@@ -6166,7 +6483,10 @@ async function chooseFiles(kind, {receive = addAttachments, limit = 10 - state.a
   const received = files => {
     if (receive === addAttachments && files?.length) {
       if (kind === 'any') state.photo_quality = 'original';
-      else if (!state.attachments.length) state.photo_quality = selectedPhotoQuality(state);
+      else if (!state.attachments.length || (state.photo_quality !== 'original' && !state.attachments.some(isPhotoAttachment))) {
+        state.photo_quality = files.some(isPhotoAttachment)
+          ? selectedPhotoQuality({photo_quality: state.appearance?.presentation?.default_photo_quality}) : 'sd';
+      }
     }
     receive(files);
   };
@@ -6279,8 +6599,10 @@ async function send(options = {}) {
     draftSends.add(key);
     syncDraftReadOnly(peer);
     try {
-      const result = await attempt(() => api('edit', {peer: open.peer, id: target.id, text, formats, custom,
-        media: files[0] || null}), queuedNote);
+      const edit = {peer:open.peer, id:target.id, text, custom, media:files[0] || null};
+      const result = target.editSchedule
+        ? await attempt(() => api('scheduled_edit', {...edit, schedule:target.editSchedule, spans:formats}), () => toast(t('Saved.')))
+        : await attempt(() => api('edit', {...edit, formats}), queuedNote);
       if (result !== undefined && state.open === open && state.editing === target) {
         dropEditAttachment();
         state.editing = null;
@@ -6384,7 +6706,7 @@ function stickerConfirm(panel, label, action) {
   panel.append(overlay); no.focus({preventScroll: true});
 }
 
-function stickerPicker(custom, onChoose = null, gifs = false, expanded = false, onDismiss = null) {
+function stickerPicker(custom, onChoose = null, gifs = false, expanded = false, onDismiss = null, includeStandard = false) {
   const open = state.open, revision = state.accountRevision, account = state.account;
   if (!open && !onChoose) return;
   const layer = document.getElementById('sheet-layer');
@@ -6402,13 +6724,22 @@ function stickerPicker(custom, onChoose = null, gifs = false, expanded = false, 
   const scroll = h('div', {class: 'picker-scroll'});
   const status = h('div', {class: 'muted small', role: 'status'});
   const more = button(t('More'), () => runSearch(true)); more.hidden = true;
-  const reload = () => { if (owner()) stickerPicker(custom, onChoose, gifs, expanded, onDismiss); };
+  const reload = () => { if (owner()) stickerPicker(custom, onChoose, gifs, expanded, onDismiss, includeStandard); };
   const settings = featured => { if (current()) stickerLibrary(featured ? 'featured' : 'main', reload); };
   let packs = null, timer = null, railTimer = null, version = 0, results = [], next = null;
-  let sections = [], active, frame = 0, observer;
+  let sections = [], active, frame = 0, observer, jumpTarget;
+  for (const type of ['pointerdown', 'touchstart', 'wheel', 'keydown']) {
+    scroll.addEventListener(type, () => { jumpTarget = null; }, {passive: true});
+  }
+  function alignTarget(entry) {
+    if (jumpTarget !== entry || !current() || !entry.node.isConnected) return;
+    scroll.scrollTop = entry.node.offsetTop;
+    select(entry);
+    if (!entry.pending && entry.docs) jumpTarget = null;
+  }
   const use = doc => {
     if (!current() || (!onChoose && (!custom && state.editing || open.sending))) return;
-    if (onChoose) { if (!doc.standard) { closeSheet(); onChoose(doc); } return; }
+    if (onChoose) { if (includeStandard || !doc.standard) { closeSheet(); onChoose(doc); } return; }
     if (custom) {
       const field = document.getElementById('field');
       if (!field) return;
@@ -6448,7 +6779,7 @@ function stickerPicker(custom, onChoose = null, gifs = false, expanded = false, 
       if (sections[mid].node.offsetTop <= y) low = mid; else high = mid;
     }
     const last = scroll.scrollHeight > scroll.clientHeight && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 2;
-    select(last ? sections[sections.length - 1] : sections[low]);
+    select(jumpTarget || (last ? sections[sections.length - 1] : sections[low]));
     if (!observer) for (const entry of sections) {
       const section = entry.node;
       visible(entry, section.offsetTop < y + scroll.clientHeight + 260 && section.offsetTop + section.offsetHeight >= y - 260);
@@ -6464,7 +6795,7 @@ function stickerPicker(custom, onChoose = null, gifs = false, expanded = false, 
     entry.grid.style.aspectRatio = (custom ? 8 : 5) + '/' + Math.ceil(count / (custom ? 8 : 5));
   };
   function visible(entry, show) {
-    if (entry.shown === show) return;
+    if (entry.shown === show || (!show && entry === jumpTarget)) return;
     entry.shown = show;
     if (!show) {
       if (entry.pack && !entry.grid.contains(document.activeElement)) {
@@ -6487,7 +6818,7 @@ function stickerPicker(custom, onChoose = null, gifs = false, expanded = false, 
       entry.pending = true;
       entry.grid.setAttribute('aria-busy', 'true');
       try {
-        if (entry.pack) {
+        if (entry.pack && entry !== jumpTarget) {
           // A fast fling past dozens of sets should not trigger dozens of requests.
           await new Promise(resolve => setTimeout(resolve, 55));
           if (!current() || !entry.node.isConnected || !entry.shown) return;
@@ -6497,6 +6828,7 @@ function stickerPicker(custom, onChoose = null, gifs = false, expanded = false, 
         entry.docs = docs; entry.size = docs.length;
       } catch {
         if (current() && entry.node.isConnected) {
+          if (jumpTarget === entry) jumpTarget = null;
           entry.grid.replaceChildren(button(t('Reintentar'), () => load(entry)));
           entry.grid.style.aspectRatio = '';
         }
@@ -6504,7 +6836,7 @@ function stickerPicker(custom, onChoose = null, gifs = false, expanded = false, 
       } finally { entry.pending = false; entry.grid.removeAttribute('aria-busy'); }
     }
     if (!current() || !entry.node.isConnected || !entry.shown) return;
-    const docs = onChoose ? entry.docs.filter(doc => !doc.standard) : entry.docs;
+    const docs = onChoose && !includeStandard ? entry.docs.filter(doc => !doc.standard) : entry.docs;
     const create = entry.id === null && !onChoose && !state.editing && state.open.chat?.kind !== 'secret';
     if (!docs.length && !create && !entry.pack) {
       observer?.unobserve(entry.node);
@@ -6518,6 +6850,7 @@ function stickerPicker(custom, onChoose = null, gifs = false, expanded = false, 
     if (create) entry.grid.prepend(h('button', {class: 'sticker-cell create-sticker', onclick: () => createWebSticker(current, reload)},
       h('span', {}, '+'), t('Create sticker')));
     if (entry.clear) entry.clear.hidden = !docs.length;
+    if (jumpTarget) alignTarget(jumpTarget);
     schedule();
   }
   function section(id, title, symbol = null, pack = null, docs = null) {
@@ -6528,7 +6861,9 @@ function stickerPicker(custom, onChoose = null, gifs = false, expanded = false, 
       h('div', {class: 'picker-title'}, h('bdi', {}, title), clear), grid);
     const jump = h('button', {class: 'pack-jump', title, 'aria-label': title, onclick: () => {
       if (!current()) return;
+      jumpTarget = entry;
       scroll.scrollTop = node.offsetTop; select(entry); visible(entry, true);
+      if (entry.docs) alignTarget(entry);
     }}, pack ? stickerCover(pack) : symbol, h('small', {dir: 'auto'}, title));
     const entry = {node, grid, jump, id, pack, docs, clear};
     node.pickerSection = entry;
@@ -6541,7 +6876,7 @@ function stickerPicker(custom, onChoose = null, gifs = false, expanded = false, 
     return entry;
   }
   function reset(list, found = null) {
-    observer?.disconnect(); recent.clear(); sections = []; active = null;
+    observer?.disconnect(); recent.clear(); sections = []; active = null; jumpTarget = null;
     rail.replaceChildren(); feed.replaceChildren();
     scroll.scrollTop = 0; rail.scrollLeft = 0;
     status.textContent = ''; more.hidden = true;
@@ -7098,6 +7433,22 @@ function messageMenu(message) {
     [t('Copy text'), () => copy(words)],
     [t('Select text'), () => selectTextSheet(message)],
   ];
+  const open = state.open, chat = open.chat, revision = state.accountRevision;
+  if (message.out && !message.service && !isSavedChat(chat) && !open.isSelf && message.date &&
+      Date.now()/1000 - message.date <= 7*86400 && (chat.kind === 'group' || (chat.kind === 'user' && message.read))) {
+    const current = () => state.open === open && state.accountRevision === revision && !state.locked;
+    items.push([t('Read time'), async () => {
+      if (!current()) return;
+      const data = await attempt(() => api('message_read_details', {account:state.account,
+        peer:open.peer, id:message.id, group:chat.kind === 'group'}));
+      if (!current() || !data) return;
+      const first = data.readers?.[0]?.date;
+      if (first) toast(t('Read at') + ' ' + new Date(first*1000).toLocaleString(state.language || undefined) + ' (' + data.readers.length + ')');
+      else if (data.today) toast(t('Read today at') + ' ' + data.today);
+      else if (data.read) toast(t('Read at') + ' ' + data.read);
+      else toast(t('Not read yet.'));
+    }]);
+  }
   const ids = message.kind === 'sticker' && message.sticker_id ? [message.sticker_id] :
     Array.from(new Set((message.custom_emojis || []).map(([id]) => id)));
   const packs = ids.length ? api('message_packs', {ids}).catch(() => []) : null;
@@ -7111,9 +7462,7 @@ function messageMenu(message) {
   if (!isSecret && message.edit_text != null && (!message.edit_until || message.edit_until > Date.now() / 1000))
     items.push([t('Editar'), () => beginMessageEdit(message)]);
   if (!isSecret && !message.protected && !state.open.chat.protected && message.kind === 'audio' && !message.voice) {
-    const account = state.account, peer = state.open.peer;
-    items.push([t('Add to profile'), () => attempt(() => api('profile_music_save',
-      {account, peer, id: String(message.id)}), () => { if (account === state.account) toast(t('Saved.')); })]);
+    items.push([t('Add to profile'), addSongFromChat(message, state.open.peer)]);
   }
   const links = words.match(WEB_LINK) || [];
   if (links.length) {
@@ -7364,6 +7713,7 @@ function contactsView() {
   const bar = h('div', { class: 'bar' }, backButton(), h('div', { class: 'title' }, t('Contactos')), statusNode(),
     symbolButton('+', t('Actions'), () => sheet(t('Contactos'), [
       [t('Add contact'), () => contactForm(null)],
+      ...(canScanQR() ? [[t('Add with QR code'), scanContactQR]] : []),
       [t('Add by username'), addByUsername],
       [t('Nuevo grupo'), () => newGroup([])],
     ])));
@@ -7720,6 +8070,10 @@ function profileView() {
       h('div', { class: 'muted', role: data.error ? 'alert' : null }, data.error ? data.error : data.loading ? t('Cargando...') : data.deleted ? t('Deleted account') : (data.status || '')),
       data.error ? button(t('Reintentar'), refreshProfile) : null));
   if (data.saved_music?.id) head.append(button('▶ ' + ([data.saved_music.performer,data.saved_music.title].filter(Boolean).join(' – ') || t('Music')), () => selectSection('profile_music')));
+  if (data.is_self) {
+    head.style.flexWrap = 'wrap';
+    head.append(button(t('Add music'), chooseProfileSong));
+  }
   if (data.is_self && data.premium) head.append(button(t('Business introduction'), () => editBusinessIntro(data)));
   if (data.bot_has_main_app && data.bot_username) head.append(button(t('Open'), () => openBotApp(data), 'primary'));
   if (headerColors.length) {
@@ -7740,15 +8094,18 @@ function profileView() {
     add_username: button(t('Add by username'), addByUsername),
     refresh: button(t('Actualizar'), refreshProfile),
     manage: button(t('Ajustes'), () => selectSection('settings')),
-    share: person ? button(t('Share contact'), () => shareContacts([data.id])) : null,
+    share: person || data.is_self ? [
+      person ? button(t('Share contact'), () => shareContacts([data.id])) : null,
+      !data.deleted && !data.error && !data.is_secret ? button(t('QR code'), () => contactQR(data.is_self ? null : data.id)) : null,
+    ].filter(Boolean) : null,
     membership: (data.can_join || data.member === false) && community ? button(t('Unirse'), () => attempt(() => api('join', { peer: data.id }), (result) => {
       queuedNote(result); data.member = !(result && result.joined === false); data.can_join = false; render();
     }), 'primary') : null,
     edit_self: data.is_self ? button(t('Editar mi perfil'), () => { state.settingsTab = 'account'; go('settings'); }) : null,
-    profile_design: data.is_self ? button(t('Diseño del perfil'), () => { state.settingsTab = 'premium'; go('settings'); }) : null,
+    profile_design: data.is_self ? button(t('Diseño del perfil'), () => tgAccountStyle.open('style')) : null,
   };
   const actions = data.loading ? null : h('div', {class: 'profile-actions'},
-    ...(card.contact_action_order || Object.keys(available)).filter(key => !card.contact_hidden_actions?.includes(key)).map(key => available[key]),
+    ...(card.contact_action_order || Object.keys(available)).filter(key => !card.contact_hidden_actions?.includes(key)).flatMap(key => available[key]),
     person && !data.bot ? button('🔒 ' + t('Iniciar chat secreto'), () => startSecretChat(data.id)) : null,
     data.is_secret ? button('🔒 ' + t('Clave de cifrado y autodestrucción'), () => secretChatSheet({id: data.id, name: data.name, kind: 'secret'})) : null,
     community && state.groupCallsAvailable && feature('calls') ? button(t('Group call'), () => groupCallSheet(data)) : null,
@@ -7869,9 +8226,10 @@ function profileTab(data, kind) {
   const box = h('div', { class: 'section profile-tab' }, h('div', { class: 'muted' }, t('Cargando...')));
   const key = data.id + ':' + kind, account = state.account;
   const cache = state.profileTabs = state.profileTabs || {};
-  const draw = () => {
+  const draw = (removed = false) => {
     const page = cache[key];
     if (!page) return;
+    if (removed && page.next != null) page.next = page.items.length;
     const rows = kind === 'profile_music' && page.items.length ? musicQueue(page.items, account, data, draw) : page.items.map((item) => {
       if (kind === 'similar') return peerControl({ class: 'row peer-control', onclick: () => openProfile({ id: item.id, name: item.name, kind: 'channel' }) },
         avatar(item.id, item.name), h('div', { class: 'body' }, h('div', { class: 'top' }, nameWithStatus(item.name, item.emoji_status, true)),
@@ -7886,6 +8244,7 @@ function profileTab(data, kind) {
       page.next != null ? button(t('More'), () => load(page.next)) : null);
   };
   const load = (offset = 0) => attempt(() => api('profile_tab', { peer: data.id, kind, offset }), (result) => {
+    if (state.account !== account || state.profileTabs !== cache || state.locked) return;
     const previous = offset && cache[key] ? cache[key].items : [];
     cache[key] = { items: [...previous, ...result.items], next: result.next };
     if (state.account === account && state.profile?.id === data.id && state.profileSection === kind) draw();
@@ -8362,17 +8721,28 @@ function approveScanned(result, done) {
   if (!result || !result.text) return;
   if (!result.login) { toast(t('This is not a Telegram login code.'), 'error'); return; }
   const account = state.accounts.find((item) => item.current) || {};
+  const key = state.account, revision = state.accountRevision;
   confirmThen(t('Sign in the device showing this code with {account}? Only scan codes from your own devices.',
-    { account: account.alias || account.label || '' }), () => attempt(() => api('approve_login', { url: result.text }), () => {
-    toast(t('Device signed in.')); if (done) done();
-  }), 'primary');
+    { account: account.alias || account.label || '' }), () => {
+    if (!key || key !== state.account || revision !== state.accountRevision || state.locked) return;
+    attempt(() => api('approve_login', { url: result.text, key }), () => {
+      if (revision !== state.accountRevision || state.locked) return;
+      toast(t('Device signed in.')); if (done) done();
+    });
+  }, 'primary');
 }
-function scanLogin(done) {
+function scanQRWithCamera() {
   keepUnlocked(180);
   const params = new URLSearchParams(location.search);
   const origin = params.get('platform') === 'iOS' && params.get('window') === '1'
     ? { window_peer: Number(params.get('chat')), window_account: params.get('account') } : {};
-  attempt(() => api('scan_qr', origin), (result) => approveScanned(result, done));
+  return api('scan_qr', origin);
+}
+function scanLogin(done) {
+  const revision = state.accountRevision;
+  attempt(scanQRWithCamera, result => {
+    if (revision === state.accountRevision && !state.locked) approveScanned(result, done);
+  });
 }
 async function pickOnePhoto() {
   const revision = state.accountRevision;
@@ -8403,10 +8773,12 @@ async function pickOnePhoto() {
 }
 
 async function scanLoginPhoto(done) {
+  const revision = state.accountRevision;
   try {
     const file = await pickOnePhoto();
     if (!file) return;
     const result = await api('scan_qr_photo', { key: file.key });
+    if (revision !== state.accountRevision || state.locked) return;
     if (!result.text) { toast(t('No QR code found in this photo.'), 'error'); return; }
     approveScanned(result, done);
   } catch (error) { toast(error.message, 'error'); }
@@ -8687,11 +9059,8 @@ async function telegramNotifications() {
     [t('Private chats'), () => notificationForm(t('Private chats'), 'private', current.private, account, ringtones)],
     [t('Groups'), () => notificationForm(t('Groups'), 'groups', current.groups, account, ringtones)],
     [t('Channels'), () => notificationForm(t('Channels'), 'channels', current.channels, account, ringtones)],
-    [t('Exceptions'), async () => {
-      const chats = await attempt(() => api('notify_exceptions'));
-      if (!chats || revision !== state.accountRevision || state.locked) return;
-      if (!chats.length) toast(t('Sin resultados.'));
-      else sheet(t('Exceptions'), chats.map(chat => [chat.name, () => chatNotifications(chat)]));
+    [t('Exceptions'), () => {
+      if (account === state.account && revision === state.accountRevision) tgAccountOptions.open('notify_exceptions', ringtones);
     }],
     [t('Reactions'), () => reactionNotifications(account, ringtones)],
     [t('Reset all notifications'), () => confirmThen(t('Reset every notification setting, exceptions included, to Telegram’s defaults?'),
@@ -9171,7 +9540,7 @@ function settingsView() {
         section(t('Corners'), ...look.corners), section(t('Backgrounds'), ...look.backgrounds), effectsSection(),
         section(null, reset('customization', 'Restablecer ajustes de personalización'))];
     },
-    chats: () => [section(null, button(t('News settings'), tgNews.openNewsSettings), defaultReactionSetting(),
+    chats: () => [section(null, button(t('Folders'), () => folderManager()), button(t('News settings'), tgNews.openNewsSettings), defaultReactionSetting(),
       toggle('bubbles', t('Burbujas')), toggle('ascii_text', t('Mostrar el texto solo en ASCII')),
       toggle('local_pins', t('Unlimited local pins (device only)')),
       toggle('show_seconds', t('Mostrar segundos en la hora')), toggle('animated_emoji', t('Animated emoji')),
@@ -9193,9 +9562,11 @@ function settingsView() {
           [[1, '1 day'], [7, '7 days'], [30, '30 days'], [90, '90 days'], [365, '1 year'], [0, 'Unlimited']]
             .map(([value, label]) => h('option', {value, selected: (settings.history_retention_days ?? 90) === value}, t(label))))),
       button(t('Telegram settings (synchronized)'), telegramNotifications),
+      state.accounts.length > 1 ? button(t('Cuentas'), () => tgAccountOptions.open('account_notifications')) : null,
       ['Android', 'iOS'].includes(PLATFORM) ? lookToggle('keep_connected', t('Keep connected in the background')) : null,
       PLATFORM === 'Android' ? note(t('Android keeps TG-ASCII connected with a permanent notification, so new messages arrive with the app closed. Uses more battery.')) : null)],
     account: (searching = false) => [searching ? searchLinks('account', 'My profile', ['First name', 'Last name', 'Username', 'Bio']) : myProfileSection(), accountsSection(toggle), lockSection(),
+      section(null, button(t('Privacy'), () => tgAccountOptions.open('privacy_rules'))),
       PLATFORM === 'iOS' ? section('Siri', button(t('Nombres de chats para Siri'), chooseSiriChats)) : null],
     premium: (searching = false) => [searching ? searchLinks('premium', 'Telegram Premium', [
       'Emoji status', 'Name color', 'Profile color', 'Privacy', 'Hide read time',
@@ -9210,6 +9581,8 @@ function settingsView() {
       return [section(null, h('div', { class: 'setting' }, h('span', {}, t('Caché')), cache),
         button(t('Borrar caché'), () => attempt(() => api('clear_cache'), (freed) => { toast(t('Liberado: {size}', { size: freed })); render(); })),
         button(t('Historial de descargas'), openDownloadHistory),
+        button(t('Automatic media download'), () => tgAccountOptions.open('auto_download')),
+        button(t('Save to Photos'), () => tgAccountOptions.open('auto_save')),
         ...appLifeItems().map(([label, action, kind]) => button(label, action, kind || '')),
         reset('all', 'Restablecer todos los ajustes'),
         button(t('Borrar todos los datos'), () => confirmThen(t('¿Borrar todos los datos? Se cerraran todas las sesiones de este dispositivo.'), () => attempt(() => api('delete_all'))), 'danger')),
@@ -9289,7 +9662,7 @@ function accountsSection(toggle) {
       [t('Cancelar'), closeSheet],
     ])),
     button(t('Devices'), () => go('devices')),
-    button(t('Scan QR code'), () => scanLogin()),
+    canScanQR() ? button(t('Scan QR code'), scanContactQR) : null,
     state.accounts.length > 1 ? toggle('ask_account_startup', t('Choose account at startup when several are saved')) : null);
 }
 
@@ -9321,22 +9694,26 @@ function premiumSection() {
     if (state.account !== account || state.accountRevision !== revision || state.locked) return;
     state.premiumInfo = data;
     const status = data.emoji_status;
+    const style = (field, color) => tgAccountStyle.open('style', {field, color, onChange:saved => {
+      fill({...state.premiumInfo, name_color:saved.name_style.color, profile_color:saved.profile_style.color});
+    }});
     const colorRow = (field, label, options, current) => h('div', { class: 'setting column' }, h('span', {}, label),
       h('div', { class: 'swatches' },
         h('button', { class: 'swatch none' + (current === null || current === undefined ? ' on' : ''), title: t('Default'),
-          onclick: () => attempt(() => api('set_color', { field, color: null }), fill) }, '∅'),
+          onclick: () => style(field, null) }, '∅'),
         options.map((option) => h('button', { class: 'swatch' + (current === option.id ? ' on' : ''),
           style: 'background:' + (option.colors.length > 1 ? 'linear-gradient(135deg,' + option.colors.join(',') + ')' : option.colors[0] || 'transparent'),
-          onclick: () => attempt(() => api('set_color', { field, color: option.id }), fill) }))));
+          title:label + ' · ' + option.id, onclick: () => style(field, option.id) }))));
     const privacy = data.privacy || {};
     const privacyToggle = (key, label) => switchSetting(label, privacy[key], () => attempt(() => api('global_privacy', { changes: { [key]: !privacy[key] } }), fill));
-    box.replaceChildren(h('h4', {}, t('Telegram Premium')),
+    box.replaceChildren(...[h('h4', {}, t('Telegram Premium')),
       h('div', { class: 'setting' }, h('span', {}, t('Telegram Premium')), h('span', { class: data.premium ? 'value' : 'muted' }, data.premium ? '✓' : '—')),
       data.premium ? null : h('div', { class: 'muted small' }, t('Some of these options need Telegram Premium; Telegram decides what your account can use.')),
       h('div', { class: 'setting' }, h('span', {}, t('Emoji status')),
         status ? emojiStatusBadge(status.id) : h('span', { class: 'muted' }, '—'),
         button(t('Choose'), () => chooseEmojiStatus(fill)),
         status ? button('x', () => attempt(() => api('set_emoji_status', {}), fill)) : null),
+      button(t('Diseño del perfil'), () => style()),
       colorRow('name_color', t('Name color'), data.name_colors, data.name_color),
       colorRow('profile_color', t('Profile color'), data.profile_colors, data.profile_color),
       data.privacy ? h('h4', {}, t('Privacy')) : null,
@@ -9345,7 +9722,7 @@ function premiumSection() {
       data.privacy ? privacyToggle('archive_and_mute_new_noncontact_peers', t('Archive and mute new chats from non-contacts')) : null,
       h('h4', {}, t('Included in this app')),
       h('div', { class: 'muted small' }, [t('Automatic translation (Premium)'), t('Transcribe audio'), t('Custom emoji'),
-        t('Custom reactions'), t('Read time'), t('Show folder tags (Premium)')].join(' · ')));
+        t('Custom reactions'), t('Read time'), t('Show folder tags (Premium)')].join(' · '))].filter(Boolean));
   };
   attempt(() => api('premium_settings'), fill);
   return box;
@@ -9364,7 +9741,8 @@ function chooseEmojiStatus(done) {
 function myProfileSection() {
   const account = state.account, revision = state.accountRevision;
   const current = () => state.account === account && state.accountRevision === revision && !state.locked;
-  const section = h('div', { class: 'section' }, h('h4', {}, t('My profile')));
+  const section = h('div', { class: 'section' }, h('h4', {}, t('My profile')),
+    button(t('QR code'), () => contactQR()), button(t('Add music'), chooseProfileSong));
   const fill = (me) => {
     if (!current()) return;
     const input = (key, label) => h('div', { class: 'field wide' }, h('label', {}, label), h('input', { type: 'text', value: me[key] || '', 'data-key': key }));
@@ -9374,7 +9752,9 @@ function myProfileSection() {
         const values = {};
         for (const node of section.querySelectorAll('[data-key]')) values[node.dataset.key] = node.value;
         attempt(() => api('save_my_profile', values), (saved) => { if (current()) { state.me = saved; toast(t('Saved.')); } });
-      }, 'primary'));
+      }, 'primary'),
+      button(t('Edit profile'), () => tgAccountStyle.open()),
+      button(t('Diseño del perfil'), () => tgAccountStyle.open('style')));
   };
   if (state.me) fill(state.me);
   else api('my_profile').then((me) => { if (current()) { state.me = me; fill(me); } }, () => {});

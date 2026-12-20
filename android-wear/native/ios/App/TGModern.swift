@@ -43,7 +43,6 @@ extension TGTheme {
     /// Sheets: «Menu corners» when set, the system's otherwise.
     var modernSheetRadius: CGFloat? { menuRadius > 0 ? menuRadius : nil }
     /// The list title: «List title» or the app's name.
-    var listTitle: String { presentation.listTitle.isEmpty ? name : presentation.listTitle }
     /// Badges: «Badge colour», or the accent.
     var modernBadge: Color { presentation.badgeColor ?? strong }
 }
@@ -66,8 +65,8 @@ struct TGModernPrimaryButtonStyle: ButtonStyle {
         configuration.label
             .font(theme.font(.headline))
             .frame(maxWidth: .infinity, minHeight: max(50, theme.presentation.buttonHeight))
-            .foregroundStyle(theme.background)
-            .background(theme.controlStrong.opacity(enabled ? 1 : 0.4), in: theme.modernButtonShape)
+            .foregroundStyle(theme.accentInk)
+            .background(theme.accentFill(theme.controlStrong).opacity(enabled ? 1 : 0.4), in: theme.modernButtonShape)
             .tgButtonEffects(theme, theme.modernButtonShape)
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .animation(theme.spring, value: configuration.isPressed)
@@ -709,6 +708,7 @@ struct TGModernChatListView: View {
                                 TGPinStartMarker(edge: pinEdge.start)
                             }
                         }
+                        .tgChatSeparator(theme, inset: separatorStart)
                         .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 14))
                 }
                 let first = rows.first?.id
@@ -979,12 +979,7 @@ struct TGModernChatListView: View {
         .buttonStyle(TGModernRowButtonStyle(bleed: insets))
         .listRowBackground(openChat == chat.id || opened == chat.id ? theme.selected : fill)
         .background { if pinned { TGPinMarker(edge: pinEdge) } }
-        // «Separators» (dashed draws as a line here), their colour and «Separator inset».
-        .listRowSeparator(theme.presentation.separators == "none" ? .hidden : .automatic)
-        .listRowSeparatorTint(theme.separator)
-        // 5.1: with no inset of its own the line starts where the text does, as in Telegram (pinned to 0 it ran under
-        // the photos).
-        .modifier(TGSeparatorInset(inset: separatorStart))
+        .tgChatSeparator(theme, inset: separatorStart, bottom: room)
         .listRowInsets(insets)
         .moveDisabled(!chat.pinned || searching)
         .swipeActions(edge: .leading, allowsFullSwipe: true) { swipe(leading, chat) }
@@ -1171,7 +1166,7 @@ struct TGModernChatListView: View {
                 if !glassFolders {
                     ZStack {
                         Capsule().fill(.clear).frame(height: 3)
-                        if on { Capsule().fill(theme.strong).frame(height: 3).matchedGeometryEffect(id: "underline", in: tabs) }
+                        if on { Capsule().fill(theme.accentFill(theme.strong)).frame(height: 3).matchedGeometryEffect(id: "underline", in: tabs) }
                     }
                 }
             }
@@ -1249,12 +1244,16 @@ struct TGModernChatListView: View {
         // Telegram (a line that came and went made the title jump).
         let connecting = store.connection != "online" && !store.connection.isEmpty
         let subtitle = theme.presentation.showOnline && !archive
+        let reconnecting = connecting && !subtitle
+        let title = reconnecting ? store.t("Conectando...") : archive ? store.t("Archivados") : store.listHeading(theme)
         return VStack(alignment: centred ? .center : .leading, spacing: 1) {
-            Text(connecting && !subtitle ? store.t("Conectando...") : archive ? store.t("Archivados") : theme.listTitle)
+            TGInlineLabel(store: store, text: title, status: archive || reconnecting ? nil : store.listHeadingStatus(theme),
+                          account: store.account)
                 .font(theme.presentation.headerFontSize > 0 ? theme.titleFont : theme.font(.headline))
                 .fontWeight(TGTheme.weight(theme.presentation.titleWeight))
                 .foregroundStyle(theme.title)
-                .tgReadableLines()
+                .lineLimit(1)
+                .truncationMode(.tail)
                 .contentTransition(.opacity)
             if subtitle {
                 Text(store.t(connecting ? "Conectando..." : "En linea")).font(theme.font(.caption)).foregroundStyle(theme.secondary)
@@ -1262,7 +1261,7 @@ struct TGModernChatListView: View {
             }
         }
         .animation(theme.reduceMotion ? nil : .easeInOut(duration: 0.2), value: connecting)
-        .fixedSize()
+        .fixedSize(horizontal: false, vertical: true)
         .accessibilityAddTraits(.isHeader)
     }
 
@@ -1372,16 +1371,6 @@ struct TGModernChatListView: View {
                 }
             }
         }
-    }
-}
-
-/// 5.1: «Separator inset» when one is set; otherwise the system's, under the start of the text.
-@available(iOS 17.0, *)
-struct TGSeparatorInset: ViewModifier {
-    let inset: CGFloat
-
-    func body(content: Content) -> some View {
-        content.alignmentGuide(.listRowSeparatorLeading) { _ in inset }
     }
 }
 
@@ -1789,9 +1778,9 @@ struct TGModernFloatingButton: View {
             let point = place(corner, in: proxy.size)
             Image(systemName: systemImage)
                 .font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(theme.background)
+                .foregroundStyle(theme.accentInk)
                 .frame(width: size, height: size)
-                .background(theme.controlStrong, in: Circle())
+                .background(theme.accentFill(theme.controlStrong), in: Circle())
                 .tgButtonEffects(theme, Circle())
                 .shadow(color: .black.opacity(lifted ? 0.35 : 0.2), radius: lifted ? 16 : 8, y: lifted ? 8 : 4)
                 .scaleEffect(lifted ? 1.12 : touching ? 0.92 : 1)

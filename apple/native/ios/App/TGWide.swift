@@ -1183,8 +1183,9 @@ extension View {
     /// The navigation bar of Moderno's screens: the palette's colour or the material; with «Modo transparente» none
     /// on iOS 26, where its title and buttons float as islands of Liquid Glass (the material before it).
     @ViewBuilder
-    func tgBarBackground(_ theme: TGTheme) -> some View {
-        if theme.glassBars {
+    func tgBarBackground(_ theme: TGTheme, chatGradient: Bool = false) -> some View {
+        if chatGradient { toolbarBackground(.hidden, for: .navigationBar) }
+        else if theme.glassBars {
             if #available(iOS 26.0, *) { toolbarBackground(.hidden, for: .navigationBar) }
             else { toolbarBackground(.ultraThinMaterial, for: .navigationBar) }
         } else {
@@ -1945,14 +1946,15 @@ extension View {
 
     /// 5.1.1: `changed` runs when the window's scene phase changes, without this view reading it. A whole screen that
     /// read it (the chat, the home, the wallpaper) was made again each time a Mac window gained or lost the focus.
-    func tgOnScenePhase(_ changed: @escaping (ScenePhase) -> Void) -> some View {
-        background { TGScenePhaseWatch(changed: changed) }
+    func tgOnScenePhase(initial: Bool = false, _ changed: @escaping (ScenePhase) -> Void) -> some View {
+        background { TGScenePhaseWatch(initial: initial, changed: changed) }
     }
 }
 
 /// 5.1.1: reads the scene phase for `tgOnScenePhase`, so only this empty view is made again when it changes.
 @available(iOS 17.0, *)
 struct TGScenePhaseWatch: View {
+    var initial = false
     let changed: (ScenePhase) -> Void
     @Environment(\.scenePhase) private var phase
 
@@ -1961,6 +1963,7 @@ struct TGScenePhaseWatch: View {
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+            .onAppear { if initial { changed(phase) } }
             .onChange(of: phase) { _, now in changed(now) }
     }
 }

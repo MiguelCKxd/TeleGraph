@@ -24,6 +24,7 @@ import threading
 import time
 import types
 from weakref import WeakValueDictionary
+from tg_ascii.color_gradients import GRADIENT_KEYS, gradients
 from tg_ascii.media_cache import has_expiry
 
 from .siri_vocabulary import SiriVocabulary, suspend_vocabulary
@@ -894,8 +895,13 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         return backend.__dict__.setdefault('dialog_badges', {}) if backend is not None and hasattr(backend, '__dict__') else {}
 
     def clear_badges(self, peer):
-        """Reading a whole chat reads its mentions and reactions too."""
-        self.dialog_badges().pop(peer, None)
+        """A history acknowledgement does not acknowledge individual reactions."""
+        badges = self.dialog_badges()
+        remaining = badges.get(peer, (0, 0))[1]
+        if remaining:
+            badges[peer] = (0, remaining)
+        else:
+            badges.pop(peer, None)
 
     def archived_unread(self):
         """5.1: the archive row's news: archived chats with something unread, whether any of them is unmuted
@@ -1013,6 +1019,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 **self.peer_styles.message(message),
                 'service': message.service, 'forwarded': message.forwarded,
                 'edited_at': _timestamp(message.edited_at), 'edited': message.edited_at is not None, 'protected': bool(message.protected or has_expiry(message)),
+                'unseen_reaction': bool(getattr(message, 'unseen_reaction', False)),
                 'reactions': [[str(value), count, chosen] for value, count, chosen in message.reactions],
                 'poll': poll_json(message.media), 'keyboard': keyboard_json(message.reply_markup),
                 # 5.1: a bot's reply keyboard, apart: apps before 5.1 drew every «keyboard» button under the message.
@@ -1183,9 +1190,15 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if not self.accounts:
             return []
         aliases = (self.prefs.values.get('account_aliases') or {}) if self.prefs else {}
+        # Only the unlocked active header needs the badge. Read the profile loaded
+        # at sign-in, never fetch a user when a client asks for a snapshot.
+        me = getattr(getattr(getattr(self, 'backend', None), 'account_profile', None), 'user', None)
+        badge = emoji_status_id(me) if not self.locked else None
+        status = {'emoji_status': badge, 'emoji_status_until': emoji_status_expiry(me.emoji_status)} if badge else {}
         return [{'key': key, 'label': self.accounts.labels.get(key, ''), 'alias': aliases.get(key, ''),
                  'user_id': entry.get('user_id'), 'current': key == self.account, 'failure': self.accounts.failures.get(key, ''),
-                 'premium': bool(entry.get('premium'))}
+                 'premium': bool(entry.get('premium')),
+                 **(status if status and key == self.account and entry.get('user_id') == me.id else {})}
                 for key, entry in self.accounts.entries.items()]
 
     def state_snapshot(self, window_account=None):
@@ -1224,7 +1237,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 'show_seconds', 'notifications', 'notify_preview', 'bubbles', 'compact',
                 'ask_account_startup', 'animated_emoji', 'reduce_animations', 'notify_sound', 'notify_active', 'inline_media',
                 'local_pins', 'history_retention_days', 'app_display_name', 'bubble_in_color', 'bubble_out_color', 'accent_color', 'text_color', 'background_color', 'bubble_radius', 'button_radius', 'menu_radius')
-        snapshot = {key: self.prefs.values.get(key) for key in keys}
+        snapshot = {key: self.prefs.values.get(key) for key in (*keys, *GRADIENT_KEYS)}
+        if any(snapshot[key] for key in GRADIENT_KEYS):
+            # The web client can switch between device themes without a new request.
+            snapshot['color_gradients'] = {name: gradients(self.prefs.values, name == 'light')
+                                           for name in ('light', 'dark')}
         from tg_ascii.preferences import FONT_SIZE_RANGE, RADIUS_RANGE
         snapshot.update(font_min=FONT_SIZE_RANGE[0], font_max=FONT_SIZE_RANGE[1], radius_max=RADIUS_RANGE[1],
                         photo_previews=self.prefs.values.get('photo_previews', True))
@@ -1577,6 +1594,10 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                     self.patch_chat(peer)
         elif kind == 'emoji_status':
             peer, status = payload
+            me = getattr(getattr(self.backend, 'account_profile', None), 'user', None)
+            if me is not None and me.id == peer:
+                me.emoji_status = status
+                self.emit('accounts', self.account_list())
             chat = next((item for item in self.chats if item.id == peer), None)
             if chat is not None and chat.entity is not None and hasattr(chat.entity, 'emoji_status'):
                 chat.entity.emoji_status = status
@@ -1620,7 +1641,14 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         except Exception:
             return
         if raw is not None and self.backend is backend:
-            self.on_change(self.account, 'edit', (peer, backend.message(raw)))
+            message = backend.message(raw)
+            before = next((item for item in self.histories.get(peer, ()) if item.id == ident), None)
+            if before is None and self.open_discussion and self.open_discussion[1] == peer:
+                before = self.discussion_messages.get(ident)
+            delta = int(bool(getattr(message, 'unseen_reaction', False))) - int(bool(getattr(before, 'unseen_reaction', False)))
+            if delta:
+                self._reaction_count(peer, max(0, self.dialog_badges().get(peer, (0, 0))[1] + delta))
+            self.on_change(self.account, 'edit', (peer, message))
 
     # -- chats and history ------------------------------------------------------
     async def refresh_chats(self):
@@ -2063,6 +2091,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 return '#%02x%02x%02x' % tuple(round(x + (y - x) * weight) for x, y in zip(a, b))
             result['panel'] = blend(result['bg'], result['text'], .05)
             result['muted'] = blend(result['bg'], result['text'], .70)
+        if paints := gradients(values, theme == 'light'):
+            result['gradients'] = paints
         if values.get('accent_color'):
             result['strong'] = values['accent_color']
         appearance = self.appearance()
@@ -2177,6 +2207,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             return {'ok': True}
         if op == 'chats':
             return [{'pinned': chat.get('pinned', False), 'id': chat['id'], 'name': chat['name'], 'unread': int(chat.get('unread') or 0),
+                     'unread_mark': bool(chat.get('unread_mark')), 'mentions': int(chat.get('mentions') or 0),
+                     'reactions': int(chat.get('reactions') or 0),
                      'preview': chat.get('preview') or '', 'kind': chat.get('kind') or 'user',
                      'bot_active_users': chat.get('bot_active_users') if chat.get('kind') == 'bot' else None,
                      'bot_has_main_app': bool(chat.get('bot_has_main_app')),
@@ -2895,6 +2927,19 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         paths = [str(self.staged(key)) for key in keys]
         if not paths:
             raise ValueError('empty')
+        from tg_ascii.media_quality import is_photo_path, is_video_path
+        from .presentation import validated
+        # Freeze settings at enqueue, including retries, delayed albums and separate windows.
+        look = self.stored_appearance() if getattr(self, 'prefs', None) is not None else {}
+        quality = validated(look.get('presentation'))
+        # Legacy callers omit quality for file uploads. Only override with an
+        # explicit device preference and leave the file flag authoritative.
+        explicit = look.get('presentation') or {}
+        if photo_quality is None and isinstance(explicit, dict) and 'default_photo_quality' in explicit and any(map(is_photo_path, paths)):
+            photo_quality = quality['default_photo_quality']
+        video_quality = quality['default_video_quality']
+        if photo_quality is None and video_quality != 'original' and all(map(is_video_path, paths)):
+            photo_quality = 'sd'  # inline video, no photo conversion
         from .album_captions import CAPTION_LIMIT
         own = [str(value or '')[:CAPTION_LIMIT] for value in list(captions or ())[:len(paths)]]
         own += [''] * (len(paths) - len(own))
@@ -2911,7 +2956,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                            reply_to=reply_to if first else None, silent=bool(silent), schedule=scheduled_at(schedule),
                            thread_root=thread_root, topic_id=topic_id,
                            format_spans=formats if first else [], custom_spans=custom if first else [],
-                           photo_quality=photo_quality)
+                           photo_quality=photo_quality,
+                           video_quality=(video_quality if photo_quality != 'original' and
+                                          any(map(is_video_path, chunk)) else None))
             self.outbox.add(item, require_persistence=True)
             items.append(item)
         self.set_draft(int(peer), '', thread_root)
@@ -3522,6 +3569,78 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             self.note_read_inbox(peer, max(incoming), backend)
             return {'queued': isinstance(result, Queued)}
         return True
+
+    def _reaction_count(self, peer, count):
+        badges = self.dialog_badges()
+        mentions, previous = badges.get(peer, (0, 0))
+        if previous == count:
+            return
+        if count or mentions:
+            badges[peer] = (mentions, count)
+        else:
+            badges.pop(peer, None)
+        chat = next((item for item in self.chats if item.id == peer), None)
+        if chat is not None:
+            chat.unread_reactions = count
+            self.emit('chat_patch', self.chat_json(chat, listed=True))
+
+    async def api_unread_reactions(self, peer, action='next', ids=(), topic_id=None, account=None, window_peer=None):
+        """A tap locates a message. Only a separate visibility acknowledgement reads it."""
+        from tg_ascii.unread_reactions import action as apply
+        self.check_active_account(account)
+        owner, backend, peer = self.account, self.backend, int(peer)
+        if backend is None or self.locked or getattr(self, 'in_background', False):
+            raise PermissionError('Inactive')
+        scope = (peer, topic_id)
+        def messages():
+            self.check_backend_context(owner, backend)
+            if window_peer is not None:
+                if window_peer != peer or peer not in self.window_peers:
+                    raise ValueError('Window closed')
+            if topic_id is not None:
+                context, cache = self.discussion_view(window_peer)
+                if context != (owner, peer, topic_id):
+                    raise ValueError('Topic changed')
+                return cache.values()
+            if self.is_forum_chat(peer) or window_peer is None and (self.open_peer != peer or self.preview):
+                raise ValueError('Chat changed')
+            return self.histories.get(peer) or ()
+        gate = backend.__dict__.setdefault('_reaction_gate', asyncio.Lock())
+        async with gate:
+            # A previous request may have kept this one waiting while the app locked.
+            if self.locked or getattr(self, 'in_background', False):
+                raise PermissionError('Inactive')
+            cached = {m.id: m for m in messages()}
+            counts = backend.__dict__.setdefault('_topic_reactions', {})
+            total = self.dialog_badges().get(peer, (0, 0))[1]
+            count = total if topic_id is None else counts.get(scope, 0)
+            selected = backend.__dict__.setdefault('_reaction_targets', {})
+            if action == 'seen':
+                # Never turn arbitrary client IDs into a content acknowledgement.
+                ids = list(dict.fromkeys(int(n) for n in ids))
+                ids = [n for n in ids if n in cached and
+                       (getattr(cached[n], 'unseen_reaction', False) or selected.get(scope) == n)]
+            result = await apply(backend, peer, action, ids, topic_id, count)
+            self.check_backend_context(owner, backend)
+            if result['id'] is not None:
+                if len(selected) >= 64:
+                    selected.pop(next(iter(selected)))
+                selected[scope] = result['id']
+            if action == 'all' or action == 'seen' and selected.get(scope) in ids or not result['count']:
+                selected.pop(scope, None)
+            if action in ('seen', 'all'):
+                for msg in cached.values():
+                    if action == 'all' or msg.id in ids:
+                        msg.unseen_reaction = False
+            now = self.dialog_badges().get(peer, (0, 0))[1]
+            remaining = max(0, result['count'] + max(0, now - total))
+            if topic_id is not None:
+                counts[scope] = result['count']
+                self._reaction_count(peer, max(0, now + result['count'] - count))
+            else:
+                result['count'] = remaining
+                self._reaction_count(peer, remaining)
+            return result
 
     async def api_played(self, peer, id, account=None):
         """5.1: a voice or round message just started playing: its dot goes (an ``edit`` event with the message)
@@ -6738,6 +6857,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         me = await asyncio.wait_for(backend.client.get_me(), 20)
         premium = bool(getattr(me, 'premium', False))
         status = getattr(me, 'emoji_status', None)
+        cached = getattr(getattr(backend, 'account_profile', None), 'user', None)
+        # Some server responses confirm the change without a separate status update.
+        if (cached is not None and backend is self.backend and cached.id == me.id
+                and getattr(cached, 'emoji_status', None) != status):
+            self.on_change(self.account, 'emoji_status', (me.id, status))
         until = getattr(status, 'until', None)
 
         # Telegram's seven built-in name colours come without a palette.
@@ -7158,8 +7282,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
 
     async def api_settings(self, values=None):
         if values:
-            changes = {key: value for key, value in values.items() if key in self.settings_snapshot()
-                       and key not in ('advanced_features', 'font_min', 'font_max', 'radius_max')}
+            snapshot = self.settings_snapshot()
+            changes = {key: value for key, value in values.items() if key in snapshot
+                       and key not in ('advanced_features', 'font_min', 'font_max', 'radius_max', 'color_gradients')}
             if isinstance(values.get('advanced_features'), dict):
                 # The desktop's Complex features, on unless turned off here (mobile_features).
                 stored = dict(self.prefs.values.get('mobile_features') or {})

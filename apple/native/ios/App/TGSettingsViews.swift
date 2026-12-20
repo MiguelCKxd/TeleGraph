@@ -17,6 +17,7 @@ extension TGTheme {
         case "selected": selected
         case "muted": muted
         case "line": line
+        case "chatSeparator": chatSeparatorColor
         default: text
         }
     }
@@ -364,12 +365,12 @@ private struct TGClassicSettingRow: View {
                     stepper.minimumScaleFactor(0.65)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-        case .colour(_, let label, let value, let fallback):
+        case .colour(let key, let label, let value, let fallback):
             // The swatch opens the system's picker; a colour chosen can go back to the theme's under it.
             VStack(alignment: .leading, spacing: theme.emLength(0.2)) {
                 line {
                     Button { tap() } label: {
-                        theme.buttonShape.fill(tgHex(value) ?? theme.named(fallback))
+                        theme.buttonShape.fill(theme.swatch(key, tgHex(value) ?? theme.named(fallback)))
                             .overlay(theme.buttonShape.stroke(theme.line, lineWidth: 1))
                             .frame(width: 28, height: 28)
                             .frame(minWidth: 44, minHeight: 44)
@@ -570,7 +571,7 @@ struct TGModernSettingsScreen: View {
                                     .tgReservingWidth(of: Text(store.t(item.label)).font(theme.font(.subheadline, bold: true)))
                                 ZStack {
                                     Capsule().fill(.clear).frame(height: 3)
-                                    if on { Capsule().fill(theme.strong).frame(height: 3).matchedGeometryEffect(id: "underline", in: underline) }
+                                    if on { Capsule().fill(theme.accentFill(theme.strong)).frame(height: 3).matchedGeometryEffect(id: "underline", in: underline) }
                                 }
                             }
                             .fixedSize()
@@ -667,12 +668,12 @@ private struct TGModernSettingRow: View {
             .buttonStyle(.plain)
         case .number:
             TGModernNumberRow(settings: settings, row: row, tap: tap)
-        case .colour(_, let label, let value, let fallback):
+        case .colour(let key, let label, let value, let fallback):
             HStack(spacing: 12) {
                 Button { tap() } label: {
                     HStack(spacing: 8) {
                         Text(label).font(theme.font(.body)).foregroundStyle(theme.text).frame(maxWidth: .infinity, alignment: .leading)
-                        Circle().fill(tgHex(value) ?? theme.named(fallback)).overlay(Circle().stroke(theme.line, lineWidth: 1))
+                        Circle().fill(theme.swatch(key, tgHex(value) ?? theme.named(fallback))).overlay(Circle().stroke(theme.line, lineWidth: 1))
                             .frame(width: 26, height: 26)
                     }
                     .contentShape(Rectangle())

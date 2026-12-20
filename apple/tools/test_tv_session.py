@@ -62,7 +62,7 @@ def main():
             if 'error' in data:
                 raise RuntimeError(data['error'])
             assert data['large_emoji_sizing'] and data['large_emoji_preference']
-            assert data['passed'] == 31 and data['appearance_restored_on_new_controller']
+            assert data['passed'] == 34 and data['shared_history_jumps'] and data['appearance_restored_on_new_controller']
             assert data['duplex_actions_on_loopback']
             args.output.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(result, args.output)

@@ -469,6 +469,8 @@ async def _handle(body):
     if op == 'chats':
         await _load_restrictions(client)
         dialogs = await client.get_dialogs(limit=40, folder=0)
+        if client is not _client or getattr(client, '_self_id', uid) not in (None, uid):
+            raise PermissionError('The active account changed.')
         items = []
         if _secret_mgr:
             for sc in _secret_mgr.list_chats():
@@ -483,7 +485,11 @@ async def _handle(body):
                 if _restricted(dialog.entity) is None:
                     from .watch_messages import bot_summary
                     bot = bot_summary(dialog.entity)
+            raw = getattr(dialog, 'dialog', None)
             items.append({**bot, 'pinned': bool(dialog.pinned), 'id': dialog.id, 'name': dialog.name or '', 'unread': dialog.unread_count or 0,
+                          'unread_mark': bool(getattr(raw, 'unread_mark', False)),
+                          'mentions': getattr(raw, 'unread_mentions_count', 0) or 0,
+                          'reactions': getattr(raw, 'unread_reactions_count', 0) or 0,
                           'preview': _chat_preview(dialog), 'kind': kind,
                           'account': owner, 'forum': bool(getattr(dialog.entity, 'forum', False)), 'has_link': bool(getattr(dialog.entity, 'has_link', False))})
         return sorted(items, key=lambda chat: not chat.get('pinned', False))

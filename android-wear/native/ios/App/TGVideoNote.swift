@@ -395,9 +395,9 @@ struct TGNoteControl: View {
         Group {
             if modern {
                 Image(systemName: locked ? "arrow.up" : camera ? "video.fill" : "mic.fill")
-                    .font(.system(size: 18, weight: .semibold)).foregroundStyle(speaking && !locked ? .white : theme.background)
+                    .font(.system(size: 18, weight: .semibold)).foregroundStyle(speaking && !locked ? .white : theme.accentInk)
                     .frame(width: 44, height: 44)
-                    .background(speaking && !locked ? theme.danger : theme.strong, in: Circle())
+                    .background(speaking && !locked ? AnyShapeStyle(theme.danger) : theme.accentFill(theme.strong), in: Circle())
             } else {
                 Group {
                     if locked { Text(">").font(theme.ems(1.15, bold: true)).foregroundStyle(theme.strong) }

@@ -198,7 +198,24 @@ struct TGNotePlaybackBar: View {
     /// 5.1: a call, Siri or an alarm paused it: it goes on when they end, if the system says it may.
     @State private var interrupted = false
 
-    private var title: String { store.t(audio.round ? "Video message" : "Voice message") }
+    @State private var adding = false
+    private var title: String { audio.song ?? store.t(audio.round ? "Video message" : "Voice message") }
+
+    private func addSong() {
+        guard !adding, !store.locked, audio.canAddSong, let track = audio.track, let owner = store.account else { return }
+        let revision = store.revision
+        adding = true
+        Task {
+            defer { adding = false }
+            do {
+                _ = try await store.client.bound(to: owner).profileMusicSave(account: .string(owner),
+                    id: .string(String(track.message)), peer: .number(Double(track.peer)))
+                if !store.locked && store.account == owner && store.revision == revision { store.toast = store.t("Saved.") }
+            } catch {
+                if !store.locked && store.account == owner && store.revision == revision { store.toast = store.failureText(error) }
+            }
+        }
+    }
 
     private func publish() {
         let chat = store.conversation.peer.flatMap { store.chats.chat($0) }
@@ -260,10 +277,16 @@ struct TGNotePlaybackBar: View {
             Text(audio.failed ? store.t("Media unavailable.") : title)
                 .font(theme.font(.subheadline, bold: true)).foregroundStyle(theme.text).lineLimit(1)
             Spacer(minLength: 0)
-            Button { audio.nextSpeed() } label: {
-                Text(speed).font(.subheadline.bold()).monospacedDigit()
-                    .padding(.horizontal, 9).padding(.vertical, 4).background(theme.strong.opacity(0.13), in: Capsule())
-            }.accessibilityLabel(store.t("Playback speed")).accessibilityValue(speed)
+            if audio.canAddSong {
+                Button(action: addSong) {
+                    Image(systemName: "person.crop.circle.badge.plus").frame(width: 44, height: 44)
+                }.accessibilityLabel(store.t("Add to profile")).disabled(adding)
+            } else if audio.song == nil {
+                Button { audio.nextSpeed() } label: {
+                    Text(speed).font(.subheadline.bold()).monospacedDigit()
+                        .padding(.horizontal, 9).padding(.vertical, 4).background(theme.strong.opacity(0.13), in: Capsule())
+                }.accessibilityLabel(store.t("Playback speed")).accessibilityValue(speed)
+            }
             Button { audio.stop() } label: {
                 Image(systemName: "xmark").frame(width: 44, height: 44)
             }.accessibilityLabel(store.t("Cerrar"))

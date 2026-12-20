@@ -512,7 +512,7 @@ struct TGModernSharedScreen: View {
                                 .tgReservingWidth(of: Text(store.t(label)).font(theme.font(.subheadline, bold: true)))
                             ZStack {
                                 Capsule().fill(.clear).frame(height: 3)
-                                if on { Capsule().fill(theme.strong).frame(height: 3).matchedGeometryEffect(id: "underline", in: underline) }
+                                if on { Capsule().fill(theme.accentFill(theme.strong)).frame(height: 3).matchedGeometryEffect(id: "underline", in: underline) }
                             }
                         }
                         .fixedSize()

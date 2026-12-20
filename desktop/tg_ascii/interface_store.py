@@ -10,6 +10,7 @@ import uuid
 
 from .preferences import MAX_SETTINGS_BYTES, LAYOUT_RANGES, PALETTE_OVERRIDES, read_json, write_json
 from .contact_appearance import CONTACT_DEFAULTS
+from .color_gradients import GRADIENT_KEYS
 
 SCHEMA = 1
 MAX_UNDO_STEPS = 100
@@ -22,7 +23,10 @@ APPEARANCE_KEYS = {
 APPEARANCE_KEYS.update(CONTACT_DEFAULTS)
 APPEARANCE_KEYS.update(LAYOUT_RANGES)
 APPEARANCE_KEYS.update(PALETTE_OVERRIDES)
+APPEARANCE_KEYS.update(GRADIENT_KEYS)
+APPEARANCE_KEYS.update(('separators', 'separator_color', 'separator_intensity', 'separator_inset'))
 APPEARANCE_KEYS.update(('bubble_in_color', 'bubble_out_color'))
+APPEARANCE_KEYS.update(('list_title', 'list_title_mode', 'list_status', 'chat_top_gradient'))
 
 
 def write_layout(path, document):

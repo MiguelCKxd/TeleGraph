@@ -1,36 +1,41 @@
 {
-  "version": "5.2.1",
-  "public_core_source": "24dcdab378c53c2882fffe779c058f9ab1eef3e7",
-  "core_tree": "35327eb82c6ea77b9ab3557f44fd346b4f4b4545",
+  "version": "5.3.0",
+  "public_core_source": "69a79db1ee36c9bccc5904e282b9db97d1a968c2",
+  "core_tree": "f0b673ed6987180ed60fa0cccb7037e80e1e6a5e",
   "tvos_sources": {
-    "branch": "apple-v5.2.1-build1",
-    "commit": "7280f0caca813d688837899f686ee7b91a53a066",
+    "branch": "apple-v5.3.0-build2",
+    "commit": "bb0922f703a40a92f7fd72c19f5f323cdaf4f43b",
     "directory": "tv",
-    "tree": "7ffe22e8afc9cafe19c05809fa4219697d294f6c"
+    "tree": "4cd8c4c1186b2c46eafe509ec547fd50e5821247"
   },
   "sources": {
-    "desktop": "9b73b1e483ea7d1c157f859afc04999ead51b169",
-    "linux": "381d8ed400d7c1abf188412611784e735f4aed9e",
-    "android-wear": "3825b2524d70900b5997dc14653c94de4e4d3832",
-    "apple": "7280f0caca813d688837899f686ee7b91a53a066"
+    "desktop": "ce8ca4e47fe9df62a0f9cc754fe865d641b23847",
+    "linux": "638ef0b511c37ee6561c0ba2f698c512376d5614",
+    "android-wear": "8a6b152a4c832b4a32c8976f995b1a1be1de99e4",
+    "apple": "bb0922f703a40a92f7fd72c19f5f323cdaf4f43b"
   },
   "source_branches": {
-    "desktop": "escritorio-v5.2.1-build1",
-    "linux": "linux-v5.2.1-build1",
-    "android-wear": "movil-v5.2.1-build1",
-    "apple": "apple-v5.2.1-build1"
+    "desktop": "escritorio-v5.3.0-build1",
+    "linux": "linux-v5.3.0-build1",
+    "android-wear": "movil-v5.3.0-build1",
+    "apple": "apple-v5.3.0-build2"
   },
   "platform_builds": {
-    "ios_ipados_watchos_notification_extension": 1,
+    "ios_ipados_watchos_notification_extension": 2,
     "android_wearos": 1
   },
-  "public_core_branch": "nucleo-movil-v5.2.1",
+  "public_core_branch": "nucleo-movil-v5.3.0",
   "desktop_and_linux": {
-    "version": "5.2.1",
+    "version": "5.3.0",
     "build": 1
   },
   "tvos": {
-    "version": "5.2.1",
+    "version": "5.3.0",
     "build": 1
+  },
+  "wearos_sources": {
+    "branch": "movil-v5.3.0-build1",
+    "commit": "482b02228e848b921f1d442939c370612f1644ae",
+    "tree": "558faccaa09b12d7f30aaaee4abf4afda40a82dc"
   }
 }

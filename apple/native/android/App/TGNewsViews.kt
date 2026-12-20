@@ -306,7 +306,7 @@ private fun TGModernNewsAd(store: TGStore, news: TGNews, ad: TGNewsAd, shown: Bo
         }
         if (ad.url != null) {
             TGModernPrimaryButton({ actions.openAd(ad) }, Modifier.padding(top = 2.dp)) {
-                Text(news.buttonTitle(ad), style = theme.style(TGTextStyle.HEADLINE, color = theme.background), maxLines = 1)
+                Text(news.buttonTitle(ad), style = theme.style(TGTextStyle.HEADLINE, color = theme.accentInk), maxLines = 1)
             }
         }
     }

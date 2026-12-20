@@ -1,0 +1,280 @@
+// Telegram themes are account data. A conversation has one shared choice with two
+// variants. The account-wide choices for day and night can be different themes.
+window.tgChatThemes = (() => {
+  const valid = value => /^#[0-9a-f]{6}$/i.test(value);
+  const colors = values => Array.isArray(values) ? values.filter(valid).slice(0,4) : [];
+  const mode = () => document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+  function background(theme) {
+    const stops = colors(theme?.colors);
+    if (!stops.length) return '';
+    if (stops.length === 1) stops.push(stops[0]);
+    const angle = Number(theme.rotation) || 0;
+    return 'linear-gradient(' + (180 + angle) + 'deg,' + stops.join(',') + ')';
+  }
+  function luminance(hex) {
+    const rgb = hex.slice(1).match(/../g).map(c => parseInt(c,16) / 255)
+      .map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4);
+    return .2126 * rgb[0] + .7152 * rgb[1] + .0722 * rgb[2];
+  }
+  function bubble(stops, accent, animated = false) {
+    const light = stops.map(luminance);
+    for (let i=1;i<stops.length;i++) light.push(luminance(blend(stops[i-1],stops[i],.5)));
+    const lo = Math.min(...light), hi = Math.max(...light);
+    const black = (lo + .05) / .05 > 1.05 / (hi + .05);
+    const ink = black ? '#000000' : '#ffffff';
+    let value = stops.length === 1 ? stops[0] :
+      'linear-gradient(' + (animated ? 135 : 180) + 'deg,' + stops.join(',') + ')';
+    // Avoid unreadable text across a dark-to-light transition. Never change the stored theme.
+    const mixed = black ? lo < .175 : hi > .183;
+    if (mixed && stops.length > 1) {
+      const veil = black ? 'rgba(255,255,255,.46)' : 'rgba(0,0,0,.54)';
+      value = 'linear-gradient(' + veil + ',' + veil + '),' + value;
+    }
+    const a = valid(accent) ? luminance(accent) : lo;
+    const readable = valid(accent) && !mixed && (a < lo ? (lo+.05)/(a+.05) : (a+.05)/(hi+.05)) >= 4.5;
+    return {value, ink, accent:readable ? accent : ink};
+  }
+  function paint(node, peer) {
+    const themes = state.appearance?.chat_themes;
+    const palette = themes?.[String(peer)]?.[mode()] || themes?.all?.[mode()];
+    if (!palette && !node.hasAttribute('data-chat-theme')) return;
+    const root = document.documentElement;
+    const effect = (key, value) => value ? node.style.setProperty(key, value) : node.style.removeProperty(key);
+    node.toggleAttribute('data-chat-theme', !!palette);
+    const custom = root.hasAttribute('data-accent-gradient');
+    const accent = !custom && valid(palette?.accent) ? palette.accent : '';
+    effect('--accent', accent);
+    effect('--strong', accent);
+    const animated = palette?.animated && !state.settings?.reduce_animations;
+    for (const [direction, stops, accent] of [['in', colors([palette?.incoming]), palette?.accent],
+                                            ['out', colors(palette?.outgoing), palette?.outbox]]) {
+      const prefix = 'bubble-' + direction;
+      // As on native, only a deliberate local gradient takes precedence over a Telegram palette.
+      const style = stops.length && !root.hasAttribute('data-' + prefix + '-gradient') ? bubble(stops, accent, animated) : null;
+      node.toggleAttribute('data-theme-' + direction, !!style);
+      if (direction === 'out') node.toggleAttribute('data-moving-bubbles', !!style && !!animated && stops.length > 1);
+      effect('--' + prefix, style?.value);
+      effect('--' + prefix + '-ink', style?.ink);
+      effect('--' + prefix + '-accent', style?.accent);
+    }
+  }
+
+  function open(chat) {
+    if (chat && (chat.kind === 'secret' || chat.self || !Number.isSafeInteger(chat.id))) return;
+    const target = chat ? String(chat.id) : 'all', general = !chat;
+    const title = t('Telegram chat themes');
+    const editor = tgAccountOptions.editor('chat_themes', title);
+    if (!editor) return;
+    const {owner:account, revision, reads, active, run, show, ask, item, choice} = editor;
+    let slot = mode(), list = [], gallery;
+    const installed = () => state.appearance?.chat_themes?.[target];
+    const current = () => installed()?.[slot]?.id || installed()?.id || '';
+    const read = theme_id => api('chat_themes', {account, target, theme_id}, reads.signal);
+    function done(look) {
+      closeSheet();
+      updateWallpapers(look, revision);
+      toast(t('Saved.'));
+    }
+    function apply(id, back) {
+      const submit = () => run(() => api('apply_chat_theme', {account,target,theme_id:id,dark:slot === 'dark'}), done);
+      if (general) submit();
+      else ask(chat.name + ' · ' + t('Visible to everyone in this chat.'), submit, back);
+    }
+    const themeTitle = row => row ? [...new Set([row.emoticon,row.name].filter(Boolean))].join(' ') : t('Default');
+    function preview(palette, large = false) {
+      const box = h('div', {class:'theme-sample' + (large ? ' large' : ''), 'aria-hidden':'true'});
+      box.style.backgroundImage = background(palette);
+      for (const [stops, accent, label] of [[colors([palette?.incoming]),palette?.accent,t('Reply to your message')],
+                                           [colors(palette?.outgoing),palette?.outbox,t('Messages')]]) {
+        const sample = h('span', {}, large ? label : '');
+        if (stops.length) {
+          const style = bubble(stops, accent);
+          sample.style.background = style.value;
+          sample.style.color = style.ink;
+          sample.style.borderInlineStartColor = style.accent;
+        }
+        box.append(sample);
+      }
+      return box;
+    }
+    function variant(switchTo) {
+      return choice(t('Preview'), [['light',t('Light')],['dark',t('Dark')]], slot, el => {
+        slot = el.value;
+        switchTo();
+      })[0];
+    }
+    function catalog() {
+      const saved = general ? list.filter(theme => theme.saved) : [];
+      const shared = list.filter(theme => (!general || !theme.saved) && theme[slot]);
+      const grid = entries => h('div', {class:'theme-grid'}, entries.map(theme => {
+        const selected = (theme?.id || '') === current();
+        const label = themeTitle(theme);
+        return h('button', {class:'btn', 'aria-label':label, 'aria-pressed':String(selected), onclick:() => select(theme)},
+          preview(theme?.[slot] || theme?.[slot === 'dark' ? 'light' : 'dark']),
+          h('span', {}, (selected ? '✓ ' : '') + (theme?.document ? '☁ ↓ ' : '') + label));
+      }));
+      show(title, [variant(catalog), general ? button(t('New theme'), () => edit(null)) :
+        h('p', {class:'muted'}, chat.name + ' · ' + t('Visible to everyone in this chat.')),
+        saved.length && h('h4', {}, t('My themes')), saved.length && grid(saved),
+        saved.length && h('h4', {}, title), grid([null,...shared])]);
+    }
+    function select(row) {
+      if (row?.document) {
+        run(() => read(row.id).then(result => {
+          const resolved = result.find(theme => theme.id === row.id && !theme.document);
+          if (!resolved) throw new Error(t('Error'));
+          return resolved;
+        }), resolved => {
+          list = list.map(theme => theme.id === resolved.id ? resolved : theme);
+          select(resolved);
+        });
+        return;
+      }
+      if (row && !row[slot]) slot = slot === 'dark' ? 'light' : 'dark';
+      function detail() {
+        const link = /^https:\/\/t\.me\/addtheme\/[a-zA-Z0-9_-]+$/.test(row?.link || '') ? row.link : null;
+        show(themeTitle(row), [
+          variant(detail), preview(row?.[slot], true),
+          !general && h('p', {class:'muted'}, t('Visible to everyone in this chat.')),
+          (!row || row[slot]) && button(t('Apply'), () => apply(row?.id || '', detail), 'primary'),
+          general && row && button(t(row.creator ? 'Edit theme' : 'Edit a copy'), () => edit(row)),
+          general && link && button(t('Share'), async () => {
+            try { if (navigator.share) await navigator.share({url:link}); else await copy(link); }
+            catch (err) { if (active() && err.name !== 'AbortError') await copy(link); }
+          })
+        ], catalog);
+      }
+      detail();
+    }
+
+    async function patterns() {
+      if (!gallery) gallery = (await api('wallpaper_gallery', {account}, reads.signal)).filter(item => item.pattern);
+      return gallery;
+    }
+    function edit(row) {
+      const dark = slot === 'dark', original = row?.[slot], source = original || row?.[dark ? 'light' : 'dark'];
+      const initialColors = colors(source?.colors);
+      const initialOutgoing = colors(source?.outgoing);
+      const draft = {
+        accent:source?.accent || (dark ? '#78bdff' : '#1884cb'),
+        outbox:source?.outbox || (dark ? '#dfedff' : '#166141'),
+        incoming:original?.incoming || (dark ? '#182533' : '#ffffff'),
+        outgoing:initialOutgoing.length ? initialOutgoing : (dark ? ['#4057ad','#754abb'] : ['#95e19d','#a9e3ca']),
+        colors:initialColors.length ? initialColors : (dark ? ['#18293e','#353150'] : ['#b6d59f','#e7e5b7']),
+        rotation:source?.rotation || 0, intensity:source?.intensity ?? (dark ? -50 : 50),
+        pattern:source?.pattern || '', animated:!!source?.animated
+      };
+      const before = draft.colors.slice();
+      const name = h('input', {type:'text', maxlength:128, required:true, value:row?.name || ''});
+      name.oninput = () => name.setCustomValidity('');
+      const canvas = h('div', {});
+      const angle = h('input', {type:'range', min:0, max:315, step:45, value:draft.rotation});
+      const strength = h('input', {type:'range', min:0, max:100, step:1, value:Math.abs(draft.intensity)});
+      const [silhouetteRow, silhouettes] = check(t('Colored silhouettes'), draft.intensity < 0);
+      const [animatedRow, animated] = check(t('Animated'), draft.animated);
+      const patternRow = h('div', {class:'theme-pattern'});
+      const reduced = () => state.settings?.reduce_animations || matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const play = button(t('Play gradient'), () => {
+        if (reduced() || draft.colors.length < 2) return;
+        const box = canvas.firstChild;
+        if (!box || box.querySelector('.theme-motion')) return;
+        const overlay = h('div', {class:'theme-motion', 'aria-hidden':'true'});
+        overlay.style.backgroundImage = background(draft);
+        box.append(overlay);
+        const turn = overlay.animate([{transform:'rotate(0)',opacity:0},{opacity:1,offset:.12},
+          {opacity:1,offset:.88},{transform:'rotate(360deg)',opacity:0}], {duration:1800,easing:'ease-in-out'});
+        turn.onfinish = turn.oncancel = () => overlay.remove();
+      });
+      const sample = () => {
+        play.disabled = draft.colors.length < 2 || reduced() || !Element.prototype.animate;
+        animated.disabled = draft.outgoing.length < 2;
+        canvas.replaceChildren(preview(draft,true));
+      };
+      angle.oninput = () => { draft.rotation = Number(angle.value); sample(); };
+      silhouettes.onchange = () => {
+        if (!Number(strength.value)) strength.value = '50';
+        strength.oninput();
+      };
+      strength.oninput = () => { draft.intensity = Number(strength.value) * (silhouettes.checked ? -1 : 1); sample(); };
+      const color = (label, value, update) => h('input', {type:'color', value, 'aria-label':label,
+        oninput:e => { update(e.target.value); sample(); }});
+      function stops(key, label) {
+        const group = h('div', {class:'theme-stops'});
+        const values = draft[key];
+        function draw() {
+          group.replaceChildren();
+          values.forEach((value,i) => {
+            const tag = label + ' ' + (i+1);
+            group.append(h('div', {}, color(tag, value, next => {values[i] = next;}),
+              values.length > 1 && h('button', {class:'btn', 'aria-label':t('Remove') + ' · ' + tag,
+                onclick:() => {values.splice(i,1); draw();}}, '−')));
+          });
+          if (values.length < 4) group.append(h('button', {class:'btn', 'aria-label':t('Add') + ' · ' + label,
+            onclick:() => {values.push(['#41a7e8','#9658d7','#f79a78','#83caa2'][values.length]);draw();}}, '+'));
+          sample();
+        }
+        draw();
+        return h('div', {}, h('h4', {}, label),group);
+      }
+      function drawPattern() {
+        patternRow.replaceChildren(button(t('Pattern') + (draft.pattern ? ' ✓' : ''), () =>
+          run(patterns, list => {
+            const options = [['',t('Remove')], ...list.map(p => [p.id,p.name])];
+            if (draft.pattern && !list.some(p => p.id === draft.pattern)) options.push([draft.pattern, draft.pattern]);
+            const [picker] = choice(t('Pattern'), options, draft.pattern, el => {
+              draft.pattern = el.value;
+              if (draft.pattern && !draft.intensity) {
+                strength.value = '50'; silhouettes.checked = dark; strength.oninput();
+              }
+              drawPattern(); sample();
+            });
+            patternRow.replaceChildren(list.length ? picker : h('p', {class:'muted'}, t('No backgrounds available')));
+            if (draft.pattern) patternControls();
+          })));
+        if (draft.pattern) patternControls();
+      }
+      function patternControls() {
+        patternRow.append(silhouetteRow, labelled(t('Intensity'), strength), button(t('Preview'), () => {
+          run(async () => {
+            await patterns();
+            if (!active()) return;
+            return api('apply_chat_wallpaper', {account,target,source:'gallery',catalog_id:draft.pattern,preview:true,
+              options:{colors:draft.colors,rotation:draft.rotation,intensity:draft.intensity}}, reads.signal);
+          }, result => {
+            if (result?.file) canvas.firstChild.style.backgroundImage = 'url("' + wallpaperUrl(result.file, true) + '")';
+          });
+        }));
+      }
+      function save() {
+        if (!name.value.trim()) name.setCustomValidity(t('Theme name'));
+        if (!name.reportValidity()) return;
+        const keep = !!original && before.join() === draft.colors.join() && original.rotation === draft.rotation &&
+          original.intensity === draft.intensity && original.pattern === draft.pattern.split('-d')[0];
+        const settings = {keep_background:keep, colors:draft.colors, rotation:draft.rotation,
+          intensity:draft.intensity, pattern:draft.pattern, outgoing:draft.outgoing,
+          accent:draft.accent, outbox:draft.outbox, animated:animated.checked && draft.outgoing.length > 1,
+          source_id:row && !row.creator ? row.id : ''};
+        run(async () => {
+          if (!keep && draft.pattern) await patterns();
+          if (!active()) return;
+          return api('save_chat_theme', {account,theme_id:row?.creator ? row.id : '',name:name.value.trim(),dark,settings});
+        }, done);
+      }
+      drawPattern();
+      show(t(!row ? 'New theme' : row.creator ? 'Edit theme' : 'Edit a copy'), [
+        h('div', {class:'muted'}, t(dark ? 'Dark' : 'Light')), labelled(t('Theme name'), name), canvas,
+        stops('colors', t('Background')), labelled(t('Rotation'), angle), play, patternRow,
+        h('div', {class:'theme-stops'}, labelled(t('Accent'),color(t('Accent'),draft.accent,c => {draft.accent=c;})),
+          labelled(t('Messages'),color(t('Messages'),draft.outbox,c => {draft.outbox=c;}))),
+        stops('outgoing', t('Messages')), animatedRow, button(t('Save to Telegram'), save, 'primary')
+      ], catalog);
+    }
+
+    function start() {
+      show(title, [h('div', {class:'empty spinner', role:'status'}, t('Cargando...'))]);
+      run(() => read(), rows => { list = rows; catalog(); }, () => show(title, [button(t('Reintentar'), start)]));
+    }
+    start();
+  }
+  return {open, paint, background};
+})();

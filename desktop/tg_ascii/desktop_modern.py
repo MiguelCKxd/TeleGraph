@@ -286,6 +286,8 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         self.bubble_view.configure(yscrollcommand=self.scroll_position)
         self.history.configure(yscrollcommand=self.scroll_position)
         self.down_button=ttk.Button(self.history_canvas,text='↓',width=3,command=self.latest_messages)
+        from .reaction_navigation import ReactionNavigator
+        self.reaction_nav = ReactionNavigator(self, self.history_canvas)
         self.header_details=ttk.Frame(conversation); self.header_details.pack(fill='x',before=self.history_canvas,pady=(0,4))
         self.header_avatar=ttk.Label(self.header_details); self.header_avatar.pack(side='left',padx=(0,8))
         self.chat_title_label.pack_forget()
@@ -312,6 +314,8 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             self.action_buttons[title] = button
         # 5.1.1: search inside the chat from its header (Ctrl+F / ⌘F), as in Telegram Desktop.
         ttk.Button(self.header_details, text=tr('Search'), command=self.search_chat).pack(side='right')
+        from .desktop_list_heading import chat_gradient
+        chat_gradient(self, self.header_details)
         from .desktop_chat_search import install as install_chat_search
         install_chat_search(self, conversation, self.header_details)
         if sidebar is not None:
@@ -342,6 +346,8 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             view=getattr(self,'bubble_view',None) if getattr(self,'_canvas_chat_view',False) else getattr(self,'history',None)
             if float(last)<.97 and not near_bottom(view): self.down_button.place(relx=1,rely=1,x=-28,y=-12,anchor='se')
             else: self.down_button.place_forget()
+        if hasattr(self, 'reaction_nav') and self.reaction_nav.count:
+            self.reaction_nav.sync()
         if float(first)<.01 and getattr(self,'_allow_history_load',False): self.load_older()
         if hasattr(self,'preview_cache'):
             from .read_visibility import schedule
@@ -702,12 +708,15 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             return
         if self.busy or self.demo: return
         account,backend=self.ui_account,self.service.backend
+        navigator = getattr(self, 'reaction_nav', None)
+        reaction_jump = navigator is not None and navigator.target == ident
         async def fetch():
             entity=await backend.client.get_entity(peer)
             from telethon.utils import get_display_name
             return await backend.message_context(peer,ident),get_display_name(entity),entity
         def loaded(data):
             if account!=self.ui_account: return
+            if reaction_jump and (peer != self.active or navigator.target != ident or backend is not self.service.backend): return
             if self.active is not None:
                 self.save_custom_draft(); self.drafts[self.active]=(self.editor.get('1.0','end-1c'),self.attachment)
             from .backend import Chat
@@ -721,6 +730,7 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
                 if self.active==peer and self.jump_loaded(ident):
                     from .transitions import flash_message
                     flash_message(self,ident)
+                    if reaction_jump: navigator.revealed(ident)
             self.root.after(120,reveal)
             self.compact_conversation=True; self.adapt_chat_layout()
             from .desktop_forums import forum_jump

@@ -29,6 +29,7 @@ data class TGAccount(
     val userId: Long?,
     val current: Boolean,
     val failure: String,
+    val emojiStatus: TGEmojiStatus? = null,
 ) {
     val title: String get() = alias.ifEmpty { label.ifEmpty { "…" } }
 
@@ -42,6 +43,7 @@ data class TGAccount(
                 userId = if (item.has("user_id") && !item.isNull("user_id")) item.optLong("user_id") else null,
                 current = item.optBoolean("current"),
                 failure = item.optString("failure"),
+                emojiStatus = TGEmojiStatus.from(item),
             )
         }
     }
@@ -811,6 +813,17 @@ class TGStore(
     companion object {
         /** The catalogue keys the native screens use (the same list as TGStore.swift). */
         val KEYS = listOf(
+            "Default video quality",
+            "Default photo quality",
+            "Media quality",
+            "Next reaction",
+            "Mark all reactions as read",
+            "Accent gradient end",
+            "Incoming bubble gradient end",
+            "Outgoing bubble gradient end",
+            "Chat separator intensity (%)",
+            "Add music",
+            "Search music in your chats",
             "Sticker pack added",
             "Copied.",
             "Chat list header buttons",
@@ -1219,6 +1232,7 @@ class TGStore(
             "Add to profile", "No messages yet", "Send a message or tap the sticker", "Music",
             "monthly users", "Open in Telegram", "Showing saved news", "Shuffle",
             "Repeat", "Packs", "View {count} packs",
+            "Chat header gradient", "App name", "Account name", "Custom text", "Show my emoji status in the chat list header",
             "Top gradient", "Gray background for pinned chats", "Telegram blur", "Show peer colors",
             "Bottom bar style", "Search bubble", "Show tab labels", "Tab color",
             "Tab order", "Third-party verification", "Colored silhouettes",

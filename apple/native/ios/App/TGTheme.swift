@@ -13,6 +13,8 @@ public struct TGPresentation: Equatable, Sendable {
     /// The list's header action: the menu «≡», or «✎» for a new chat beside «⋯».
     public var primaryAction = "menu"
     public var listTitle = ""
+    public var listTitleMode = "app"
+    public var listStatus = true
     public var headerAlignment = "left"
     public var dynamicPackOrder = false
     public var showOnline = true
@@ -21,6 +23,7 @@ public struct TGPresentation: Equatable, Sendable {
     /// dashed, solid or none.
     public var separators = "dashed"
     public var separatorInset: CGFloat = 0
+    public var separatorIntensity = 10.0
     public var rowHeight: CGFloat = 0
     public var avatarSize: CGFloat = 0
     public var previewLines = 2
@@ -31,6 +34,7 @@ public struct TGPresentation: Equatable, Sendable {
     public var avatarScale = 1.0
     /// 5.1.1 (2): the «Archivados» row over the chat list (hidden from its own menu, as in Telegram).
     public var archiveRow = true
+    public var chatTopGradient = false
     public var topGradient = false, telegramBlur = false, peerColors = true
     public var tabStyle = "current", tabOrder = ""
     /// The preview lines of a row, chosen in «Líneas de previsualización» whatever the size (two, as in Telegram, by
@@ -43,6 +47,7 @@ public struct TGPresentation: Equatable, Sendable {
     public var bandTop = false, bandBottom = false
     /// 5.1.1: «Búsqueda clásica en el chat»: the search sheet of 5.1 instead of Telegram's search in the chat itself.
     public var classicChatSearch = false
+    public var defaultPhotoQuality = "sd"
     public var formatPosition = "below", formatVisibility = "selection"
     public var largeEmoji = true, suggestAnimatedEmoji = true
     public var stickerSuggestions = "all"
@@ -65,12 +70,15 @@ public struct TGPresentation: Equatable, Sendable {
         controls = string("controls", controls)
         primaryAction = string("primary_action", primaryAction)
         listTitle = string("list_title", "")
+        listTitleMode = string("list_title_mode", listTitle.isEmpty ? "app" : "custom")
+        listStatus = flag("list_status")
         headerAlignment = string("header_alignment", headerAlignment)
         dynamicPackOrder = value["dynamic_pack_order"]?.bool == true
         showOnline = flag("show_online")
         textDecoration = flag("text_decoration")
         separators = string("separators", separators)
         separatorInset = number("separator_inset")
+        separatorIntensity = min(100, max(0, value["separator_intensity"]?.double ?? 10))
         rowHeight = number("row_height")
         avatarSize = number("avatar_size")
         previewLines = min(max(Int(value["preview_lines"]?.double ?? 2), 1), 4)
@@ -84,6 +92,7 @@ public struct TGPresentation: Equatable, Sendable {
         listScale = min(max(percent, 70), 150) / 100
         avatarScale = min(max(value["list_avatar_size"]?.double ?? 100, 70), 150) / 100
         archiveRow = flag("archive_row")
+        chatTopGradient = value["chat_top_gradient"]?.bool == true
         topGradient = value["top_gradient"]?.bool == true
         telegramBlur = value["telegram_blur"]?.bool == true
         peerColors = flag("peer_colors")
@@ -93,6 +102,7 @@ public struct TGPresentation: Equatable, Sendable {
         bandTop = bands == "top" || bands == "both"
         bandBottom = bands == "bottom" || bands == "both"
         classicChatSearch = value["classic_chat_search"]?.bool ?? false
+        defaultPhotoQuality = string("default_photo_quality", defaultPhotoQuality)
         formatPosition = string("format_position", formatPosition)
         formatVisibility = string("format_visibility", formatVisibility)
         largeEmoji = flag("large_emoji")
@@ -111,6 +121,28 @@ public struct TGPresentation: Equatable, Sendable {
         metadataFontSize = number("metadata_font_size")
         titleWeight = Int(value["title_weight"]?.double ?? 700)
         buttonHeight = max(CGFloat(value["button_height"]?.double ?? 44), 44)
+    }
+}
+
+/// Optional local overrides. Their contrast is calculated once in the shared core.
+@available(iOS 17.0, *)
+struct TGLocalGradient: Equatable, Sendable {
+    let start: Color, end: Color, ink: Color
+
+    init?(_ value: JSONValue?) {
+        func color(_ key: String) -> Color? {
+            guard let hex = value?[key]?.string, hex.count == 7, hex.first == "#",
+                  UInt32(hex.dropFirst(), radix: 16) != nil else { return nil }
+            return Color(hex: hex)
+        }
+        guard let start = color("start"), let end = color("end"), let ink = color("ink") else { return nil }
+        self.start = start
+        self.end = end
+        self.ink = ink
+    }
+
+    var style: LinearGradient {
+        LinearGradient(colors: [start, end], startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 }
 
@@ -150,6 +182,25 @@ public struct TGTheme: Equatable, Sendable {
     public var bubbles = false
     /// «Color de burbujas recibidas / enviadas», or nil for the design's own.
     public var bubbleIn: Color?, bubbleOut: Color?
+    var accentPaint: TGLocalGradient?, incomingPaint: TGLocalGradient?, outgoingPaint: TGLocalGradient?
+
+    var accentInk: Color { accentPaint?.ink ?? background }
+
+    func accentFill(_ fallback: Color) -> AnyShapeStyle {
+        if let accentPaint { return AnyShapeStyle(accentPaint.style) }
+        return AnyShapeStyle(fallback)
+    }
+
+    func swatch(_ key: String, _ fallback: Color) -> AnyShapeStyle {
+        switch key {
+        case "s:accent_end_color": return accentFill(fallback)
+        case "s:bubble_in_end_color": if let incomingPaint { return AnyShapeStyle(incomingPaint.style) }
+        case "s:bubble_out_end_color": if let outgoingPaint { return AnyShapeStyle(outgoingPaint.style) }
+        default: break
+        }
+        return AnyShapeStyle(fallback)
+    }
+
     /// Phase 4b: how much the text size where the theme is read enlarges the body's 17 pt (nil: the system's), so
     /// a view that limits Dynamic Type, as the bars do, limits the sizes given in em too.
     public var textFactor: CGFloat?
@@ -161,7 +212,8 @@ public struct TGTheme: Equatable, Sendable {
     private var outgoingLink: Color?
 
     func chatLink(out: Bool, fallback: Color) -> Color {
-        (out ? outgoingLink : incomingLink) ?? fallback
+        if bubbles, let paint = out ? outgoingPaint : incomingPaint { return paint.ink }
+        return (out ? outgoingLink : incomingLink) ?? fallback
     }
 
     static func relativeLight(_ hex: String) -> Double {
@@ -191,15 +243,17 @@ public struct TGTheme: Equatable, Sendable {
     func conversation(_ palette: TGChatPalette?) -> Self {
         guard let palette else { return self }
         var copy = self
-        copy.strong = Color(hex: palette.accent)
-        copy.presentation.controlColor = copy.strong
+        if accentPaint == nil {
+            copy.strong = Color(hex: palette.accent)
+            copy.presentation.controlColor = copy.strong
+        }
         copy.outgoingInk = Self.gradientInk(palette.outgoing)
         copy.incomingLink = legible(palette.accent, on: [palette.incoming])
         copy.outgoingLink = legible(palette.outbox, on: palette.outgoing)
         copy.bubbleInHex = palette.incoming
         copy.bubbleOutHex = palette.outgoing.first ?? palette.outbox
-        copy.bubbleIn = Color(hex: copy.bubbleInHex)
-        copy.bubbleOut = Color(hex: copy.bubbleOutHex)
+        copy.bubbleIn = incomingPaint?.start ?? Color(hex: copy.bubbleInHex)
+        copy.bubbleOut = outgoingPaint?.start ?? Color(hex: copy.bubbleOutHex)
         copy.outgoingGradient = palette.outgoing.map { Color(hex: $0) }
         copy.animateGradient = palette.animated && !reduceMotion
         return copy
@@ -221,6 +275,7 @@ public struct TGTheme: Equatable, Sendable {
 
     /// The text over a chosen bubble colour: black or white by its luminance, as app.js's --bubble-*-ink.
     public func bubbleInk(out: Bool) -> Color? {
+        if let paint = out ? outgoingPaint : incomingPaint { return paint.ink }
         if out, let outgoingInk { return outgoingInk }
         let hex = out ? bubbleOutHex : bubbleInHex
         guard hex.count == 7, Int(hex.dropFirst(), radix: 16) != nil else { return nil }
@@ -262,8 +317,11 @@ public struct TGTheme: Equatable, Sendable {
         bubbles = look["bubbles"]?.bool ?? false
         bubbleInHex = look["bubble_in"]?.string ?? ""
         bubbleOutHex = look["bubble_out"]?.string ?? ""
-        bubbleIn = bubbleInHex.count == 7 ? Color(hex: bubbleInHex) : nil
-        bubbleOut = bubbleOutHex.count == 7 ? Color(hex: bubbleOutHex) : nil
+        accentPaint = TGLocalGradient(look["gradients"]?["accent"])
+        incomingPaint = TGLocalGradient(look["gradients"]?["bubble_in"])
+        outgoingPaint = TGLocalGradient(look["gradients"]?["bubble_out"])
+        bubbleIn = incomingPaint?.start ?? (bubbleInHex.count == 7 ? Color(hex: bubbleInHex) : nil)
+        bubbleOut = outgoingPaint?.start ?? (bubbleOutHex.count == 7 ? Color(hex: bubbleOutHex) : nil)
         translucent = look["native"]?["material"]?.string == "translucent"
         closePicker = look["native"]?["close_picker"]?.bool ?? true
         folderTags = look["native"]?["folder_tags"]?.bool ?? false
@@ -278,7 +336,8 @@ public struct TGTheme: Equatable, Sendable {
     public var title: Color { presentation.titleColor ?? strong }
     public var secondary: Color { presentation.secondaryColor ?? muted }
     public var bar: Color { presentation.panelColor ?? panel }
-    public var separator: Color { presentation.separatorColor ?? line }
+    public var separator: Color { line }
+    var chatSeparatorColor: Color { presentation.separatorColor ?? (dark ? .white : .black) }
     public var badge: Color { presentation.badgeColor ?? text }
     public var control: Color { presentation.controlColor ?? text }
     public var controlStrong: Color { presentation.controlColor ?? strong }

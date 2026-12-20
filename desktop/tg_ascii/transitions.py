@@ -161,7 +161,7 @@ def _mix(first, second, fraction):
     return '#%02x%02x%02x' % tuple(round(x + (y - x) * fraction) for x, y in zip(a, b))
 
 
-def flash_message(view, ident):
+def flash_message(view, ident, reaction=False):
     """Highlight the message just jumped to; it fades back to normal."""
     from .appearance import app_palette
     values = getattr(getattr(view, 'preferences', None), 'values', None) or {}
@@ -173,7 +173,7 @@ def flash_message(view, ident):
     app = getattr(view, 'app', view)
     enabled = motion_allowed(app)
     if canvas_view and canvas is not None and canvas.winfo_exists():
-        bounds = canvas.bbox(f'message:{ident}')
+        bounds = (canvas.bbox(f'reaction:{ident}') if reaction else None) or canvas.bbox(f'message:{ident}')
         if not bounds:
             return None
         canvas.delete('jump_highlight')

@@ -76,7 +76,7 @@ class FocusDoesNotRedrawScreens(unittest.TestCase):
         self.assertIn('@Environment(\\.scenePhase) private var phase', watch)
         self.assertIn('Color.clear', watch)
         self.assertIn('.onChange(of: phase) { _, now in changed(now) }', watch)
-        self.assertIn('background { TGScenePhaseWatch(changed: changed) }', wide)
+        self.assertIn('background { TGScenePhaseWatch(initial: initial, changed: changed) }', wide)
 
     def test_same_actions_as_before(self):
         chat = read('TGChatView.swift')

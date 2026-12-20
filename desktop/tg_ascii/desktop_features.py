@@ -535,6 +535,10 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
             body = scrollable(frame)
             def valid():
                 return current() and window.winfo_exists()
+            if not self.demo:
+                from .profile_tabs import choose_profile_music
+                ttk.Button(body, text=tr('Add music'), command=lambda: choose_profile_music(
+                    self, account, backend, valid)).pack(fill='x', pady=4)
             mode = tk.StringVar()
             def update_mode():
                 mode.set(label('Name, biography and photo synchronize with Telegram.',

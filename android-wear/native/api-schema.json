@@ -113,7 +113,7 @@
    "emitted_in": [
     "tg_ascii_mobile/folder_editor.py"
    ],
-   "handled_by_web": false,
+   "handled_by_web": true,
    "type": "folders"
   },
   {
@@ -4444,9 +4444,32 @@
      "default": null,
      "name": "peer",
      "required": false
+    },
+    {
+     "default": null,
+     "name": "expected",
+     "required": false
     }
    ],
    "summary": "Add a song from a playlist or an accessible audio message, or remove it from this profile.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.profile_content.ProfileContent",
+   "name": "profile_music_search",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "query",
+     "required": false
+    }
+   ],
+   "summary": "Recent shareable music or matching songs, without downloading audio.",
    "while_locked": false
   },
   {
@@ -7345,6 +7368,44 @@
     }
    ],
    "summary": "5.1: the page where reading stopped, for an opening whose ``first_unread`` is null although ``unread`` > 0 (the unread messages begin before the newest page): up to 20 messages already read, then up to ``limit`` (40 by default, 100 at most) after them, oldest first. Answers ``{'messages', 'more' (newer ones follow: read on with ``newer``), 'unread', 'read_inbox_max_id', 'first_unread'}``. The chat's copy becomes this page, as with ``context``. Without a known mark the page is empty.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "unread_reactions",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": "next",
+     "name": "action",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "ids",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "window_peer",
+     "required": false
+    }
+   ],
+   "summary": "A tap locates a message. Only a separate visibility acknowledgement reads it.",
    "while_locked": false
   },
   {

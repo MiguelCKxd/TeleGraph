@@ -297,6 +297,35 @@ internal fun TGLoadOlder(store: TGStore, list: LazyListState, count: Int) {
     }
 }
 
+/** The reverse list reaches its newest loaded message at index zero. Wait
+ * for jumps and flings to settle. Re-arm on the next page, a new jump or a
+ * bounded retry, never on an unrelated message, edit, or composer change. */
+@Composable
+internal fun TGLoadNewer(store: TGStore, list: LazyListState, conversation: TGConversationState) {
+    val after = conversation.newerAfter ?: return
+    if (!conversation.detached || conversation.topic != null || conversation.discussion != null ||
+        conversation.preview || conversation.loading || !LocalTGChatActive.current) return
+    val failures = conversation.newerFailed
+    val revision = conversation.focusRevision
+    LaunchedEffect(store, list, conversation.account, conversation.peer, revision, after, failures) {
+        fun near() = !list.isScrollInProgress && list.layoutInfo.visibleItemsInfo.isNotEmpty() &&
+            list.firstVisibleItemIndex <= 1
+        var left = false
+        snapshotFlow { near() }.collect { atEdge ->
+            if (!atEdge) left = true
+            else if (failures < 3 || left) {
+                left = false
+                delay(when (failures) { 1 -> 1000L; 2 -> 2000L; else -> 180L })
+                val latest = store.conversation.state.value
+                if (near() && latest.newerAfter == after && latest.focusRevision == revision &&
+                    latest.account == conversation.account && latest.peer == conversation.peer) {
+                    store.conversation.newer()
+                }
+            }
+        }
+    }
+}
+
 /** Reverse layout already opens at zero. Don't start a second animation on delivery or interrupt
  * a finger, a fling or a jump. At the end, pin the next layout before it tracks the previous key. */
 @Composable
@@ -578,7 +607,7 @@ private fun TGChatScreenBody(store: TGStore, chats: TGChatsState, channel: TGCha
     Column(Modifier.fillMaxSize().imePadding()) {
         // 5.1.1: while searching, the field and «Cancelar» take the place of the chat's name and buttons.
         TGChatSearchSwap(searching, "header", search = { TGClassicChatSearchHeader(store, finder) }) {
-            TGBar {
+            TGBar(chat = true) {
                 TGSymbolButton("<", store.t("Volver"), close)
                 if (comments != null) {
                     // A post's comments: «Comments» over the channel's name (app.js drawHeaderStatus).
@@ -668,7 +697,9 @@ private fun TGChatScreenBody(store: TGStore, chats: TGChatsState, channel: TGCha
                 lines.size == 0 -> TGEmptyConversation(store, chat, conversation)
                 else -> {
                     TGLoadOlder(store, list, lines.size)
-                    val fadeNewest = TGFollowNewest(list, lines.key(0), conversation.focusRevision)
+                    TGLoadNewer(store, list, conversation)
+                    // Keep the first visible key stable as a history page is inserted.
+                    val fadeNewest = !conversation.detached && TGFollowNewest(list, lines.key(0), conversation.focusRevision)
                     TGPlaceUnread(store, list, conversation, lines)
                     val unreadRow = conversation.firstUnread?.let { lines.rowMessage(it) }
                     // 5.1: no swipe to answer where there is no composer to answer in (not a member, a closed topic).
@@ -761,9 +792,13 @@ private fun TGChatScreenBody(store: TGStore, chats: TGChatsState, channel: TGCha
                     }
                     // Back to the newest ones (`.down`): 5.1: also once the reader scrolled up, not only after going to an
                     // old message.
-                    if (rememberShowsDown(list, conversation.detached)) {
-                        Box(Modifier.align(Alignment.BottomEnd).padding(theme.emDp(0.6f)).background(theme.bar)) {
-                            TGButton("v", { scope.launch { tgGoDown(store, list, theme.reduceMotion) } }, label = store.t("Bajar"))
+                    Column(Modifier.align(Alignment.BottomEnd).padding(theme.emDp(0.6f)), horizontalAlignment = Alignment.CenterHorizontally) {
+                        TGUnreadReactions(store, chats.chat(chat.id) ?: chat, conversation, lines, list, lit,
+                            !searching && menu.lifted == null && viewer == null && !chatMenu && !pinnedList)
+                        if (rememberShowsDown(list, conversation.detached)) {
+                            Box(Modifier.background(theme.bar)) {
+                                TGButton("v", { scope.launch { tgGoDown(store, list, theme.reduceMotion) } }, label = store.t("Bajar"))
+                            }
                         }
                     }
                 }
@@ -1041,7 +1076,7 @@ private fun TGChatMessageView(
             if (message.kind == "conference") TGConferenceButton(store, chat.id, message.id, modern = false, ink = ink)
             TGCommentsButton(store, message, modern = false, ink = ink)
             val reactions = message.albumReactor.reactions
-            if (reactions.isNotEmpty()) TGReactionsRow(store, reactions, react, ink, accent) { value ->
+            if (reactions.isNotEmpty()) TGReactionsRow(store, reactions, react, ink, accent, message) { value ->
                 store.conversation.showReactors(message.albumReactor, value)
             }
             val said = listOfNotNull(store.t("editado").takeIf { message.edited }, message.displayTime().takeIf { theme.bubbles })
@@ -1065,10 +1100,10 @@ private fun TGChatMessageView(
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 internal fun TGReactionsRow(store: TGStore, reactions: List<TGReaction>, react: (String) -> Unit,
                             ink: androidx.compose.ui.graphics.Color?, accent: androidx.compose.ui.graphics.Color?,
-                            hold: ((String) -> Unit)? = null) {
+                            message: TGMessage, hold: ((String) -> Unit)? = null) {
     val theme = LocalTGTheme.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.3f))) {
+    Row(Modifier.tgReactionPulse(message).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.3f))) {
         reactions.forEach { reaction ->
             val style = theme.small(0.85f, if (reaction.chosen) accent ?: ink ?: theme.strong else ink ?: theme.text)
             Row(Modifier

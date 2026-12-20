@@ -41,6 +41,23 @@ class AppleList521(unittest.TestCase):
         self.assertIn('if overflows { warning = true } else { save() }', source('TGSettingsViews'))
         self.assertIn('if systemSearch { openListSearch() }', source('TGWide'))
 
+    def test_pinned_header_and_fade_share_bounds_behind_the_modern_list(self):
+        modern = source('TGModern')
+        # A fade drawn only over the wallpaper ends at black above the search
+        # row. Placing the backing colour over the List instead hides its rows.
+        layer = '.background { if showPins { TGListBarUnderlay(edge: pinEdge) } }'
+        self.assertLess(modern.index('TGPinUnderlay(edge: pinEdge.start)'), modern.index(layer))
+        self.assertLess(modern.index(layer), modern.index('TGListTopSurface(edge: pinEdge'))
+        surface = source('TGListSurface')
+        backing, overlay = surface.split('struct TGListBarUnderlay:', 1)[1].split('struct TGListTopSurface:', 1)
+        for part in (backing, overlay):
+            self.assertIn('let bar = TGListBarBounds(proxy)', part)
+            self.assertIn('.offset(y: -bar.offset)', part)
+        self.assertIn('.opacity(edge.fraction)', backing)
+        self.assertIn('.allowsHitTesting(false)', backing)
+        self.assertIn('.frame(height: bar.height)', backing)
+        self.assertNotIn('TGListBarUnderlay', source('TGChatListView'))
+
     def test_optional_header_actions_are_saved_together(self):
         editor = source('TGListHeader')
         self.assertIn('TGHeaderAction.parse(store.listOptions.headerRight, excluding: first)', editor)

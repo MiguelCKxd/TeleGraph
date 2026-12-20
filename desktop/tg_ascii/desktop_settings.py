@@ -89,15 +89,18 @@ class DesktopSettings:
         color_options = {
             'text_color': (tr('Text color'), 'text'), 'background_color': (tr('Background color'), 'bg'),
             'accent_color': (tr('Accent color'), 'strong'),
+            'accent_end_color': (tr('Accent gradient end'), 'strong'),
             'panel_color': (caption('Panel color', 'Color de los paneles'), 'panel'),
             'secondary_text_color': (caption('Secondary text color', 'Color del texto secundario'), 'muted'),
             'divider_color': (caption('Divider color', 'Color de los separadores'), 'line'),
             'title_color': (caption('Title color', 'Color de los títulos'), 'strong'),
             'bubble_in_color': (caption('Incoming bubble color', 'Color de burbujas recibidas'), 'panel'),
+            'bubble_in_end_color': (tr('Incoming bubble gradient end'), 'panel'),
             'bubble_out_color': (caption('Outgoing bubble color', 'Color de burbujas enviadas'), 'selected'),
+            'bubble_out_end_color': (tr('Outgoing bubble gradient end'), 'selected'),
         }
         colors={key:tk.StringVar(value=self.preferences.values.get(key,'')) for key in color_options}
-        from .appearance import app_palette
+        from .appearance import app_palette, gradient_surface, local_gradients
         preview=tk.Label(appearance,text=f'{APP_NAME}  > Hello / Hola',padx=12,pady=18);preview.pack(fill='x',pady=8)
         sample=tk.Canvas(appearance,height=170,highlightthickness=0)
         sample.pack(fill='x',pady=(0,8))
@@ -118,13 +121,24 @@ class DesktopSettings:
             bubble=min(width-20,spacing['bubble_width_limit'],max(100,int(width*spacing['bubble_width_percent']/100)))
             top=row_height+8
             bottom=top+min(65,35+spacing['message_line_spacing'])
-            sample.create_rectangle(10,top,bubble,bottom,fill=values.get('bubble_in_color') or palette['panel'],outline=palette['line'])
-            sample.create_text(18,top+5,anchor='nw',text=caption('Message preview','Vista previa del mensaje'),fill=palette['text'])
-            sample.create_text(18,min(bottom-12,top+20+spacing['message_line_spacing']),anchor='nw',text='12:34 ✓✓',fill=palette['muted'])
+            paints = local_gradients(values)
+            def surface(role, left, y1, right, y2, fallback):
+                if paint := paints.get(role):
+                    gradient_surface(sample,left,y1,right-left,y2-y1,paint)
+                    return paint['ink']
+                sample.create_rectangle(left,y1,right,y2,fill=values.get(role+'_color') or palette[fallback],outline=palette['line'])
+                return palette['text']
+            ink = surface('bubble_in',10,top,bubble,bottom,'panel')
+            sample.create_text(18,top+5,anchor='nw',text=caption('Message preview','Vista previa del mensaje'),fill=ink)
+            outgoing = 'bubble_out' in paints or values.get('bubble_out_color')
+            if outgoing:
+                bottom += 28
+                ink = surface('bubble_out',width-bubble,bottom-23,width-10,bottom,'selected')
+            sample.create_text(width-18 if outgoing else bubble-8,bottom-4,anchor='se',text='12:34 ✓✓',fill=ink)
             pad_x,pad_y=spacing['button_padding_x'],spacing['button_padding_y']
             start=bottom+min(25,spacing['bubble_gap'])
-            sample.create_rectangle(10,start,70+pad_x*2,start+18+pad_y*2,fill=palette['panel'],outline=palette['line'])
-            sample.create_text(40+pad_x,start+9+pad_y,text=caption('Send','Enviar'),fill=palette['text'])
+            ink = surface('accent',10,start,70+pad_x*2,start+18+pad_y*2,'panel')
+            sample.create_text(40+pad_x,start+9+pad_y,text=caption('Send','Enviar'),fill=ink)
             sample.configure(height=max(170,start+22+pad_y*2))
         sample.bind('<Configure>',lambda _:preview_colors())
         def pick_color(key):
@@ -262,6 +276,25 @@ class DesktopSettings:
             box.pack(side='right')
             option_values[key]=(box,values)
             return box
+        option_row(chats, 'default_photo_quality', 'Default photo quality', ('sd','hd','original'),
+                   {'sd':'SD · Standard','hd':'HD · High quality','original':'Original as file'})
+        option_row(chats, 'default_video_quality', 'Default video quality', ('original','480','720','1080'),
+                   {'original':'Original','480':'480p','720':'720p','1080':'1080p'})
+        title_mode = option_row(appearance, 'list_title_mode', 'Chat list title',
+            ('app', 'chats', 'account', 'custom'),
+            {'app': 'App name', 'chats': 'Chats', 'account': 'Account name', 'custom': 'Custom text'})
+        list_title = tk.StringVar(value=self.preferences.values.get('list_title', ''))
+        custom_title = ttk.Entry(appearance, textvariable=list_title)
+        custom_title.pack(fill='x', pady=(0, 4))
+        def sync_title(*_):
+            custom_title.configure(state='normal' if title_mode.current() == 3 else 'disabled')
+        title_mode.bind('<<ComboboxSelected>>', sync_title, add='+')
+        sync_title()
+        for key, label, initial in [('list_status', 'Show my emoji status in the chat list header', True),
+                                    ('chat_top_gradient', 'Chat header gradient', False)]:
+            flags[key] = tk.BooleanVar(value=self.preferences.values.get(key, initial))
+            ttk.Checkbutton(appearance, text=tr(label), variable=flags[key],
+                            style='Settings.TCheckbutton').pack(fill='x', pady=4)
         format_position = option_row(chats, 'format_position', 'Format bar position',
             ('below', 'above', 'menu'), {'below':'Below the message field', 'above':'Above the message field',
                                         'menu':'Selection menu only'})
@@ -307,6 +340,53 @@ class DesktopSettings:
         preview_lines_box=ttk.Combobox(lines_row,state='readonly',width=4,values=[str(n) for n in range(PREVIEW_LINES[0],PREVIEW_LINES[1]+1)])
         preview_lines_box.set(str(chosen_preview_lines(self.preferences.values)))
         preview_lines_box.pack(side='right')
+
+        # Chat rules are independent from panel dividers and menu borders.
+        from .chat_separators import base_color
+        modes = ('dashed', 'solid', 'none')
+        mode = option_row(list_rows, 'separators', 'Chat separators', modes,
+                          dict(dashed='Dashed', solid='Solid', none='None'))
+        separator = tk.StringVar(value=self.preferences.values.get('separator_color', ''))
+        strength = tk.IntVar(value=self.preferences.values.get('separator_intensity', 10))
+        margin = tk.IntVar(value=self.preferences.values.get('separator_inset', 0))
+        color_row = FlowFrame(list_rows)
+        color_row.pack(fill='x', pady=4)
+        def pick_separator():
+            fallback = base_color({}, app_palette(self.preferences.values)['panel'])
+            color = colorchooser.askcolor(color=separator.get() or fallback, parent=self.root, title=tr('Separator color'))[1]
+            if color:
+                separator.set(color)
+        ttk.Button(color_row, text=tr('Separator color'), command=pick_separator).pack(side='left')
+        ttk.Button(color_row, text=tr('Default'), command=lambda: separator.set('')).pack(side='left', padx=6)
+        for label, variable, limit, default in [('Chat separator intensity (%)', strength, 100, 10),
+                                                ('Separator inset (px)', margin, 160, 0)]:
+            row = FlowFrame(list_rows)
+            row.pack(fill='x', pady=4)
+            ttk.Label(row, text=tr(label)).pack(side='left')
+            ttk.Spinbox(row, from_=0, to=limit, textvariable=variable, width=5).pack(side='left', padx=6)
+            ttk.Button(row, text=tr('Default'), command=lambda v=variable, n=default: v.set(n)).pack(side='left')
+        example = tk.Canvas(list_rows, height=14, highlightthickness=0)
+        example.pack(fill='x')
+        def show_separator(*_):
+            from .appearance import blend
+            panel = app_palette(self.preferences.values)['panel']
+            example.configure(bg=panel)
+            example.delete('all')
+            if mode.current() == 2:
+                return
+            try:
+                opacity, inset = strength.get(), margin.get()
+            except tk.TclError:
+                return
+            color = blend(panel, separator.get() or base_color({}, panel), max(0, min(100, opacity))/100)
+            start = max(0, min(inset, 160)) or 64
+            if start < example.winfo_width():
+                example.create_line(start, 7, example.winfo_width(), 7, fill=color,
+                                    dash=(1, 2) if mode.current() == 0 else ())
+        example.bind('<Configure>', show_separator)
+        mode.bind('<<ComboboxSelected>>', show_separator)
+        for variable in (separator, strength, margin):
+            variable.trace_add('write', show_separator)
         # 5.1.1: the search window of earlier versions instead of the bar in the chat header (off by default).
         flags['classic_chat_search']=tk.BooleanVar(value=self.preferences.values.get('classic_chat_search',False))
         ttk.Checkbutton(chats,text=tr('Classic chat search'),variable=flags['classic_chat_search'],style='Settings.TCheckbutton').pack(fill='x',pady=6)
@@ -425,10 +505,17 @@ class DesktopSettings:
                 if len(name) > 64 or (name and not name.isprintable()):
                     raise ValueError(tr('Value out of range.'))
                 values['app_display_name'] = name
+                if len(list_title.get().strip()) > 80:
+                    raise ValueError(tr('Value out of range.'))
+                values['list_title'] = list_title.get().strip()
                 values['interface_background']=background.get()
                 values['list_size']=list_size_value.get()
                 values['list_avatar_size']=photo_size_value.get()
                 values['preview_lines']=int(preview_lines_box.get())
+                if not 0 <= strength.get() <= 100 or not 0 <= margin.get() <= 160:
+                    raise ValueError(tr('Value out of range.'))
+                values.update(separator_color=separator.get(), separator_intensity=strength.get(),
+                              separator_inset=margin.get())
                 for key,(box,options) in option_values.items():
                     if box.winfo_exists() and box.current()>=0:values[key]=options[box.current()]
                 values['menu_custom']={kind:('system' if box.current()==0 else 'app') for kind,box in menu_boxes.items() if box.winfo_exists()}

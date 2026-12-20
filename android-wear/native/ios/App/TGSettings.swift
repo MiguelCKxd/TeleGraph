@@ -271,8 +271,9 @@ private let tgFeaturesOff: Set<String> = ["keep_loaded", "preload_startup", "med
 /// «Composición de la interfaz» (presentation.py DEFAULTS), for what the appearance file leaves out.
 private let tgPresentationDefaults: [String: JSONValue] = [
     "controls": .string("brackets"), "navigation": .string("menu"), "header_alignment": .string("left"),
-    "separators": .string("dashed"), "separator_inset": .number(0), "row_height": .number(0), "avatar_size": .number(0),
+    "separators": .string("dashed"), "separator_inset": .number(0), "separator_intensity": .number(10), "row_height": .number(0), "avatar_size": .number(0),
     "title_weight": .number(700), "show_online": .bool(true), "private_sender_names": .bool(true), "bubble_border": .bool(true),
+    "list_title_mode": .string("app"), "list_status": .bool(true),
     "bubble_width": .number(88), "list_title": .string(""), "primary_action": .string("menu"), "text_decoration": .bool(true),
     "message_font_size": .number(0), "header_font_size": .number(0), "name_font_size": .number(0), "preview_font_size": .number(0),
     "metadata_font_size": .number(0), "message_line_height": .number(0), "message_gap": .number(0),
@@ -280,8 +281,10 @@ private let tgPresentationDefaults: [String: JSONValue] = [
     "bubble_alignment": .string("direction"), "list_avatars": .bool(true), "list_times": .bool(true), "list_badges": .bool(true), "compact_list": .bool(false),
     "list_size": .number(100), "margin_bands": .string("none"),
     "classic_chat_search": .bool(false),
+    "default_photo_quality": .string("sd"), "default_video_quality": .string("original"),
     "format_position": .string("below"), "format_visibility": .string("selection"),
     "large_emoji": .bool(true), "suggest_animated_emoji": .bool(true), "sticker_suggestions": .string("all"),
+    "chat_top_gradient": .bool(false),
     "top_gradient": .bool(false), "pinned_background": .bool(false), "telegram_blur": .bool(false),
     "peer_colors": .bool(true), "tab_style": .string("current"), "tab_order": .string(""),
     "tab_labels": .bool(true), "tab_search": .bool(false), "tab_overflow": .string("custom"),
@@ -544,8 +547,11 @@ public final class TGSettings: ObservableObject {
             colour("text_color", "Text color", "text"),
             colour("background_color", "Background color", "bg"),
             colour("accent_color", "Accent color", "strong"),
+            colour("accent_end_color", "Accent gradient end", "strong"),
             colour("bubble_in_color", "Color de burbujas recibidas", "panel"),
+            colour("bubble_in_end_color", "Incoming bubble gradient end", "panel"),
             colour("bubble_out_color", "Color de burbujas enviadas", "selected"),
+            colour("bubble_out_end_color", "Outgoing bubble gradient end", "selected"),
             .choice(key: "l:font", label: t("Typeface"), value: font, options: fonts.map { TGSettingOption(value: $0.0, label: $0.1) }),
             toggle("bubbles", "Burbujas"),
             .choice(key: "l:layout", label: t("View"), value: lookValue("layout")?.string ?? "auto", options: [
@@ -601,8 +607,13 @@ public final class TGSettings: ObservableObject {
                 toggle("tab_search", "Search bubble"),
             ] + (TGTab.usesSystemBar(store.theme) ? [overflowChoices(warning: false)] : []) + [
                 .link(key: "a:list_header", label: t("Chat list header buttons"), value: ""),
-                .field(key: "p:list_title", label: t("Título de la lista de chats"), value: tgDescribe(shown("list_title")),
+                choose("list_title_mode", "Título de la lista de chats", [("app", "App name"), ("chats", "Chats"),
+                    ("account", "Account name"), ("custom", "Custom text")]),
+            ] + (shown("list_title_mode").string == "custom" ? [
+                .field(key: "p:list_title", label: t("Custom text"), value: tgDescribe(shown("list_title")),
                        placeholder: name.isEmpty ? "TeleGraph" : name, limit: 80),
+            ] : []) + [
+                toggle("list_status", "Show my emoji status in the chat list header"),
                 choose("primary_action", "Acción de cabecera", [("menu", "Menú"), ("compose", "Nuevo chat")]),
                 choose("header_alignment", "Alineación de cabecera", [("left", "Izquierda"), ("center", "Centrada")]),
                 number("button_height", "Altura mínima de botones (px)", 44, 80, 44),
@@ -621,6 +632,8 @@ public final class TGSettings: ObservableObject {
                 number("preview_lines", "Líneas de previsualización", 1, 4, 1),
                 number("row_height", "Altura mínima de chats (px)", 0, 160, 0),
                 choose("separators", "Separadores de chats", [("dashed", "Discontinuos"), ("solid", "Continuos"), ("none", "Ninguno")]),
+                colour("separator_color", "Color de separadores", "chatSeparator"),
+                number("separator_intensity", "Chat separator intensity (%)", 0, 100, 0),
                 number("separator_inset", "Margen de separadores (px)", 0, 160, 0),
                 toggle("list_avatars", "Fotos en la lista de chats"),
                 toggle("list_times", "Horas en la lista de chats"),
@@ -633,6 +646,7 @@ public final class TGSettings: ObservableObject {
                 toggle("peer_colors", "Show peer colors"),
             ]),
             TGSettingSection(title: t("Mensajes y burbujas"), rows: [
+                toggle("chat_top_gradient", "Chat header gradient"),
                 choose("bubble_alignment", "Alineación de burbujas", [("direction", "Según remitente"), ("start", "Todas al inicio"),
                                                                        ("end", "Todas al final"), ("center", "Centradas")]),
                 number("bubble_width", "Ancho máximo de burbujas (%)", 50, 100, 50),
@@ -643,6 +657,11 @@ public final class TGSettings: ObservableObject {
                 toggle("bubble_border", "Bordes de burbujas"),
                 // 5.1.1: the search the app had until 5.1 (a sheet) instead of Telegram's, in the chat itself.
                 toggle("classic_chat_search", "Classic in-chat search"),
+            ]),
+            TGSettingSection(title: t("Media quality"), rows: [
+                choose("default_photo_quality", "Default photo quality", TGAttachment.qualities),
+                choose("default_video_quality", "Default video quality", [
+                    ("original", "Original"), ("480", "480p"), ("720", "720p"), ("1080", "1080p")]),
             ]),
             TGSettingSection(title: t("Formatting"), rows: [
                 choose("format_position", "Format bar position", [
@@ -658,7 +677,6 @@ public final class TGSettings: ObservableObject {
                 colour("title_color", "Color de títulos", "strong"),
                 colour("secondary_color", "Color secundario", "muted"),
                 colour("panel_color", "Color de paneles", "panel"),
-                colour("separator_color", "Color de separadores", "line"),
                 colour("badge_color", "Color de contadores", "text"),
                 colour("control_color", "Color de controles", "text"),
                 colour("incoming_text_color", "Texto de mensajes recibidos", "text"),

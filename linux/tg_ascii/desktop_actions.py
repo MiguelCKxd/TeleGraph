@@ -387,16 +387,13 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
             entries.insert(2,(tr('Save to Saved Messages'),lambda:self.save_message_to_self(message,backend,account,peer)))
         entries.extend(self.advanced_message_actions(message))
         if caps.kind != 'secret' and message.media_kind == 'audio' and caps.allows_message('forward',message):
-            from telethon import functions, types, utils
+            from telethon import types
             document=getattr(message.media,'document',None)
             if any(isinstance(a,types.DocumentAttributeAudio) and not a.voice for a in getattr(document,'attributes',())):
                 def add_music():
                     if (account,peer)!=(self.ui_account,self.active) or backend is not self.service.backend or self.busy:return
                     if not chat_capabilities(self,peer).allows_message('forward',message):return
-                    async def publish():
-                        original=await backend.checked_message(peer,message.id)
-                        return await backend.client(functions.account.SaveMusicRequest(utils.get_input_document(original.media.document)))
-                    self.call(publish(),lambda _:self.status.set(tr('Saved.')) if self.ui_account==account else None,tr('Guardando...'))
+                    self.add_profile_audio(account, backend, peer, message.id, document.id)
                 entries.append((tr('Add to profile'),add_music))
         self.show_message_menu(message,entries,caps,backend,account,peer)
 

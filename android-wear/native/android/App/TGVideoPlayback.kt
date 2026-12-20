@@ -61,7 +61,7 @@ import kotlin.math.roundToInt
 /** The active player belongs to the chat, not a row, so the top controls keep working when scrolled away.
  * Muted loops and the trim preview are discarded as soon as their own surfaces leave composition. */
 internal class TGVideoPlayback(context: Context, items: List<MediaItem>, private val audible: Boolean, loop: Boolean,
-                               initiallyMuted: Boolean = false) {
+                               initiallyMuted: Boolean = false, onStarted: (() -> Unit)? = null) {
     var playing by mutableStateOf(true)
         private set
     var loading by mutableStateOf(true)
@@ -83,6 +83,12 @@ internal class TGVideoPlayback(context: Context, items: List<MediaItem>, private
 
     init {
         player.addListener(object : Player.Listener {
+            private var started = onStarted
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying || !audible || released || player.volume <= 0f) return
+                started?.invoke()
+                started = null
+            }
             override fun onVideoSizeChanged(videoSize: VideoSize) { frame = videoSize }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { index = player.currentMediaItemIndex }
             override fun onPlaybackStateChanged(state: Int) {
@@ -417,8 +423,11 @@ internal fun TGVideoNote(store: TGStore, chat: TGChat, message: TGMessage, menu:
         if (active == null) {
             audio.stop()
             hub.stopPlayback()
+            val account = shell.account
             hub.audible = TGAudibleVideo(message, url,
-                TGVideoPlayback(context, listOf(MediaItem.fromUri(url)), audible = true, loop = false))
+                TGVideoPlayback(context, listOf(MediaItem.fromUri(url)), audible = true, loop = false) {
+                    store.conversation.played(chat.id, message.id, account)
+                })
         } else active.toggle()
     }
     Box(Modifier.widthIn(max = size).fillMaxWidth().aspectRatio(1f)
@@ -446,7 +455,7 @@ internal fun TGVideoNote(store: TGStore, chat: TGChat, message: TGMessage, menu:
             verticalAlignment = Alignment.CenterVertically) {
             if (active == null) Icon(TGModernIcons.Muted, null, Modifier.size(15.dp), tint = Color.White)
             val duration = remember(message.duration) { videoClock((message.duration ?: 0) * 1000L, precise = false) }
-            Text(duration, style = theme.small(0.78f, Color.White))
+            Text(duration + if (message.mediaUnread) " •" else "", style = theme.small(0.78f, Color.White))
         }
     }
 }

@@ -1083,3 +1083,84 @@ html.native-glass-on .native-glass-control { transition: none !important; }
 .profile-tab .actions [aria-pressed=true] { outline:2px solid currentColor; }
 .intro-picker { display:flex; flex-wrap:wrap; max-height:32vh; max-height:32dvh; overflow:auto; }
 .greeting { flex-direction:column; align-items:center; text-align:center; }
+
+/* Keep both actions aligned with the composer in single and split views. */
+.btn.down.unread-reaction { border-radius: 50%; width: var(--control); height: var(--control); }
+.btn.down.unread-reaction > span:first-child { font-size: 1.65em; line-height: 1; }
+#down:not([hidden]) + .unread-reaction { bottom: calc(var(--bottom) + 5.2em + var(--control) + 10px); }
+.unread-reaction .badge { position: absolute; top: -0.75em; inset-inline-start: 50%; transform: translateX(-50%); }
+[dir=rtl] .unread-reaction .badge { transform: translateX(50%); }
+/* Account controls keep the sheet's existing safe area, focus and dismissal rules. */
+.account-options .account-fields { display:flex; flex-direction:column; gap:.45em; flex:none; margin:0;
+  border:0; padding:0; min-inline-size:0; overflow-wrap:anywhere; }
+.account-options > *, .account-fields > * { flex-shrink:0; min-width:0; }
+.account-options .setting, .account-options .item { flex-wrap:wrap; gap:.5em; }
+.account-options .item > span:first-of-type, .account-options .setting > .item {
+  flex:1 1 7em; min-width:0; overflow-wrap:anywhere; }
+.account-options .item > .small { text-align:end; }
+.account-options .btn, .account-options .item, .account-options .check { min-height:44px; }
+.account-options .btn { white-space:normal; overflow-wrap:anywhere; }
+.account-options .field, .account-options select { min-width:0; max-width:100%; }
+.account-options .account-fields[aria-busy=true] { opacity:.7; }
+/* A bounded scrolling list keeps the folder title, error and actions accessible on a short screen. */
+.sheet.folder-manager { overflow: hidden; box-sizing: border-box; }
+.folder-manager > h3, .folder-manager > .actions, .folder-manager > [role=status] { flex: 0 0 auto; }
+.folder-manager .folder-contents { min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+.folder-manager .folder-contents > * { margin-block: .4em; }
+.folder-manager .folder-open, .folder-manager .folder-preview { flex: 1 1 6em; text-align: start; min-width: 0; }
+.folder-manager .btn { min-height: 42px; white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+.folder-manager .actions, .folder-manager .setting { flex-wrap: wrap; }
+.folder-manager .setting input { flex: 1 1 9em; min-width: 0; }
+.folder-manager .check input { flex-shrink: 0; }
+.folder-manager[aria-busy=true] .folder-contents { opacity: .7; pointer-events: none; }
+.account-fields .swatch { width:44px; height:44px; color:white; text-shadow:0 1px 3px black; }
+.account-fields .avatar-preview { display:grid; place-items:center; align-self:center; width:8em; height:8em;
+  max-width:100%; border-radius:50%; object-fit:cover; overflow:hidden; }
+.account-fields .avatar-preview > * { width:66%; height:66%; object-fit:contain; }
+.account-fields .style-preview { display:flex; align-items:center; justify-content:space-between; gap:.7em;
+  overflow-wrap:anywhere; border-radius:1em; padding:1.2em; }
+.account-fields .style-preview span { background:var(--panel); color:var(--text); padding:.3em .6em; border-radius:1em; }
+.account-fields .style-icons { display:grid; grid-template-columns:repeat(auto-fill,minmax(44px,1fr)); gap:.25em; }
+.account-fields .style-icons .btn { padding:.3em; }
+.account-fields .style-icons .custom-emoji, .account-fields .style-preview .custom-emoji { width:2em; height:2em; }
+
+.sheet.qr-card { max-height: 92vh; max-height: 92dvh; align-items: center; overflow-wrap: anywhere; }
+.qr-card > * { max-width: 100%; flex: none; }
+.qr-card .qr-heading { display: flex; align-items: center; justify-content: space-between; width: 100%; }
+.qr-card canvas { width: min(100%, 22rem, max(220px, 51vh)); height: auto; border-radius: 1.15em; }
+.qr-card .actions, .qr-card .qr-options { display: flex; flex-wrap: wrap; justify-content: center; gap: .4em; }
+.qr-card .btn { min-height: 42px; white-space: normal; max-width: 100%; }
+.qr-card .qr-tile { width: 44px; height: 44px; border: 2px solid transparent; border-radius: 14px; padding: 2px; }
+.qr-card .qr-tile[aria-pressed=true] { border-color: white; box-shadow: 0 0 0 2px var(--strong); }
+.qr-card .qr-tile .custom-emoji { width: 32px; height: 32px; }
+.qr-card :is(.qr-options, [role=status]):empty { display: none; }
+/* Each open chat and floating window owns its Telegram palette. */
+.bubbles[data-theme-in] .msg:not(.out,.bare-art,.service) {
+  --strong:var(--bubble-in-accent); --accent:var(--bubble-in-accent); --muted:var(--bubble-in-ink);
+}
+.bubbles[data-theme-out] .msg.out:not(.bare-art,.service) {
+  --strong:var(--bubble-out-accent); --accent:var(--bubble-out-accent); --muted:var(--bubble-out-ink);
+}
+.bubbles[data-theme-in] .msg:not(.out,.bare-art,.service) > .text,
+.bubbles[data-theme-out] .msg.out:not(.bare-art,.service) > .text { color:inherit; }
+@media (prefers-reduced-motion:no-preference) {
+  .bubbles[data-moving-bubbles] .msg.out:not(.bare-art,.service) { background-attachment:fixed; }
+}
+.account-fields .theme-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,7em),1fr)); gap:.55em; }
+.account-fields .theme-grid .btn { display:flex; flex-direction:column; gap:.3em; padding:.45em; min-width:0; }
+.account-fields .theme-grid .btn > span { overflow-wrap:anywhere; max-width:100%; }
+.account-fields .theme-grid [aria-pressed=true] { border-color:var(--strong); }
+.theme-sample { display:flex; flex-direction:column; gap:.5em; border-radius:.8em; padding:.6em;
+  width:100%; box-sizing:border-box; background:var(--bg) center/cover; }
+.theme-sample span { display:block; min-height:1em; width:70%; background:var(--panel);
+  border-inline-start:3px solid transparent; border-radius:.5em; }
+.theme-sample span:last-of-type { align-self:end; background:var(--selected); }
+.theme-sample.large { position:relative; overflow:hidden; isolation:isolate; }
+.theme-sample.large .theme-motion { position:absolute; inset:-150%; z-index:-1; pointer-events:none; }
+.theme-sample.large span { width:auto; max-width:88%; padding:.5em; text-align:start; overflow-wrap:anywhere; }
+.theme-sample.large span:first-child { align-self:start; }
+.theme-pattern { display:flex; flex-direction:column; gap:.45em; }
+.theme-stops { display:flex; flex-wrap:wrap; gap:.35em; }
+.theme-stops > div { display:flex; align-items:center; gap:.1em; }
+.theme-stops .field.wide { flex:1 1 7em; align-items:center; }
+.theme-stops input[type=color] { display:block; width:44px; height:44px; padding:.1em; }

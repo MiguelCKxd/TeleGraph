@@ -204,6 +204,8 @@ data class TGMessage(
     val editFormats: List<TGFormat> = formats,
     val editEmoji: List<TGDraftEmoji> = emoji,
     val stickerEffect: Boolean = false,
+    val mediaUnread: Boolean = false,
+    val unseenReaction: Boolean = false,
 ) {
     /** Use the peer itself only for the corresponding sender, never an unrelated group member. */
     fun authorStyle(chat: TGChat): TGPeerStyle = when {
@@ -304,6 +306,8 @@ data class TGMessage(
                 editFormats = item.optJSONArray("edit_formats")?.let { TGFormat.list(it) } ?: formats,
                 editEmoji = item.optJSONArray("edit_custom")?.let { TGDraftEmoji.list(it, text("edit_text")) } ?: emoji,
                 stickerEffect = item.optBoolean("sticker_effect"),
+                mediaUnread = item.optBoolean("media_unread"),
+                unseenReaction = item.optBoolean("unseen_reaction"),
                 threadRoot = long("thread_root"),
                 comments = if (item.isNull("comments") || !item.has("comments")) null else item.optInt("comments"),
                 keyboard = TGBotKey.rows(item.opt("keyboard")),
@@ -560,6 +564,11 @@ data class TGConversationState(
     val focusRevision: Int = 0,
     /** Showing the messages around one that was gone to, not the newest ones (app.js jumpTo). */
     val detached: Boolean = false,
+    /** Highest contiguous message in the page opened by a jump. A live message
+     * arriving while detached must not skip the gap between the two pages. */
+    val newerAfter: Long? = null,
+    val loadingNewer: Boolean = false,
+    val newerFailed: Int = 0,
     /** The files that go with the next message (ten at most), how many are still being chosen or on
      *  their way to the core, and how its photos are sent: sd, hd or original. */
     val attachments: List<TGAttachment> = emptyList(),
@@ -783,6 +792,41 @@ class TGConversation(
     @Volatile private var draftQuality = "sd"
     /** Where the page before starts in a topic (`forum_older`'s `before`). */
     @Volatile private var cursor: Any? = null
+
+    /** Only audible playback consumes a voice/round note. Never mark a preview, download or failed start. */
+    internal fun played(peer: Long, id: Long, owner: String?) {
+        val message = mutable.value.message(id) ?: return
+        if (owner == null || !current(peer, owner) || store.state.value.locked || mutable.value.preview ||
+            message.out || !message.mediaUnread || !(message.voice || message.round)) return
+        mutable.update { state ->
+            if (state.peer != peer || state.account != owner) state
+            else state.copy(messages = state.messages.map { if (it.id == id) it.copy(mediaUnread = false) else it })
+        }
+        scope.launch {
+            try {
+                if (store.state.value.account == owner && !store.state.value.locked)
+                    store.client.forAccount(owner).api.played(peer, id, owner)
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+            }
+        }
+    }
+
+    internal fun applyReactionRead(peer: Long, owner: String, topic: Long?, remaining: Int,
+                                   all: Boolean, ids: List<Long>) {
+        if (!current(peer, owner) || mutable.value.topic?.id != topic || store.state.value.locked) return
+        val read = ids.toSet()
+        mutable.update { state ->
+            if (state.account != owner || state.peer != peer || state.topic?.id != topic) state
+            else state.copy(topic = state.topic?.copy(reactions = remaining),
+                messages = if (!all && read.isEmpty()) state.messages else state.messages.map {
+                    if (it.unseenReaction && (all || it.id in read)) it.copy(unseenReaction = false) else it
+                })
+        }
+        if (topic != null) store.forums.reactionCount(peer, topic, remaining)
+        // The core emits the absolute forum total, so a topic must never decrement it a second time.
+        else store.chats.reactionCount(peer, remaining)
+    }
 
     private fun current(peer: Long, account: String?) =
         mutable.value.peer == peer && mutable.value.account == account && store.state.value.account == account
@@ -1215,6 +1259,49 @@ class TGConversation(
         }
     }
 
+    /** Read toward the present from a search result or a reaction. The normal
+     * history endpoint does not take a topic or a discussion thread. */
+    suspend fun newer() {
+        val old = mutable.value
+        val peer = old.peer ?: return
+        val account = old.account ?: return
+        val after = old.newerAfter ?: return
+        if (!old.detached || old.loadingNewer || old.loading || old.topic != null || old.discussion != null ||
+            old.preview || !current(peer, account) || store.state.value.locked || wantsLatest) return
+        val session = chatSession
+        fun valid(state: TGConversationState) = session == chatSession && state.detached &&
+            state.focusRevision == old.focusRevision && state.newerAfter == after && !wantsLatest &&
+            !store.state.value.locked && current(peer, account, null)
+        if (!mutable.compareAndSet(old, old.copy(loadingNewer = true))) return
+        try {
+            val answer = api.newer(peer = peer, after = after, account = account) as? JSONObject
+            if (!valid(mutable.value)) return
+            val page = answer?.chatPage().orEmpty().filter { it.id > after }
+            if (!valid(mutable.value)) return
+            val more = answer?.optBoolean("more") == true
+            if (answer?.optJSONArray("messages") == null || (more && page.isEmpty())) {
+                mutable.update { if (valid(it)) it.copy(newerFailed = it.newerFailed + 1) else it }
+                return
+            }
+            mutable.update {
+                if (!valid(it)) it else {
+                    // The live edit of an overlapping ID wins over the downloaded page.
+                    val messages = if (page.isEmpty()) it.messages else if (it.messages.isEmpty() ||
+                        it.messages.last().id < page.first().id) mergeOrdered(it.messages, page)
+                    else mergeOrdered(page, it.messages)
+                    adoptTranslation(it.copy(messages = messages, detached = more,
+                        newerAfter = if (more) page.last().id else null, newerFailed = 0), answer)
+                }
+            }
+            if (session == chatSession && current(peer, account, null)) translatePending()
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            mutable.update { if (valid(it)) it.copy(newerFailed = it.newerFailed + 1) else it }
+        } finally {
+            if (session == chatSession) mutable.update { it.copy(loadingNewer = false) }
+        }
+    }
+
     // ---- the composer
 
     internal fun composeInput(chat: TGChat): TGComposeInput? {
@@ -1374,10 +1461,29 @@ class TGConversation(
     // ---- attachments
 
     /** The draft's files and their quality, as the core answers them. */
+    private fun firstQuality(current: TGConversationState, added: List<TGAttachment>): String {
+        if (current.attachments.isNotEmpty() && (current.photoQuality == "original" || current.attachments.any { it.isPhoto })) {
+            return current.photoQuality
+        }
+        if (added.none { it.isPhoto }) return "sd"
+        return defaultPhotoQuality()
+    }
+
+    private fun defaultPhotoQuality(): String {
+        val options = store.state.value.look["presentation"]
+        val quality = when (options) {
+            is JSONObject -> options.optString("default_photo_quality")
+            is Map<*, *> -> options["default_photo_quality"] as? String
+            else -> null
+        }
+        return quality?.takeIf { value -> TGAttachment.QUALITIES.any { it.first == value } } ?: "sd"
+    }
+
     private fun filesOf(record: JSONObject?): Pair<List<TGAttachment>, String> {
         val quality = record?.optString("photo_quality").orEmpty()
-        return TGAttachment.list(record?.optJSONArray("files")) to
-            (quality.takeIf { value -> TGAttachment.QUALITIES.any { it.first == value } } ?: "sd")
+        val files = TGAttachment.list(record?.optJSONArray("files"))
+        return files to (quality.takeIf { value -> TGAttachment.QUALITIES.any { it.first == value } }
+            ?: if (files.any { it.isPhoto }) defaultPhotoQuality() else "sd")
     }
 
     private fun saveDraftSoon() {
@@ -1406,7 +1512,7 @@ class TGConversation(
             kept = chosen.filter { new -> now.attachments.none { it.key == new.key } }.take(maxOf(0, now.attachmentLimit - now.attachments.size))
             now.copy(uploading = maxOf(0, now.uploading - 1), attachments = now.attachments + kept,
                 photoQuality = if (kept.isEmpty()) now.photoQuality else if (kind == "any") "original"
-                    else if (now.attachments.isEmpty()) "sd" else now.photoQuality)
+                    else firstQuality(now, kept))
         }
         discard(chosen.filter { it !in kept }.map { it.key })
         if (kept.isNotEmpty()) saveDraftSoon()
@@ -1469,7 +1575,7 @@ class TGConversation(
             mutable.update { now ->
                 kept = now.attachmentRoom > 0 && now.composesAttachments && now.attachments.none { it.key == added.key }
                 if (!kept) now else now.copy(attachments = now.attachments + added,
-                    photoQuality = if (now.attachments.isEmpty()) "sd" else now.photoQuality)
+                    photoQuality = firstQuality(now, listOf(added)))
             }
         }
         if (!kept) {
@@ -2638,7 +2744,9 @@ class TGConversation(
                 return
             }
             wantsLatest = false
-            mutable.update { it.copy(messages = ordered(around), reachedStart = false, detached = true) }
+            val sorted = ordered(around)
+            mutable.update { it.copy(messages = sorted, reachedStart = false, detached = true,
+                newerAfter = sorted.lastOrNull()?.id, newerFailed = 0) }
         }
         mutable.update { it.copy(focus = id, focusRevision = it.focusRevision + 1) }
     }

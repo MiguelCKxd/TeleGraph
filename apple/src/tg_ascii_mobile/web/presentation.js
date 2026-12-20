@@ -1,6 +1,7 @@
 // User-facing appearance options. Defaults preserve the existing interface.
 (() => {
   const labels = ['Chat list header buttons', 'The main menu stays available. Extra buttons are grouped when space is limited.',
+    'Chat header gradient', 'App name', 'Account name', 'Custom text', 'Show my emoji status in the chat list header',
     'Top gradient', 'Gray background for pinned chats', 'Telegram blur', 'Show peer colors',
     'Bottom bar style', 'Custom', 'Search bubble', 'Show tab labels', 'Tab color', 'Tab order',
     'Folder tags in the chat list', 'Estilo de controles', 'Entre corchetes', 'Sin corchetes', 'Iconos', 'Navegación', 'Menú',
@@ -75,6 +76,8 @@
     html.dataset.controls = p.controls || 'brackets';
     html.dataset.headerAlignment = p.header_alignment || 'left';
     html.dataset.separators = p.separators || 'dashed';
+    style.setProperty('--chat-separator-opacity', Math.max(0, Math.min(100, p.separator_intensity ?? 10)) / 100);
+    style.setProperty('--chat-separator-base', html.dataset.theme === 'light' ? '#000000' : '#ffffff');
     html.toggleAttribute('data-hide-online', p.show_online === false);
     html.toggleAttribute('data-hide-private-senders', p.private_sender_names === false);
     html.toggleAttribute('data-no-bubble-border', p.bubble_border === false);
@@ -83,6 +86,7 @@
     html.toggleAttribute('data-hide-list-times', p.list_times === false);
     html.toggleAttribute('data-hide-list-badges', p.list_badges === false);
     html.toggleAttribute('data-list-gradient', p.top_gradient === true);
+    html.toggleAttribute('data-chat-gradient', p.chat_top_gradient === true);
     html.toggleAttribute('data-list-blur', p.telegram_blur === true);
     html.toggleAttribute('data-folder-tags', state.appearance?.native?.folder_tags === true);
     // 5.1.1: «Tamaño de los chats», a percentage of Telegram's row (presentation.list_size), sets the row, the photo
@@ -107,7 +111,7 @@
     html.toggleAttribute('data-message-gap', !!p.message_gap);
     html.dataset.bubbleAlignment = p.bubble_alignment || 'direction';
     for (const [key, variable] of [['title_color','--ui-title'], ['secondary_color','--ui-secondary'],
-      ['panel_color','--ui-panel'], ['separator_color','--ui-line'], ['badge_color','--ui-badge'], ['control_color','--ui-control']]) {
+      ['panel_color','--ui-panel'], ['separator_color','--chat-separator-color'], ['badge_color','--ui-badge'], ['control_color','--ui-control']]) {
       if (p[key]) style.setProperty(variable, p[key]); else style.removeProperty(variable);
     }
     for (const [key, variable] of [['row_height','--ui-row-height'], ['avatar_size','--ui-avatar-size'], ['separator_inset','--ui-separator-inset']]) {
@@ -420,9 +424,13 @@
           p.tab_style === 'custom' ? toggle('tab_labels','Show tab labels') : null,
           p.tab_style === 'custom' ? color('tab_color','Tab color','--strong') : null,
           tabEditor(p, save)] : null,
-        h('label', {class:'setting', 'data-presentation-key':'list_title'}, h('span', {}, t('Título de la lista de chats')),
-          h('input', {type:'text', maxlength:80, 'aria-label':t('Título de la lista de chats'), value:p.list_title || '',
-            placeholder:state.settings.app_display_name || 'TeleGraph', onchange:event => save({list_title:event.target.value})})),
+        choose('list_title_mode','Título de la lista de chats',
+          [['app','App name'],['chats','Chats'],['account','Account name'],['custom','Custom text']], p.list_title ? 'custom' : 'app'),
+        (p.list_title_mode ? p.list_title_mode === 'custom' : !!p.list_title) ?
+          h('label', {class:'setting', 'data-presentation-key':'list_title'}, h('span', {}, t('Custom text')),
+            h('input', {type:'text', maxlength:80, 'aria-label':t('Custom text'), value:p.list_title || '',
+              placeholder:state.settings.app_display_name || 'TeleGraph', onchange:event => save({list_title:event.target.value})})) : null,
+        toggle('list_status', 'Show my emoji status in the chat list header'),
         choose('primary_action','Acción de cabecera',[['menu','Menú'],['compose','Nuevo chat']], 'menu'),
         headerEditor(p, save),
         choose('header_alignment','Alineación de cabecera',[['left','Izquierda'],['center','Centrada']], 'left'),
@@ -439,10 +447,13 @@
         h('div', {'data-presentation-key':'folder_tags'}, switchSetting(t('Folder tags in the chat list'), tags,
           () => saveLook({native:{folder_tags:!tags}}))),
         choose('separators','Separadores de chats',[['dashed','Discontinuos'],['solid','Continuos'],['none','Ninguno']], 'dashed'),
+        color('separator_color','Color de separadores','--chat-separator-base'),
+        number('separator_intensity','Chat separator intensity (%)',10,0,100),
         number('separator_inset','Margen de separadores (px)',0,0,160),
         toggle('list_avatars','Fotos en la lista de chats'), toggle('list_times','Horas en la lista de chats'),
         toggle('list_badges','Contadores en la lista de chats'), toggle('archive_row','Archived chats in the chat list')),
       group('messages','Mensajes y burbujas',
+        toggle('chat_top_gradient', 'Chat header gradient', false),
         choose('bubble_alignment','Alineación de burbujas', [['direction','Según remitente'], ['start','Todas al inicio'],
           ['end','Todas al final'], ['center','Centradas']], 'direction'),
         number('bubble_width','Ancho máximo de burbujas (%)',88,50,100),
@@ -452,6 +463,8 @@
         toggle('private_sender_names','Nombres de remitentes en chats privados'), toggle('bubble_border','Bordes de burbujas'),
         toggle('classic_chat_search','Classic in-chat search')),
       group('formatting','Formatting',
+        choose('default_photo_quality','Default photo quality',[['sd','SD · Standard'],['hd','HD · High quality'],['original','Original as file']], 'sd'),
+        choose('default_video_quality','Default video quality',[['original','Original'],['480','480p'],['720','720p'],['1080','1080p']], 'original'),
         choose('format_position','Format bar position', [['menu','Selection menu only'], ['above','Above the message field'],
           ['below','Below the message field']], 'below'),
         p.format_position === 'menu' ? null : choose('format_visibility','Show format bar',
@@ -459,7 +472,7 @@
             ['selection','Only when selecting text']], 'selection')),
       group('colors','Colores de interfaz y mensajes',
         color('title_color','Color de títulos','--strong'), color('secondary_color','Color secundario','--muted'),
-        color('panel_color','Color de paneles','--panel'), color('separator_color','Color de separadores','--line'),
+        color('panel_color','Color de paneles','--panel'),
         color('badge_color','Color de contadores','--text'), color('control_color','Color de controles','--text'),
         color('incoming_text_color','Texto de mensajes recibidos','--bubble-in-ink'),
         color('outgoing_text_color','Texto de mensajes enviados','--bubble-out-ink'),

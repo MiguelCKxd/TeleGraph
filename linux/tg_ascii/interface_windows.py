@@ -279,6 +279,8 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
                                bg=colors['bg'], fg=colors['text'], insertbackground=colors['text'],
                                selectbackground=colors['line'], relief='flat', borderwidth=0, padx=10, pady=10)
         self.bubble_view = BubbleView(body, self, bg=colors['bg'])
+        from .reaction_navigation import ReactionNavigator
+        self.reaction_nav = ReactionNavigator(self, body)
         scrollbar = ttk.Scrollbar(body, command=self.scroll_messages)
         scrollbar.pack(side='right', fill='y')
         self.scrollbar = scrollbar
@@ -385,6 +387,8 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
     def scroll_position(self, *args):
         if hasattr(self, 'scrollbar') and self.scrollbar.winfo_exists():
             self.scrollbar.set(*args)
+        if hasattr(self, 'reaction_nav'):
+            self.reaction_nav.schedule()
 
     def scroll_messages(self, *args):
         target = self.bubble_view if getattr(self, '_canvas_chat_view', self.preferences.values.get('bubbles', True)) else self.history
@@ -804,6 +808,8 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
     def highlight(self, ident):
         from .transitions import flash_message
         flash_message(self, ident)
+        if hasattr(self, 'reaction_nav'):
+            self.reaction_nav.revealed(ident)
 
     def older_comments(self):
         if not (self.thread or self.topic_id) or self.loading or not self._thread_more or not self.valid():
@@ -922,6 +928,8 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         self.history.configure(spacing2=self.preferences.values.get('message_line_spacing',0))
         if not self.visible():
             return
+        if hasattr(self, 'reaction_nav'):
+            self.reaction_nav.sync()
         from .appearance import app_palette
         from .interface_background import chat_backdrop
         from .visual_effects import text_effects_enabled
@@ -1087,6 +1095,8 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         focused = self.window.focus_displayof()
         if focused is None or focused.winfo_toplevel() is not self.window.winfo_toplevel():
             return
+        if hasattr(self, 'reaction_nav'):
+            self.reaction_nav.schedule()
         latest = max(message.id for message in self.messages)
         if latest <= self.read_max:
             return
@@ -1210,25 +1220,26 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         self.attach_button.state(['disabled'])
         self.status.set(tr('Enviando...'))
         reply_to = self.reply_to or self.thread_id
-        from .attachments import photo_quality_for
-        quality=photo_quality_for(self) if paths else None
+        from .attachments import photo_quality_for, video_options
+        quality=photo_quality_for(self, paths) if paths else None
+        video = video_options(self, paths) if paths and quality != "original" else {}
         if self.topic_id and not self.app.demo:
             single = paths[0] if len(paths) == 1 else None
             operation = self.backend.forum_send(
                 self.peer, self.topic_id, text, self.snapshot_formats(), self.editor.snapshot_custom(),
                 paths=tuple(paths), reply_to=self.reply_to,
-                as_photo=bool(single and single.suffix.lower() in ('.jpg', '.jpeg', '.png', '.webp')),**({'photo_quality':quality} if quality else {}))
+                as_photo=bool(single and single.suffix.lower() in ('.jpg', '.jpeg', '.png', '.webp')),**({'photo_quality':quality} if quality else {}), **video)
         elif self.app.demo:
             path = paths[0] if paths else None
             operation = self.backend.send_attachment(self.peer, path, caption=text) if path else self.backend.send(self.peer, text)
         else:
             if len(paths) > 1:
-                operation = self.backend.send_batch(self.peer, paths, text, self.snapshot_formats(), self.editor.snapshot_custom(), reply_to=reply_to,**({'photo_quality':quality} if quality else {}))
+                operation = self.backend.send_batch(self.peer, paths, text, self.snapshot_formats(), self.editor.snapshot_custom(), reply_to=reply_to,**({'photo_quality':quality} if quality else {}), **video)
             else:
                 path = paths[0] if paths else None
                 as_photo = bool(path and path.suffix.lower() in ('.jpg', '.jpeg', '.png', '.webp'))
                 operation = self.backend.send_formatted(self.peer, text, self.snapshot_formats(), self.editor.snapshot_custom(), path=path,
-                    reply_to=reply_to, as_photo=as_photo,**({'photo_quality':quality} if quality else {}))
+                    reply_to=reply_to, as_photo=as_photo,**({'photo_quality':quality} if quality else {}), **video)
         def release():
             self.busy = False
             self.editor.configure(state='normal')

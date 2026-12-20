@@ -303,6 +303,14 @@ def install(catalogues):
     for language, words in LABELS.items():
         if language in catalogues:
             values = dict(zip(KEYS, words, strict=True))
+            # The mini app badge uses a short label. Profiles and chat headers
+            # need the complete phrase, with the number in its local position.
+            values['{count} monthly users'] = {
+                'zh-Hans': '{count} 名月活跃用户', 'zh-Hant': '每月活躍使用者 {count} 人',
+                'ko': '월간 사용자 {count}명', 'ja': '月間ユーザー{count}人',
+                'th': 'ผู้ใช้ {count} คนต่อเดือน', 'bn': 'মাসে {count} জন ব্যবহারকারী',
+                'sw': 'watumiaji {count} kwa mwezi', 'vi': '{count} người dùng mỗi tháng',
+            }.get(language, '{count} ' + values['monthly users'])
             profile = catalogues[language].get('Música del perfil')
             if profile:
                 values['Profile music'] = profile

@@ -221,6 +221,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case profile = "profile"
     case profileMusicIds = "profile_music_ids"
     case profileMusicSave = "profile_music_save"
+    case profileMusicSearch = "profile_music_search"
     case profilePhotos = "profile_photos"
     case profileTab = "profile_tab"
     case publishStory = "publish_story"
@@ -345,6 +346,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case unlock = "unlock"
     case unlockBiometric = "unlock_biometric"
     case unread = "unread"
+    case unreadReactions = "unread_reactions"
     case voiceCancel = "voice_cancel"
     case voiceLevel = "voice_level"
     case voiceStart = "voice_start"
@@ -2062,13 +2064,22 @@ public extension TGClient {
     }
     /// Add a song from a playlist or an accessible audio message, or remove it from this profile.
     @discardableResult
-    func profileMusicSave(account: JSONValue, id: JSONValue, remove: JSONValue? = nil, peer: JSONValue? = nil) async throws -> JSONValue {
+    func profileMusicSave(account: JSONValue, id: JSONValue, remove: JSONValue? = nil, peer: JSONValue? = nil, expected: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
         params["account"] = account
         params["id"] = id
         if let remove { params["remove"] = remove }
         if let peer { params["peer"] = peer }
+        if let expected { params["expected"] = expected }
         return try await call("profile_music_save", params)
+    }
+    /// Recent shareable music or matching songs, without downloading audio.
+    @discardableResult
+    func profileMusicSearch(account: JSONValue, query: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        if let query { params["query"] = query }
+        return try await call("profile_music_search", params)
     }
     @discardableResult
     func profilePhotos(peer: JSONValue, account: JSONValue, offset: JSONValue? = nil) async throws -> JSONValue {
@@ -3144,6 +3155,18 @@ public extension TGClient {
         if let account { params["account"] = account }
         if let limit { params["limit"] = limit }
         return try await call("unread", params)
+    }
+    /// A tap locates a message. Only a separate visibility acknowledgement reads it.
+    @discardableResult
+    func unreadReactions(peer: JSONValue, action: JSONValue? = nil, ids: JSONValue? = nil, topicId: JSONValue? = nil, account: JSONValue? = nil, windowPeer: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["peer"] = peer
+        if let action { params["action"] = action }
+        if let ids { params["ids"] = ids }
+        if let topicId { params["topic_id"] = topicId }
+        if let account { params["account"] = account }
+        if let windowPeer { params["window_peer"] = windowPeer }
+        return try await call("unread_reactions", params)
     }
     @discardableResult
     func voiceCancel(keys: JSONValue? = nil, capture: JSONValue? = nil) async throws -> JSONValue {

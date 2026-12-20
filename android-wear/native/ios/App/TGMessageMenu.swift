@@ -551,14 +551,16 @@ private final class TGMenuOverlay: UIView {
         guard let panel = overlay, !closing else { return }
         closing = true
         panel.actions.isScrollEnabled = false
-        UIView.animate(withDuration: still ? 0 : 0.21, delay: 0,
-                       options: [.beginFromCurrentState, .curveEaseInOut]) { self.animate?(false) }
-        completion: { [weak self, weak panel] _ in
+        let complete: @MainActor () -> Void = { [weak self, weak panel] in
             guard let self, let panel, self.overlay === panel else { return }
             let valid = self.current?() == true
             self.dismiss()
             if valid { work() }
         }
+        UIView.animate(withDuration: still ? 0 : 0.21, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseInOut]) { self.animate?(false) }
+        completion: { _ in complete() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { complete() }
     }
 
     private func present(_ anchor: TGMenuSource.Anchor) {
@@ -758,6 +760,14 @@ extension TGMenuContent {
 @available(iOS 17.0, *)
 private final class TGMenuWindow: UIWindow {
     var live: [CGRect] = []
+    var resized: (() -> Void)?
+    var viewport: CGSize?
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let viewport, viewport != bounds.size else { return }
+        self.viewport = nil
+        resized?()
+    }
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { live.contains { $0.contains(point) } }
 }
 
@@ -779,6 +789,8 @@ private final class TGMenuWindow: UIWindow {
     var packLabel: String?
     /// 5.0.1: the system menu came up (willDisplayMenuFor). A press released before that never ends.
     var displayed = false
+    var ending = false
+    var tap: UITapGestureRecognizer?
     var watch: [NSObjectProtocol] = []
     var changes: AnyCancellable?
     /// 5.1: the list under the message, whose pan ends a press that turned into a scroll before the menu came.
@@ -798,7 +810,12 @@ private final class TGMenuWindow: UIWindow {
 }
 
 @available(iOS 17.0, *)
-extension TGMessageMenuHost {
+extension TGMessageMenuHost: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        gestureRecognizer === native?.tap
+    }
+
     /// A typical system menu row, for room below the message before the menu is drawn (the menu fits itself).
     private static let rowHeight: CGFloat = 42
     /// The system menu's icon column and right margin, around a row's text.
@@ -843,25 +860,37 @@ extension TGMessageMenuHost {
             self.closeNative(menu)
         }
         return UIContextMenuConfiguration(identifier: menu.token, previewProvider: nil) { [weak self, weak menu] _ in
-            guard let self, let menu else { return nil }
-            return menu.content.menu(read: menu.read, perform: self.perform, packLabel: menu.packLabel)
+            guard let self, let menu, self.native === menu, !menu.ending else { return nil }
+            return self.actions(for: menu)
         }
     }
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
                                 highlightPreviewForItemWithIdentifier identifier: NSCopying) -> UITargetedPreview? {
-        native.map { Self.invisible($0.target) }
+        guard let menu = native, configuration.identifier as? NSUUID == menu.token else { return nil }
+        return Self.invisible(menu.target)
     }
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
                                 dismissalPreviewForItemWithIdentifier identifier: NSCopying) -> UITargetedPreview? {
-        native.map { Self.invisible($0.target) }
+        guard let menu = native, configuration.identifier as? NSUUID == menu.token else { return nil }
+        return Self.invisible(menu.target)
     }
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration,
                                 animator: UIContextMenuInteractionAnimating?) {
         guard let menu = native, configuration.identifier as? NSUUID == menu.token else { return }
+        guard !menu.displayed, !menu.ending else { return }
         menu.displayed = true
+        menu.blur.isUserInteractionEnabled = true
+        // UIKit can consume the outside tap and drop willEndFor during an interrupted
+        // presentation. Observe the tap without stealing it from the system menu.
+        let tap = UITapGestureRecognizer(target: self, action: #selector(checkAfterTap(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesEnded = false
+        tap.delegate = self
+        menu.tap = tap
+        menu.target.window?.addGestureRecognizer(tap)
         let effect = UIBlurEffect(style: menu.content.store.theme.dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
         // 5.1: the copy appears exactly over the message and the message hides in the same turn, only now that the
         // menu is really coming (a press that became a scroll never gets here).
@@ -877,29 +906,29 @@ extension TGMessageMenuHost {
         if !content.message.packDocuments.isEmpty {
             menu.packs = Task { [weak self, weak menu] in
                 guard let label = await content.packLabel(), !Task.isCancelled,
-                      let self, let menu, self.native === menu, menu.valid() else { return }
+                      let self, let menu, self.native === menu, !menu.ending, menu.valid() else { return }
                 menu.packLabel = label
-                interaction.updateVisibleMenu { _ in content.menu(read: menu.read, perform: self.perform, packLabel: label) }
+                self.refresh(menu)
             }
         }
         guard content.conversation.knowsReadTime(content.message, chat: content.chat) else { return }
         menu.reads = Task { [weak self, weak menu] in
             let line = await content.conversation.readLine(content.message, chat: content.chat)
-            guard !Task.isCancelled, let self, let menu, self.native === menu else { return }
+            guard !Task.isCancelled, let self, let menu, self.native === menu, !menu.ending, menu.valid() else { return }
             menu.read = line ?? (content.store.t("Read time") + " —")
-            interaction.updateVisibleMenu { _ in content.menu(read: menu.read, perform: self.perform, packLabel: menu.packLabel) }
+            self.refresh(menu)
         }
     }
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration,
                                 animator: UIContextMenuInteractionAnimating?) {
         guard let menu = native, configuration.identifier as? NSUUID == menu.token else { return }
+        guard !menu.ending else { return }
+        menu.ending = true
+        menu.packs?.cancel()
+        menu.reads?.cancel()
         let finish: @MainActor () -> Void = { [weak self, weak menu] in
-            guard let self, let menu, self.native === menu else { return }
-            let work = menu.pending
-            menu.pending = nil
-            self.closeNative(menu)
-            if let work, menu.valid() { work() }
+            if let menu { self?.finishNative(menu) }
         }
         if let animator, !still {
             animator.addAnimations { menu.animate(false); menu.blur.effect = nil }
@@ -909,17 +938,49 @@ extension TGMessageMenuHost {
         } else { finish() }
     }
 
-    /// A command of the system menu: the menu is already closing, so it runs once the message is known to be the same.
-    private func perform(_ work: @escaping @MainActor () -> Void) {
-        guard let menu = native else { return }
-        if menu.valid() { work() }
+    private func actions(for menu: TGNativeMenu) -> UIMenu {
+        menu.content.menu(read: menu.read, perform: { [weak self, weak menu] work in
+            guard let self, let menu, self.native === menu, menu.valid() else { return }
+            work()
+        }, packLabel: menu.packLabel)
     }
 
-    /// A reaction chosen on the lifted bar: close the system menu first, then react.
+    private func refresh(_ menu: TGNativeMenu) {
+        interaction.updateVisibleMenu { [weak self, weak menu] current in
+            guard let self, let menu, self.native === menu, !menu.ending else { return current }
+            return self.actions(for: menu)
+        }
+    }
+
+    @objc private func checkAfterTap(_ tap: UITapGestureRecognizer) {
+        guard let menu = native, menu.tap === tap, !menu.ending else { return }
+        // This menu has only immediate commands (all groups are displayInline).
+        // Scrolling is not a tap and reactions live in a separate window. Let
+        // UIKit run the command or dismiss on the outside tap first. If it loses
+        // willEndFor, even menuAppearance may still report .rich indefinitely.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self, weak menu] in
+            guard let self, let menu, self.native === menu, !menu.ending else { return }
+            self.interaction.dismissMenu()
+            self.finishNative(menu)
+        }
+    }
+
+    private func finishNative(_ menu: TGNativeMenu) {
+        guard native === menu else { return }
+        let work = menu.pending
+        menu.pending = nil
+        closeNative(menu)
+        if let work, menu.valid() { work() }
+    }
+
+    /// The interaction may have already ended when the reaction arrives.
     private func choose(_ work: @escaping @MainActor () -> Void) {
-        guard let menu = native else { return }
+        guard let menu = native, menu.pending == nil, !menu.ending else { return }
         menu.pending = work
         interaction.dismissMenu()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [weak self, weak menu] in
+            if let menu { self?.finishNative(menu) }
+        }
     }
 
     /// 5.1: the list began to scroll under a press whose menu has not come: the press is over.
@@ -931,6 +992,7 @@ extension TGMessageMenuHost {
     fileprivate func closeNative(_ menu: TGNativeMenu? = nil) {
         guard let menu = menu ?? native, native === menu else { return }
         native = nil
+        if let tap = menu.tap { tap.view?.removeGestureRecognizer(tap) }
         menu.scroll?.panGestureRecognizer.removeTarget(self, action: #selector(listPanned(_:)))
         menu.reads?.cancel()
         menu.packs?.cancel()
@@ -1076,12 +1138,19 @@ extension TGMessageMenuHost {
         let menu = TGNativeMenu(window: overlay, target: target, content: content, valid: valid,
                                 lifted: source.$lifted, animate: animate)
         menu.controllers = controllers
+        overlay.viewport = window.bounds.size
+        overlay.resized = { [weak self, weak menu] in
+            DispatchQueue.main.async {
+                guard let self, let menu, self.native === menu else { return }
+                self.dismiss()
+            }
+        }
         // The blur sits under the system menu, in the chat's window; the lifted copy is drawn above both.
         window.insertSubview(menu.blur, belowSubview: target)
         menu.blur.frame = window.bounds
         // The system owns its own outside tap. If its presentation disappears before
         // willEndFor, the underlying dimmer can dismiss the remaining preview independently.
-        menu.blur.isUserInteractionEnabled = true
+        menu.blur.isUserInteractionEnabled = false
         menu.blur.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(closeNativePreview)))
         bubble.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(closeNativePreview)))
         menu.watch.append(NotificationCenter.default.addObserver(

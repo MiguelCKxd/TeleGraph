@@ -1,12 +1,12 @@
-# TeleGraph 5.2.1
+# TeleGraph 5.3
 
 TeleGraph es un cliente independiente de Telegram para ordenadores, teléfonos, tabletas y relojes. En Apple TV puedes leer las conversaciones y publicaciones que elijas compartir desde el iPhone. En iPhone, iPad y Android puedes elegir entre los diseños Web, Clásico y Moderno.
 
 Noticias reúne publicaciones para las cuentas con acceso al servicio de Telegram. Al abrir una publicación puedes volver al mensaje de origen. Las historias ofrecen las reacciones y acciones que Telegram permite en cada una. El escritorio incorpora comunidades con temas y un gestor de descargas por cuenta. Las conversaciones se pueden exportar a HTML o JSON. En Apple TV se puede pedir la exportación en el iPhone y responder dentro de TeleGraph a avisos de chats autorizados.
 
-La versión 5.2.1 incorpora un selector continuo de stickers y emojis, nuevas opciones de formato y recordatorios en Mensajes guardados en los clientes compatibles.
+En la versión 5.3 puedes personalizar la cabecera y los separadores de la lista de chats, elegir degradados independientes para las burbujas y el color de realce y ajustar por separado la calidad de las fotos y los vídeos en los clientes compatibles.
 
-Este árbol corresponde a TeleGraph 5.2.1, compilación 1. Las revisiones de cada plataforma figuran en `SOURCE-REVISIONS.json`.
+TeleGraph 5.3.0 usa la compilación 2 para iPhone, iPad, Apple Watch y la extensión de notificaciones. Apple TV, Android, Wear OS y las ediciones de escritorio usan la compilación 1. Las revisiones de cada plataforma figuran en `SOURCE-REVISIONS.json`.
 
 ## Instalación e inicio de sesión
 
@@ -18,7 +18,7 @@ Abre la aplicación, introduce tu número con prefijo internacional y escribe el
 | --- | --- |
 | Windows x64 | Ejecuta el instalador Setup o extrae el ZIP portátil completo y abre `TeleGraph.exe`. El paquete actual carece de firma Authenticode. |
 | Mac con Apple Silicon | Extrae el ZIP `darwin-arm64` y copia `TeleGraph.app` a Aplicaciones. El paquete actual lleva firma ad hoc. |
-| Linux | Para Debian y Ubuntu, instala el DEB de tu arquitectura con `sudo apt install ./TeleGraph-5.2.1-linux-amd64.deb` o `sudo apt install ./TeleGraph-5.2.1-linux-arm64.deb`. El paquete `telegraph` sustituye al antiguo `tg-ascii` y conserva tus datos. También hay un ZIP portátil para cada arquitectura. |
+| Linux | Para Debian y Ubuntu, instala el DEB de tu arquitectura con `sudo apt install ./TeleGraph-5.3.0-linux-amd64.deb` o `sudo apt install ./TeleGraph-5.3.0-linux-arm64.deb`. El paquete `telegraph` sustituye al antiguo `tg-ascii` y conserva tus datos. También hay un ZIP portátil para cada arquitectura. |
 | Android | Instala el APK de teléfono o tableta de la versión publicada. Las actualizaciones requieren conservar la firma y el identificador de la aplicación. |
 | Wear OS | Instala el APK de reloj correspondiente. La edición Legacy permite actualizar una instalación anterior con el identificador `org.tgas.wear`, conservando su firma. |
 | iPhone, iPad y Apple Watch | El proyecto incluye la aplicación de reloj. Usa TestFlight cuando la compilación esté habilitada en ese canal. La IPA de distribución permite conservar y verificar el paquete. No sustituye la instalación gestionada por Apple. Para una compilación propia necesitas firma y perfiles válidos. La configuración de firma y de APNs afecta a notificaciones y extensiones. |
@@ -28,6 +28,8 @@ Abre la aplicación, introduce tu número con prefijo internacional y escribe el
 Si tienes TeleGraph de escritorio 3.5.1 o anterior, actualiza con el instalador, el DEB o el ZIP. El actualizador interno de esas versiones no reconoce los archivos con el nombre nuevo. En el Mac, borra el `TG-ASCII.app` antiguo después de copiar `TeleGraph.app`.
 
 ## Compilar el proyecto
+
+Para compilar los APK de Wear OS y Wear OS Legacy, usa la revisión [`482b022`](https://github.com/MiguelCKxd/TeleGraph/tree/482b02228e848b921f1d442939c370612f1644ae) de la rama `movil-v5.3.0-build1`. Es la revisión anterior a los últimos cambios del teléfono. Para Android usa la punta de esa rama o la carpeta `android-wear/`.
 
 Las cuatro carpetas proceden exclusivamente de las revisiones públicas indicadas en [SOURCE-REVISIONS.json](SOURCE-REVISIONS.json). Las guías de cada plataforma explican herramientas, dependencias y configuración de compilación.
 

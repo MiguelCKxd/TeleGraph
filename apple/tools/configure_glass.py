@@ -25,7 +25,7 @@ NATIVE_APP = ('TGKeyboardBoundary.swift', 'TGListSurface.swift', 'TGProfileConte
               'TGWindows.swift', 'TGWindowsViews.swift', 'TGNotices.swift', 'TGWide.swift',
               'TGInlineEmoji.swift', 'TGPhotoEditor.swift', 'TGAccountEdit.swift', 'TGAccountAvatar.swift',
               'TGPeerStyle.swift', 'TGProfileStyleScreen.swift', 'TGChatThemeViews.swift',
-              'TGPhotoRender.swift', 'TGPhotoTools.swift', 'TGVideoNote.swift', 'TGVideoCapture.swift',
+              'TGPhotoRender.swift', 'TGPhotoTools.swift', 'TGVideoNote.swift', 'TGVideoCapture.swift', 'TGMediaExport.swift',
               'TGVideoPlayback.swift',
               # 4.2: the chat folder manager and the QR codes.
               'TGFolderEditor.swift', 'TGQRCode.swift', 'TGAlbum.swift', 'TGReactors.swift',

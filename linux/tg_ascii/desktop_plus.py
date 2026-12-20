@@ -914,6 +914,9 @@ class DesktopPlus(DesktopModern):
                 schedule(self, 250)
             return
         self._read_retry = (None, 0)
+        nav = getattr(self, 'reaction_nav', None)
+        if nav is not None and nav.count and nav.timer is None:
+            nav.schedule()
         message_id = max(visible)
         from .read_visibility import at_bottom
         bottom = at_bottom(self)
@@ -1037,6 +1040,10 @@ class DesktopPlus(DesktopModern):
                 manager=getattr(self,'draft_manager',None)
                 if manager is not None and not getattr(self,'_chat_only',False):
                     manager.persist_async()  # 1.5.3: drafts written offline reach Telegram.
+            return
+        if kind == 'emoji_status':
+            from .desktop_list_heading import status_changed
+            status_changed(self, account, *payload)
             return
         if kind in ('activity','reaction','wallpaper','chat_theme','pins','accents'):
             self.modern_update(account,kind,payload)

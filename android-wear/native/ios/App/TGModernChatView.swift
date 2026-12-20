@@ -125,7 +125,7 @@ struct TGModernChatScreen: View {
         let count = conversation.pinned.count
         let label = HStack(spacing: 10) {
             Image(systemName: "pin.fill").font(.footnote).foregroundStyle(theme.strong)
-            Rectangle().fill(theme.strong).frame(width: 2, height: 30)
+            Rectangle().fill(theme.accentFill(theme.strong)).frame(width: 2, height: 30)
             VStack(alignment: .leading, spacing: 0) {
                 Text(store.t("Pinned messages") + (count > 1 ? " (\(count))" : ""))
                     .font(theme.font(.footnote, bold: true)).foregroundStyle(theme.strong).lineLimit(1)
@@ -347,7 +347,10 @@ struct TGModernChatScreen: View {
         .background { ZStack { theme.background; TGChatBackdropView(store: store, wallpapers: store.wallpapers, peer: chat.id) }.ignoresSafeArea() }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
         .navigationBarTitleDisplayMode(.inline)
-        .tgBarBackground(theme)
+        .overlay(alignment: .top) {
+            if theme.presentation.chatTopGradient { TGChatTopFade() }
+        }
+        .tgBarBackground(theme, chatGradient: theme.presentation.chatTopGradient)
         .tgNoTopBlur(theme)
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -822,6 +825,7 @@ struct TGModernMessageView: View, Equatable {
                         }
                     }
                 }
+                .modifier(TGReactionExposure(message: message.albumReactor))
             }
           }
           .environment(\.tgTrailingRoom, inline ? room : nil)
@@ -1083,9 +1087,9 @@ struct TGModernComposer: View {
                     Menu { sendMenu } label: {
                         Image(systemName: conversation.editing != nil ? "checkmark" : "arrow.up")
                             .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(theme.background)
+                            .foregroundStyle(theme.accentInk)
                             .frame(width: 44, height: 44)
-                            .background(theme.strong, in: Circle())
+                            .background(theme.accentFill(theme.strong), in: Circle())
                     } primaryAction: { if ready { Task { await conversation.submit() } } }
                     // 5.1: ⌘↩ sends from a hardware keyboard (Return adds a line).
                     .background { TGSendKey { if ready { Task { await conversation.submit() } } } }

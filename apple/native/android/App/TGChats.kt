@@ -769,6 +769,10 @@ class TGChats(
             archived = old.archived?.map { if (it.id == peer) change(it) else it })
     }
 
+    internal fun reactionCount(peer: Long, count: Int) {
+        mutable.update(patch(peer) { it.copy(reactions = count) })
+    }
+
     suspend fun markRead(chat: TGChat) =
         act(patch(chat.id) { it.copy(unread = 0, unreadMark = false) }) { api.markReadChat(peer = chat.id) }
 

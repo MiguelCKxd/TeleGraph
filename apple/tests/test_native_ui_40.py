@@ -321,7 +321,7 @@ class NativeLargeText(TestCase):
 
     def test_bars_stop_at_the_largest_standard_size(self):
         bars = self.source('ios', 'TGTerminal.swift')
-        self.assertIn('TGBarRow(content: content).dynamicTypeSize(...DynamicTypeSize.xxxLarge)', bars)
+        self.assertIn('TGBarRow(chat: chat, content: content).dynamicTypeSize(...DynamicTypeSize.xxxLarge)', bars)
         self.assertIn('TGStandardSizeContent(content: content).dynamicTypeSize(...DynamicTypeSize.xxxLarge)', bars)
         # A symbol held shows the large content viewer, with its name.
         self.assertIn('.modifier(TGLargeSymbol(symbol: symbol, label: label ?? text))', bars)
@@ -543,6 +543,9 @@ class NativeTexts(TestCase):
         for term, locales in {
             'Original': 'es ca pt fr da nn',
             'Radial': 'es ca pt gl an fr da id nn',
+            # Chat-folder categories already translated in the native catalogues.
+            'Bots': 'es ca pt gl oc-aran an fr nl af da mt nn',
+            'Non-contacts': 'fr',
             'Flash': 'es it pt gl fr mt',
             'Neon': 'pl it pt oc-aran nl fi da ga hr hu id is ms mt nn',
             'Marker': 'pl ro az bs cs et mt sq sw tr uz',
