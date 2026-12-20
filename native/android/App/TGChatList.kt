@@ -582,7 +582,7 @@ private fun TGChatListScreen(
                     if (close != null) TGSymbolButton("<", store.t("Volver"), close)
                     if (controls != null && !selection.active) TGHeaderButtons(store, controls, leading = true)
                     TGBarTitle(if (archive) store.t("Archivados") else state.listHeading(store, theme),
-                        labelStore = store, status = if (archive) null else state.listHeadingStatus(theme))
+                        labelStore = store, status = if (archive) null else state.listHeadingStatus(theme), listHeader = true)
                     if (!archive) {
                         TGConnectionStatus(store, state.connection) { scope.launch { store.chats.reconnect() } }
                         if (controls != null && !selection.active) TGHeaderButtons(store, controls, leading = false)

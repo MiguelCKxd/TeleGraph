@@ -36,6 +36,22 @@ class MobileLanguages(unittest.IsolatedAsyncioTestCase):
         self.assertLess(list(orders['es']).index('ar'), list(orders['es']).index('bg'))
         self.assertNotEqual(list(orders['sv']), list(orders['en']))
 
+    def test_bot_monthly_users_in_headers_and_profiles(self):
+        from telethon.types import User
+        from tg_ascii.telegram_actions import peer_activity
+        bot = User(1, bot=True, bot_active_users=12345)
+        for language in i18n.LANGUAGES:
+            with self.subTest(language=language):
+                i18n.set_language(language)
+                status = peer_activity(bot)
+                self.assertEqual(re.sub(r'\D', '', status), '12345')
+                self.assertEqual('monthly users' in status, language == 'en')
+                self.assertNotIn('{count}', status)
+                if language == 'ja':
+                    self.assertEqual(status, '月間ユーザー12,345人')
+                if language == 'es':
+                    self.assertEqual(status, '12.345 usuarios al mes')
+
     def test_device_locale_and_script(self):
         examples = {
             'zh_TW': 'zh-Hant', 'zh-HK': 'zh-Hant', 'zh-Hant-CN': 'zh-Hant', 'zh-Hans-HK': 'zh-Hans',

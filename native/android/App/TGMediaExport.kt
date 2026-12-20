@@ -32,6 +32,9 @@ class TGMediaExport private constructor() {
                     }
                 } catch (_: Exception) { job.stateCode = -1 }
             }
+            // Cancellation before dispatch skips the entire coroutine body, including its catch.
+            // Signal the outbox only after the writer and its cancellation handler have finished.
+            job.task.invokeOnCompletion { if (job.stateCode == 0) job.stateCode = -1 }
             return job
         }
 

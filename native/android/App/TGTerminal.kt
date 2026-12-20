@@ -270,7 +270,7 @@ fun TGBar(modifier: Modifier = Modifier, chat: Boolean = false, content: @Compos
 /** A bar's title: «Title colour», «Title weight», «Header size» and «Header alignment». */
 @Composable
 fun RowScope.TGBarTitle(text: String, sub: String? = null, subColor: Color? = null, modifier: Modifier = Modifier,
-                        labelStore: TGStore? = null, chat: TGChat? = null, titleColor: Color? = null, status: TGEmojiStatus? = null, leading: (@Composable () -> Unit)? = null) {
+                        labelStore: TGStore? = null, chat: TGChat? = null, titleColor: Color? = null, status: TGEmojiStatus? = null, listHeader: Boolean = false, leading: (@Composable () -> Unit)? = null) {
     val theme = LocalTGTheme.current
     val center = theme.presentation.headerAlignment == "center"
     Row(Modifier.weight(1f).then(modifier).semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically,
@@ -282,9 +282,14 @@ fun RowScope.TGBarTitle(text: String, sub: String? = null, subColor: Color? = nu
         Column(horizontalAlignment = if (center) Alignment.CenterHorizontally else Alignment.Start) {
             Row(verticalAlignment = Alignment.CenterVertically) {
             if (labelStore != null) TGVerificationIcon(labelStore, chat?.verificationIcon)
-            TGInlineLabel(labelStore, text, chat?.nameEmoji.orEmpty(), chat?.emojiStatus ?: status, style = theme.style(TGTextStyle.BODY, color = titleColor ?: theme.title).copy(fontWeight = theme.titleWeight,
-                fontSize = theme.sized(theme.presentation.headerFontSize, theme.barEm.sp)),
-                maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
+            val titleStyle = theme.style(TGTextStyle.BODY, color = titleColor ?: theme.title).copy(
+                fontWeight = theme.titleWeight, fontSize = theme.sized(theme.presentation.headerFontSize, theme.barEm.sp))
+            if (listHeader && labelStore != null) {
+                TGListHeadingLabel(labelStore, text, status, labelStore.state.value.account, titleStyle)
+            } else {
+                TGInlineLabel(labelStore, text, chat?.nameEmoji.orEmpty(), chat?.emojiStatus ?: status, style = titleStyle,
+                    maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
+            }
             }
             if (!sub.isNullOrEmpty()) {
                 Text(sub, style = theme.style(TGTextStyle.BODY, color = subColor ?: theme.secondary)

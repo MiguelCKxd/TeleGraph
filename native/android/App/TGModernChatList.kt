@@ -800,12 +800,11 @@ private fun TGModernListBar(
                     } else Spacer(Modifier.size(12.dp))
                     val connecting = state.connection.isNotEmpty() && state.connection != "online"
                     Column(Modifier.weight(1f), horizontalAlignment = if (centred) Alignment.CenterHorizontally else Alignment.Start) {
-                        TGInlineLabel(store, if (archive) store.t("Archivados") else state.listHeading(store, theme),
+                        TGListHeadingLabel(store, if (archive) store.t("Archivados") else state.listHeading(store, theme),
                             status = if (archive) null else state.listHeadingStatus(theme), account = state.account,
                             modifier = Modifier.semantics { heading() },
                             style = theme.style(TGTextStyle.TITLE3, color = theme.title).copy(fontWeight = theme.titleWeight)
-                                .let { if (theme.presentation.headerFontSize > 0) it.copy(fontSize = theme.presentation.headerFontSize.sp) else it },
-                            maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
+                                .let { if (theme.presentation.headerFontSize > 0) it.copy(fontSize = theme.presentation.headerFontSize.sp) else it })
                         val sub = when {
                             connecting -> store.t("Conectando...")
                             theme.presentation.showOnline && !archive -> store.t("En linea")

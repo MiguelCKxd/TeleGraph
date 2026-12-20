@@ -217,8 +217,19 @@ html[data-list-gradient] #chatlist::before { background:var(--ui-panel, var(--pa
   .custom-chat-header .btn { inline-size:44px; font-size:min(1em, 28px); }
   .custom-chat-header .btn::before, .custom-chat-header .btn::after { content:none; }
 }
-@container chat-header (max-width:16em) {
-  .custom-chat-header .title { flex:1 0 100%; order:-1; padding-inline:0 !important; }
+/* A hidden connection status puts the alert at the trailing edge of the title.
+   Cancel the gap on that edge. The centring adjustment from balanceHeaders()
+   must not consume the same space a second time. */
+.custom-chat-header > .title .with-status { gap:min(.25em,4px); }
+.custom-chat-header > .title .emoji-status { font-size:min(1em,30px); }
+.custom-chat-header > .connection-cell { margin-inline-start:calc(-1 * var(--bar-gap)); margin-inline-end:0; }
+.custom-chat-header.connection-in-title > .title { padding-inline:0 var(--bar-control) !important; }
+@container chat-header (max-width:16em) or (max-width:290px) {
+  .custom-chat-header .title { flex:1 0 100%; order:-1; padding-inline:0 !important;
+    min-block-size:44px; align-content:center; }
+  /* Keep the cell together with the title when the actions wrap to the next row. */
+  .custom-chat-header > .connection-cell { order:-1; --bar-control:44px; }
+  .custom-chat-header.connection-in-title > .title { padding-inline-end:44px !important; }
   .custom-chat-header .status { --bar-control:44px; }
   .custom-chat-header .btn { min-height:var(--ui-button-height, 44px); }
 }
