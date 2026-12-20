@@ -37,6 +37,29 @@ class NewsTests(IsolatedAsyncioTestCase):
         self.ads = self.enterContext(patch('tg_ascii.news_feed._sponsored', AsyncMock(return_value=([], {}))))
         self.read = self.enterContext(patch('tg_ascii.news_feed.news_page', AsyncMock()))
 
+    async def test_news_timeout_reduces_the_first_batch_only(self):
+        self.read.side_effect = [TimeoutError(), page(9)]
+        result = await self.core.api_news_page('one', 'added')
+        self.assertEqual(result['rows'][0]['id'], 9)
+        self.assertEqual([call.args[3] for call in self.read.await_args_list], [20, 8])
+
+    async def test_offline_head_has_no_ads_or_cursor_and_no_cross_session_reuse(self):
+        self.core._keep_news('one', 'added', page(5)['rows'])
+        self.read.side_effect = ConnectionError()
+        result = await self.core.api_news_page('one', 'added')
+        self.assertTrue(result['cached'])
+        self.assertFalse(result['more'])
+        self.assertNotIn('sponsored', result)
+        self.assertEqual(result['rows'][0]['id'], 5)
+        with self.assertRaises(ConnectionError):
+            await self.core.api_news_page('one', 'added', first=False)
+        self.read.side_effect = PermissionError()
+        with self.assertRaises(PermissionError):
+            await self.core.api_news_page('one', 'added')
+        self.core.locked = True
+        with self.assertRaises(PermissionError):
+            await self.core.api_news_page('one', 'added')
+
     async def test_cancel_one_window_and_keep_other(self):
         entered, release = asyncio.Event(), asyncio.Event()
 

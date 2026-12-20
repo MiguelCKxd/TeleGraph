@@ -318,7 +318,9 @@ window.tgNews = (() => {
     setLayout(p, visit.expanded);
     pinch(p);
     // Keep press-and-hold in the web view even when simple bar buttons are mirrored by iOS.
-    p.nodes = [h('div', {class:'bar news-bar'}, backButton(), p.tabs, h('span',{},p.layout), statusNode()), p.scroll];
+    p.nodes = [h('div', {class:'bar news-bar'}, h('span', {class:'news-leading'}, backButton(),
+      h('button', {class:'btn', title:t('News settings'), 'aria-label':t('News settings'), onclick:openNewsSettings}, '⚙')),
+      p.tabs, h('span',{},p.layout), statusNode()), p.scroll];
     p.inspectAds = () => {
       if (p.cancelLayout || !p.adTargets.size || !live(p) || !document.getElementById('sheet-layer').hidden || window.tgNativeDialogs?.sync()) return;
       const frame = p.scroll.getBoundingClientRect();
@@ -963,6 +965,12 @@ window.tgNews = (() => {
       const result = await api('news_page',args,request.signal);
       if (p.request !== request || !live(p)) return;
       p.retried = false;
+      if (p.first && result?.cached) {
+        clearPosts(p);
+        appendRows(p,result);
+        setStatus(p, 'Showing saved news', 'Reintentar');
+        return;
+      }
       if (p.first && p.feed.childElementCount) {
         clearPosts(p);
         if (pendingHide?.page === p) p.feed.append(pendingHide.prompt);

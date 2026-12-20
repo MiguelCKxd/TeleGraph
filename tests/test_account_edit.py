@@ -1,4 +1,5 @@
 """4.1 points 15 and 16: «Edit profile» and the Premium «Profile» / «Name» styles, against a fake Telegram."""
+import asyncio
 import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -38,7 +39,7 @@ class AccountEditTests(IsolatedAsyncioTestCase):
         self.addCleanup(temp.cleanup)
         self.core = Core(Path(temp.name), 'iOS')
         self.core.loop.close()
-        self.core.loop = Mock()
+        self.core.loop = Mock(create_task=asyncio.create_task)
         self.client = AsyncMock()
         self.full = SimpleNamespace(about='Hola', birthday=types.Birthday(25, 11, 1990), personal_channel_id=None,
                                     profile_photo=types.Photo(id=PHOTO_ID, access_hash=PHOTO_HASH, file_reference=b'r', date=None,

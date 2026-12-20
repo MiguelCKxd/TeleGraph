@@ -327,7 +327,8 @@ final class TGCommunity: ObservableObject {
         guard current else { return nil }
         do {
             let result = try await work()
-            return current ? result : nil
+            guard current else { return .none }
+            return result
         } catch {
             if current {
                 store.toast = store.failureText(error) ?? store.toast

@@ -90,7 +90,7 @@
     // original web control; a mirrored click must not discard touch semantics.
     for (const bar of bars) {
       if (!watchedBars.has(bar)) { sizes.observe(bar); watchedBars.add(bar); }
-      for (const node of bar.querySelectorAll(':scope > button:not(.title):not(.peer-control):not(.send-button):not(.voice-button)')) {
+      for (const node of bar.querySelectorAll(':scope > button:not(.title):not(.peer-control):not(.send-button):not(.voice-button), :scope > .tab-strip > button')) {
         const rect = node.getBoundingClientRect(), style = getComputedStyle(node);
         if ((node.inert && !metadata.get(node)?.mirrored) || node.hidden || rect.width < 28 || rect.height < 28 || rect.top < viewport.offsetTop ||
             rect.bottom > viewport.offsetTop + viewport.height || rect.left < viewport.offsetLeft ||
@@ -102,12 +102,12 @@
         const text = node.textContent.trim().slice(0, 40);
         const symbols = {'<': 'chevron.left', '›': 'chevron.right', '⋯': 'ellipsis', '≡': 'line.3.horizontal',
           '+': 'plus', 'x': 'xmark', '⧉': 'square.on.square', '🔒': 'lock',
-          news: 'newspaper', contacts: 'person.crop.circle', chats: 'bubble.left.and.bubble.right', settings: 'slider.horizontal.3', calls: 'phone'};
+          stories:'circle.dashed', news: 'newspaper', contacts: 'person.crop.circle', chats: 'bubble.left.and.bubble.right', settings: 'slider.horizontal.3', calls: 'phone'};
         const symbol = node.dataset.nativeSymbol || (bar.id === 'composer-line' && text === '+' ? 'paperclip'
           : node.matches('.sticker-button') ? 'face.smiling'
           : node.matches('.format-button') ? 'textformat' : symbols[node.dataset.uiIcon || text] || '');
         controls.push({id: data.id, label, text, symbol,
-          selected: node.getAttribute('aria-current') === 'page', showsText: bar.matches('.app-navigation'),
+          selected: node.getAttribute('aria-current') === 'page', showsText: bar.matches('.app-navigation') && !!text,
           x: rect.x, y: rect.y, width: rect.width, height: rect.height, disabled: node.disabled,
           font: parseFloat(style.fontSize), family: style.fontFamily.split(',')[0].replace(/[\"']/g, '').trim(), color: style.color});
       }

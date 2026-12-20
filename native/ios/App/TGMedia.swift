@@ -104,6 +104,14 @@ struct TGCachedPicture<Content: View>: View {
     }
 }
 
+@available(iOS 17.0, *)
+extension TGMessage {
+    var photoFitsAlone: Bool {
+        body.isEmpty && replyTo == nil && forwarded == nil && keyboard.isEmpty && reactions.isEmpty
+            && comments == nil && albumItems.isEmpty && viaBot == nil && postAuthor == nil
+    }
+}
+
 /// A message's photo, video or sticker preview (/media?thumb=1), as the web's mediaNode(): it takes
 /// its final size before it arrives (the core sends the proportions, clamped to 1:4…4:1, app.css
 /// `img.sized`), a video shows «▶» over it, and a picture that cannot load says «[name]».
@@ -168,6 +176,8 @@ struct TGMediaPreview: View {
         return client.resource("/media", query)
     }
 
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @State private var replay = 0
     private var sticker: Bool { message.kind == "sticker" }
     private var video: Bool { message.kind == "video" || message.kind == "round" }
     private var gif: Bool { message.kind == "gif" }
@@ -191,7 +201,7 @@ struct TGMediaPreview: View {
         // 5.1: the core calls a photo «image» (media_kind): with «photo» only, no photo ever asked for its sharp copy.
         guard message.kind == "image" || message.kind == "photo", tile == nil else { return nil }
         let r = ratio(url)
-        let longest = tiled ? side : max(side * min(1, r), side * min(1, r) / r)
+        let longest = tiled ? side : max(widthClass == .regular ? 440 : 380, side * min(1, r) / r)
         let pixels = Int((longest * scale).rounded(.up))
         return pixels > 420 ? min(2048, (pixels + 127) / 128 * 128) : nil
     }
@@ -228,7 +238,7 @@ struct TGMediaPreview: View {
             let box = (sticker ? Color.clear : fill)
                 .overlay {
                     if sticker, let id = message.stickerID {
-                        TGStickerFrames(url: store.animationURL(id: id), size: stickerPixels) { frame in
+                        TGStickerFrames(url: store.animationURL(id: id), size: stickerPixels, replay: message.stickerEffect ? replay : nil) { frame in
                             if let image = frame ?? thumbnail {
                                 Image(uiImage: image).resizable().scaledToFit()
                             } else if failed {
@@ -248,11 +258,11 @@ struct TGMediaPreview: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel(store.t("Retry"))
                     } else if let image = thumbnail {
-                        Image(uiImage: image).resizable().scaledToFill()
-                            .overlay {
-                                // 5.1: the sharp copy fades in over the preview once it is read.
-                                if let detailed { Image(uiImage: detailed).resizable().scaledToFill().transition(.opacity) }
-                            }
+                        if tiled || tile != nil {
+                            Image(uiImage: image).resizable().scaledToFill()
+                        } else {
+                            fitted(image, detailed: detailed, ratio: ratio(url))
+                        }
                     } else {
                         // 5.1: while it comes, a spinner instead of an empty box.
                         ProgressView().tint(ink).opacity(0.7)
@@ -263,9 +273,21 @@ struct TGMediaPreview: View {
                 // screens); an album's tile fills the size its grid gives it.
                 if let tile { box.frame(width: tile.width, height: tile.height) }
                 else if tiled { box }
-                else { TGMediaBox(ratio: ratio(url), side: side, tallest: Self.tallest) { box } }
+                else {
+                    let r = ratio(url)
+                    let limit: CGFloat = video ? (r >= 1 ? 250 : 360) : widthClass == .regular ? 440 : 380
+                    TGMediaBox(ratio: r, side: sticker ? side : widthClass == .regular ? 440 : 300,
+                               tallest: sticker ? Self.tallest : limit, sticker: sticker,
+                               shrink: message.photoFitsAlone) { box }
+                }
             }
             .clipShape(sticker ? AnyShape(Rectangle()) : shape)
+            .overlay {
+                if message.stickerEffect, let id = message.stickerID {
+                    TGMessageEffect(store: store, sticker: id, out: message.out, replay: replay)
+                }
+            }
+            .simultaneousGesture(TapGesture().onEnded { replay &+= 1 }, including: message.stickerEffect ? .all : .subviews)
             // 5.1: the viewer grows out of this picture and goes back into it (not a reply's square, a sticker or the
             // copy the message menu lifts, which would be a second tile for the same message).
             .tgViewerZoomSource(message.id, tile == nil && !sticker && !menuPreview ? zoom : nil)
@@ -318,6 +340,29 @@ struct TGMediaPreview: View {
         }
     }
 
+    /// Fit a single image within the final bubble width. Fill only a small rounding
+    /// difference. A tall screenshot keeps every line with a blurred extension on both sides.
+    private func fitted(_ image: UIImage, detailed: UIImage?, ratio: CGFloat) -> some View {
+        GeometryReader { area in
+            let size = area.size
+            let over = max(size.width / ratio - size.height, size.height * ratio - size.width)
+            let mode: ContentMode = over > 4 ? .fit : .fill
+            ZStack {
+                if over > 4 {
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .frame(width: size.width, height: size.height).clipped()
+                        .blur(radius: 13, opaque: true)
+                }
+                Image(uiImage: image).resizable().aspectRatio(contentMode: mode)
+                    .frame(width: size.width, height: size.height)
+                if let detailed {
+                    Image(uiImage: detailed).resizable().aspectRatio(contentMode: mode)
+                        .frame(width: size.width, height: size.height).transition(.opacity)
+                }
+            }.clipped()
+        }
+    }
+
     private struct Attempt: Equatable { let url: URL; let attempt: Int }
 
     /// 5.1: 60% of the screen's height, the most a picture takes.
@@ -346,8 +391,18 @@ private struct TGMediaBox: Layout {
     let ratio: CGFloat
     let side: CGFloat
     var tallest: CGFloat = .infinity
+    var sticker = false
+    var shrink = false
 
     private func size(_ proposal: ProposedViewSize) -> CGSize {
+        let proposed = proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil }
+        if !sticker {
+            // Telegram's compact/regular image limits, in points, before the 2 pt bubble insets.
+            let suggested = shrink ? min(side, max(170, tallest * ratio)) : side
+            let width = min(proposed ?? suggested, suggested)
+            let height = min(max(74, width / ratio), tallest)
+            return CGSize(width: width, height: height)
+        }
         var width = side * min(1, ratio)
         if let offered = proposal.width, offered.isFinite { width = min(width, max(0, offered)) }
         // 5.1: never taller than most of the screen (a tall photo in Clásico was taller than an iPhone SE in

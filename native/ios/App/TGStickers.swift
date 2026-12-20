@@ -165,6 +165,7 @@ public enum TGStickerChoice: Hashable, Sendable {
 public final class TGStickerPicker: ObservableObject {
     private let store: TGStore
     @Published public private(set) var custom: Bool
+    @Published public private(set) var gifs = false
     @Published public private(set) var choices: [TGStickerChoice] = []
     @Published public private(set) var chosen = 0
     @Published public private(set) var documents: [TGStickerDoc] = []
@@ -174,7 +175,7 @@ public final class TGStickerPicker: ObservableObject {
     @Published public private(set) var query = ""
     private var packs: [TGStickerPack] = []
     private var results: [TGStickerDoc] = []
-    private var next: Int?
+    private var next: JSONValue?
     /// Each request's number: an answer that is not the latest one changes nothing.
     private var version = 0
     private var timer: Task<Void, Never>?
@@ -200,6 +201,14 @@ public final class TGStickerPicker: ObservableObject {
         recentPacks.removeAll()
         let mine = version, custom = custom
         status = store.t("Cargando...")
+        if gifs {
+            guard let page = try? await api.stickerDocuments(pack: "gifs") else {
+                if mine == version { status = store.t("Media unavailable.") }
+                return
+            }
+            if mine == version { display(TGStickerDoc.list(page)) }
+            return
+        }
         if let reactions { options([], searching: false); display(reactions) }
         guard let list = try? await api.stickerPacks(custom: .bool(custom)) else {
             if mine == version { status = store.t("Pack unavailable.") }
@@ -212,10 +221,12 @@ public final class TGStickerPicker: ObservableObject {
     }
 
     /// «Custom emoji» or «Stickers»: the other tab, from its start.
-    public func show(custom: Bool) async {
-        guard custom != self.custom else { return }
+    public func show(custom: Bool, gifs: Bool = false) async {
+        guard custom != self.custom || gifs != self.gifs else { return }
         timer?.cancel()
         self.custom = custom
+        self.gifs = gifs
+        packs = []
         query = ""
         results = []
         next = nil
@@ -229,6 +240,10 @@ public final class TGStickerPicker: ObservableObject {
         let first: [TGStickerChoice] = reactions != nil ? [.reactions, .recentEmoji] : custom ? [.recentEmoji] : [.recent, .favourites]
         choices = (searching ? [.results] : first) + list.map { .pack($0) }
         chosen = 0
+    }
+
+    func cover(_ pack: TGStickerPack) -> String? {
+        recentPacks.first { $0.0 == pack }?.1.first?.docID
     }
 
     private func display(_ docs: [TGStickerDoc]) {
@@ -307,14 +322,15 @@ public final class TGStickerPicker: ObservableObject {
         more = false
         let value = query.trimmingCharacters(in: .whitespaces)
         if value.isEmpty {
+            if gifs { return await start() }
             options(packs, searching: false)
             return await change()
         }
         version += 1
         let mine = version
         status = store.t("Cargando...")
-        guard let found = try? await api.stickerSearch(query: .string(value), custom: .bool(custom),
-                                                     offset: .number(Double(page ? next ?? 0 : 0))) else {
+        guard let found = try? await api.stickerSearch(query: .string(value), custom: gifs ? "gifs" : .bool(custom),
+                                                     offset: page ? next : nil) else {
             if mine == version {
                 more = page && next != nil
                 status = store.t("Search failed.")
@@ -324,8 +340,8 @@ public final class TGStickerPicker: ObservableObject {
         guard mine == version else { return }
         let docs = TGStickerDoc.list(found["documents"])
         if page { results.append(contentsOf: docs) } else { results = docs }
-        next = found["next"]?.int.map(Int.init)
-        if !page { options(TGStickerPack.list(found["packs"]), searching: true) }
+        next = gifs ? found["next"]?.string.map(JSONValue.string) : found["next"]?.int.map { .number(Double($0)) }
+        if !page && !gifs { options(TGStickerPack.list(found["packs"]), searching: true) }
         display(results)
         more = next != nil
     }
@@ -347,6 +363,7 @@ struct TGStickerImage: View {
     var api: TGClient? = nil
     /// 5.1: false for a still picture (a reaction chip): it does not tick forever.
     var animated = true
+    var fill = false
     @State private var loaded: (url: URL, image: UIImage?)?
 
     var body: some View {
@@ -355,7 +372,7 @@ struct TGStickerImage: View {
         let still = loaded?.url == url ? loaded?.image : TGEmojiArt.cache.object(forKey: url as NSURL)
         TGStickerFrames(url: !animated || store.animationURL(id: id) == nil ? nil : url, size: side > 150 ? 256 : side > 56 ? 128 : 64) { frame in
             if let picture = frame ?? still {
-                Image(uiImage: picture).resizable().scaledToFit()
+                Image(uiImage: picture).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
             } else {
                 Text(emoji.isEmpty ? "◆" : emoji).font(.system(size: side * 0.6)).opacity(loaded?.url == url ? 1 : 0.35)
             }
@@ -439,12 +456,18 @@ struct TGStickerCell: View {
     var hold: (() -> Void)?
     /// 5.1: «View pack» for VoiceOver, when the hold shows a preview instead.
     var packAction: (() -> Void)?
+    var gif = false
+    var release: (() -> Void)?
     @State private var waiting: Task<Void, Never>?
     @State private var held = false
 
     private func press(_ down: Bool) {
         waiting?.cancel()
-        guard down, let hold else { return }
+        if !down {
+            if held { release?() }
+            return
+        }
+        guard let hold else { return }
         held = false
         waiting = Task {
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
@@ -461,7 +484,7 @@ struct TGStickerCell: View {
         } label: {
             Group {
                 if !doc.standard, let id = doc.docID {
-                    TGStickerImage(store: store, id: id, emoji: doc.emoji, side: side)
+                    TGStickerImage(store: store, id: id, emoji: doc.emoji, side: side, fill: gif).clipped()
                 } else {
                     TGReactionEmoji(store: store, value: doc.emoji, font: .system(size: side * 0.7), side: side)
                         .frame(width: side, height: side)
@@ -470,11 +493,75 @@ struct TGStickerCell: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(TGStickerPressStyle(press: press))
-        .onDisappear { waiting?.cancel() }
+        .onDisappear {
+            waiting?.cancel()
+            if held { release?() }
+        }
         .accessibilityLabel(doc.emoji)
         .accessibilityActions {
             if let action = packAction ?? hold { Button(store.t("View pack"), action: action) }
         }
+    }
+}
+
+/// Keep the emoji keyboard under the actual composer, including the draft, reply, edit and attachment bars.
+/// A short window or accessibility text size gets the resizable sheet so both controls and content fit.
+@available(iOS 17.0, *)
+struct TGStickerDock: ViewModifier {
+    let store: TGStore
+    let conversation: TGConversation
+    let modern: Bool
+    @Binding var height: CGFloat?
+    @Binding var focused: Bool
+    let lift: CGFloat
+    @Environment(\.verticalSizeClass) private var vertical
+    @Environment(\.dynamicTypeSize) private var type
+    @State private var fieldHeight: CGFloat = 0
+    @State private var searching = false
+
+    static func preferredHeight(lift: CGFloat, compact: Bool, accessible: Bool, window: CGFloat) -> CGFloat? {
+        guard !compact, !accessible, window >= 570 else { return nil }
+        return min(window * 0.43, 360, lift > 180 ? lift : max(254, window * 0.36))
+    }
+
+    static func visibleHeight(_ height: CGFloat, window: CGFloat, field: CGFloat, lift: CGFloat, searching: Bool) -> CGFloat {
+        let room = max(0, window - 145 - field - lift)
+        // Never count the outgoing system keyboard twice. Search has its own focused field.
+        return max(0, min(room, height - (searching ? 0 : lift)))
+    }
+
+    private func close() {
+        searching = false
+        height = nil
+    }
+
+    func body(content: Content) -> some View {
+        VStack(spacing: 0) {
+            content
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { fieldHeight = $0 }
+            if let height {
+                let visible = Self.visibleHeight(height, window: tgWindowHeight(), field: fieldHeight,
+                                                lift: lift, searching: searching)
+                TGStickerSheet(store: store, conversation: conversation, custom: true, reactTo: nil,
+                               modern: modern, then: { work in close(); work() },
+                               keyboard: { close(); focused = true }, searchFocus: $searching)
+                    .frame(height: visible)
+                    .opacity(visible > 0 ? 1 : 0)
+                    .allowsHitTesting(visible > 0)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .accessibilityAction(.escape, close)
+            }
+        }
+        .onChange(of: focused) { _, value in if value { close() } }
+        .onChange(of: vertical) { _, _ in close() }
+        .onChange(of: type.isAccessibilitySize) { _, large in if large { close() } }
+        .onChange(of: conversation.botKeysShown) { _, shown in if shown { close() } }
+        .onChange(of: conversation.editing) { _, _ in close() }
+        .onChange(of: conversation.peer) { _, _ in close() }
+        .onChange(of: conversation.selection != nil) { _, selected in if selected { close() } }
+        .onChange(of: conversation.tool != nil) { _, shown in if shown { close() } }
+        .onChange(of: store.revision) { _, _ in close() }
+        .onChange(of: store.locked) { _, locked in if locked { close() } }
     }
 }
 
@@ -500,10 +587,18 @@ struct TGStickerSheet: View {
     @State private var text = ""
     /// 5.1: the sticker or emoji held: shown large, moving, with what can be done with it (as Telegram).
     @State private var previewing: TGStickerDoc?
+    @State private var pinned = false
+    private let keyboard: (() -> Void)?
+    private let searchFocus: Binding<Bool>?
+    @FocusState private var searching: Bool
+    private var docked: Bool { keyboard != nil }
 
     init(store: TGStore, conversation: TGConversation, custom: Bool, reactTo: Int64?, modern: Bool,
          then: @escaping (@escaping () -> Void) -> Void, pick: (@MainActor (String) -> Void)? = nil, pickTitle: String? = nil, reactionValues: [String]? = nil,
-         pickEmoji: (@MainActor (String, String) -> Void)? = nil) {
+         pickEmoji: (@MainActor (String, String) -> Void)? = nil,
+         keyboard: (() -> Void)? = nil, searchFocus: Binding<Bool>? = nil) {
+        self.keyboard = keyboard
+        self.searchFocus = searchFocus
         self.store = store
         self.conversation = conversation
         self.reactTo = reactTo
@@ -519,7 +614,10 @@ struct TGStickerSheet: View {
     /// Only custom emoji count: reacting with one or choosing one.
     private var choosing: Bool { reactTo != nil || pick != nil || pickEmoji != nil }
 
-    private var side: CGFloat { picker.custom ? 44 : 72 }
+    private var side: CGFloat {
+        if docked { return picker.custom ? 32 : picker.gifs ? 96 : 66 }
+        return picker.custom ? 36 : picker.gifs ? 104 : 72
+    }
 
     private func close() {
         picker.stop()
@@ -555,22 +653,43 @@ struct TGStickerSheet: View {
         then { conversation.tool = .pack(id: id, custom: custom) }
     }
 
-    private var title: String { pickTitle ?? store.t(picker.custom ? "Custom emoji" : "Stickers") }
+    private var title: String { pickTitle ?? (picker.gifs ? "GIF" : store.t(picker.custom ? "Custom emoji" : "Stickers")) }
+
+    private func tab(_ index: Int) {
+        text = ""
+        Task { await picker.show(custom: index == 2, gifs: index == 0) }
+    }
 
     @ViewBuilder private var tabs: some View {
-        // 4.3: while a message for later is edited only custom emoji go into its words (a sticker would be a new
-        // message), as in Telegram.
-        if !choosing, conversation.scheduledEditing == nil {
+        if !choosing, conversation.editing == nil {
             if modern {
-                Picker("", selection: Binding(get: { picker.custom }, set: { value in Task { await picker.show(custom: value) } })) {
-                    Text(store.t("Custom emoji")).tag(true)
-                    Text(store.t("Stickers")).tag(false)
+                HStack(spacing: 10) {
+                    Button(action: keyboard ?? close) { Image(systemName: "keyboard").frame(width: 40, height: 40) }
+                        .accessibilityLabel(store.t("Cerrar"))
+                        .background(.regularMaterial, in: Circle())
+                    Picker("", selection: Binding(get: { picker.gifs ? 0 : picker.custom ? 2 : 1 }, set: tab)) {
+                        Text("GIF").tag(0)
+                        Text(store.t("Stickers")).tag(1)
+                        Text(store.t("Emoji")).tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 280)
+                    .padding(4).background(.regularMaterial, in: Capsule())
+                    if picker.custom {
+                        Button { conversation.deleteLastCharacter() } label: {
+                            Image(systemName: "delete.left").frame(width: 40, height: 40)
+                        }
+                        .accessibilityLabel(store.t("Eliminar"))
+                        .background(.regularMaterial, in: Circle())
+                    }
                 }
-                .pickerStyle(.segmented)
+                .foregroundStyle(theme.text)
+                .padding(.horizontal, 12).padding(.bottom, 6)
             } else {
                 HStack(spacing: theme.emLength(0.3)) {
-                    TGButton(store.t("Custom emoji"), primary: picker.custom) { Task { await picker.show(custom: true) } }
-                    TGButton(store.t("Stickers"), primary: !picker.custom) { Task { await picker.show(custom: false) } }
+                    TGButton("GIF", primary: picker.gifs) { tab(0) }
+                    TGButton(store.t("Stickers"), primary: !picker.custom && !picker.gifs) { tab(1) }
+                    TGButton(store.t("Emoji"), primary: picker.custom) { tab(2) }
                 }
             }
         }
@@ -581,6 +700,8 @@ struct TGStickerSheet: View {
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .submitLabel(.search)
+            .focused($searching)
+            .onChange(of: searching) { _, value in searchFocus?.wrappedValue = value }
             .font(modern ? theme.font(.body) : theme.ems(1))
             .foregroundStyle(theme.text)
             .tint(theme.text)
@@ -593,11 +714,14 @@ struct TGStickerSheet: View {
         // animation and picture to another (wrong sticker for a moment) and `.id` then rebuilt every cell.
         let documents = TGStickerDoc.unique(picker.documents)
         let chosen = Set(reactTo.flatMap { conversation.message($0) }?.reactions.filter(\.chosen).map(\.value) ?? [])
-        return LazyVGrid(columns: [GridItem(.adaptive(minimum: side + 8), spacing: 6)], spacing: 6) {
+        let gap: CGFloat = picker.gifs ? 2 : 6
+        let minSide = side + (picker.gifs ? 0 : 6)
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: minSide), spacing: gap)], spacing: gap) {
             ForEach(documents, id: \.self) { doc in
                 TGStickerCell(store: store, doc: doc, side: side, use: { use(doc) },
-                              hold: doc.standard || choosing ? nil : { previewing = doc },
-                              packAction: doc.standard || choosing ? nil : { pack(doc) })
+                              hold: { pinned = false; previewing = doc },
+                              packAction: doc.standard || choosing || picker.gifs ? nil : { pack(doc) }, gif: picker.gifs,
+                              release: { if !pinned && previewing == doc { previewing = nil } })
                     .background(chosen.contains(doc.docID ?? doc.emoji) ? theme.strong.opacity(0.22) : .clear, in: Circle())
                     .accessibilityAddTraits(chosen.contains(doc.docID ?? doc.emoji) ? .isSelected : [])
             }
@@ -606,56 +730,36 @@ struct TGStickerSheet: View {
 
     var body: some View {
         Group {
-            if modern { modernBody } else { classicBody }
+            if docked {
+                VStack(spacing: 2) {
+                    browser
+                    if !searching { tabs }
+                }
+                .background(theme.translucent && modern ? AnyShapeStyle(.regularMaterial) : theme.fill(theme.bar))
+            } else if modern { modernBody } else { classicBody }
         }
-        .presentationContentInteraction(.scrolls)
-        .overlay { if let previewing, let id = previewing.docID { preview(previewing, id: id) } }
+        .overlay(alignment: .bottom) {
+            if let doc = previewing {
+                TGHeldStickerPreview(store: store, doc: doc, custom: picker.custom, modern: modern, pinned: $pinned,
+                                     close: { previewing = nil }, use: { use(doc) },
+                                     pack: doc.standard || choosing || picker.gifs ? nil : { pack(doc) })
+                    .frame(height: docked && !pinned ? tgWindowHeight() : nil)
+            }
+        }
         .animation(theme.reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82), value: previewing)
         .task { await picker.start() }
         .onDisappear { picker.stop() }
     }
 
-    /// 5.1: a held sticker, large: «Enviar» (or «Add» for an emoji) and «View pack»; a tap outside closes it. The
-    /// hold went straight to the pack before, so a sticker could not be seen bigger before sending it.
-    private func preview(_ doc: TGStickerDoc, id: String) -> some View {
-        ZStack {
-            Color.black.opacity(0.35).ignoresSafeArea()
-                .onTapGesture { previewing = nil }
-                .accessibilityAddTraits(.isButton)
-                .accessibilityLabel(store.t("Cerrar"))
-            VStack(spacing: 16) {
-                TGStickerImage(store: store, id: id, emoji: doc.emoji, side: picker.custom ? 120 : 200)
-                    .accessibilityLabel(doc.emoji)
-                HStack(spacing: 12) {
-                    Button(store.t(picker.custom ? "Add" : "Enviar")) {
-                        previewing = nil
-                        use(doc)
-                    }
-                    .buttonStyle(.borderedProminent).tint(modern ? theme.controlStrong : theme.strong)
-                    Button(store.t("View pack")) {
-                        previewing = nil
-                        pack(doc)
-                    }
-                    .buttonStyle(.bordered).tint(modern ? theme.controlStrong : theme.text)
-                }
-                .font(modern ? theme.font(.body, bold: true) : theme.ems(1, bold: true))
-            }
-            .padding(20)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: modern ? 24 : 6, style: .continuous))
-            .transition(.scale(scale: 0.85).combined(with: .opacity))
-            .accessibilityAction(.escape) { previewing = nil }
-        }
-    }
-
     private var classicBody: some View {
         TGSheet(title: choosing ? title : nil) {
             VStack(alignment: .leading, spacing: theme.emLength(0.4)) {
-                tabs
                 field
                     .padding(.horizontal, theme.emLength(0.6))
                     .padding(.vertical, theme.emLength(0.45))
                     .background(theme.fill(theme.panel), in: theme.buttonShape)
                     .overlay(theme.buttonShape.stroke(theme.line, lineWidth: 1))
+                if !picker.gifs {
                 Menu {
                     let choices = picker.choices
                     ForEach(choices.indices, id: \.self) { index in
@@ -673,10 +777,12 @@ struct TGStickerSheet: View {
                     .overlay(theme.buttonShape.stroke(theme.line, lineWidth: 1))
                 }
                 .disabled(picker.choices.isEmpty)
+                }
                 // A line kept even when empty, so the grid does not move when a status comes and goes.
                 Text(picker.status.isEmpty ? " " : picker.status).font(theme.ems(0.82)).foregroundStyle(theme.muted)
                 ScrollView { grid }
                     .frame(height: tgWindowHeight() * 0.36)
+                tabs
                 if picker.more {
                     TGButton(store.t("More")) { Task { await picker.runSearch(page: true) } }
                 }
@@ -689,57 +795,90 @@ struct TGStickerSheet: View {
         }
     }
 
-    private var modernBody: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    tabs
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass").foregroundStyle(theme.muted)
-                        field
-                    }
-                    .padding(.horizontal, 12).padding(.vertical, 9)
-                    .background(theme.text.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    private var browser: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: docked ? 7 : 12) {
+                if !picker.choices.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 8) {
+                        LazyHStack(spacing: 5) {
                             let choices = picker.choices
                             ForEach(choices.indices, id: \.self) { index in
                                 let choice = choices[index]
                                 let on = index == picker.chosen
                                 Button { Task { await picker.choose(index) } } label: {
-                                    Text(choice.label(store)).font(theme.font(.subheadline, bold: on)).lineLimit(1)
-                                        .foregroundStyle(on ? theme.background : theme.text)
-                                        .padding(.horizontal, 12).padding(.vertical, 6)
-                                        .background(on ? theme.strong : theme.text.opacity(0.08), in: Capsule())
+                                    Group {
+                                        switch choice {
+                                        case .favourites: Image(systemName: "star")
+                                        case .recent, .recentEmoji: Image(systemName: "clock")
+                                        case .results: Image(systemName: "magnifyingglass")
+                                        case .reactions: Image(systemName: "hand.thumbsup")
+                                        case .pack(let pack):
+                                            if let id = picker.cover(pack) {
+                                                TGStickerImage(store: store, id: id, emoji: "", side: 29, animated: false)
+                                            } else { Text(String(pack.title.prefix(2))) }
+                                        }
+                                    }
+                                    .font(modern ? theme.font(.subheadline, bold: on) : theme.ems(0.9, bold: on))
+                                    .frame(width: 36, height: 36).foregroundStyle(theme.text)
+                                    .background(theme.text.opacity(on ? 0.15 : 0), in: Circle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel(choice.label(store))
                                 .accessibilityAddTraits(on ? .isSelected : [])
                             }
                         }
                     }
-                    if !picker.status.isEmpty {
-                        Text(picker.status).font(theme.font(.footnote)).foregroundStyle(theme.muted)
-                    }
-                    grid
-                    if picker.more {
-                        Button(store.t("More")) { Task { await picker.runSearch(page: true) } }
-                            .frame(maxWidth: .infinity).foregroundStyle(theme.controlStrong)
-                    }
-                    if picker.custom {
-                        Text(store.t("Some emoji require Telegram Premium.")).font(theme.font(.footnote)).foregroundStyle(theme.muted)
+                }
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(theme.muted)
+                    field
+                    if text.isEmpty && !searching {
+                        ForEach(["❤️", "👍", "😂", "😭", "😍"], id: \.self) { emoji in
+                            Button(emoji) { text = emoji }.buttonStyle(.plain)
+                        }
+                    } else {
+                        Button { text = ""; searching = false } label: { Image(systemName: "xmark.circle.fill") }
+                            .accessibilityLabel(store.t("Cerrar"))
                     }
                 }
-                .padding(16)
-            }
-            .background(theme.fill(theme.background))
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrong)
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .background(theme.text.opacity(0.08), in: Capsule())
+                if picker.choices.indices.contains(picker.chosen) {
+                    Text(picker.choices[picker.chosen].label(store).uppercased())
+                        .lineLimit(1).font(modern ? theme.font(.caption, bold: true) : theme.ems(0.8, bold: true)).foregroundStyle(theme.muted)
+                }
+                if !picker.status.isEmpty {
+                    Text(picker.status).font(theme.font(.footnote)).foregroundStyle(theme.muted)
+                }
+                grid
+                if picker.more {
+                    Button(store.t("More")) { Task { await picker.runSearch(page: true) } }
+                        .frame(maxWidth: .infinity).foregroundStyle(theme.controlStrong)
+                }
+                if picker.custom {
+                    Text(store.t("Some emoji require Telegram Premium.")).font(theme.font(.footnote)).foregroundStyle(theme.muted)
                 }
             }
+            .padding(docked ? 8 : 16)
         }
+        .scrollDismissesKeyboard(.immediately)
+    }
+
+    private var modernBody: some View {
+        NavigationStack {
+            browser
+                .safeAreaInset(edge: .bottom) { tabs }
+                .background(theme.fill(theme.background))
+                .toolbar(choosing || conversation.editing != nil ? .visible : .hidden, for: .navigationBar)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrong)
+                    }
+                }
+        }
+        .presentationContentInteraction(.scrolls)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(theme.translucent ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(theme.background))
@@ -747,143 +886,193 @@ struct TGStickerSheet: View {
     }
 }
 
-/// «View pack» (app.js packView): the pack a sticker or custom emoji belongs to; a tap sends the
-/// sticker or puts the emoji in the text, and «Save pack» saves it.
+/// Release the short preview to return to the same position in the grid. A longer hold leaves
+/// the actions available. The backdrop starts intercepting taps only when the actions appear.
+@available(iOS 17.0, *)
+private struct TGHeldStickerPreview: View {
+    let store: TGStore
+    let doc: TGStickerDoc
+    let custom: Bool
+    let modern: Bool
+    @Binding var pinned: Bool
+    let close: () -> Void
+    let use: () -> Void
+    var pack: (() -> Void)?
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.52).ignoresSafeArea()
+                .onTapGesture(perform: close)
+                .accessibilityAddTraits(.isButton).accessibilityLabel(store.t("Cerrar"))
+            VStack(spacing: 12) {
+                let side: CGFloat = custom ? 144 : pinned ? 160 : 200
+                if let id = doc.docID, !doc.standard {
+                    TGStickerImage(store: store, id: id, emoji: doc.emoji, side: side)
+                } else {
+                    TGReactionEmoji(store: store, value: doc.emoji, font: .largeTitle, side: side)
+                }
+                if !doc.emoji.isEmpty && doc.emoji != "◆" {
+                    Text(doc.emoji).font(.system(size: 28)).lineLimit(1)
+                }
+                if pinned {
+                    HStack(spacing: 12) {
+                        Button(store.t(custom ? "Add" : "Enviar")) { close(); use() }
+                            .buttonStyle(.borderedProminent).tint(modern ? theme.controlStrong : theme.strong)
+                        if let pack {
+                            Button(store.t("View pack")) { close(); pack() }
+                                .buttonStyle(.bordered).tint(modern ? theme.controlStrong : theme.text)
+                        }
+                    }
+                    .font(modern ? theme.font(.body, bold: true) : theme.ems(1, bold: true))
+                    .padding(6).background(.regularMaterial, in: RoundedRectangle(cornerRadius: modern ? 22 : 6))
+                }
+            }
+            .transition(.scale(scale: 0.85).combined(with: .opacity))
+            .accessibilityAction(.escape, close)
+        }
+        .allowsHitTesting(pinned)
+        .task(id: doc) {
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            if !Task.isCancelled { pinned = true }
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+extension TGConversation {
+    func packsInMessage(_ ids: [String], store: TGStore) async throws -> [TGPackInfo] {
+        guard let owner = store.account else { return [] }
+        let result = try await store.client.bound(to: owner).messagePacks(ids: .array(ids.map(JSONValue.string)))
+        guard store.account == owner, !Task.isCancelled else { return [] }
+        return result.array?.compactMap { answer in
+            guard let pack = TGStickerPack(answer["pack"]) else { return nil }
+            return TGPackInfo(pack: pack, installed: answer["installed"]?.bool == true,
+                              documents: TGStickerDoc.list(answer["documents"]))
+        } ?? []
+    }
+}
+
+/// A pack opened from the picker or all distinct sets referenced by the message, in reading order.
 @available(iOS 17.0, *)
 struct TGPackSheet: View {
     @ObservedObject var store: TGStore
-    /// 5.1: only its actions are used here: watching it redrew the open sheet on every chat event.
     let conversation: TGConversation
     let docID: String
     let custom: Bool
     let modern: Bool
     let then: (@escaping () -> Void) -> Void
+    var documentIDs: [String] = []
     @Environment(\.tgTheme) private var theme
-    @State private var info: TGPackInfo?
-    @State private var status = ""
-    @State private var saving = false
-    /// What saving said: the archived packs, or why it failed.
+    @State private var groups: [TGPackInfo] = []
     @State private var notice: String?
+    @State private var saving: Set<String> = []
+    @State private var preview: TGStickerDoc?
+    @State private var previewCustom = false
+    @State private var pinned = false
 
-    private var emoji: Bool { info?.pack.emoji ?? custom }
-    private var side: CGFloat { emoji ? 44 : 72 }
-
-    private func close() { then {} }
-
-    private func use(_ doc: TGStickerDoc) {
+    private func use(_ doc: TGStickerDoc, emoji: Bool) {
         guard let id = doc.docID else { return }
         let conversation = conversation
         let close = theme.closePicker
         let choose: (@escaping () -> Void) -> Void = close ? then : { $0() }
-        if emoji {
-            choose { conversation.insertEmoji(doc.emoji, id: id, focus: close) }
-        } else {
-            choose { Task { await conversation.sendSticker(id) } }
-        }
+        if emoji { choose { conversation.insertEmoji(doc.emoji, id: id, focus: close) } }
+        else { choose { Task { await conversation.sendSticker(id) } } }
     }
 
     private func load() async {
-        status = store.t("Cargando...")
+        notice = store.t("Cargando...")
         do {
-            let found = try await conversation.packOf(docID)
-            info = found
-            // 5.1: without a count, which had no plural.
-            status = found.pack.title + " · " + store.t(found.pack.emoji ? "Custom emoji" : "Stickers")
-        } catch {
-            status = store.failureText(error, or: "Pack unavailable.") ?? status
-        }
+            if documentIDs.isEmpty { groups = [try await conversation.packOf(docID)] }
+            else { groups = try await conversation.packsInMessage(documentIDs, store: store) }
+            notice = groups.isEmpty ? store.t("Pack unavailable.") : nil
+        } catch { notice = store.failureText(error, or: "Pack unavailable.") }
     }
 
-    private func save() {
-        guard let pack = info?.pack, !saving else { return }
-        saving = true
+    private func save(_ id: String) {
+        guard saving.insert(id).inserted else { return }
         notice = nil
         Task {
+            defer { saving.remove(id) }
             do {
-                let archived = try await conversation.installPack(pack.id)
-                info?.installed = true
+                let archived = try await conversation.installPack(id)
+                if let index = groups.firstIndex(where: { $0.pack.id == id }) { groups[index].installed = true }
                 if archived { notice = store.t("Telegram archived older packs to make room for this pack.") }
-            } catch {
-                notice = store.failureText(error) ?? notice
-                TGHaptics.error()
-            }
-            saving = false
+            } catch { notice = store.failureText(error); TGHaptics.error() }
         }
     }
 
-    private var grid: some View {
-        let documents = TGStickerDoc.unique(info?.documents ?? [])
-        return LazyVGrid(columns: [GridItem(.adaptive(minimum: side + 8), spacing: 6)], spacing: 6) {
-            ForEach(documents, id: \.self) { doc in
-                TGStickerCell(store: store, doc: doc, side: side, use: { use(doc) })
-            }
+    private var header: String {
+        if groups.count > 1 {
+            return store.t("View {count} packs").replacingOccurrences(of: "{count}", with: String(groups.count))
         }
+        return groups.first?.pack.title ?? store.t("View pack")
     }
 
-    private var saveLabel: String { store.t(info?.installed == true ? "Pack saved" : "Save pack") }
+    private var bodyList: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                if let notice { Text(notice).foregroundStyle(theme.muted) }
+                ForEach(groups, id: \.pack.id) { info in
+                    let pack = info.pack
+                    let side: CGFloat = pack.emoji ? 42 : 72
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(pack.title).font(modern ? theme.font(.headline) : theme.ems(1, bold: true))
+                            Text("\(pack.count) " + store.t(pack.emoji ? "Emoji" : "Stickers"))
+                                .font(modern ? theme.font(.caption) : theme.ems(0.82)).foregroundStyle(theme.muted)
+                        }
+                        Spacer()
+                        Button(store.t(info.installed ? "Pack saved" : "Save pack")) { save(pack.id) }
+                            .buttonStyle(.borderedProminent).tint(modern ? theme.controlStrong : theme.strong)
+                            .disabled(info.installed || saving.contains(pack.id))
+                    }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: side + 8), spacing: 6)], spacing: 6) {
+                        ForEach(TGStickerDoc.unique(info.documents), id: \.self) { doc in
+                            TGStickerCell(store: store, doc: doc, side: side, use: { use(doc, emoji: pack.emoji) },
+                                          hold: { pinned = false; previewCustom = pack.emoji; preview = doc },
+                                          release: { if !pinned && preview == doc { preview = nil } })
+                        }
+                    }
+                }
+            }
+            .padding(16)
+        }
+        .foregroundStyle(theme.text)
+    }
 
     var body: some View {
         Group {
-            if modern { modernBody } else { classicBody }
+            if modern {
+                NavigationStack {
+                    bodyList.background(theme.fill(theme.background))
+                        .navigationTitle(header)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button(store.t("Cerrar")) { then {} }.foregroundStyle(theme.controlStrong)
+                            }
+                        }
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(theme.translucent ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(theme.background))
+                .presentationCornerRadius(theme.modernSheetRadius)
+            } else {
+                TGSheet(title: header) {
+                    bodyList.frame(height: tgWindowHeight() * 0.48)
+                    TGSheetItem(store.t("Cerrar")) { then {} }
+                }
+            }
         }
         .presentationContentInteraction(.scrolls)
+        .overlay {
+            if let doc = preview {
+                TGHeldStickerPreview(store: store, doc: doc, custom: previewCustom, modern: modern, pinned: $pinned,
+                                     close: { preview = nil }, use: { use(doc, emoji: previewCustom) })
+            }
+        }
         .task { await load() }
-    }
-
-    private var classicBody: some View {
-        TGSheet(title: store.t("View pack")) {
-            VStack(alignment: .leading, spacing: theme.emLength(0.4)) {
-                Text(status).font(theme.ems(0.82)).foregroundStyle(theme.muted)
-                ScrollView { grid }
-                    .frame(height: tgWindowHeight() * (info == nil ? 0.1 : 0.4))
-                if info != nil {
-                    TGButton(saveLabel, primary: true, action: save)
-                        .disabled(info?.installed == true || saving)
-                        .opacity(info?.installed == true ? 0.6 : 1)
-                }
-                if let notice { Text(notice).font(theme.ems(0.85)).foregroundStyle(theme.text) }
-            }
-            .padding(.horizontal, theme.emLength(0.4))
-            TGSheetItem(store.t("Cancelar"), action: close).padding(.top, theme.emLength(0.3))
-        }
-    }
-
-    private var modernBody: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(status).font(theme.font(.footnote)).foregroundStyle(theme.muted)
-                    grid
-                    if let notice { Text(notice).font(theme.font(.subheadline)).foregroundStyle(theme.text) }
-                }
-                .padding(16)
-            }
-            .safeAreaInset(edge: .bottom) {
-                if info != nil {
-                    Button(action: save) {
-                        Text(saveLabel).font(theme.font(.body, bold: true)).frame(maxWidth: .infinity).padding(.vertical, 12)
-                            .foregroundStyle(theme.background)
-                            .background(theme.strong.opacity(info?.installed == true ? 0.45 : 1),
-                                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(info?.installed == true || saving)
-                    .padding(.horizontal, 16).padding(.bottom, 8)
-                }
-            }
-            .background(theme.fill(theme.background))
-            .navigationTitle(info?.pack.title ?? store.t("View pack"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrong)
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        .presentationBackground(theme.translucent ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(theme.background))
-        .presentationCornerRadius(theme.modernSheetRadius)
     }
 }
 

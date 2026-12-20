@@ -153,7 +153,12 @@ data class TGProfile(
     val canLeave: Boolean = false,
     val canJoin: Boolean = false,
     val bot: Boolean = false,
+    val verificationIcon: String? = null,
+    val activeUsers: Long? = null,
+    val mainApp: Boolean = false,
     val premium: Boolean = false,
+    val savedMusic: JSONObject? = null,
+    val businessIntro: JSONObject? = null,
     val verified: Boolean = false,
     val scam: Boolean = false,
     val fake: Boolean = false,
@@ -211,6 +216,11 @@ data class TGProfile(
                 nameEmoji = TGDraftEmoji.placed(item.optJSONArray("name_emojis"), text("name")),
                 aboutEmoji = TGDraftEmoji.placed(item.optJSONArray("about_emojis"), text("about")),
                 id = item.optLong("id"), name = text("name"), kind = text("kind"), status = text("status"),
+                verificationIcon = text("bot_verification_icon").takeIf { it.toLongOrNull() != null && it != "0" },
+                savedMusic = item.optJSONObject("saved_music"),
+                businessIntro = item.optJSONObject("business_intro"),
+                activeUsers = number("bot_active_users")?.takeIf { it > 0 },
+                mainApp = item.optBoolean("bot_has_main_app"),
                 about = text("about"), phone = text("phone"), birthday = text("birthday"), note = text("note"),
                 first = text("first"), last = text("last"),
                 photoId = text("photo_id").ifEmpty { null }, hasPhoto = item.opt("has_photo") as? Boolean,
@@ -244,6 +254,9 @@ class TGProfileModel(internal val store: TGStore, val peer: Long) {
     internal val account = store.state.value.account
     internal val client = account?.let(store.client::forAccount) ?: store.client
     private val shellRevision = store.state.value.revision
+    internal var playingMusic by mutableStateOf<JSONObject?>(null)
+    internal fun updateIntroduction(data: JSONObject?) { profile = profile?.copy(businessIntro = data) }
+    internal fun updateMusic(data: JSONObject?) { profile = profile?.copy(savedMusic = data) }
     internal fun applyCard(values: JSONObject) { profile = profile?.copy(card = values) }
     internal fun updateNote(value: String) { profile = profile?.copy(note = value) }
     var profile by mutableStateOf<TGProfile?>(null)
@@ -450,13 +463,15 @@ internal fun tgCopy(store: TGStore, clipboard: ClipboardManager, text: String) {
 /** A loaded profile wins, even when the owner has just removed the colour or the pattern. */
 internal data class TGProfileBand(val colors: List<Color>, val icon: String?, val ink: Color?)
 
+@Composable
 internal fun profileBand(profile: TGProfile?, chat: TGChat, palette: TGPeerPalette, dark: Boolean): TGProfileBand {
-    val style = palette.apply(profile?.peerStyle ?: chat.peerStyle)
-    val legacy = profile?.banner.orEmpty().map(TGTheme::hex)
+    val theme = LocalTGTheme.current
+    val style = theme.peer(palette.apply(profile?.peerStyle ?: chat.peerStyle))
+    val legacy = if (theme.presentation.peerColors) profile?.banner.orEmpty().map(TGTheme::hex) else emptyList()
     fun custom(key: String) = profile?.card?.optString(key)?.takeIf { it.startsWith("#") }?.let(TGTheme::hex)
     val colors = style.profileColors(dark, legacy).ifEmpty { listOfNotNull(custom("contact_background")) }
     val ink = custom("contact_text") ?: colors.takeIf { it.isNotEmpty() }?.let { TGPeerStyle.ink(it) }
-    return TGProfileBand(if (colors.size == 1) colors + colors else colors, style.profileIcon ?: profile?.bannerPattern, ink)
+    return TGProfileBand(if (colors.size == 1) colors + colors else colors, style.profileIcon ?: profile?.bannerPattern?.takeIf { theme.presentation.peerColors }, ink)
 }
 
 /** A square of the shared media grid (`.grid .cell`): the thumbnail filling it, a play mark on videos,

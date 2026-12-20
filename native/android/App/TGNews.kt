@@ -562,6 +562,11 @@ class TGNews(private val store: TGStore) {
             }
             val rows = value.optJSONArray("rows")
             page = page.adding((0 until (rows?.length() ?: 0)).mapNotNull { TGNewsPost.from(rows?.optJSONObject(it)) })
+            if (value.optBoolean("cached")) {
+                put(key, page.copy(kept = true, first = true, more = true,
+                    status = t("Showing saved news"), action = "Reintentar"))
+                return
+            }
             val cursor = value.optJSONArray("cursor")
             // «Para ti» has no cursor; «Añadidos» stops if Telegram gives the same place again.
             val more = value.optBoolean("more") &&

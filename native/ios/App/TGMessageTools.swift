@@ -27,6 +27,7 @@ public enum TGMessageTool: Identifiable, Hashable, Sendable {
     /// Phase 3h: the composer's picker (or, with `reactTo`, a custom emoji to react with) and «View pack».
     case stickers(custom: Bool, reactTo: Int64?)
     case pack(id: String, custom: Bool)
+    case packs([String])
     /// Phase 3i: «Buscar en el chat» (a #hashtag's words), and the address of a link over the composer's words.
     case search(String)
     case formatLink(start: Int, end: Int)
@@ -156,6 +157,9 @@ struct TGMessageToolSheet: View {
                             modern: modern, then: then)
         case .stickers(let custom, let reactTo):
             TGStickerSheet(store: store, conversation: conversation, custom: custom, reactTo: reactTo, modern: modern, then: then)
+        case .packs(let ids):
+            TGPackSheet(store: store, conversation: conversation, docID: ids.first ?? "", custom: true,
+                        modern: modern, then: then, documentIDs: ids)
         case .pack(let id, let custom):
             TGPackSheet(store: store, conversation: conversation, docID: id, custom: custom, modern: modern, then: then)
         case .search(let query):

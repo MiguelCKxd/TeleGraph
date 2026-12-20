@@ -44,9 +44,6 @@ struct TGMessageAction {
             }
             add("Select text", "selection.pin.in.out") { conversation.tool = .selectText(shown.body) }
         }
-        if message.kind == "sticker", let sticker = message.stickerID {
-            add("View pack", "square.grid.2x2") { conversation.tool = .pack(id: sticker, custom: false) }
-        }
         if !secret && !message.service && !shown.body.isEmpty && message.poll == nil {
             add("Translation", "translate") { conversation.tool = .languages(shown) }
             add("Summarize with Telegram AI", "text.redaction") { Task { await conversation.summarize(shown) } }
@@ -54,8 +51,23 @@ struct TGMessageAction {
         if !secret && (message.voice || message.round) {
             add("Transcribe audio", "waveform") { Task { await conversation.transcribe(message) } }
         }
-        if !secret && shown.editable {
-            add("Editar", "pencil") { conversation.startEditing(shown.id) }
+        let edited = message.albumItems.first { $0.id == TGAlbumTile.pressed } ?? shown
+        if !secret && edited.editable {
+            add("Editar", "pencil") { conversation.startEditing(edited.id) }
+        }
+        if !secret, edited.kind == "audio", !edited.voice, !edited.protected,
+           chat.forwards([edited]), let owner = store.account {
+            add("Add to profile", "music.note.list") {
+                Task {
+                    do {
+                        _ = try await store.client.bound(to: owner).call("profile_music_save",
+                            ["account": .string(owner), "peer": .number(Double(chat.id)), "id": .string(String(edited.id))])
+                        if store.account == owner { store.toast = store.t("Saved.") }
+                    } catch {
+                        if store.account == owner { store.toast = store.failureText(error) }
+                    }
+                }
+            }
         }
         if let request = TGStickerRequest(store: store, chat: chat, message: message) {
             add("Create sticker", "sticker") { sticker(request) }
@@ -111,6 +123,16 @@ struct TGMessageAction {
             add("Select", "checkmark.circle", separate: true) { conversation.toggleSelected(photo) }
             if album {
                 add("Select {count} items", "rectangle.stack.badge.checkmark", separate: true) { conversation.toggleSelected(ids) }
+            }
+        }
+        let documents = message.packDocuments
+        if !documents.isEmpty {
+            add("View pack", "square.grid.2x2", separate: true) {
+                if documents.count == 1, let id = documents.first {
+                    conversation.tool = .pack(id: id, custom: message.kind != "sticker")
+                } else {
+                    conversation.tool = .packs(documents)
+                }
             }
         }
         return items
@@ -226,7 +248,25 @@ struct TGMenuGeometry {
 }
 
 @available(iOS 17.0, *)
+private extension TGMessage {
+    var packDocuments: [String] {
+        if kind == "sticker", let stickerID { return [stickerID] }
+        let originals = albumItems.isEmpty ? [self] : albumItems
+        var seen = Set<String>()
+        return originals.flatMap(\.emoji).map(\.id).filter { seen.insert($0).inserted }
+    }
+}
+
+@available(iOS 17.0, *)
 @MainActor struct TGMenuContent {
+    func packLabel() async -> String? {
+        let documents = message.packDocuments
+        guard !documents.isEmpty,
+              let packs = try? await conversation.packsInMessage(documents, store: store), !packs.isEmpty else { return nil }
+        return packs.count == 1 ? store.t("View pack") + " · " + packs[0].pack.title
+            : store.t("View {count} packs").replacingOccurrences(of: "{count}", with: String(packs.count))
+    }
+
     let store: TGStore
     let conversation: TGConversation
     let chat: TGChat
@@ -342,6 +382,7 @@ private struct TGMenuRows: View {
     let finish: (@escaping @MainActor () -> Void) -> Void
     @Environment(\.tgTheme) private var theme
     @State private var read: String?
+    @State private var packLabel: String?
 
     var body: some View {
         let conversation = content.conversation, message = content.message
@@ -365,21 +406,21 @@ private struct TGMenuRows: View {
                 .padding(.horizontal, 14).padding(.vertical, 9)
                 Divider()
             }
-            customActions
+            customActions.task(id: message.id) { packLabel = await content.packLabel() }
         }
         .padding(.vertical, 4)
     }
 
     private var customActions: some View {
         ForEach(Array(content.actions.enumerated()), id: \.offset) { index, item in
-            if item.separate && index > 0 && !content.actions[index - 1].separate {
+            if item.separate && index > 0 && (!content.actions[index - 1].separate || item.symbol == "square.grid.2x2") {
                 Rectangle().fill(theme.line.opacity(0.45)).frame(height: 5)
             }
             Button { finish(item.run) } label: {
                 HStack(spacing: 12) {
                     if modern { Image(systemName: item.symbol).frame(width: 23) }
                     else { Text(">") }
-                    Text(item.title).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    Text(item.symbol == "square.grid.2x2" ? packLabel ?? item.title : item.title).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 }
                 .font(modern ? theme.font(.body) : theme.ems(1))
                 .foregroundStyle(item.destructive ? theme.danger : theme.text)
@@ -439,8 +480,28 @@ private final class TGMenuOverlay: UIView {
     fileprivate func attach(_ anchor: TGMenuSource.Anchor, scroll: UIScrollView) {
         anchors.add(anchor)
         guard anchor.source?.link.modern == true, interaction.view !== scroll else { return }
+        if interaction.view != nil { dismiss() }
         interaction.view?.removeInteraction(interaction)
         scroll.addInteraction(interaction)
+    }
+
+    /// Reuse the menu's existing bubble rectangles only when a page arrives. Preserve the
+    /// fractional position of a fully visible message without measuring every row per frame.
+    func readingAnchor(_ visible: Set<Int64>) -> (id: Int64, point: UnitPoint)? {
+        var best: (id: Int64, point: UnitPoint)?
+        for anchor in anchors.allObjects {
+            guard anchor.window != nil, let id = anchor.source?.link.id, visible.contains(id),
+                  let scroll = anchor.scroll, anchor.isDescendant(of: scroll) else { continue }
+            let viewport = scroll.bounds.inset(by: scroll.adjustedContentInset)
+            let frame = anchor.convert(anchor.bounds, to: scroll)
+            guard frame.height > 0, viewport.height > frame.height,
+                  frame.minY >= viewport.minY, frame.maxY <= viewport.maxY else { continue }
+            // scrollTo aligns the same relative point of the row and the viewport.
+            let fraction = (frame.minY - viewport.minY) / (viewport.height - frame.height)
+            if let best, abs(best.point.y - 0.6) <= abs(fraction - 0.6) { continue }
+            best = (id, UnitPoint(x: 0.5, y: fraction))
+        }
+        return best
     }
 
     private func anchor(at location: CGPoint, in view: UIView) -> TGMenuSource.Anchor? {
@@ -457,6 +518,7 @@ private final class TGMenuOverlay: UIView {
     }
 
     @objc private func closePreview() { finish() }
+    @objc private func closeNativePreview() { dismiss() }
 
     /// Keep a focused keyboard in place without accepting keystrokes behind the menu.
     func draft(_ text: Binding<String>) -> Binding<String> {
@@ -643,14 +705,17 @@ private final class TGMenuOverlay: UIView {
 extension TGMenuContent {
     /// The system's own menu, as in 4.2: the read and edit times as its title, the commands, then the selection.
     /// `perform` runs a command only if its message is still the one the menu was opened on.
-    func menu(read: String?, perform: @escaping (@escaping @MainActor () -> Void) -> Void) -> UIMenu {
+    func menu(read: String?, perform: @escaping (@escaping @MainActor () -> Void) -> Void, packLabel: String? = nil) -> UIMenu {
         let dates = [read, conversation.editedLine(message).map { "✎ " + $0 }].compactMap { $0 }
         let row = Set(quick)
         var top: [UIMenuElement] = [], commands: [UIMenuElement] = [], selection: [UIMenuElement] = []
+        var packs: [UIMenuElement] = []
         for (index, item) in actions.enumerated() {
-            let action = UIAction(title: item.title, image: UIImage(systemName: item.symbol),
+            let label = item.symbol == "square.grid.2x2" ? packLabel ?? item.title : item.title
+            let action = UIAction(title: label, image: UIImage(systemName: item.symbol),
                                   attributes: item.destructive ? .destructive : []) { _ in perform(item.run) }
-            if row.contains(index) { top.append(action) }
+            if item.symbol == "square.grid.2x2" { packs.append(action) }
+            else if row.contains(index) { top.append(action) }
             else if item.separate { selection.append(action) } else { commands.append(action) }
         }
         var entries: [UIMenuElement] = []
@@ -664,6 +729,7 @@ extension TGMenuContent {
             if !commands.isEmpty { entries.append(UIMenu(options: .displayInline, children: commands)) }
         }
         if !selection.isEmpty { entries.append(UIMenu(options: .displayInline, children: selection)) }
+        if !packs.isEmpty { entries.append(UIMenu(options: .displayInline, children: packs)) }
         return UIMenu(children: entries)
     }
 
@@ -692,6 +758,7 @@ private final class TGMenuWindow: UIWindow {
 /// What one system menu keeps while it is up.
 @available(iOS 17.0, *)
 @MainActor private final class TGNativeMenu {
+    let token = NSUUID()
     let window: TGMenuWindow
     /// The invisible line the system menu hangs from, right under the lifted message.
     let target: UIView
@@ -702,6 +769,8 @@ private final class TGMenuWindow: UIWindow {
     let lifted: Binding<Bool>
     var read: String?
     var reads: Task<Void, Never>?
+    var packs: Task<Void, Never>?
+    var packLabel: String?
     /// 5.0.1: the system menu came up (willDisplayMenuFor). A press released before that never ends.
     var displayed = false
     var watch: [NSObjectProtocol] = []
@@ -767,9 +836,9 @@ extension TGMessageMenuHost {
             guard let self, let menu, self.native === menu, !menu.displayed else { return }
             self.closeNative(menu)
         }
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self, weak menu] _ in
+        return UIContextMenuConfiguration(identifier: menu.token, previewProvider: nil) { [weak self, weak menu] _ in
             guard let self, let menu else { return nil }
-            return menu.content.menu(read: menu.read, perform: self.perform)
+            return menu.content.menu(read: menu.read, perform: self.perform, packLabel: menu.packLabel)
         }
     }
 
@@ -785,7 +854,7 @@ extension TGMessageMenuHost {
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration,
                                 animator: UIContextMenuInteractionAnimating?) {
-        guard let menu = native else { return }
+        guard let menu = native, configuration.identifier as? NSUUID == menu.token else { return }
         menu.displayed = true
         let effect = UIBlurEffect(style: menu.content.store.theme.dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
         // 5.1: the copy appears exactly over the message and the message hides in the same turn, only now that the
@@ -799,27 +868,38 @@ extension TGMessageMenuHost {
             menu.blur.effect = effect
         }
         let content = menu.content
+        if !content.message.packDocuments.isEmpty {
+            menu.packs = Task { [weak self, weak menu] in
+                guard let label = await content.packLabel(), !Task.isCancelled,
+                      let self, let menu, self.native === menu, menu.valid() else { return }
+                menu.packLabel = label
+                interaction.updateVisibleMenu { _ in content.menu(read: menu.read, perform: self.perform, packLabel: label) }
+            }
+        }
         guard content.conversation.knowsReadTime(content.message, chat: content.chat) else { return }
         menu.reads = Task { [weak self, weak menu] in
             let line = await content.conversation.readLine(content.message, chat: content.chat)
             guard !Task.isCancelled, let self, let menu, self.native === menu else { return }
             menu.read = line ?? (content.store.t("Read time") + " —")
-            interaction.updateVisibleMenu { _ in content.menu(read: menu.read, perform: self.perform) }
+            interaction.updateVisibleMenu { _ in content.menu(read: menu.read, perform: self.perform, packLabel: menu.packLabel) }
         }
     }
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration,
                                 animator: UIContextMenuInteractionAnimating?) {
-        guard let menu = native else { return }
-        let work = menu.pending
-        menu.pending = nil
-        let finish = { [weak self] in
-            self?.closeNative(menu)
+        guard let menu = native, configuration.identifier as? NSUUID == menu.token else { return }
+        let finish: @MainActor () -> Void = { [weak self, weak menu] in
+            guard let self, let menu, self.native === menu else { return }
+            let work = menu.pending
+            menu.pending = nil
+            self.closeNative(menu)
             if let work, menu.valid() { work() }
         }
         if let animator, !still {
             animator.addAnimations { menu.animate(false); menu.blur.effect = nil }
             animator.addCompletion(finish)
+            // UIKit may interrupt the completion during a resize or another presentation.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { finish() }
         } else { finish() }
     }
 
@@ -847,6 +927,7 @@ extension TGMessageMenuHost {
         native = nil
         menu.scroll?.panGestureRecognizer.removeTarget(self, action: #selector(listPanned(_:)))
         menu.reads?.cancel()
+        menu.packs?.cancel()
         menu.watch.forEach(NotificationCenter.default.removeObserver)
         menu.changes = nil
         menu.blur.removeFromSuperview()
@@ -992,7 +1073,17 @@ extension TGMessageMenuHost {
         // The blur sits under the system menu, in the chat's window; the lifted copy is drawn above both.
         window.insertSubview(menu.blur, belowSubview: target)
         menu.blur.frame = window.bounds
-        menu.blur.isUserInteractionEnabled = false
+        // The system owns its own outside tap. If its presentation disappears before
+        // willEndFor, the underlying dimmer can dismiss the remaining preview independently.
+        menu.blur.isUserInteractionEnabled = true
+        menu.blur.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(closeNativePreview)))
+        bubble.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(closeNativePreview)))
+        menu.watch.append(NotificationCenter.default.addObserver(
+            forName: UIScene.didEnterBackgroundNotification, object: scene, queue: .main) { [weak self, weak menu] _ in
+                MainActor.assumeIsolated {
+                    if let self, let menu, self.native === menu { self.dismiss() }
+                }
+            })
         menu.read = receipt ? store.t("Read time") + " …" : nil
         menu.changes = conversation.$messages.dropFirst().sink { [weak self, weak menu] messages in
             guard let self, let menu, self.native === menu, !content.matches(messages) else { return }
@@ -1027,57 +1118,86 @@ extension View {
 @available(iOS 17.0, *)
 private struct TGSecondaryClickTarget: ViewModifier {
     let action: () -> Void
-    @State private var id = UUID()
 
     func body(content: Content) -> some View {
         if TGSecondaryClicks.enabled {
-            content
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
-                    TGSecondaryClicks.shared.set(id, frame: frame, action: action)
-                }
-                .onDisappear { TGSecondaryClicks.shared.remove(id) }
+            content.background(TGClickAnchor(action: action).allowsHitTesting(false))
         } else {
             content
         }
     }
 }
 
-/// The places that answer a right click, by their frame in the window. On a Mac a right click reaches the app only as
-/// a context menu request, so each window carries one context menu interaction: it hands the click to the smallest
-/// place under the pointer (a bubble before the list around it) and asks for no system menu. Views with their own
-/// context menu («Moderno») sit deeper and answer first.
+/// A passive anchor follows its row for free. Measure only on an actual secondary click,
+/// in the window where it happened. Scrolling no longer writes a global frame per visible row.
+@available(iOS 17.0, *)
+private struct TGClickAnchor: UIViewRepresentable {
+    let action: () -> Void
+
+    final class Anchor: UIView {
+        var action: (() -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if let window { TGSecondaryClicks.shared.register(self, in: window) }
+            else { TGSecondaryClicks.shared.remove(self) }
+        }
+        func area(at point: CGPoint, in owner: UIWindow) -> CGFloat? {
+            guard window === owner, !bounds.isEmpty,
+                  bounds.contains(convert(point, from: owner)) else { return nil }
+            var ancestor: UIView? = self
+            while let view = ancestor {
+                if view.isHidden || view.alpha < 0.01 { return nil }
+                if view.clipsToBounds && !view.bounds.contains(view.convert(point, from: owner)) { return nil }
+                ancestor = view.superview
+            }
+            return bounds.width * bounds.height
+        }
+    }
+    func makeUIView(context: Context) -> Anchor {
+        let view = Anchor()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+    func updateUIView(_ view: Anchor, context: Context) { view.action = action }
+    static func dismantleUIView(_ view: Anchor, coordinator: ()) {
+        view.action = nil
+        TGSecondaryClicks.shared.remove(view)
+    }
+}
+
+@available(iOS 17.0, *)
 @MainActor
 final class TGSecondaryClicks: NSObject, UIContextMenuInteractionDelegate {
     static var enabled: Bool { TGMac.running }
     static let shared = TGSecondaryClicks()
-    private var targets: [UUID: (frame: CGRect, action: () -> Void)] = [:]
-    private var windows: [ObjectIdentifier] = []
+    private let targets = NSHashTable<TGClickAnchor.Anchor>.weakObjects()
+    private let windows = NSHashTable<UIWindow>.weakObjects()
 
-    /// 5.1.1: called for every place on every frame it moves (a scroll, a window's resize); only a new place looks for
-    /// windows without the interaction (each call walked every scene and window).
-    func set(_ id: UUID, frame: CGRect, action: @escaping () -> Void) {
-        let new = targets[id] == nil
-        targets[id] = (frame, action)
-        if new { install() }
+    fileprivate func register(_ view: TGClickAnchor.Anchor, in window: UIWindow) {
+        targets.add(view)
+        guard !windows.contains(window) else { return }
+        windows.add(window)
+        window.addInteraction(UIContextMenuInteraction(delegate: self))
     }
-
-    func remove(_ id: UUID) { targets[id] = nil }
-
-    private func install() {
-        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
-            for window in scene.windows where !windows.contains(ObjectIdentifier(window)) {
-                windows.append(ObjectIdentifier(window))
-                window.addInteraction(UIContextMenuInteraction(delegate: self))
-            }
-        }
-    }
+    fileprivate func remove(_ view: TGClickAnchor.Anchor) { targets.remove(view) }
 
     nonisolated func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                             configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
         MainActor.assumeIsolated {
-            let under = targets.values.filter { $0.frame.contains(location) }
-            let target = under.min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
-            if let target { DispatchQueue.main.async(execute: target.action) }
+            guard let window = interaction.view as? UIWindow else { return }
+            var smallest = CGFloat.infinity
+            var selected: TGClickAnchor.Anchor?
+            for view in targets.allObjects {
+                guard let area = view.area(at: location, in: window), area < smallest else { continue }
+                smallest = area
+                selected = view
+            }
+            if let selected {
+                DispatchQueue.main.async { [weak selected, weak window] in
+                    guard let window, selected?.window === window else { return }
+                    selected?.action?()
+                }
+            }
         }
         return nil
     }

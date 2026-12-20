@@ -197,8 +197,18 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
         return kind == "video" || kind == "round" ? "Vídeo" : "Foto"
     }
 
-    /// Whether my message can be edited: text messages (and captions) of mine, not services.
-    public var editable: Bool { out && !service && forwarded == nil && (kind == nil || kind == "webpage" || (visual && kind != "sticker" && !round)) && !body.isEmpty }
+    /// Edit rights travel with the message. An empty string is an editable empty caption.
+    var editText: String?
+    var editMedia: String?
+    var editUntil: Double?
+    var editFormats: [TGFormat]?
+    var editEmoji: [TGDraftEmoji]?
+    var stickerEffect = false
+    public var editable: Bool {
+        editText != nil && !service && forwarded == nil && !round
+            && (editUntil.map { $0 > Date().timeIntervalSince1970 } ?? true)
+    }
+    var captionEditable: Bool { kind != nil && kind != "webpage" && editable }
 
     /// What a reply quote says about it: its text on one line, or its media.
     public var quote: String {
@@ -221,9 +231,9 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
     /// 5.1: its formatting as the composer holds it, so an edit starts from the message as it looks (an edit sent
     /// without it lost every bold word and link).
     var draftFormats: [TGDraftFormat] {
-        let units = Array(body.utf16)
+        let units = Array((editText ?? body).utf16)
         let known = Set(TGDraftFormat.styles.map(\.style)).union(["pre"])
-        return formats.compactMap { format in
+        return (editFormats ?? formats).compactMap { format in
             guard format.start >= 0, format.start < format.end, format.end <= units.count, known.contains(format.style)
             else { return nil }
             return TGDraftFormat(start: format.start, end: format.end, style: format.style, argument: format.argument,
@@ -312,6 +322,14 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
         poll = TGPoll(value["poll"])
         scheduled = value["scheduled"]?.double
         words = value["words"]?.string
+        editText = value["edit_text"]?.string
+        editMedia = value["edit_media"]?.string
+        editUntil = value["edit_until"]?.double
+        stickerEffect = value["sticker_effect"]?.bool == true
+        if let editText, let special = value["edit_formats"] {
+            editFormats = TGFormat.list(special)
+            editEmoji = TGDraftEmoji.list(value["edit_custom"], text: editText)
+        }
         whenOnline = value["when_online"]?.bool ?? false
         formats = TGFormat.list(value["formats"])
         if let spans = value["custom_spans"]?.array, !spans.isEmpty {
@@ -711,6 +729,7 @@ public final class TGConversation: ObservableObject {
     /// Oldest first, as the core keeps them.
     @Published public private(set) var messages: [TGMessage] = [] { didSet { cachedRows = nil } }
     /// True until the first page arrives.
+    @Published private(set) var historyReady = false
     @Published public private(set) var loading = false
     /// 4.3: «Vista previa» from the chat list: the chat is open without marking anything as read
     /// (the core's `open` with `read: false`) until «Mark as read» or the next normal opening.
@@ -721,7 +740,14 @@ public final class TGConversation: ObservableObject {
     public var scheduledNext: Int64?
     /// How long after opening the chat its scheduled messages rise, once the screen has come in.
     private static let scheduledDelay: UInt64 = 450_000_000
-    @Published public private(set) var loadingOlder = false
+    // Only the history edge and list need the in-flight flag. Publishing it on the whole
+    // conversation also rebuilt both bars and the editor on each wheel-driven page.
+    @Observable fileprivate final class Paging { var older = false }
+    private let paging = Paging()
+    public private(set) var loadingOlder: Bool {
+        get { paging.older }
+        set { paging.older = newValue }
+    }
     /// 5.1: something was sent from this screen just now: its message takes the reader down to it. Only that: a
     /// message of the reader's sent from another device, or a scheduled one going out, pulled them down while they
     /// read the history. The list clears it once it went down.
@@ -786,7 +812,7 @@ public final class TGConversation: ObservableObject {
     @available(iOS 17.0, *)
     @MainActor
     public func replyTarget(_ store: TGStore) -> TGMessage? {
-        if let editing { return message(editing) }
+        if let editing { return message(editing) ?? editingOriginal }
         guard let replyTo else { return nil }
         if let loaded = message(replyTo) { return loaded }
         if let replyShown, replyShown.id == replyTo { return replyShown }
@@ -924,9 +950,11 @@ public final class TGConversation: ObservableObject {
     @Published public private(set) var scheduledEditing: TGMessage?
     /// What was attached for the draft when the edit began, back in the bar when it ends.
     private var attachmentsBeforeEdit: [TGAttachment] = []
-    /// «+» and «☺» in the input bar: for a new message and for the edit of one for later.
-    public var composesAttachments: Bool { editing == nil || scheduledEditing != nil }
-    /// Editing a message already sent: its words only, plain (a message for later is written as a new one).
+    private var qualityBeforeEdit = "sd"
+    private var editingOriginal: TGMessage?
+    private var editSession = UUID()
+    var editMedia: String? { editsSent ? editingOriginal?.editMedia : "all" }
+    public var composesAttachments: Bool { editMedia != nil }
     public var editsSent: Bool { editing != nil && scheduledEditing == nil }
     /// The composer's text; `composerRevision` changes when it is replaced from here.
     /// 4.0.1: a key typed changed it and redrew the whole chat (every message) once per key. Now it only
@@ -1136,6 +1164,7 @@ public final class TGConversation: ObservableObject {
     private func reset() {
         composeSession = UUID()
         endFinding()
+        historyReady = false
         preview = false
         botKeysShown = true
         revealedSpoilers = []
@@ -1185,6 +1214,11 @@ public final class TGConversation: ObservableObject {
         draftReply = nil
         replyTo = nil
         editing = nil
+        scheduledEditing = nil
+        editingOriginal = nil
+        beforeEdit = nil
+        attachmentsBeforeEdit = []
+        editSession = UUID()
         composerText = ""
         composerRevision += 1
         composerEmoji = []
@@ -1494,7 +1528,7 @@ public final class TGConversation: ObservableObject {
         pinned = []
         selection = nil
         replyTo = nil
-        editing = nil
+        if editing != nil { cancelEditing() }
         detached = false
         reachedStart = true
     }
@@ -1514,6 +1548,7 @@ public final class TGConversation: ObservableObject {
 
     public func close() {
         guard let peer else { return }
+        if editing != nil { cancelEditing() }
         keepSnapshot()
         loadTask?.cancel()
         draftTask?.cancel()
@@ -1553,7 +1588,9 @@ public final class TGConversation: ObservableObject {
     }
 
     /// The page before the oldest message shown; nothing when one is on its way or none is left.
-    public func older() async {
+    public func older() async { await older(beforeInsert: {}, willPrepend: { _, _ in }) }
+
+    func older(beforeInsert: @MainActor () async -> Void, willPrepend: @MainActor (Int64, Int64) -> Void) async {
         guard let peer, !loadingOlder, !reachedStart, !loading, let first = messages.first?.id else { return }
         let account = self.account, location = place, asked = cursor
         let session = composeSession, revision = focusRevision
@@ -1578,13 +1615,18 @@ public final class TGConversation: ObservableObject {
             return
         }
         let page = await Self.readPage(answer["messages"])
+        let earliest = page.lazy.map(\.id).min()
+        if let earliest, earliest < first { await beforeInsert() }
+        // A page may arrive after changing chats, accounts, or jumping. Capture the
+        // visible row only after the final suspension and only for the matching page.
         guard current(peer, account, place: location), session == composeSession, revision == focusRevision else { return }
+        if let earliest, earliest < first, messages.first?.id == first { willPrepend(first, earliest) }
         if olderFailures != 0 { olderFailures = 0 }
         if discussion != nil || topic != nil {
             cursor = answer["next"]
             reachedStart = answer["more"]?.bool != true || cursor == asked
         } else {
-            reachedStart = !page.contains { $0.id < first }
+            reachedStart = earliest.map { $0 >= first } ?? true
         }
         if topic == nil { adoptTranslation(answer) }
         if !page.isEmpty { messages = Self.merge(page, messages) }
@@ -1652,7 +1694,7 @@ public final class TGConversation: ObservableObject {
 
     func composeAI(_ input: ComposeInput, mode: String, language: String?) async throws -> ComposeResult? {
         guard composeCurrent(input), !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        if input.editing == nil, !input.formats.isEmpty || !input.emoji.isEmpty {
+        if !input.formats.isEmpty || !input.emoji.isEmpty {
             let options = TGAIWriterOptions(proofread: mode == "proofread", emojify: mode == "emojify",
                                             language: mode == "translate" ? language ?? interfaceLanguage : "")
             return try await rewriteDraft(input, options: options, client: api)
@@ -1686,13 +1728,13 @@ public final class TGConversation: ObservableObject {
             return
         }
         changed(result.text, emoji: result.emoji)
-        if editing == nil, let formats = result.draftFormats { composerFormats = formats }
+        if let formats = result.draftFormats { composerFormats = formats }
         composerRevision += 1
         composerFocus += 1
     }
 
     func setPhotoCaption(_ text: String) {
-        guard editing == nil, text != composerText else { return }
+        guard text != composerText else { return }
         edited(text)
         composerRevision += 1
     }
@@ -1716,7 +1758,7 @@ public final class TGConversation: ObservableObject {
     /// The text changed: «typing…» for the other side (at most every 5 s) and the draft after a pause.
     public func edited(_ text: String) {
         guard peer != nil, text != composerText else { return }
-        changed(text, emoji: !editsSent ? TGDraftEmoji.follow(composerEmoji, from: composerText, to: text) : composerEmoji)
+        changed(text, emoji: TGDraftEmoji.follow(composerEmoji, from: composerText, to: text))
     }
 
     /// The composer now holds `text`, with `emoji` in it.
@@ -1725,7 +1767,7 @@ public final class TGConversation: ObservableObject {
         // 4.0.1: assigned only when they change: each assignment redraws the chat.
         if composerEmoji != emoji { composerEmoji = emoji }
         // Phase 3i: the formatting follows its words (app.js refreshFormats).
-        if !editsSent, !composerFormats.isEmpty {
+        if !composerFormats.isEmpty {
             let formats = TGDraftFormat.follow(composerFormats, text: text)
             if formats != composerFormats { composerFormats = formats }
         }
@@ -1755,7 +1797,9 @@ public final class TGConversation: ObservableObject {
                   held != nil || self.editing == nil else { return }
             let text = held?.text ?? self.composerText, reply = held.map(\.reply) ?? self.replyTo
             let emoji = held?.emoji ?? self.composerEmoji, formats = held?.formats ?? self.composerFormats
-            let files = self.attachments.map(\.key), quality = self.photoQuality
+            let suspended = held != nil && self.editing != nil
+            let files = (suspended ? self.attachmentsBeforeEdit : self.attachments).map(\.key)
+            let quality = suspended ? self.qualityBeforeEdit : self.photoQuality
             guard text != self.draft || reply != self.draftReply || files != self.draftFiles || emoji != self.draftEmoji || formats != self.draftFormats
                     || (!files.isEmpty && quality != self.draftQuality) else { return }
             self.echoes.append((text, reply))
@@ -1803,6 +1847,7 @@ public final class TGConversation: ObservableObject {
     }
 
     private func saveDraftSoon() {
+        guard editing == nil else { return }
         draftTask?.cancel()
         draftTask = Task { [weak self] in await self?.saveDraft() }
     }
@@ -1812,7 +1857,7 @@ public final class TGConversation: ObservableObject {
     public static let maxAttachments = 100
     public var attachmentRoom: Int {
         // 4.3: the edit of a message for later replaces one photo, video or file.
-        max(0, (scheduledEditing == nil ? Self.maxAttachments : 1) - attachments.count - uploading)
+        composesAttachments ? max(0, (editing == nil ? Self.maxAttachments : 1) - attachments.count - uploading) : 0
     }
 
     /// A file chosen in the system: it goes to the core and then waits over the composer. `asFile`
@@ -1820,6 +1865,8 @@ public final class TGConversation: ObservableObject {
     @discardableResult
     public func attach(_ file: URL, name: String, asFile: Bool = false) async -> Bool {
         guard let peer, attachmentRoom > 0 else { return false }
+        let session = editSession
+        if editsSent && !acceptsReplacement(name: name) { store.toast = store.t("No disponible"); return false }
         let account = self.account
         uploading += 1
         let answer = try? await api.upload(file, name: name)
@@ -1828,7 +1875,11 @@ public final class TGConversation: ObservableObject {
             return false
         }
         uploading = max(0, uploading - 1)
-        guard let added = TGAttachment(answer?["result"]), attachments.count < Self.maxAttachments else {
+        guard session == editSession else {
+            if let key = answer?["result"]?["key"]?.string { _ = try? await api.discardFiles(keys: [.string(key)]) }
+            return false
+        }
+        guard let added = TGAttachment(answer?["result"]), attachmentRoom > 0 else {
             if let key = answer?["result"]?["key"]?.string { _ = try? await api.discardFiles(keys: [.string(key)]) }
             store.toast = store.t("Error")
             TGHaptics.error()
@@ -1843,7 +1894,7 @@ public final class TGConversation: ObservableObject {
     /// 4.0.2: one's own photo message gets the edited picture in place of its own; its caption stays (Telegram's
     /// edit of one's own photo).
     public func replaceMedia(_ message: TGMessage, file: URL) async -> Bool {
-        guard let peer, !store.locked, message.out else { return false }
+        guard let peer, !store.locked, message.editable, message.editMedia != nil else { return false }
         let account = self.account
         guard let answer = try? await api.upload(file, name: "photo.png"), let key = answer["result"]?["key"]?.string else {
             store.toast = store.t("Error")
@@ -1900,7 +1951,7 @@ public final class TGConversation: ObservableObject {
     /// The composer has something to send: text or files, and none of them still on its way.
     public var canSubmit: Bool {
         uploading == 0 && (!composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                           || (composesAttachments && !attachments.isEmpty))
+                           || (composesAttachments && !attachments.isEmpty) || editingOriginal?.captionEditable == true)
     }
 
     /// 5.1: the bar over the composer (what it answers or edits) comes and goes in one spring with the list's inset:
@@ -1912,6 +1963,7 @@ public final class TGConversation: ObservableObject {
     /// `focusAfter`: 5.1 (C3-K24): the keyboard rises only once something covering the chat (the photo viewer) has
     /// gone; it slid up over the closing photo.
     public func reply(_ id: Int64?, focusAfter: Duration? = nil) {
+        if editing != nil { cancelEditing() }
         replyShown = id.flatMap { message($0) }
         withAnimation(barAnimation) {
             replyTo = id
@@ -1932,24 +1984,23 @@ public final class TGConversation: ObservableObject {
         draftTask = Task { [weak self] in await self?.saveDraft() }
     }
 
-    /// Editing uses the original message's emoji, independently of any pending draft.
     func visibleEmoji(in text: String) -> [TGDraftEmoji] {
-        guard let editing, scheduledEditing == nil else { return composerEmoji }
-        guard let original = message(editing) else { return [] }
-        return TGDraftEmoji.follow(original.emoji, from: original.body, to: text)
+        TGDraftEmoji.follow(composerEmoji, from: composerText, to: text)
     }
 
-    /// Edit a message of mine: the composer takes its text.
+    /// Keep a separate copy of the draft, including any files, across a sent-message edit.
     public func startEditing(_ id: Int64) {
-        guard let message = message(id) else { return }
+        guard let message = message(id), message.editable, let text = message.editText, uploading == 0 else { return }
+        if editing != nil { cancelEditing() }
         holdDraft()
         withAnimation(barAnimation) {
+            editingOriginal = message
             editing = id
+            attachments = []
             replyTo = nil
-            composerText = message.body
-            // 5.1: with its formatting and custom emoji, so saving the edit keeps them.
+            composerText = text
             composerFormats = message.draftFormats
-            composerEmoji = message.emoji
+            composerEmoji = message.editEmoji ?? message.emoji
             composerRevision += 1
         }
         composerFocus += 1
@@ -1960,14 +2011,17 @@ public final class TGConversation: ObservableObject {
         guard editing == nil else { return }
         let held: TGComposerWords = (composerText, replyTo, composerEmoji, composerFormats)
         beforeEdit = held
+        editSession = UUID()
+        qualityBeforeEdit = photoQuality
+        attachmentsBeforeEdit = attachments
         draftTask?.cancel()
         draftTask = Task { [weak self] in await self?.saveDraft(held) }
     }
 
     /// 4.3: edit a message for later in the input bar (its words; the attachments of the draft wait aside).
     public func startEditingScheduled(_ message: TGMessage) {
+        if editing != nil { cancelEditing() }
         holdDraft()
-        if scheduledEditing == nil { attachmentsBeforeEdit = attachments }
         withAnimation(barAnimation) {
             attachments = []
             scheduledEditing = message
@@ -1983,12 +2037,14 @@ public final class TGConversation: ObservableObject {
     }
 
     public func cancelEditing() {
+        guard editing != nil else { return }
+        let abandoned = attachments.map { JSONValue.string($0.key) }
+        if !abandoned.isEmpty {
+            let client = api
+            Task { _ = try? await client.discardFiles(keys: .array(abandoned)) }
+        }
         withAnimation(barAnimation) {
-            if scheduledEditing != nil {
-                scheduledEditing = nil
-                attachments = attachmentsBeforeEdit
-                attachmentsBeforeEdit = []
-            }
+            scheduledEditing = nil
             editing = nil
             restoreDraft()
         }
@@ -1998,6 +2054,11 @@ public final class TGConversation: ObservableObject {
     private func restoreDraft() {
         let held = beforeEdit ?? (draft, draftReply, draftEmoji, draftFormats)
         beforeEdit = nil
+        editSession = UUID()
+        editingOriginal = nil
+        attachments = attachmentsBeforeEdit
+        attachmentsBeforeEdit = []
+        photoQuality = qualityBeforeEdit
         replyTo = held.reply
         composerText = held.text
         composerEmoji = held.emoji
@@ -2020,19 +2081,21 @@ public final class TGConversation: ObservableObject {
             return await submitScheduled(scheduled, text: text, spans: spans, custom: custom)
         }
         // Files go with a new message only; its text is their caption (and may be empty).
-        let files = editing == nil ? attachments : []
+        let files = attachments
+        let original = editingOriginal
+        if editing != nil && original?.editable != true { store.toast = store.t("No disponible"); return false }
         let quality = photoQuality
         // 4.3: each photo's own text (from the editor) goes with it; nil when none has one.
         let own = files.map { photoCaptions[$0.key] ?? "" }
         let captions: JSONValue? = own.contains(where: { !$0.isEmpty }) ? .array(own.map(JSONValue.string)) : nil
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty || original?.captionEditable == true else {
             justSent = false
             return false
         }
         if editing == nil { draftTask?.cancel() }
         // An edit that changes nothing only leaves the editing (app.js: nothing is sent). 5.1: a change of formatting
         // alone is a change.
-        if let editing, let old = message(editing), old.body == text,
+        if let old = original, files.isEmpty, old.editText == text, emoji == (old.editEmoji ?? old.emoji),
            TGDraftFormat.spans(formatting, in: text) == TGDraftFormat.spans(old.draftFormats, in: text) {
             justSent = false
             cancelEditing()
@@ -2057,7 +2120,7 @@ public final class TGConversation: ObservableObject {
             replyTo = nil
         }
         // What the composer holds now: a failure puts the message back only if nothing was typed since.
-        let left = (composerText, replyTo)
+        let left = (composerText, replyTo, attachments, composerEmoji, composerFormats)
         if editing == nil {
             composerEmoji = []
             composerFormats = []
@@ -2074,7 +2137,7 @@ public final class TGConversation: ObservableObject {
             let sent = await run(peer, account) {
                 if let editing {
                     try await self.api.edit(peer: Self.number(peer), id: Self.number(editing), text: .string(text), custom: custom,
-                                            formats: spans)
+                                            media: files.first.map { .string($0.key) }, formats: spans)
                 } else if !files.isEmpty {
                     try await self.api.sendFiles(peer: Self.number(peer), keys: .array(files.map { .string($0.key) }), caption: .string(text),
                                                  replyTo: reply.map(Self.number) ?? .null, silent: silent ? .bool(true) : nil,
@@ -2099,10 +2162,18 @@ public final class TGConversation: ObservableObject {
         if !done { justSent = false }
         // 5.1: only into a composer left as the message left it: what was typed or chosen meanwhile stays.
         let untouched = composerText == left.0 && replyTo == left.1 && self.editing == nil
-            && (editing != nil || attachments.isEmpty)
+            && (editing != nil ? (attachments == left.2 && composerEmoji == left.3 && composerFormats == left.4) : attachments.isEmpty)
         if !done, current(peer, account), untouched {
             // Back into the composer, so nothing typed or attached is lost.
-            if editing != nil { beforeEdit = held ?? (composerText, replyTo, composerEmoji, composerFormats) }
+            if editing != nil {
+                beforeEdit = held ?? (composerText, replyTo, composerEmoji, composerFormats)
+                attachmentsBeforeEdit = attachments
+                qualityBeforeEdit = photoQuality
+                editingOriginal = original
+                attachments = files
+                photoQuality = quality
+                editSession = UUID()
+            }
             composerText = text
             composerRevision += 1
             replyTo = reply
@@ -2407,7 +2478,7 @@ public final class TGConversation: ObservableObject {
             }
         }
         guard done, current(peer, account) else { return false }
-        if file != nil { attachmentsBeforeEdit.removeAll { $0.key == file?.key } }
+        if file != nil { attachments = [] }  // saved or queued, no longer a staged file to discard
         cancelEditing()
         TGHaptics.success()
         store.toast = store.t("Saved.")
@@ -2752,14 +2823,14 @@ public final class TGConversation: ObservableObject {
 
     /// Puts `alt` in the composer, after its text (iOS 17's text field does not tell where the cursor
     /// is); with `id` it is a custom emoji, which goes with the message and the draft (app.js
-    /// insertDraftEmoji: not while editing a message, which keeps plain text). `at` (UTF-16) puts it elsewhere.
+    /// insertDraftEmoji). `at` (UTF-16) puts it elsewhere.
     public func insertEmoji(_ alt: String, id: String? = nil, at: Int? = nil, focus: Bool = true) {
-        guard peer != nil, !alt.isEmpty, id == nil || !editsSent else { return }
+        guard peer != nil, !alt.isEmpty else { return }
         let units = Array(composerText.utf16)
         let place = min(max(at ?? units.count, 0), units.count)
         let text = String(decoding: units[..<place], as: UTF16.self) + alt + String(decoding: units[place...], as: UTF16.self)
         var emoji = composerEmoji
-        if !editsSent {
+        do {
             // Those after it move; one it fell inside is gone.
             let length = alt.utf16.count
             emoji = emoji.compactMap { item in
@@ -2776,10 +2847,18 @@ public final class TGConversation: ObservableObject {
         if focus { composerFocus += 1 }
     }
 
+    func deleteLastCharacter() {
+        guard peer != nil, !composerText.isEmpty else { return }
+        let text = String(composerText.dropLast())
+        changed(text, emoji: TGDraftEmoji.follow(composerEmoji, from: composerText, to: text))
+        composerRevision += 1
+    }
+
     /// Sends a sticker (app.js send_sticker): to this chat or topic, answering what the composer answers.
     @discardableResult
     public func sendSticker(_ id: String) async -> Bool {
-        await compose { peer, reply, account, thread, topic in
+        guard editing == nil else { return false }
+        return await compose { peer, reply, account, thread, topic in
             try await self.api.sendSticker(peer: peer, id: .string(id), replyTo: reply, threadRoot: thread, account: account,
                                            topicId: topic)
         }
@@ -2917,7 +2996,7 @@ public final class TGConversation: ObservableObject {
     /// the link's sheet, or on iOS 17); the format bar moves the cursor itself.
     @discardableResult
     public func format(_ style: String, start: Int, end: Int, argument: String = "", caret: Bool = true) -> Bool {
-        guard peer != nil, !editsSent else { return false }
+        guard peer != nil else { return false }
         let length = composerText.utf16.count
         let from = min(max(min(start, end), 0), length), to = min(max(max(start, end), 0), length)
         if style == "clear" {
@@ -3183,6 +3262,7 @@ public final class TGConversation: ObservableObject {
         case "history":
             // A topic's messages, or a post's comments, never come this way: `history` is the chat's own.
             guard threadRoot == nil else { return true }
+            historyReady = data["messages"]?.array != nil
             let fresh = Self.ordered(TGMessage.list(data["messages"]))
             adoptUnread(data)
             retranslate(fresh)

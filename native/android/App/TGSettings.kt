@@ -183,6 +183,7 @@ sealed class TGSettingsSheet {
     data object Folders : TGSettingsSheet()
 
     data object News : TGSettingsSheet()
+    data object TabOrder : TGSettingsSheet()
 
     /** 4.3 (punto 21): a chat or person to add as an exception, with a search field. 5.1: cancelling it shows [back]
      *  again (the privacy form with the changes not saved yet, which were lost before), or nothing. */
@@ -240,8 +241,10 @@ private val PRESENTATION_DEFAULTS: Map<String, Any> = mapOf(
     "name_font_size" to 0, "preview_font_size" to 0, "metadata_font_size" to 0, "message_line_height" to 0,
     "message_gap" to 0, "message_padding_x" to 0, "message_padding_y" to 0, "button_height" to 44, "preview_lines" to 2,
     "bubble_alignment" to "direction", "list_avatars" to true, "list_times" to true, "list_badges" to true, "compact_list" to false,
-    "list_size" to 100, "margin_bands" to "none",
+    "list_size" to 100, "list_avatar_size" to 100, "archive_row" to true, "margin_bands" to "none",
     "classic_chat_search" to false,
+    "top_gradient" to false, "pinned_background" to false, "telegram_blur" to false, "peer_colors" to true,
+    "tab_style" to "current", "tab_search" to false, "tab_labels" to true, "tab_order" to "",
 )
 
 // 5.1: compiled once; the search built two of them for every row of every section on each keystroke.
@@ -388,7 +391,9 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
     internal fun look(key: String): Any? = mutable.value.look.opt(key)?.takeIf { it != JSONObject.NULL }
 
     private val presentation: JSONObject get() = mutable.value.look.optJSONObject("presentation") ?: JSONObject()
-    private fun shown(key: String): Any = presentation.opt(key)?.takeIf { it != JSONObject.NULL } ?: PRESENTATION_DEFAULTS.getValue(key)
+    // Compose asks for these rows before the first appearance reply, and again while searching.
+    // Older files can omit any new key. Never throw while a control is looking up its initial value.
+    private fun shown(key: String): Any? = presentation.opt(key)?.takeIf { it != JSONObject.NULL } ?: PRESENTATION_DEFAULTS[key]
 
     private fun toggle(key: String, label: String, note: String = "") = TGSettingRow.Toggle("s:$key", t(label), bool(key, key in ON_BY_DEFAULT), note)
 
@@ -443,7 +448,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
     /** «Composición de la interfaz» (presentation.js settings), group by group. */
     private fun composition(): List<TGSettingSection> {
         val choose = { key: String, label: String, values: List<Pair<String, String>> ->
-            TGSettingRow.Choice("p:$key", t(label), shown(key).toString(), values.map { TGSettingOption(it.first, t(it.second)) })
+            TGSettingRow.Choice("p:$key", t(label), shown(key)?.toString() ?: values.firstOrNull()?.first.orEmpty(), values.map { TGSettingOption(it.first, t(it.second)) })
         }
         val number = { key: String, label: String, min: Int, max: Int, nonzeroMin: Int ->
             // 5.1.1: a size of the first 5.1.1 builds, stored by name, is shown as its percentage until it is moved.
@@ -451,7 +456,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
                 .getOrDefault(shown(key) as? String ?: "", 100) else if (key == "list_avatar_size") 100 else 0
             TGSettingRow.Number("p:$key", t(label), (shown(key) as? kotlin.Number)?.toInt() ?: unset, min, max, nonzeroMin = nonzeroMin)
         }
-        val toggle = { key: String, label: String -> TGSettingRow.Toggle("p:$key", t(label), shown(key) != false) }
+        val toggle = { key: String, label: String -> TGSettingRow.Toggle("p:$key", t(label), shown(key) as? Boolean ?: false) }
         val colour = { key: String, label: String, fallback: String ->
             TGSettingRow.Colour("p:$key", t(label), (presentation.opt(key) as? String).orEmpty(), fallback)
         }
@@ -469,7 +474,12 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             TGSettingSection(t("Navegación y controles"), listOf(
                 choose("controls", "Estilo de controles", listOf("brackets" to "Entre corchetes", "plain" to "Sin corchetes", "icons" to "Iconos")),
                 choose("navigation", "Navegación", listOf("menu" to "Menú", "tabs" to "Pestañas inferiores")),
-                TGSettingRow.Field("p:list_title", t("Título de la lista de chats"), shown("list_title").toString(),
+                TGSettingRow.Button("a:tab_order", t("Tab order"), ""),
+                choose("tab_style", "Bottom bar style", listOf("current" to "Default", "telegram" to "Telegram", "custom" to "Custom")),
+                toggle("tab_search", "Search bubble"),
+                toggle("tab_labels", "Show tab labels"),
+                colour("tab_color", "Tab color", "strong"),
+                TGSettingRow.Field("p:list_title", t("Título de la lista de chats"), (shown("list_title") as? String).orEmpty(),
                     text("app_display_name").ifEmpty { "TeleGraph" }, 80),
                 choose("primary_action", "Acción de cabecera", listOf("menu" to "Menú", "compose" to "Nuevo chat")),
                 choose("header_alignment", "Alineación de cabecera", listOf("left" to "Izquierda", "center" to "Centrada")),
@@ -491,6 +501,10 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
                 toggle("list_badges", "Contadores en la lista de chats"),
                 // 5.1.1 (2): the «Archivados» row over the list (it can also be hidden from its own menu).
                 toggle("archive_row", "Archived chats in the chat list"),
+                toggle("pinned_background", "Gray background for pinned chats"),
+                toggle("top_gradient", "Top gradient"),
+                toggle("telegram_blur", "Telegram blur"),
+                toggle("peer_colors", "Show peer colors"),
             )),
             TGSettingSection(t("Mensajes y burbujas"), listOf(
                 choose("bubble_alignment", "Alineación de burbujas", listOf("direction" to "Según remitente", "start" to "Todas al inicio",
@@ -817,6 +831,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             "a:default_reaction" -> reactions()
             "a:chat_folders" -> show(TGSettingsSheet.Folders)
             "a:news" -> show(TGSettingsSheet.News)
+            "a:tab_order" -> show(TGSettingsSheet.TabOrder)
             "a:check_notifications" -> checkNotifications()
             "a:notification_history" -> history("notifications")
             "a:download_history" -> history("downloads")

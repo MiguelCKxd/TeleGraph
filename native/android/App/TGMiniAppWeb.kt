@@ -43,9 +43,8 @@ private class TGMiniNavigation(private val page: TGMiniPage) : WebViewClient() {
     var gone = false
     /** 5.1: this load failed (Chromium's error page is showing): its «finished» is not the app being ready. */
     private var failedLoad = false
-    /** 5.1: a failed load is tried once more before «Mini app unavailable.»; a network switch or a moment
-     *  without connection used to need closing the app and opening it again. Reset once a page loads. */
-    private var retried = false
+    /** Reset once a page loads. */
+    private var attempts = 0
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val raw = request.url.toString()
@@ -85,20 +84,34 @@ private class TGMiniNavigation(private val page: TGMiniPage) : WebViewClient() {
     override fun onPageFinished(view: WebView, url: String) {
         if (failedLoad) return
         if (view === page.view && page.apps.active(page) && TGMiniAppPolicy.origin(url) == page.origin) {
-            retried = false
+            attempts = 0
             page.ready()
         }
     }
 
     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
         if (!request.isForMainFrame || view !== page.view || !page.apps.active(page)) return
+        retryLaunch(view, request, error.errorCode in setOf(ERROR_CONNECT, ERROR_HOST_LOOKUP, ERROR_TIMEOUT, ERROR_IO))
+    }
+
+    override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, error: WebResourceResponse) {
+        if (!request.isForMainFrame || !page.firstLoad || view !== page.view || !page.apps.active(page)) return
+        retryLaunch(view, request, error.statusCode in setOf(408, 502, 503, 504))
+    }
+
+    // Only the idempotent first GET may be repeated. Never replay a form, payment, TLS failure or 429.
+    private fun retryLaunch(view: WebView, request: WebResourceRequest, temporary: Boolean) {
+        if (failedLoad) return
         failedLoad = true
-        if (retried) { page.apps.fail(); return }
-        retried = true
-        page.loading = true
+        if (!temporary || request.method != "GET" || !page.firstLoad || attempts >= 2) {
+            page.apps.fail()
+            return
+        }
+        page.resetControls()
+        val attempt = ++attempts
         view.postDelayed({
-            if (!gone && view === page.view && page.apps.active(page)) view.reload()
-        }, 900L)
+            if (!gone && failedLoad && attempt == attempts && view === page.view && page.apps.active(page)) view.reload()
+        }, if (attempt == 1) 900L else 2_500L)
     }
 
     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -151,20 +164,20 @@ internal fun TGMiniPage.listen(web: WebView) {
     runCatching { WebViewCompat.removeWebMessageListener(web, "TeleGraph") }
     script?.remove()
     val origins = setOf(origin)
-    WebViewCompat.addWebMessageListener(web, "TeleGraph", origins) { sender, message, sourceOrigin, main, _ ->
+    WebViewCompat.addWebMessageListener(web, "TeleGraph", origins) { sender, message, sourceOrigin, main, proxy ->
         if (main && sender === view && TGMiniAppPolicy.origin(sourceOrigin.toString()) == origin &&
             message.type == WebMessageCompat.TYPE_STRING && apps.active(this)) {
-            message.data?.let(TGMiniEvent::read)?.let(::receive)
+            message.data?.let { document.accept(proxy, it) }?.let(::receive)
         }
     }
-    script = WebViewCompat.addDocumentStartJavaScript(web, bridge, origins)
+    script = WebViewCompat.addDocumentStartJavaScript(web, TGMiniDocument.bootstrap + "\n" + bridge, origins)
 }
 
 @Composable
 internal fun TGMiniBrowser(page: TGMiniPage, modifier: Modifier) {
     val context = LocalContext.current
     val owner = LocalView.current.findViewTreeLifecycleOwner()
-    var browser by remember(page, context) { mutableStateOf<WebView?>(null) }
+    var browser by remember(page, context, owner) { mutableStateOf<WebView?>(null) }
     DisposableEffect(page, context, owner) {
         val navigation = TGMiniNavigation(page)
         val web = runCatching { WebView(context) }.getOrNull()
@@ -184,7 +197,11 @@ internal fun TGMiniBrowser(page: TGMiniPage, modifier: Modifier) {
         }
         onDispose {
             owner?.lifecycle?.removeObserver(observer)
-            page.view = null
+            if (page.view === web) {
+                page.resetControls()
+                page.script = null
+                page.view = null
+            }
             if (web != null) {
                 if (!navigation.gone) web.stopLoading()
                 web.destroy()

@@ -68,6 +68,27 @@ precondition(!TGMiniLinks.matches(origin, scheme: "https", host: "example.com", 
 precondition(!TGMiniLinks.matches(origin, scheme: "https", host: "mini.example.com", port: 444))
 let main = TGMiniEvent(#"{"eventType":"web_app_setup_main_button","eventData":{"text":"Comprar","is_visible":true}}"#)
 precondition(main?.data["text"]?.string == "Comprar" && main?.data["is_visible"]?.bool == true)
+var buttons = TGMiniButtons()
+let blank = TGMiniButtons()
+precondition(buttons.main == nil && buttons.secondary == nil)
+let hideMain = TGMiniEvent(#"{"eventType":"web_app_setup_main_button","eventData":{"is_visible":false,"text":"Continue"}}"#)!
+let hideSecondary = TGMiniEvent(#"{"eventType":"web_app_setup_secondary_button","eventData":{"is_visible":false,"text":"Cancel"}}"#)!
+buttons.receive(hideMain)
+buttons.receive(hideSecondary)
+precondition(buttons == blank)
+buttons.receive(main!)
+buttons.receive(TGMiniEvent(#"{"eventType":"web_app_setup_secondary_button","eventData":{"is_visible":true,"text":"  Aplazar "}}"#)!)
+precondition(buttons.main?["text"]?.string == "Comprar" && buttons.secondary?["text"]?.string == "Aplazar")
+buttons.receive(hideMain)
+precondition(buttons.main == nil && buttons.secondary != nil)
+buttons.receive(hideSecondary)
+precondition(buttons == blank)
+for payload in [#"{}"#, #"{"is_visible":null}"#, #"{"is_visible":"false","text":"Continue"}"#,
+                #"{"text":"Continue"}"#, #"{"is_visible":true,"text":"  "}"#, #"{"is_visible":true,"text":"\u200b"}"#] {
+    buttons.receive(main!)
+    buttons.receive(TGMiniEvent(#"{"eventType":"web_app_setup_main_button","eventData":\#(payload)}"#)!)
+    precondition(buttons == blank)
+}
 precondition(TGMiniEvent(#"{"eventType":"web_app_ready"}"#)?.type == "web_app_ready")
 precondition(TGMiniEvent(#"{"eventType":"web_app_open_link","eventData":"wrong"}"#) == nil)
 precondition(TGMiniEvent(["eventType":"web_app_ready"]) == nil)

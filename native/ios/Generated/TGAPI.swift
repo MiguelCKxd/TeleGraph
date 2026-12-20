@@ -31,6 +31,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case autoSave = "auto_save"
     case block = "block"
     case botButton = "bot_button"
+    case businessIntro = "business_intro"
     case cacheSize = "cache_size"
     case callAction = "call_action"
     case callFrames = "call_frames"
@@ -129,6 +130,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case frequentPeers = "frequent_peers"
     case galleryOrigin = "gallery_origin"
     case globalPrivacy = "global_privacy"
+    case greeting = "greeting"
     case groupCallAction = "group_call_action"
     case groupCallDetails = "group_call_details"
     case groupCallFrames = "group_call_frames"
@@ -164,6 +166,8 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case memberRestrict = "member_restrict"
     case members = "members"
     case membersAdd = "members_add"
+    case messageEffect = "message_effect"
+    case messagePacks = "message_packs"
     case messageReadDetails = "message_read_details"
     case miniAppMenu = "mini_app_menu"
     case miniAppOpen = "mini_app_open"
@@ -213,6 +217,8 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case premiumSettings = "premium_settings"
     case privacyRules = "privacy_rules"
     case profile = "profile"
+    case profileMusicIds = "profile_music_ids"
+    case profileMusicSave = "profile_music_save"
     case profilePhotos = "profile_photos"
     case profileTab = "profile_tab"
     case publishStory = "publish_story"
@@ -582,6 +588,16 @@ public extension TGClient {
         params["column"] = column
         params["signature"] = signature
         return try await call("bot_button", params)
+    }
+    /// Set the introduction for empty chats. An entirely empty selection restores the default.
+    @discardableResult
+    func businessIntro(account: JSONValue, title: JSONValue? = nil, description: JSONValue? = nil, sticker: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        if let title { params["title"] = title }
+        if let description { params["description"] = description }
+        if let sticker { params["sticker"] = sticker }
+        return try await call("business_intro", params)
     }
     @discardableResult
     func cacheSize() async throws -> JSONValue {
@@ -1352,6 +1368,14 @@ public extension TGClient {
         params["changes"] = changes
         return try await call("global_privacy", params)
     }
+    /// Introduction for a confirmed empty private chat. A Business intro takes precedence.
+    @discardableResult
+    func greeting(account: JSONValue, peer: JSONValue) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["peer"] = peer
+        return try await call("greeting", params)
+    }
     @discardableResult
     func groupCallAction(action: JSONValue, peer: JSONValue? = nil, token: JSONValue? = nil, video: JSONValue? = nil, value: JSONValue? = nil, user: JSONValue? = nil, title: JSONValue? = nil, message: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
@@ -1590,6 +1614,21 @@ public extension TGClient {
         if let account { params["account"] = account }
         return try await call("members_add", params)
     }
+    /// Effect document for a single emoji or a Premium sticker.
+    @discardableResult
+    func messageEffect(emoji: JSONValue? = nil, sticker: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        if let emoji { params["emoji"] = emoji }
+        if let sticker { params["sticker"] = sticker }
+        return try await call("message_effect", params)
+    }
+    /// Sticker sets used in this message, in first appearance order.
+    @discardableResult
+    func messagePacks(ids: JSONValue) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["ids"] = ids
+        return try await call("message_packs", params)
+    }
     @discardableResult
     func messageReadDetails(account: JSONValue, peer: JSONValue, id: JSONValue, group: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
@@ -1609,7 +1648,7 @@ public extension TGClient {
     }
     /// Launch from a Telegram link, the current bot menu or an exact, revalidated message button.
     @discardableResult
-    func miniAppOpen(account: JSONValue, platform: JSONValue, theme: JSONValue, peer: JSONValue? = nil, link: JSONValue? = nil, id: JSONValue? = nil, row: JSONValue? = nil, column: JSONValue? = nil, signature: JSONValue? = nil) async throws -> JSONValue {
+    func miniAppOpen(account: JSONValue, platform: JSONValue, theme: JSONValue, peer: JSONValue? = nil, link: JSONValue? = nil, id: JSONValue? = nil, row: JSONValue? = nil, column: JSONValue? = nil, signature: JSONValue? = nil, main: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
         params["account"] = account
         params["platform"] = platform
@@ -1620,6 +1659,7 @@ public extension TGClient {
         if let row { params["row"] = row }
         if let column { params["column"] = column }
         if let signature { params["signature"] = signature }
+        if let main { params["main"] = main }
         return try await call("mini_app_open", params)
     }
     /// Refresh a WebView query, end its session or deliver a simple keyboard's single response.
@@ -1979,6 +2019,23 @@ public extension TGClient {
         var params: [String: JSONValue] = [:]
         params["peer"] = peer
         return try await call("profile", params)
+    }
+    /// IDs in the current user's own playlist, for Add/Remove controls.
+    @discardableResult
+    func profileMusicIds(account: JSONValue) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        return try await call("profile_music_ids", params)
+    }
+    /// Add a song from a playlist or an accessible audio message, or remove it from this profile.
+    @discardableResult
+    func profileMusicSave(account: JSONValue, id: JSONValue, remove: JSONValue? = nil, peer: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["id"] = id
+        if let remove { params["remove"] = remove }
+        if let peer { params["peer"] = peer }
+        return try await call("profile_music_save", params)
     }
     @discardableResult
     func profilePhotos(peer: JSONValue, account: JSONValue, offset: JSONValue? = nil) async throws -> JSONValue {

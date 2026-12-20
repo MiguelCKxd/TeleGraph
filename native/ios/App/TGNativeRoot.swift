@@ -5,12 +5,12 @@ import UIKit
 
 @available(iOS 17.0, *)
 @MainActor
-private final class TGSystemChatController: UIHostingController<TGSystemChatScene> {
+private final class TGSystemChatController: UIHostingController<TGHostedScene<TGSystemChatScene>> {
     let store: TGStore
 
     init(store: TGStore, peer: Int64, account: String) {
         self.store = store
-        super.init(rootView: TGSystemChatScene(store: store, peer: peer, account: account))
+        super.init(rootView: TGHostedScene(content: TGSystemChatScene(store: store, peer: peer, account: account)))
     }
 
     @available(*, unavailable)
@@ -48,7 +48,7 @@ public final class TGNativeRoot: NSObject {
         guard #available(iOS 17.0, *) else { return false }
         detach(from: window)
         let model = TGStore(client: TGClient(port: port, token: token))
-        let controller = UIHostingController(rootView: TGRootView(store: model))
+        let controller = UIHostingController(rootView: TGHostedScene(content: TGRootView(store: model)))
         controller.view.backgroundColor = .clear
         previous = window.rootViewController
         host = controller
@@ -104,4 +104,102 @@ public final class TGNativeRoot: NSObject {
     }
 
     @MainActor @objc public static var attached: Bool { host != nil }
+}
+
+/// UIKit can leave the SwiftUI environment at its default background phase when the
+/// hosting controller is installed after launch. Each controller follows only its own
+/// window scene. No global «active window», polling or debounce across iPad/Mac windows.
+@available(iOS 17.0, *)
+private struct TGHostedScene<Content: View>: View {
+    let content: Content
+    @State private var phase: ScenePhase = .background
+
+    var body: some View {
+        content.environment(\.scenePhase, phase)
+            .background {
+                TGSceneProbe(phase: $phase)
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGSceneProbe: UIViewRepresentable {
+    @Binding var phase: ScenePhase
+
+    final class Probe: UIView {
+        var changed: ((ScenePhase) -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            let center = NotificationCenter.default
+            center.removeObserver(self)
+            if let scene = window?.windowScene {
+                let names = [UIScene.didActivateNotification, UIScene.willDeactivateNotification,
+                             UIScene.willEnterForegroundNotification, UIScene.didEnterBackgroundNotification,
+                             UIScene.didDisconnectNotification]
+                for name in names {
+                    center.addObserver(self, selector: #selector(update(_:)), name: name, object: scene)
+                }
+            } else if window != nil {
+                // Older application-delegate hosts without a UIScene.
+                let names = [UIApplication.didBecomeActiveNotification, UIApplication.willResignActiveNotification,
+                             UIApplication.willEnterForegroundNotification, UIApplication.didEnterBackgroundNotification]
+                for name in names {
+                    center.addObserver(self, selector: #selector(update(_:)), name: name, object: UIApplication.shared)
+                }
+            }
+            // Only initial attachment is deferred out of SwiftUI's update pass. Every subsequent
+            // lifecycle notification is applied immediately, including the background transition.
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.changed?(self.current)
+            }
+        }
+
+        private var current: ScenePhase {
+            guard let window else { return .background }
+            if let scene = window.windowScene {
+                switch scene.activationState {
+                case .foregroundActive: return .active
+                case .foregroundInactive: return .inactive
+                default: return .background
+                }
+            }
+            switch UIApplication.shared.applicationState {
+            case .active: return .active
+            case .inactive: return .inactive
+            default: return .background
+            }
+        }
+
+        @objc private func update(_ note: Notification) {
+            switch note.name {
+            case UIScene.didActivateNotification, UIApplication.didBecomeActiveNotification:
+                changed?(.active)
+            case UIScene.willDeactivateNotification, UIApplication.willResignActiveNotification,
+                 UIScene.willEnterForegroundNotification, UIApplication.willEnterForegroundNotification:
+                changed?(.inactive)
+            default:
+                changed?(.background)
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ uiView: Probe, context: Context) {
+        uiView.changed = { value in if phase != value { phase = value } }
+    }
+
+    static func dismantleUIView(_ uiView: Probe, coordinator: ()) {
+        NotificationCenter.default.removeObserver(uiView)
+        uiView.changed = nil
+    }
 }

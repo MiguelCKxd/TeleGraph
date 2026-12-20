@@ -219,7 +219,7 @@
    "emitted_in": [
     "tg_ascii_mobile/peer_style.py"
    ],
-   "handled_by_web": false,
+   "handled_by_web": true,
    "type": "peer_palettes"
   },
   {
@@ -756,6 +756,34 @@
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.profile_content.ProfileContent",
+   "name": "business_intro",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "title",
+     "required": false
+    },
+    {
+     "default": "",
+     "name": "description",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "sticker",
+     "required": false
+    }
+   ],
+   "summary": "Set the introduction for empty chats. An entirely empty selection restores the default.",
    "while_locked": false
   },
   {
@@ -2701,6 +2729,23 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.profile_content.ProfileContent",
+   "name": "greeting",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    }
+   ],
+   "summary": "Introduction for a confirmed empty private chat. A Business intro takes precedence.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
    "name": "group_call_action",
    "parameters": [
@@ -3288,6 +3333,38 @@
   {
    "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "message_effect",
+   "parameters": [
+    {
+     "default": "",
+     "name": "emoji",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "sticker",
+     "required": false
+    }
+   ],
+   "summary": "Effect document for a single emoji or a Premium sticker.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "message_packs",
+   "parameters": [
+    {
+     "name": "ids",
+     "required": true
+    }
+   ],
+   "summary": "Sticker sets used in this message, in first appearance order.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
    "name": "message_read_details",
    "parameters": [
     {
@@ -3373,6 +3450,11 @@
     {
      "default": null,
      "name": "signature",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "main",
      "required": false
     }
    ],
@@ -4234,6 +4316,46 @@
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.profile_content.ProfileContent",
+   "name": "profile_music_ids",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "IDs in the current user's own playlist, for Add/Remove controls.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.profile_content.ProfileContent",
+   "name": "profile_music_save",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "remove",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "peer",
+     "required": false
+    }
+   ],
+   "summary": "Add a song from a playlist or an accessible audio message, or remove it from this profile.",
    "while_locked": false
   },
   {
@@ -7343,6 +7465,14 @@
     "quality",
     "stream",
     "thumb"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/profile-music",
+   "query": [
+    "account",
+    "id"
    ]
   },
   {

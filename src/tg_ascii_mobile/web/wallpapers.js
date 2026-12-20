@@ -116,11 +116,18 @@ function editWallpaper(chat, request, record) {
   const colors = (record.colors?.length ? record.colors : ['#d6e2d1']).map(value => h('input', {type:'color', value}));
   const colorList = h('div', {class: 'wallpaper-colors'});
   const redraw = () => colorList.replaceChildren(...colors,
-    colors.length < 4 ? button('+', () => { colors.push(h('input', {type:'color',value:'#79a9ba'})); redraw(); }) : '',
-    colors.length > 1 ? button('−', () => { colors.pop(); redraw(); }) : '');
+    colors.length < 4 ? button('+', () => { colors.push(h('input', {type:'color',value:'#79a9ba'})); redraw(); if (record.pattern) showPreview(); }) : '',
+    colors.length > 1 ? button('−', () => { colors.pop(); redraw(); if (record.pattern) showPreview(); }) : '');
   redraw();
   const angle = h('input', {type:'range', min:0, max:315, step:45, value:record.rotation || 0});
   const intensity = h('input', {type:'range', min:-100, max:100, value:record.intensity ?? 50});
+  const [silhouetteRow, silhouettes] = check(t('Colored silhouettes'), Number(intensity.value) < 0);
+  silhouettes.onchange = () => {
+    const current = Number(intensity.value);
+    intensity.value = (silhouettes.checked ? -1 : 1) * (Math.abs(current) || 50);
+    intensity.dispatchEvent(new Event('change'));
+  };
+  intensity.oninput = () => { silhouettes.checked = Number(intensity.value) < 0; };
   const [moveRow, motion] = check(t('Motion'), !!record.motion);
   const [blurRow, blur] = check(t('Blur'), !!record.blur);
   const sync = h('select', {}, h('option', {value:''}, t('Only on this device')),
@@ -133,15 +140,17 @@ function editWallpaper(chat, request, record) {
     ...(record.pattern ? {intensity:Number(intensity.value)} : {})});
   const preview = h('img', {class:'wallpaper-preview', alt:t('Preview'), hidden:true});
   let busy = false, panel;
+  let serial = 0;
   const showPreview = async () => {
+    const requestId = ++serial;
     const result = await attempt(() => api('apply_chat_wallpaper', {...request, options:options(), preview:true}));
-    if (result && panel?.isConnected && revision === state.accountRevision) {
+    if (result && requestId === serial && panel?.isConnected && revision === state.accountRevision) {
       preview.src = wallpaperUrl(result.file, true); preview.hidden = false;
     }
   };
   formSheet(t('Preview and edit'), [preview,
     editableColors ? colorList : null, editableColors ? labelled(t('Rotation'),angle) : null,
-    record.pattern ? labelled(t('Intensity'),intensity) : null,
+    record.pattern ? silhouetteRow : null, record.pattern ? labelled(t('Intensity'),intensity) : null,
     moveRow, !(request.source === 'fill' || record.pattern) ? blurRow : null,
     labelled(t('Apply to'),sync), button(t('Preview'),showPreview)].filter(Boolean), t('Apply'), async () => {
       if (busy || revision !== state.accountRevision) return false;
@@ -153,6 +162,11 @@ function editWallpaper(chat, request, record) {
       } catch (error) { toast(error.message,'error'); busy = false; return false; }
     });
   panel = currentSheetPanel;
+  if (record.pattern) {
+    intensity.onchange = showPreview;
+    colorList.onchange = showPreview;
+    angle.onchange = showPreview;
+  }
   panel.onDismiss = () => {
     if (!busy && request.key) api('discard_files', {keys:[request.key]}).catch(()=>{});
   };

@@ -13,7 +13,7 @@ extension TGPeerStyle {
         return [Color(hex: (dark ? Self.night : Self.day)[color % Self.day.count])]
     }
 
-    func nameColor(dark: Bool) -> Color? { nameColors(dark: dark).first }
+    func nameColor(dark: Bool, enabled: Bool = true) -> Color? { enabled ? nameColors(dark: dark).first : nil }
 
     func profileColors(dark: Bool, fallback: [Color] = []) -> [Color] {
         let palette = dark && !profileDark.isEmpty ? profileDark : profileLight

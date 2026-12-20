@@ -577,7 +577,7 @@ struct TGComposerPreview: View {
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
-        if !conversation.editsSent, !conversation.composerFormats.isEmpty, !store.asciiText {
+        if !conversation.composerFormats.isEmpty, !store.asciiText {
             HStack(alignment: .top, spacing: 6) {
                 Image(systemName: "textformat").font(.caption).foregroundStyle(theme.muted).accessibilityHidden(true)
                 TGRichTextView(store: store, conversation: conversation, text: conversation.composerText,
@@ -619,7 +619,7 @@ struct TGFormatBar: View {
     ]
 
     private var visible: Bool {
-        guard !conversation.editsSent, !store.asciiText else { return false }
+        guard !store.asciiText else { return false }
         if let choice { return !choice.collapsed || !conversation.composerFormats.isEmpty }
         return focused && !conversation.composerText.isEmpty || !conversation.composerFormats.isEmpty
     }
@@ -968,7 +968,7 @@ struct TGChatSearchSheet: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack {
                                         Text(message.out ? store.t("Tú") : message.sender).font(theme.font(.subheadline, bold: true))
-                                            .foregroundStyle(message.peerStyle.nameColor(dark: theme.dark) ?? theme.strong).lineLimit(1)
+                                            .foregroundStyle(message.peerStyle.nameColor(dark: theme.dark, enabled: theme.presentation.peerColors) ?? theme.strong).lineLimit(1)
                                         Spacer()
                                         Text(message.date.map { Date(timeIntervalSince1970: $0).formatted(date: .numeric, time: .shortened) }
                                              ?? message.time)
@@ -1010,14 +1010,14 @@ private struct TGPeerBlock<Content: View>: View {
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
-        let colors = style.nameColors(dark: theme.dark)
+        let colors = theme.presentation.peerColors ? style.nameColors(dark: theme.dark) : []
         let accent = colors.first ?? fallback
         content(accent)
             .padding(.leading, 10).padding(.trailing, 7).padding(.vertical, modern ? 4 : 3)
             .background {
                 if panel { theme.panel }
                 accent.opacity(0.10)
-                if let icon = style.icon { TGPeerPattern(store: store, icon: icon, color: accent) }
+                if theme.presentation.peerColors, let icon = style.icon { TGPeerPattern(store: store, icon: icon, color: accent) }
             }
             .overlay(alignment: .leading) {
                 TGPeerStripe(colors: colors.isEmpty ? [fallback] : colors).frame(width: 3)
@@ -1088,7 +1088,7 @@ struct TGReplyTarget: View {
     var body: some View {
         let style = editing ? TGPeerStyle() : store.peerPalette.apply(target.authorStyle(in: chat))
         let who = editing ? store.t("Editando mensaje") : target.who(store, chat)
-        let photo = !editing && target.album != nil && target.visual
+        let photo = (editing || target.album != nil) && target.visual
         let quote = photo ? store.t(target.mediaLabel ?? "Foto") + " × 1" : target.quote(store)
         let emoji = photo ? [] : target.emoji
         TGPeerBlock(store: store, style: style, fallback: theme.strong, modern: modern) { accent in

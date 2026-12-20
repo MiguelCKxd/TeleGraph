@@ -150,7 +150,7 @@ data class State(val account: String? = "a", val peer: Long? = 10L, val editing:
     val composerText: String = "original", val composerEmoji: List<TGDraftEmoji> = emptyList(),
     val composerFormats: List<TGDraftFormat> = emptyList(), val composerRevision: Int = 0, val composerFocus: Int = 0,
     val composerCaret: Pair<Int, Int>? = null, val reply: Int = 66, val canWrite: Boolean = true,
-    val canSubmit: Boolean = true, val scheduledEditing: Long? = null, val attachments: List<String> = emptyList(),
+    val canSubmit: Boolean = true, val savingEdit: Boolean = false, val scheduledEditing: Long? = null, val attachments: List<String> = emptyList(),
     val threadRoot: Long? = null, val replyTo: Long? = 66L, val preview: Boolean = false,
     val photoQuality: String = "sd", val photoCaptions: Map<String, String> = emptyMap())
 class Conversation {
@@ -330,6 +330,14 @@ fun main() {
         model.mutable.value = draft
         check(!apply())
     }
+    val editing = Conversation()
+    editing.mutable.value = current.copy(editing = 42)
+    val captionInput = checkNotNull(editing.composeInput(chat))
+    editing.mutable.value = editing.mutable.value.copy(savingEdit = true)
+    check(!editing.applyAIWriter(chat, captionInput, result.text, result.emoji, result.formats))
+    editing.mutable.value = editing.mutable.value.copy(savingEdit = false)
+    check(editing.applyAIWriter(chat, captionInput, result.text, result.emoji, result.formats))
+    check(editing.mutable.value.editing == 42L && editing.sends == 0)
     model.mutable.value = current
     model.typed = "newer keystroke"
     check(!apply() && model.mutable.value.composerText == "newer keystroke" && model.saves == 0)

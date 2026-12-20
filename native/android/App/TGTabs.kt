@@ -69,6 +69,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -104,6 +105,9 @@ enum class TGTab(
     Chats("Chats"), Contacts("Contactos"), Calls("Calls"), Stories("Stories"), News("Noticias"), Settings("Ajustes");
 
     companion object {
+        fun ordered(keys: String): List<TGTab> = if (keys.isBlank()) emptyList() else
+            keys.split(',').mapNotNull { key -> entries.firstOrNull { it.name.equals(key, ignoreCase = true) } }.distinct()
+
         /** The tabs [store] offers, in Telegram's order with Settings last; none when the option is off. */
         fun shown(store: TGStore, theme: TGTheme): List<TGTab> = if (!theme.tabBar) emptyList() else buildList {
             add(Chats)
@@ -112,6 +116,9 @@ enum class TGTab(
             if ("stories" !in store.state.value.featuresOff) add(Stories)
             add(News)
             add(Settings)
+        }.let { available ->
+            val custom = ordered(theme.presentation.tabOrder)
+            if (custom.isEmpty()) available else custom.filter { it in available }
         }.filter { it.name !in TGHiddenTabs.names }.let { tabs ->
             // A single tab has no bar. Keep its destination available from the list's menu.
             if (tabs.size == 1 && Chats !in tabs) emptyList() else tabs
@@ -303,7 +310,14 @@ private fun TGTabItems(store: TGStore, tab: TGTab, choose: (TGTab) -> Unit, chos
 @Composable
 fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, modern: Boolean,
              modifier: Modifier = Modifier, choose: (TGTab) -> Unit) {
-    val theme = LocalTGTheme.current
+    val base = LocalTGTheme.current
+    val look = base.presentation
+    val tint = when (look.tabStyle) {
+        "telegram" -> if (base.dark) Color(0xFF3C99FF) else Color(0xFF007AFF)
+        "custom" -> look.tabColor ?: base.strong
+        else -> base.strong
+    }
+    val theme = if (tint == base.strong) base else base.copy(strong = tgReadable(tint, base.panel))
     val haptic = LocalHapticFeedback.current
     val tap: (TGTab) -> Unit = {
         if (theme.haptics) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -349,7 +363,7 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
         Row(
             Modifier
                 .fillMaxWidth()
-                .tgGlass(theme, shape, LocalTGGlassBackdrop.current)
+                .tgGlass(theme, shape, LocalTGGlassBackdrop.current, clear = theme.transparent || look.tabStyle == "telegram")
                 .padding(4.dp)
                 .onSizeChanged { width = it.width; height = it.height }
                 // 5.1: restarted with the chosen tab too: it kept the one chosen when it began, so after a tap on another
@@ -441,6 +455,7 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                         .clickable(remember { MutableInteractionSource() }, null, role = Role.Tab) { tap(tab) }
                         .semantics(mergeDescendants = true) {
                             this.selected = selected
+                            if (!look.tabLabels) contentDescription = store.t(tab.label)
                             count(tab)?.let { stateDescription = it }
                             // 5.0.1: TalkBack reaches the tab's menu (the bar's hold is a pointer gesture it can't make).
                             onLongClick(store.t("More options")) { hold(tab); true }
@@ -467,7 +482,7 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                                     .padding(horizontal = 4.dp), maxLines = 1)
                         }
                     }
-                    Text(store.t(tab.label), style = theme.style(TGTextStyle.CAPTION, bold = true,
+                    if (look.tabLabels) Text(store.t(tab.label), style = theme.style(TGTextStyle.CAPTION, bold = true,
                         color = if (selected) theme.strong else theme.text).copy(fontSize = 10.sp),
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -535,7 +550,7 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                             }
                         }
                         Spacer(Modifier.size(5.dp))
-                        Text(store.t(tab.label), style = theme.small(0.68f, tint, bold = selected),
+                        if (look.tabLabels) Text(store.t(tab.label), style = theme.small(0.68f, tint, bold = selected),
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     TGTabMenu(store, tab, menu == tab, { menu = null }, choose, chosen, classic = true) { editing = true }
@@ -554,7 +569,7 @@ fun tgTabBarSpace(modern: Boolean, measured: Dp): Dp = maxOf(measured, tgTabBarH
 /** The bar at the bottom of [visible]'s box: it slides away with the first screen pushed, as Telegram's. */
 @Composable
 fun TGTabBarHost(store: TGStore, visible: Boolean, tabs: List<TGTab>, chosen: TGTab, unread: Int, modern: Boolean,
-                 onHeight: (Dp) -> Unit = {}, choose: (TGTab) -> Unit) {
+                 onHeight: (Dp) -> Unit = {}, search: () -> Unit = {}, choose: (TGTab) -> Unit) {
     val theme = LocalTGTheme.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     Box(androidx.compose.ui.Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
@@ -564,8 +579,18 @@ fun TGTabBarHost(store: TGStore, visible: Boolean, tabs: List<TGTab>, chosen: TG
             enter = androidx.compose.animation.slideInVertically(theme.spring()) { it } + androidx.compose.animation.fadeIn(theme.spring()),
             exit = androidx.compose.animation.slideOutVertically(theme.spring()) { it } + androidx.compose.animation.fadeOut(theme.spring()),
         ) {
-            TGTabBar(store, tabs, chosen, unread, modern,
-                androidx.compose.ui.Modifier.onSizeChanged { onHeight(with(density) { it.height.toDp() }) }, choose = choose)
+            Row(Modifier.fillMaxWidth().onSizeChanged { onHeight(with(density) { it.height.toDp() }) },
+                verticalAlignment = Alignment.CenterVertically) {
+                TGTabBar(store, tabs, chosen, unread, modern, Modifier.weight(1f), choose = choose)
+                if (theme.presentation.tabSearch) {
+                    val bubble = if (modern) Modifier.tgGlass(theme, CircleShape, LocalTGGlassBackdrop.current)
+                        else Modifier.background(theme.panel, theme.buttonShape)
+                    Box(Modifier.padding(end = 10.dp).size(52.dp).then(bubble).clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = search), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Search, store.t("Buscar"), tint = theme.text)
+                    }
+                }
+            }
         }
     }
 }

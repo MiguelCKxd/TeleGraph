@@ -691,7 +691,7 @@ private struct TGComposeAISheet: View {
                 row(store.t("Proofread")) { request = Request(mode: "proofread") }
                 row(store.t("Add emojis")) { request = Request(mode: "emojify") }
                 row(store.t("Translation")) { languages = true }
-                if input.editing == nil {
+                if !input.text.allSatisfy(\.isWhitespace) {
                     TGAIWriterLink(store: store, conversation: conversation, input: input, modern: modern, close: close)
                 }
             }

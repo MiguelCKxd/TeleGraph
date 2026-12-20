@@ -48,6 +48,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
@@ -645,6 +647,7 @@ private fun TGSettingsSheets(store: TGStore, settings: TGSettings, modern: Boole
             val close = { gone(); store.launch { settings.refreshPremium() }; Unit }
             Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) { TGProfileStyleScreen(store, modern, sheet.field, close) }
         }
+        TGSettingsSheet.TabOrder -> TGTabEditor(store, settings, gone)
         TGSettingsSheet.Folders -> key(sheet) { TGFoldersScreen(store, modern, gone) }
         TGSettingsSheet.News -> key(sheet) { TGNewsSettingsScreen(store, modern, gone) }
         is TGSettingsSheet.Pick -> key(sheet) {
@@ -1227,5 +1230,63 @@ private fun TGReactionNotifyForm(store: TGStore, model: TGNotifications, form: T
         TGComposeToggle(store.t("Preview"), preview, { preview = it }, modern)
         TGSettingRadio(store.t("Sound"), model.soundChoices(current.sound, form.ringtones), sound, { sound = it }, modern)
         TGComposeToggle(store.t("Contact joined Telegram"), contacts, { contacts = it }, modern)
+    }
+}
+
+/** One draft until Apply: an account switch or a failed save must not overwrite the old order. */
+@Composable
+private fun TGTabEditor(store: TGStore, settings: TGSettings, gone: () -> Unit) {
+    val theme = LocalTGTheme.current
+    val current = TGTab.ordered(theme.presentation.tabOrder).ifEmpty { TGTab.entries }
+    var order by remember(settings) { mutableStateOf(current.filter { it.name !in TGHiddenTabs.names }) }
+    var applying by remember(settings) { mutableStateOf(false) }
+    val close = { if (!applying) gone() }
+    fun move(index: Int, by: Int) {
+        if (index !in order.indices || index + by !in order.indices) return
+        order = order.toMutableList().apply { add(index + by, removeAt(index)) }
+    }
+    TGModernMaterial {
+        AlertDialog(onDismissRequest = close, containerColor = theme.panel,
+            title = { Text(store.t("Tab order"), style = theme.style(TGTextStyle.HEADLINE, bold = true)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    (order + TGTab.entries.filterNot { it in order }).forEach { tab -> key(tab) {
+                        val index = order.indexOf(tab)
+                        val active = index >= 0
+                        val label = store.t(tab.label)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(label, style = theme.style(TGTextStyle.BODY), modifier = Modifier.weight(1f))
+                            if (active) {
+                                IconButton({ move(index, -1) }, enabled = !applying && index > 0) {
+                                    Icon(androidx.compose.material.icons.Icons.Filled.KeyboardArrowUp, store.t("Move up") + " " + label)
+                                }
+                                IconButton({ move(index, 1) }, enabled = !applying && index < order.lastIndex) {
+                                    Icon(androidx.compose.material.icons.Icons.Filled.KeyboardArrowDown, store.t("Move down") + " " + label)
+                                }
+                            }
+                            Switch(active, { order = if (active) order - tab else order + tab }, enabled = !applying,
+                                modifier = Modifier.semantics { contentDescription = label })
+                        }
+                    } }
+                    TextButton({ order = TGTab.entries }, enabled = !applying) { Text(store.t("Restablecer")) }
+                }
+            },
+            dismissButton = { TextButton(close, enabled = !applying) { Text(store.t("Cancelar")) } },
+            confirmButton = {
+                TextButton({
+                    applying = true
+                    val value = if (order == TGTab.entries) "" else order.joinToString(",") { it.name.lowercase() }
+                    store.launch {
+                        try {
+                            if (settings.set("p:tab_order", value) && settings.current()) {
+                                TGHiddenTabs.set(emptySet())
+                                gone()
+                            }
+                        } finally { applying = false }
+                    }
+                }, enabled = !applying && (TGTab.Chats in order || TGTab.Settings in order)) {
+                    Text(store.t("Apply"))
+                }
+            })
     }
 }

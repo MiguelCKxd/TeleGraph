@@ -63,15 +63,16 @@ class DownloadTests(IsolatedAsyncioTestCase):
         self.assertNotIn(str(self.root), repr(self.manager.snapshot('a')))
 
     async def test_percentage_never_reaches_complete_before_atomic_result(self):
-        gate = asyncio.Event()
+        gate, reported = asyncio.Event(), asyncio.Event()
         async def transfer(media, path, *, progress, quality):
             progress(8, 8)
+            reported.set()
             await gate.wait()
             path.write_bytes(b'original')
             return path
         self.backend.download_media.side_effect = transfer
         result = self.start()
-        await asyncio.sleep(.01)
+        await asyncio.wait_for(reported.wait(), 2)
         self.assertEqual(self.manager.get(result['id'], 'a').snapshot()['percent'], 99)
         gate.set()
         self.assertEqual((await self.done(result)).snapshot()['percent'], 100)

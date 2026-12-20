@@ -175,7 +175,9 @@ class SystemTabBar(unittest.TestCase):
         wide = read(IOS / 'TGWide.swift')
         self.assertIn('TabView(selection: Binding(get: { router.tab }', wide)
         self.assertIn('Tab(value: tab) {', wide)
-        self.assertIn('.toolbar(barHidden || !router.atRoot ? .hidden : .visible, for: .tabBar)', wide)
+        # The Mac keeps its TabView when the separate search control takes over the bottom bar.
+        self.assertIn('private var systemTabs: Bool { systemHost && !store.listOptions.tabSearch }', wide)
+        self.assertIn('.toolbar(!systemTabs || barHidden || !router.atRoot ? .hidden : .visible, for: .tabBar)', wide)
         self.assertIn('if #available(iOS 26.0, *), systemTabs { return false }', wide)  # 4.3: dual view too
 
     def test_stories_leaves_a_full_bar(self):

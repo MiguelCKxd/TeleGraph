@@ -485,7 +485,7 @@ internal fun TGAIWriterSheet(
     val shell by store.state.collectAsState()
     val current by store.conversation.state.collectAsState()
     val valid = shell.revision == input.revision && !shell.locked && store.conversation.composeCurrent(input) &&
-        chat.kind != "secret" && current.peer == chat.id && input.editing == null && input.text.isNotBlank()
+        chat.kind != "secret" && current.peer == chat.id && !current.savingEdit && input.text.isNotBlank()
     if (!valid || current.composerText != input.text || current.composerEmoji != input.emoji || current.composerFormats != input.formats) {
         LaunchedEffect(Unit) {
             if (valid) store.showToast(store.t("Draft changed. The result was not applied."))

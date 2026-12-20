@@ -8,7 +8,8 @@ from add_watch_target import IOS_TARGET, add_to_list, add_to_section
 
 
 # 4.0: native/ios/App, in a fixed order (their place gives their project IDs).
-NATIVE_APP = ('TGStore.swift', 'TGFolderUnjoined.swift', 'TGSettingsAutoSave.swift', 'TGSettingsExceptions.swift', 'TGTheme.swift', 'TGRootView.swift', 'TGLoginViews.swift', 'TGNativeRoot.swift',
+NATIVE_APP = ('TGKeyboardBoundary.swift', 'TGListSurface.swift', 'TGProfileContent.swift',
+              'TGStore.swift', 'TGFolderUnjoined.swift', 'TGSettingsAutoSave.swift', 'TGSettingsExceptions.swift', 'TGTheme.swift', 'TGRootView.swift', 'TGLoginViews.swift', 'TGNativeRoot.swift',
               'TGChats.swift', 'TGChatListView.swift', 'TGTerminal.swift', 'TGModern.swift',
               'TGConversation.swift', 'TGChatView.swift', 'TGModernChatView.swift', 'TGMedia.swift',
               'TGProfile.swift', 'TGModernProfile.swift', 'TGDownloads.swift', 'TGViewer.swift',

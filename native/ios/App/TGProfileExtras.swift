@@ -2,11 +2,12 @@ import PhotosUI
 import SwiftUI
 
 enum TGProfileEditor: Hashable, Identifiable {
-    case note, birthday, photo(suggest: Bool), removePhoto, appearance, tab(String)
+    case introduction, note, birthday, photo(suggest: Bool), removePhoto, appearance, tab(String)
     var id: Self { self }
 
     var title: String {
         switch self {
+        case .introduction: "Business introduction"
         case .note: "Note (only you can see it)"
         case .birthday: "Suggest a birthday"
         case .photo(let suggest): suggest ? "Suggest a photo" : "Set a photo for this contact"
@@ -174,6 +175,7 @@ struct TGProfileTools: ViewModifier {
                     Group {
                         switch editor {
                         case .appearance: TGEditCardAppearance(model: model)
+                        case .introduction: TGBusinessIntro(model: model)
                         case .tab(let kind): TGProfileTab(model: model, kind: kind) { chat in
                             model.editor = nil
                             open(.profile(chat))
@@ -309,7 +311,8 @@ struct TGProfileTab: View {
     var store: TGStore { model.store }
 
     var body: some View {
-        if classic { inline } else { sheet }
+        if kind == "profile_music" { TGProfileMusic(model: model, classic: classic) }
+        else if classic { inline } else { sheet }
     }
 
     private var inline: some View {

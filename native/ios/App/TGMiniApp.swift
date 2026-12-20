@@ -98,6 +98,33 @@ struct TGMiniEvent {
     }
 }
 
+/// Only a positive request with a readable label creates a control. JSONValue
+/// is ExpressibleByNilLiteral: a ternary with "nil" can produce .some(.null).
+struct TGMiniButtons: Equatable {
+    private(set) var main: JSONValue?
+    private(set) var secondary: JSONValue?
+
+    mutating func receive(_ event: TGMiniEvent) {
+        let data = event.data
+        var button: JSONValue? = .none
+        if data["is_visible"]?.bool == true, let label = data["text"]?.string {
+            let text = String(label.trimmingCharacters(in: .whitespacesAndNewlines).prefix(128))
+            if text.unicodeScalars.contains(where: {
+                !$0.properties.isWhitespace && !$0.properties.isDefaultIgnorableCodePoint
+                    && !CharacterSet.controlCharacters.contains($0)
+            }), var object = data.object {
+                object["text"] = .string(text)
+                button = .some(.object(object))
+            }
+        }
+        switch event.type {
+        case "web_app_setup_main_button": main = button
+        case "web_app_setup_secondary_button": secondary = button
+        default: break
+        }
+    }
+}
+
 @available(iOS 17.0, *)
 @MainActor extension TGStore {
     @discardableResult
@@ -107,7 +134,7 @@ struct TGMiniEvent {
         return true
     }
 
-    func presentMiniApp(name: String, peer: Int64?, link: URL? = nil, message: Int64? = nil, key: TGBotKey? = nil) {
+    func presentMiniApp(name: String, peer: Int64?, link: URL? = nil, message: Int64? = nil, key: TGBotKey? = nil, main: Bool = false) {
         guard stage == .ready, !locked, let account else { return }
         // 5.0.1: an app asked for while another sheet was open never appeared, but held `miniApp`, and every
         // app opened after it was ignored until TeleGraph restarted.
@@ -115,7 +142,28 @@ struct TGMiniEvent {
             guard !old.presented else { return }
             old.stop()
         }
-        miniApp = TGMiniApp(store: self, account: account, name: name, peer: peer, link: link, message: message, key: key)
+        miniApp = TGMiniApp(store: self, account: account, name: name, peer: peer, link: link, message: message, key: key, main: main)
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGOpenBotApp: View {
+    let store: TGStore
+    let peer: Int64
+    let name: String
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        Button {
+            store.presentMiniApp(name: name, peer: peer, main: true)
+        } label: {
+            Text(store.t("Open")).font(theme.font(.subheadline, bold: true))
+                .lineLimit(1).minimumScaleFactor(0.7)
+                .foregroundStyle(TGTheme.gradientInk([theme.miniColors["button_color"] ?? "#2481CC"]))
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(theme.controlStrong, in: Capsule())
+                .frame(maxWidth: 76, minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityHint(name)
     }
 }
 
@@ -194,7 +242,7 @@ struct TGMiniAppPresenter: ViewModifier {
                     store.openMiniApp(url)
                 }
             }
-            .sheet(item: presented) { app in
+            .fullScreenCover(item: presented) { app in
                 TGMiniAppSheet(store: store, app: app).environment(\.tgTheme, store.theme)
                     .preferredColorScheme(store.theme.dark ? .dark : .light)
             }
@@ -240,6 +288,12 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
     private let message: Int64?
     private let key: TGBotKey?
     private(set) var session: String?
+    private let fromList: Bool
+    @Published private(set) var fullscreen = false
+    @Published private(set) var verified = false
+    private var safe = EdgeInsets()
+    private var retries = 0
+    private var retrying = false
     private var simple = false
     private var stopped = false
     private var requested = false
@@ -260,8 +314,7 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
     /// 5.0.1: its sheet reached the screen. One that never did (another sheet was open) must not block the next.
     var presented = false
     @Published var detent = PresentationDetent.medium
-    @Published var main: JSONValue?
-    @Published var secondary: JSONValue?
+    @Published private(set) var controls = TGMiniButtons()
     @Published var back = false
     @Published var settings = false
     @Published var confirmExit = false
@@ -284,7 +337,8 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
     @Published var dialog: Dialog?
     private var answer: CheckedContinuation<(Bool, String?), Never>?
 
-    init(store: TGStore, account: String, name: String, peer: Int64?, link: URL?, message: Int64?, key: TGBotKey?) {
+    init(store: TGStore, account: String, name: String, peer: Int64?, link: URL?, message: Int64?, key: TGBotKey?, main: Bool = false) {
+        self.fromList = main
         self.store = store
         self.client = store.client.bound(to: account)
         self.account = account
@@ -325,7 +379,7 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
             account: .string(account), platform: "ios", theme: .object(colors),
             peer: peer.map { .number(Double($0)) }, link: link.map { .string($0.absoluteString) },
             id: message.map { .number(Double($0)) }, row: key.map { .number(Double($0.row)) },
-            column: key.map { .number(Double($0.column)) }, signature: key.map { .string($0.signature) })
+            column: key.map { .number(Double($0.column)) }, signature: key.map { .string($0.signature) }, main: .bool(fromList))
     }
 
     func run() async {
@@ -356,6 +410,8 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
             simple = result["simple"]?.bool == true
             if let value = result["title"]?.string, !value.isEmpty { title = value }
             bot = result["bot"]?.string ?? ""
+            verified = result["verified"]?.bool == true
+            fullscreen = result["fullscreen"]?.bool == true
             if result["fullsize"]?.bool == true || result["fullscreen"]?.bool == true { detent = .large }
             page = Page(url: url, script: script, rules: rules)
             // 5.1: a page that never finishes loading left the spinner for good; after 30 s it offers «Retry».
@@ -391,13 +447,16 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
               store.account == account, store.revision == revision else { close(); return }
         stop()
         stopped = false
+        retries = 0
+        retrying = false
+        fullscreen = false
         requested = false
         reloaded = false
         failed = false
         loading = true
         landing = nil
         page = nil
-        main = nil; secondary = nil; back = false; settings = false
+        controls = TGMiniButtons(); back = false; settings = false
         header = nil; background = nil; bottom = nil; popup = nil; external = nil
         attempt += 1
     }
@@ -405,6 +464,7 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
     /// 5.1: the «Reload» of the menu, as in Telegram.
     func reload() {
         guard current, let browser else { return }
+        controls = TGMiniButtons()
         loading = true
         if browser.url != nil { browser.reload() } else if let home { browser.load(URLRequest(url: home)) }
     }
@@ -469,6 +529,30 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
                                   "is_state_stable": true, "is_expanded": detent == .large])
     }
 
+    func updateSafeArea(_ value: EdgeInsets) {
+        safe = value
+        sendInsets()
+    }
+
+    private func sendInsets() {
+        let edges = fullscreen ? safe : EdgeInsets()
+        emit("safe_area_changed", ["top": edges.top, "bottom": edges.bottom, "left": edges.leading, "right": edges.trailing])
+        emit("content_safe_area_changed", ["top": fullscreen ? 52 : 0, "bottom": 0, "left": 0, "right": 0])
+    }
+
+    func setFullscreen(_ value: Bool) {
+        if value && fullscreen { emit("fullscreen_failed", ["error": "ALREADY_FULLSCREEN"]); return }
+        fullscreen = value
+        if value { detent = .large }
+        fullscreenChanged()
+    }
+
+    private func fullscreenChanged() {
+        emit("fullscreen_changed", ["is_fullscreen": fullscreen, "blur_enabled": false])
+        sendInsets()
+        viewport()
+    }
+
     func pressed(_ event: String) {
         lastTouch = ProcessInfo.processInfo.systemUptime
         emit(event)
@@ -505,18 +589,15 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
             loading = false
             reloaded = false
             themeChanged()
-            viewport()
+            fullscreenChanged()
         case "web_app_request_theme": themeChanged()
         case "web_app_request_viewport": viewport()
         case "web_app_request_safe_area", "web_app_request_content_safe_area":
-            // The WKWebView is entirely inside the safe area and the native bars.
-            emit(event.type == "web_app_request_safe_area" ? "safe_area_changed" : "content_safe_area_changed",
-                 ["top": 0, "bottom": 0, "left": 0, "right": 0])
+            sendInsets()
         case "web_app_setup_main_button", "web_app_setup_secondary_button":
-            let visible = value["is_visible"]?.bool == true
-                && !(value["text"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            if event.type == "web_app_setup_main_button" { main = visible ? value : nil }
-            else { secondary = visible ? value : nil }
+            var next = controls
+            next.receive(event)
+            if controls != next { controls = next }
         case "web_app_setup_back_button": back = value["is_visible"]?.bool == true
         case "web_app_setup_settings_button": settings = value["is_visible"]?.bool == true
         case "web_app_setup_closing_behavior": confirmExit = value["need_confirmation"]?.bool == true
@@ -526,10 +607,8 @@ final class TGMiniApp: NSObject, ObservableObject, Identifiable {
         case "web_app_set_bottom_bar_color": bottom = TGMiniEvent.color(value["color"])
         case "web_app_close": if !sending { close() }
         case "web_app_expand": detent = .large
-        case "web_app_request_fullscreen":
-            detent = .large
-            emit("fullscreen_failed", ["error": "UNSUPPORTED"])
-        case "web_app_exit_fullscreen": emit("fullscreen_changed", ["is_fullscreen": false])
+        case "web_app_request_fullscreen": setFullscreen(true)
+        case "web_app_exit_fullscreen": setFullscreen(false)
         case "web_app_data_send":
             if active, let text = value["data"]?.string { send(text) }
         case "web_app_open_link":
@@ -655,6 +734,12 @@ extension TGMiniApp: WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler,
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        guard webView === browser, current else { return .cancel }
+        if response.isForMainFrame, loading, let http = response.response as? HTTPURLResponse,
+           [408, 500, 502, 503, 504].contains(http.statusCode) {
+            if !retryInitialLoad() { failed = true }
+            return .cancel
+        }
         guard current, response.canShowMIMEType, let url = response.response.url, TGMiniLinks.secure(url),
               !response.isForMainFrame || sameOrigin(url) else {
             if response.isForMainFrame { failed = true }
@@ -663,8 +748,17 @@ extension TGMiniApp: WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler,
         return .allow
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // A new top-level document owns its buttons. A hash change or a
+        // cancelled navigation leaves the current document intact.
+        guard webView === browser, current else { return }
+        if controls != TGMiniButtons() { controls = TGMiniButtons() }
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === browser, current else { return }
         loading = false
+        fullscreenChanged()
         // 5.1: a page that loaded again after a crash may be reloaded once more if it crashes later.
         reloaded = false
         themeChanged()
@@ -688,25 +782,52 @@ extension TGMiniApp: WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler,
     /// 5.1: only a failure of the first load means the app is unavailable. Turning a navigation away (an outside
     /// link, offered instead) ends it with «Frame load interrupted», which used to replace a working app with
     /// the error, and a later failed navigation leaves the page that was already there.
+    // Retry only the initial GET. A form, a data send or a later navigation
+    // must never be replayed. Keep the bot session and the original signed URL.
+    private func retryInitialLoad() -> Bool {
+        guard current, loading, !sending, !failed, let browser, let page else { return false }
+        if retrying { return true }
+        guard retries < 2 else { return false }
+        retries += 1
+        retrying = true
+        let wait = 500 * retries
+        Task { [weak self, weak browser] in
+            try? await Task.sleep(for: .milliseconds(wait))
+            guard let self, self.current, let browser, self.browser === browser else { return }
+            self.retrying = false
+            guard self.loading, !self.failed, !self.sending else { return }
+            if let previous = self.landing { self.rebridge(browser, from: previous, to: page.url) }
+            self.landing = nil
+            browser.load(URLRequest(url: page.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12))
+        }
+        return true
+    }
+
     private func navigationFailed(_ error: Error) {
         let error = error as NSError
         if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
         if error.domain == "WebKitErrorDomain" && error.code == 102 { return }
+        if error.domain == NSURLErrorDomain,
+           [NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost, NSURLErrorNotConnectedToInternet,
+            NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed].contains(error.code),
+           retryInitialLoad() { return }
         if loading { failed = true }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        navigationFailed(error)
+        if webView === browser { navigationFailed(error) }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        navigationFailed(error)
+        if webView === browser { navigationFailed(error) }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         // iOS ends the page's process under memory pressure: load it again once before giving up.
-        guard current, !reloaded else { failed = true; return }
+        guard current, webView === browser else { return }
+        guard !reloaded else { failed = true; return }
         reloaded = true
+        controls = TGMiniButtons()
         loading = true
         if webView.url != nil { webView.reload() } else if let home { webView.load(URLRequest(url: home)) }
     }
@@ -799,7 +920,7 @@ private struct TGMiniAppSheet: View {
     /// 5.1: as in Telegram, «Close» (or «Back» when the app asks for it) in words on the left and every other
     /// action, named, in the menu on the right. The bare symbols did not say what they did.
     private var header: some View {
-        let ink = heading.map { TGTheme.gradientInk([$0]) } ?? theme.text
+        let ink = app.fullscreen ? Color.primary : heading.map { TGTheme.gradientInk([$0]) } ?? theme.text
         let label = theme.modern ? Font.body : theme.ems(1)
         return HStack(spacing: 0) {
                 Button {
@@ -807,23 +928,34 @@ private struct TGMiniAppSheet: View {
                 } label: {
                     Group {
                         if app.back { Label(store.t("Back"), systemImage: "chevron.backward") }
+                        else if theme.modern || app.fullscreen { Image(systemName: "xmark").accessibilityLabel(store.t("Close")) }
                         else { Text(store.t("Close")) }
                     }
                     .font(label).lineLimit(1).minimumScaleFactor(0.7)
                     .frame(minHeight: 44, alignment: .leading)
                     .padding(.horizontal, 10).contentShape(Rectangle())
                 }
+                .background(.regularMaterial.opacity(app.fullscreen || theme.modern ? 1 : 0), in: Capsule())
                 .frame(width: side, alignment: .leading)
                 VStack(spacing: 1) {
-                    Text(app.title).font(theme.modern ? .headline : theme.ems(1, bold: true))
-                        .accessibilityAddTraits(.isHeader)
-                    if !app.bot.isEmpty {
+                    HStack(spacing: 4) {
+                        Text(app.title).font(theme.modern ? .headline : theme.ems(1, bold: true))
+                            .accessibilityAddTraits(.isHeader)
+                        if app.verified { Image(systemName: "checkmark.seal.fill").foregroundStyle(theme.controlStrong) }
+                    }
+                    if theme.modern { Text(store.t("Mini app")).font(.caption).opacity(0.8) }
+                    else if !app.bot.isEmpty {
                         Text(app.bot.hasPrefix("@") ? app.bot : "@" + app.bot).font(.caption).opacity(0.82)
                     }
                 }
                 .lineLimit(1).frame(maxWidth: .infinity)
                 .accessibilityElement(children: .combine)
+                .opacity(app.fullscreen ? 0 : 1)
                 Menu {
+                    Button(store.t(app.fullscreen ? "Exit full screen" : "Full screen"),
+                           systemImage: app.fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
+                        app.setFullscreen(!app.fullscreen)
+                    }
                     if app.settings {
                         Button(store.t("Settings"), systemImage: "gearshape") { app.pressed("settings_button_pressed") }
                     }
@@ -831,7 +963,7 @@ private struct TGMiniAppSheet: View {
                         .disabled(app.page == nil || app.failed)
                     if app.detent != .large {
                         Button(store.t("Expand"), systemImage: "arrow.up.left.and.arrow.down.right") { app.detent = .large }
-                    } else if app.swipe {
+                    } else if app.swipe && !app.fullscreen {
                         Button(store.t("Minimize"), systemImage: "arrow.down.right.and.arrow.up.left") { app.detent = .medium }
                     }
                     Divider()
@@ -840,6 +972,7 @@ private struct TGMiniAppSheet: View {
                     Image(systemName: "ellipsis.circle").font(.title3)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
+                .background(.regularMaterial.opacity(app.fullscreen || theme.modern ? 1 : 0), in: Circle())
                 .accessibilityLabel(store.t("More options"))
                 .padding(.trailing, 4)
                 .frame(width: side, alignment: .trailing)
@@ -847,7 +980,15 @@ private struct TGMiniAppSheet: View {
         .buttonStyle(.plain)
         .padding(.vertical, 4)
         .foregroundStyle(ink)
-        .background(heading.map(Color.init(hex:)) ?? theme.bar)
+        .padding(.horizontal, 8)
+        .background(app.fullscreen ? Color.clear : heading.map(Color.init(hex:)) ?? theme.bar)
+        .simultaneousGesture(DragGesture(minimumDistance: 14).onEnded { value in
+            guard app.swipe && !app.fullscreen && !app.sending else { return }
+            if value.translation.height < -40 { app.detent = .large }
+            if value.translation.height > 55 {
+                if app.detent == .large { app.detent = .medium } else { close() }
+            }
+        })
     }
 
     private var question: some View {
@@ -873,7 +1014,10 @@ private struct TGMiniAppSheet: View {
 
     private func button(_ data: JSONValue, event: String) -> some View {
         let color = TGMiniEvent.color(data["color"]) ?? theme.miniColors["button_color"] ?? "#2481CC"
-        let ink = TGMiniEvent.color(data["text_color"]).map(Color.init(hex:)) ?? TGTheme.gradientInk([color])
+        let ink = TGMiniEvent.color(data["text_color"]).flatMap { text -> Color? in
+            let a = TGTheme.relativeLight(text) + 0.05, b = TGTheme.relativeLight(color) + 0.05
+            return max(a, b) / min(a, b) >= 4.5 ? Color(hex: text) : nil
+        } ?? TGTheme.gradientInk([color])
         let enabled = data["is_active"]?.bool != false && !app.sending
         return Button { app.pressed(event) } label: {
             HStack(spacing: 6) {
@@ -891,22 +1035,24 @@ private struct TGMiniAppSheet: View {
         .buttonStyle(.plain).disabled(!enabled).opacity(enabled ? 1 : 0.55)
     }
 
-    @ViewBuilder private var buttons: some View {
-        if app.main != nil || app.secondary != nil {
-            let position = app.secondary?["position"]?.string ?? "left"
+    @ViewBuilder private func buttons(_ insets: EdgeInsets) -> some View {
+        if app.controls.main != nil || app.controls.secondary != nil {
+            let position = app.controls.secondary?["position"]?.string ?? "left"
             let before = position == "left" || position == "top"
             let layout = position == "top" || position == "bottom"
                 ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
             layout {
-                if before, let secondary = app.secondary { button(secondary, event: "secondary_button_pressed") }
-                if let main = app.main { button(main, event: "main_button_pressed") }
-                if !before, let secondary = app.secondary { button(secondary, event: "secondary_button_pressed") }
+                if before, let secondary = app.controls.secondary { button(secondary, event: "secondary_button_pressed") }
+                if let main = app.controls.main { button(main, event: "main_button_pressed") }
+                if !before, let secondary = app.controls.secondary { button(secondary, event: "secondary_button_pressed") }
             }
-            .padding(10).background(app.bottom.map(Color.init(hex:)) ?? theme.bar)
+            .padding(10)
+            .padding(EdgeInsets(top: 0, leading: insets.leading, bottom: insets.bottom, trailing: insets.trailing))
+            .background(app.bottom.map(Color.init(hex:)) ?? theme.bar)
         }
     }
 
-    @ViewBuilder private var content: some View {
+    @ViewBuilder private func content(_ insets: EdgeInsets) -> some View {
         if app.failed {
             VStack(spacing: 16) {
                 Image(systemName: "exclamationmark.triangle").font(.title).accessibilityHidden(true)
@@ -928,7 +1074,7 @@ private struct TGMiniAppSheet: View {
                         }
                     }
             }
-            buttons
+            buttons(insets)
         } else {
             ProgressView().tint(theme.controlStrong).frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityLabel(store.t("Cargando..."))
@@ -948,18 +1094,41 @@ private struct TGMiniAppSheet: View {
     }
 
     var body: some View {
-        Group {
-            if !app.opened {
-                question
-            } else {
-                VStack(spacing: 0) { header; content }
-                    .background(app.failed ? theme.background : canvas)
+        GeometryReader { geo in
+            let full = app.fullscreen
+            let expanded = full || app.detent == .large || geo.size.height < 500
+            ZStack(alignment: .bottom) {
+                Color.black.opacity(0.28).ignoresSafeArea().onTapGesture {
+                    if app.swipe && !app.sending { close() }
+                }
+                VStack(spacing: 0) {
+                    if !app.opened {
+                        question
+                    } else {
+                        // The web view keeps its identity across all three sizes.
+                        let margins = full ? geo.safeAreaInsets : EdgeInsets()
+                        VStack(spacing: 0) { content(margins) }
+                            .padding(.top, full ? 0 : 52)
+                            .overlay(alignment: .top) {
+                                header.padding(EdgeInsets(top: margins.top, leading: margins.leading,
+                                                          bottom: 0, trailing: margins.trailing))
+                            }
+                    }
+                }
+                .frame(maxWidth: full ? .infinity : 680)
+                .frame(height: expanded ? nil : max(330, geo.size.height * 0.58))
+                .frame(maxHeight: expanded ? .infinity : nil)
+                .background(!app.opened || app.failed ? theme.background : canvas)
+                .clipShape(UnevenRoundedRectangle(topLeadingRadius: full ? 0 : 24, topTrailingRadius: full ? 0 : 24))
             }
+            // Let the browser reach the glass. The reader above still measures the real
+            // insets for Telegram's bridge and for the native buttons above the page.
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .ignoresSafeArea(.container, edges: full ? .all : [])
+            .onChange(of: geo.safeAreaInsets, initial: true) { _, edges in app.updateSafeArea(edges) }
         }
+        .presentationBackground(.clear)
         .tint(theme.controlStrong)
-        .presentationDetents(!app.swipe && app.detent == .large ? [.large] : [.medium, .large], selection: $app.detent)
-        .presentationDragIndicator(app.swipe ? .visible : .hidden)
-        .presentationContentInteraction(.resizes)
         .interactiveDismissDisabled(app.confirmExit || !app.swipe || app.sending)
         .task(id: "\(app.opened)-\(app.attempt)") { if app.opened { await app.run() } }
         .onChange(of: theme) { app.themeChanged() }

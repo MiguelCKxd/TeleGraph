@@ -227,7 +227,7 @@ internal class TGChatAudio(private val context: Context? = null, private val wor
     /** The notification's and the headphones' ⏸: the music that stopped for it goes on. */
     override fun pause() { if (playing) { pauseNow(); release(focusToo = true) } }
 
-    fun toggle(track: Track, url: String, message: TGMessage) {
+    fun toggle(track: Track, url: String, message: TGMessage, completed: (() -> Unit)? = null) {
         if (this.track != track || failed) {
             stop()
             this.track = track
@@ -256,6 +256,7 @@ internal class TGChatAudio(private val context: Context? = null, private val wor
                         waiting = false
                         release(focusToo = true)
                         publish()
+                        completed?.invoke()
                     }
                 }
                 fresh.setOnInfoListener { source, info, _ ->

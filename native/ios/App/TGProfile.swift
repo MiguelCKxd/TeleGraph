@@ -46,6 +46,7 @@ public struct TGJoined: Hashable, Sendable {
 public struct TGProfile: Hashable, Sendable {
     public var id: Int64
     var emojiStatus: TGEmojiStatus?
+    var verificationIcon: String?
     var nameEmoji: [TGDraftEmoji] = []
     var aboutEmoji: [TGDraftEmoji] = []
     public var name = "", kind = "", status = "", about = "", phone = "", birthday = "", note = ""
@@ -72,6 +73,9 @@ public struct TGProfile: Hashable, Sendable {
         mutualContact.map { $0 ? "Te tiene en sus contactos" : "No te tiene en sus contactos" }
     }
     public var isSelf = false, contact = false, blocked = false, member = true, canLeave = false, canJoin = false
+    var savedMusic: JSONValue?
+    var businessIntro: JSONValue?
+    var botHasMainApp = false
     public var bot = false, premium = false, verified = false, scam = false, fake = false, deleted = false
     /// The header band's colours (Telegram's profile colour, #rrggbb); none without one.
     public var banner: [String] = []
@@ -133,8 +137,12 @@ public struct TGProfile: Hashable, Sendable {
         last = text("last")
         kind = text("kind")
         status = text("status")
+        savedMusic = value["saved_music"]
+        businessIntro = value["business_intro"]
+        botHasMainApp = flag("bot_has_main_app")
         about = text("about")
         emojiStatus = TGEmojiStatus(value)
+        verificationIcon = value["bot_verification_icon"]?.string
         nameEmoji = TGDraftEmoji.placed(value["name_emojis"], in: name)
         aboutEmoji = TGDraftEmoji.placed(value["about_emojis"], in: about)
         phone = text("phone")
@@ -532,16 +540,16 @@ struct TGProfileBand {
     let icon: String?
     let ink: Color?
 
-    init(profile: TGProfile?, chat: TGChat, palette: TGPeerPalette, dark: Bool) {
+    init(profile: TGProfile?, chat: TGChat, palette: TGPeerPalette, dark: Bool, peerColors: Bool = true) {
         let style = palette.apply(profile?.peerStyle ?? chat.peerStyle)
         let card = profile?.card ?? TGCardAppearance()
         let legacy = (profile?.banner ?? []).map { Color(hex: $0) }
-        var gradient = style.profileColors(dark: dark, fallback: legacy)
+        var gradient = peerColors ? style.profileColors(dark: dark, fallback: legacy) : []
         if gradient.isEmpty && !card.text("background").isEmpty {
             gradient = [Color(hex: card.text("background"))]
         }
         colors = gradient.count == 1 ? gradient + gradient : gradient
-        icon = style.profileIcon ?? profile?.bannerPattern
+        icon = peerColors ? style.profileIcon ?? profile?.bannerPattern : nil
         if !card.text("text").isEmpty { ink = Color(hex: card.text("text")) }
         else { ink = gradient.isEmpty ? nil : TGPeerStyle.ink(on: gradient) }
     }
@@ -600,6 +608,7 @@ struct TGProfileScreen: View {
                     VStack(alignment: .leading, spacing: 0) {
                         head
                         if let profile = model.profile {
+                            TGProfileHighlights(model: model, profile: profile).padding(.horizontal, 12)
                             details(profile)
                         } else if let failed = model.failed {
                             TGEmpty(text: failed)
@@ -672,7 +681,7 @@ struct TGProfileScreen: View {
     /// `.profile-head`: the photo and the name over the profile's colour, when it has one.
     private var head: some View {
         let card = model.profile?.card ?? TGCardAppearance()
-        let band = TGProfileBand(profile: model.profile, chat: chat, palette: store.peerPalette, dark: theme.dark)
+        let band = TGProfileBand(profile: model.profile, chat: chat, palette: store.peerPalette, dark: theme.dark, peerColors: theme.presentation.peerColors)
         let ink = band.ink
         let status = model.profile == nil ? store.t("Cargando...")
             : model.profile?.deleted == true ? store.t("Deleted account") : model.profile?.status ?? ""
@@ -683,6 +692,9 @@ struct TGProfileScreen: View {
                 // 4.3 (point 17): the emoji status apart from the name, so a tap on it opens its pack.
                 let badge = model.profile?.emojiStatus ?? chat.emojiStatus
                 HStack(spacing: theme.emLength(0.3)) {
+                    if let icon = model.profile.map({ $0.verificationIcon }) ?? chat.verificationIcon {
+                        TGVerificationIcon(store: store, id: icon)
+                    }
                     Button { tgCopy(store, name) } label: {
                         TGInlineLabel(store: store, text: name, emoji: model.profile?.nameEmoji ?? chat.nameEmoji,
                                       status: TGStatusPackButton.live(badge, store) == nil ? badge : nil)
