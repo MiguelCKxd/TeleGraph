@@ -27,7 +27,11 @@ class StickerGrid(ttk.Frame):
         bar.pack(side='right',fill='y');self.canvas.pack(fill='both',expand=True)
         self.canvas.configure(yscrollcommand=lambda a,b:(bar.set(a,b),self.repaint.request()))
         self.canvas.bind('<Configure>',lambda _:self.layout())
-        self.canvas.bind('<Button-1>',self.click)
+        self.canvas.bind('<ButtonPress-1>',self.press)
+        self.canvas.bind('<ButtonRelease-1>',self.release)
+        self.canvas.bind('<B1-Motion>',self.move)
+        self.canvas.bind('<Leave>',lambda _:self.cancel_press())
+        self._pressed=None;self._preview=None;self._press_job=None
         self.canvas.bind('<Return>',lambda _:self.activate(self.selected) if self.selected else None)
         self.canvas.bind('<space>',lambda _:self.activate(self.selected) if self.selected else None)
         for sequence,delta in (('<Left>',-1),('<Right>',1),('<Up>','up'),('<Down>','down'),('<Home>','home'),('<End>','end')):
@@ -47,6 +51,7 @@ class StickerGrid(ttk.Frame):
         if event.widget is self:
             self.version+=1;self._wanted=set();self.repaint.cancel();self.cancel_loads();self.photos.clear();self._cells.clear()
     def set_documents(self,documents):
+        self.cancel_press()
         self.cancel_loads()
         self.version+=1;self.documents=list(documents);self.failed=set();self.selected=None;self._wanted=set()
         self._failed_times=OrderedDict()
@@ -129,6 +134,60 @@ class StickerGrid(ttk.Frame):
         # Failed thumbnails remain neutral placeholders, never equivalent Unicode emoji.
         future=self.app.worker.submit(fetch(),ready,lambda _:ready((None,None)))
         if future is not None and hasattr(self,'_loads'):self._loads[request]=future
+    def cancel_press(self):
+        if self._press_job is not None:
+            self.after_cancel(self._press_job)
+        self._press_job=None
+        self._pressed=None
+        if self._preview is not None:
+            self._preview.destroy()
+            self._preview=None
+
+    def press(self,event):
+        self.cancel_press()
+        column=int(event.x//self.cell)
+        index=int(self.canvas.canvasy(event.y)//self.cell)*self.columns+column
+        if not 0<=column<self.columns or not 0<=index<len(self.documents):return 'break'
+        self._pressed=(event.x,event.y)
+        doc=self.documents[index]
+        def preview():
+            self._press_job=None
+            if (self._pressed is None or self.account!=self.app.ui_account
+                    or self.backend is not self.app.service.backend or not self.winfo_viewable()):return
+            from .telegram_extras import sticker_alt
+            label=sticker_alt(doc)
+            self._preview=window=tk.Toplevel(self)
+            window.overrideredirect(True)
+            window.transient(self.winfo_toplevel())
+            x=max(0,min(self.winfo_screenwidth()-224,event.x_root-112))
+            y=max(0,event.y_root-266)
+            window.geometry(f'224x248+{x}+{y}')
+            art=ttk.Label(window,anchor='center',image=self.photos.get(doc.id) or '')
+            art.pack(fill='both',expand=True)
+            ttk.Label(window,text=label if label!='◈' else 'GIF',anchor='center',font=('TkDefaultFont',20)).pack(fill='x')
+            async def fetch():
+                from .animation import emoji_file
+                return await emoji_file(self.app,doc,self.account,self.backend,side=256)
+            def current():
+                return (self._preview is window and window.winfo_exists() and self.account==self.app.ui_account
+                        and self.backend is self.app.service.backend)
+            def painted(photo):
+                if current() and photo:art.image=photo;art.configure(image=photo)
+            def loaded(path):
+                if current() and path:self.app.request_photo(path,(204,204),painted,owner=art,valid=current)
+            self.app.worker.submit(fetch(),loaded,lambda _:None)
+        self._press_job=self.after(450,preview)
+        return 'break'
+
+    def move(self,event):
+        if self._pressed and abs(event.x-self._pressed[0])+abs(event.y-self._pressed[1])>9:self.cancel_press()
+
+    def release(self,event):
+        activate=self._pressed is not None and self._preview is None
+        self.cancel_press()
+        if activate:return self.click(event)
+        return 'break'
+
     def click(self,event):
         self.canvas.focus_set()
         column=int(event.x//self.cell)
@@ -159,7 +218,10 @@ def document_send_allowed(app, peer, document, custom=False):
     """Cached send policy only; browsing/saving packs and chooser callbacks bypass it."""
     from .chat_capabilities import chat_capabilities
     capabilities = chat_capabilities(app, peer)
-    if not custom:return capabilities.allows('send_stickers')
+    if not custom:
+        from telethon import types
+        is_gif=any(isinstance(a,types.DocumentAttributeAnimated) for a in getattr(document,'attributes',()))
+        return capabilities.allows('send_gifs' if is_gif else 'send_stickers')
     if not capabilities.allows('send_text'):return False
     from .telegram_extras import emoji_attribute
     attribute = emoji_attribute(document)
@@ -197,7 +259,7 @@ def send_selected_sticker(app, window, backend, account, peer, document):
     app.call(backend.send_sticker(peer,document,reply_to=reply),sent,tr('Enviando...'))
 
 
-def open_picker(app,custom=False,on_choose=None):
+def open_picker(app,custom=False,on_choose=None,*,gifs=False):
     if app.busy or (app.active is None and on_choose is None):return
     backend,account,peer=app.service.backend,app.ui_account,app.active
     if app.demo:
@@ -207,15 +269,26 @@ def open_picker(app,custom=False,on_choose=None):
         PickerRequests,
         matching_documents,
         matching_packs,
+        search_gifs,
         search,
         unique,
     )
-    window,frame=app.dialog('Custom emoji' if custom else 'Stickers','640x650')
+    window,frame=app.dialog('GIF' if gifs else 'Custom emoji' if custom else 'Stickers','640x650')
+    if on_choose is None:
+        tabs=ttk.Frame(frame);tabs.pack(side='bottom',fill='x',pady=4)
+        def switch(emoji,gif):
+            if current():
+                window.destroy()
+                open_picker(app,emoji,gifs=gif)
+        for label,emoji,gif in [('GIF',False,True),('Stickers',False,False),('Custom emoji',True,False)]:
+            ttk.Button(tabs,text=tr(label),command=lambda emoji=emoji,gif=gif:switch(emoji,gif),
+                       state='disabled' if (custom,gifs)==(emoji,gif) else 'normal').pack(side='left',expand=True,fill='x')
     query=tk.StringVar(master=window)
     ttk.Label(frame,text=tr('Search packs, keywords or an emoji')).pack(anchor='w')
     from .native_emoji import search_entry
     entry=search_entry(frame,app,query)
-    chooser=Choice(frame,values=[]);chooser.pack(fill='x')
+    chooser=Choice(frame,values=[])
+    if not gifs:chooser.pack(fill='x')
     status=ttk.Label(frame,text=tr('Loading...'));status.pack(anchor='w')
     selected=[None];state={'packs':[],'choices':[],'results':[],'next':None}
     def current():return account==app.ui_account and backend is app.service.backend and (on_choose is not None or peer==app.active)
@@ -235,13 +308,13 @@ def open_picker(app,custom=False,on_choose=None):
         show_use(document)
         if not current():return
         entries=[]
-        if usable(document):entries.append((tr('Insert emoji') if custom else tr('Send sticker'),lambda:choose(document)))
-        entries.append((tr('View pack'),lambda:app.show_document_pack(document) if current() else None))
+        if usable(document):entries.append((tr('Insert emoji') if custom else tr('Enviar')+' GIF' if gifs else tr('Send sticker'),lambda:choose(document)))
+        if not gifs:entries.append((tr('View pack'),lambda:app.show_document_pack(document) if current() else None))
         popup_menu(window,entries)
     grid=StickerGrid(frame,app,account,backend,activate,small=custom);grid.pack(fill='both',expand=True,pady=8)
     def display(docs):
         selected[0]=None;show_use(None);grid.set_documents(docs)
-        status.configure(text=str(len(docs))+' · '+tr('Custom emoji' if custom else 'Stickers'))
+        status.configure(text=str(len(docs))+' · '+tr('GIF' if gifs else 'Custom emoji' if custom else 'Stickers'))
     def failed(exc):status.configure(text=tr('Search failed.'))
     def options(packs,searching=False):
         # Like Telegram: open on the recent / most used ones, then favourites, then each pack.
@@ -264,6 +337,14 @@ def open_picker(app,custom=False,on_choose=None):
         requests.load(lambda:backend.sticker_documents(pack),display,failed)
     def search_changed(*_):
         value=query.get().strip();requests.cancel();state['next']=None;more.configure(state='disabled')
+        if gifs:
+            status.configure(text=tr('Loading...'))
+            def page(result):
+                state['results']=result['documents'];state['next']=result['next']
+                display(state['results'])
+                more.configure(state='normal' if state['next'] is not None else 'disabled')
+            requests.load(lambda:search_gifs(backend,value or None),page,failed,delay=300 if value else 0)
+            return
         if not value:options(state['packs']);change();return
         local_packs=matching_packs(state['packs'],value)
         local_docs=matching_documents(grid.documents,value)
@@ -276,7 +357,7 @@ def open_picker(app,custom=False,on_choose=None):
         requests.load(lambda:search(backend,value,custom,get_language()),found,failed,delay=300)
     def next_page():
         offset=state['next'];value=query.get().strip()
-        if offset is None or not value:return
+        if offset is None or not value and not gifs:return
         more.configure(state='disabled');status.configure(text=tr('Loading...'))
         def found(result):
             previous=len(state['results']);state['results']=unique(state['results']+result['documents'])
@@ -286,16 +367,17 @@ def open_picker(app,custom=False,on_choose=None):
             height=max(1,((len(grid.documents)+grid.columns-1)//grid.columns)*grid.cell)
             grid.canvas.yview_moveto(position/height)
             more.configure(state='normal' if state['next'] is not None else 'disabled')
-        requests.load(lambda:search(backend,value,custom,get_language(),offset),found,failed)
+        requests.load(lambda:search_gifs(backend,value,offset) if gifs else search(backend,value,custom,get_language(),offset),found,failed)
     more=ttk.Button(frame,text=tr('More'),command=next_page,state='disabled');more.pack(fill='x')
-    ttk.Label(frame,text=tr('Some emoji require Telegram Premium.')).pack(anchor='w')
-    ttk.Button(frame,text=tr('View pack'),command=lambda:app.show_document_pack(selected[0]) if selected[0] else None).pack(side='left')
-    use_button=ttk.Button(frame,text=tr('Insert emoji') if custom else tr('Send sticker'),command=lambda:choose(selected[0]))
+    if custom:ttk.Label(frame,text=tr('Some emoji require Telegram Premium.')).pack(anchor='w')
+    if not gifs:ttk.Button(frame,text=tr('View pack'),command=lambda:app.show_document_pack(selected[0]) if selected[0] else None).pack(side='left')
+    use_button=ttk.Button(frame,text=tr('Insert emoji') if custom else tr('Enviar')+' GIF' if gifs else tr('Send sticker'),command=lambda:choose(selected[0]))
     chooser.bind('<<ComboboxSelected>>',change);query.trace_add('write',search_changed)
     def packs_loaded(packs):
         state['packs']=packs
         if not query.get().strip():options(packs);change()
-    catalogue.load(lambda:backend.sticker_packs(custom),packs_loaded,failed)
+    if gifs:search_changed()
+    else:catalogue.load(lambda:backend.sticker_packs(custom),packs_loaded,failed)
     window.bind('<Destroy>',lambda e:(requests.cancel(),catalogue.cancel()) if e.widget is window else None,add='+')
     entry.focus_set()
 
@@ -339,3 +421,57 @@ def show_pack(app,document):
         button=ttk.Button(frame,text=tr('Pack saved' if installed else 'Save pack'),command=install,state='disabled' if installed else 'normal')
         button.pack(fill='x',pady=6)
     requests.load(lambda:backend.document_pack(document),loaded,lambda _:loading.configure(text=tr('Search failed.')))
+
+async def message_sets(backend, sticker, ids):
+    """Resolve custom emoji in a batch and share sticker-set cache entries with the picker."""
+    from telethon import types
+    import asyncio
+    documents=[sticker] if sticker else await backend.custom_emoji_documents(ids)
+    by_id={doc.id:doc for doc in documents}
+    unique={}
+    for ident in ids:
+        doc=by_id.get(ident)
+        for attr in getattr(doc,'attributes',()):
+            if isinstance(attr,(types.DocumentAttributeCustomEmoji,types.DocumentAttributeSticker)):
+                pack=attr.stickerset
+                if isinstance(pack,(types.InputStickerSetID,types.InputStickerSetShortName)):
+                    unique.setdefault((getattr(pack,'id',None),getattr(pack,'short_name',None)),doc)
+                break
+    result=[]
+    docs=list(unique.values())
+    for start in range(0,len(docs),4):
+        page=await asyncio.gather(*(backend.document_pack(doc) for doc in docs[start:start+4]),return_exceptions=True)
+        for pack,doc in zip(page,docs[start:start+4]):
+            if not isinstance(pack,BaseException):result.append((pack.set.title,doc))
+    return result
+
+
+def message_pack_menu(app,message,backend,account,peer,present):
+    from telethon import types
+    sticker=getattr(getattr(message,'media',None),'document',None) if getattr(message,'media_kind','')=='sticker' else None
+    ids=[sticker.id] if sticker else list(dict.fromkeys(entity.document_id for entity in getattr(message,'entities',())
+                                                        if isinstance(entity,types.MessageEntityCustomEmoji)))[:200]
+    if not ids:return present()
+    settled=False
+    def current():
+        return (account,peer)==(app.ui_account,app.active) and backend is app.service.backend
+    def finish(packs):
+        nonlocal settled
+        if settled or not current():return
+        settled=True
+        def select(item):
+            if current():app.show_document_pack(item)
+        if not packs:
+            if len(ids)==1:present([(tr('View pack'),lambda:select(sticker or ids[0]))])
+            else:present([(tr('View pack'),lambda:app.call(message_sets(backend,sticker,ids),choose,tr('Cargando...')) if current() else None)])
+        elif len(packs)==1:
+            title,doc=packs[0]
+            present([(tr('View pack')+' · '+title,lambda:select(doc))])
+        else:
+            present([(tr('View {count} packs').format(count=len(packs)),lambda:choose(packs))])
+    def choose(packs):
+        if not current():return
+        if not packs:return app.status.set(tr('Pack unavailable.'))
+        popup_menu(app.root,[(title,lambda doc=doc:app.show_document_pack(doc) if current() else None) for title,doc in packs])
+    app.worker.submit(message_sets(backend,sticker,ids),finish,lambda _:finish([]))
+    app.root.after(450,lambda:finish([]))

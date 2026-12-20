@@ -484,6 +484,25 @@ class SecretChatInteroperabilityTests(unittest.IsolatedAsyncioTestCase):
         await self.mgr_bob.close()
         self.tmp.cleanup()
 
+    async def test_already_declined_allows_local_cleanup_without_losing_retained_history(self):
+        from telethon.errors import EncryptionAlreadyDeclinedError
+        manager = self.mgr_alice
+        peer = secret_peer_id(71)
+        token = manager.store.save_file(b'attachment')
+        manager.sessions[71] = SecretChatSession(71, state='active', key=b'key',
+            messages=[{'media': {'local_token': token}}])
+        manager.save_local_draft(peer, {'text': 'draft'})
+        with patch.object(manager, 'client', AsyncMock(side_effect=EncryptionAlreadyDeclinedError(None))) as rpc:
+            await manager.discard(peer, delete_history=False)
+            self.assertEqual(manager.sessions[71].state, 'discarded')
+            self.assertFalse(manager.sessions[71].key)
+            self.assertEqual(manager.sessions[71].messages[0]['media']['local_token'], token)
+            await manager.discard(peer, delete_history=True)
+            await manager.discard(peer, delete_history=True)
+            self.assertEqual(rpc.await_count, 2)
+        self.assertNotIn(71, manager.sessions)
+        self.assertEqual(list(manager.store.files_dir.iterdir()), [])
+
     async def test_discard_waits_for_confirmation_and_purges_remote_cached_files(self):
         chat_id = 71
         for manager in (self.mgr_alice, self.mgr_bob):

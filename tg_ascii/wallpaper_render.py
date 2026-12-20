@@ -56,9 +56,13 @@ def render_wallpaper(wallpaper, path, destination, size=(900,1200)):
             pattern=ImageOps.fit(source.convert('RGBA'),size)
         mask=pattern.getchannel('A');intensity=getattr(settings,'intensity',50)
         intensity=50 if intensity is None else max(-100,min(100,intensity))
-        if intensity<0:mask=ImageOps.invert(mask)
-        mask=mask.point(lambda value:round(value*abs(intensity)/100))
-        image=fill_image(settings,size);image.paste((0,0,0),(0,0,*size),mask)
+        if mask.getextrema() == (255, 255):
+            mask = ImageOps.invert(pattern.convert('L'))
+        from .pattern_colors import compose, gradient
+        keys = ('background_color', 'second_background_color', 'third_background_color', 'fourth_background_color')
+        colors = [getattr(settings, key) for key in keys if getattr(settings, key, None) is not None] or [0xd6e2d1]
+        image = gradient(colors).resize(size, Image.Resampling.BICUBIC) if len(colors) >= 3 else fill_image(settings, size)
+        image = compose(image, mask, colors, intensity)
     image.save(destination,format='JPEG',quality=90)
     return Path(destination)
 

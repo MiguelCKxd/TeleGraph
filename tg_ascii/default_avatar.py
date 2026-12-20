@@ -63,12 +63,12 @@ def _font(size):
     return ImageFont.load_default(size)
 
 
-def render(peer_id, name, size, color=None, rounded=True):
+def render(peer_id, name, size, color=None, rounded=True, *, saved=False):
     """A Pillow RGBA image of the placeholder."""
     from PIL import Image, ImageDraw
     scale = 3
     full = max(8, int(size)) * scale
-    top, bottom = GRADIENTS[color_index(peer_id, color)]
+    top, bottom = ('#72D5FD', '#2A9EF1') if saved else GRADIENTS[color_index(peer_id, color)]
     start = tuple(int(top[i:i + 2], 16) for i in (1, 3, 5))
     end = tuple(int(bottom[i:i + 2], 16) for i in (1, 3, 5))
     gradient = Image.new('RGBA', (1, full))
@@ -80,6 +80,14 @@ def render(peer_id, name, size, color=None, rounded=True):
         mask = Image.new('L', (full, full), 0)
         ImageDraw.Draw(mask).ellipse((0, 0, full - 1, full - 1), fill=255)
         image.putalpha(mask)
+    if saved:
+        mark = ImageDraw.Draw(image)
+        mark.rounded_rectangle((full*.32, full*.285, full*.68, full*.715), radius=full*.04, fill='white')
+        # Clip a V-shaped notch to the gradient without cutting through its alpha.
+        notch = Image.new('L', image.size)
+        ImageDraw.Draw(notch).polygon([(full*.32, full*.72), (full*.5, full*.59), (full*.68, full*.72)], fill=255)
+        image.paste(gradient.resize(image.size), mask=notch)
+        return image.resize((int(size), int(size)), Image.LANCZOS)
     text = initials(name)
     draw = ImageDraw.Draw(image)
     face = _font(int(full * (.42 if len(text) < 2 else .38)))
@@ -87,13 +95,13 @@ def render(peer_id, name, size, color=None, rounded=True):
     return image.resize((int(size), int(size)), Image.LANCZOS)
 
 
-def path(folder, peer_id, name, size, color=None, rounded=True):
+def path(folder, peer_id, name, size, color=None, rounded=True, *, saved=False):
     """Cache the placeholder as a PNG and return its path (worker threads)."""
     key = hashlib.sha1(f'{bare_id(peer_id)}|{name}|{size}|{color_index(peer_id, color)}|{rounded}'.encode()).hexdigest()[:16]
-    target = Path(folder) / f'default-avatar-{key}.png'
+    target = Path(folder) / (f'saved-avatar-{size}-{rounded}.png' if saved else f'default-avatar-{key}.png')
     if not target.is_file():
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.with_suffix('.tmp')
-        render(peer_id, name, size, color, rounded).save(temporary, 'PNG')
+        render(peer_id, name, size, color, rounded, saved=saved).save(temporary, 'PNG')
         temporary.replace(target)
     return str(target)

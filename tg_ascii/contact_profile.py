@@ -289,6 +289,12 @@ class ContactProfile:
         self.extra_panes={}
         self.media=MediaPages([key for key in self.order if key not in ('info','settings',*PROFILE_TABS)])
         self.notebook.bind('<<NotebookTabChanged>>',self.changed)
+        if profile.get('saved_music') and 'profile_music' in self.pages:
+            song = profile['saved_music']
+            audio = next((a for a in song.attributes if hasattr(a, 'performer')), None)
+            caption = ' – '.join(s for s in (getattr(audio, 'performer', None), getattr(audio, 'title', None)) if s)
+            ttk.Button(self.reacts, text='♫ ' + (caption or tr('Música del perfil')),
+                       command=lambda: self.select('profile_music')).pack(side='right')
         self.notebook.bind('<Configure>',self.resize)
         self.compact=None
         from .contact_settings import open_contact_settings
@@ -396,7 +402,20 @@ class ContactProfile:
             self.avatar_path=path;self.images.append(self.avatar);self.repaint.request()
             self.art_cache['avatar']=path;self.art_cache['avatar_remote']=self.avatar_remote
         self.requests.submit('avatar',avatar(),avatar_ready)
+        icon = getattr(profile.get('entity'), 'bot_verification_icon', None) or getattr(profile.get('bot_verification'), 'icon', None)
+        if icon:
+            verification = ttk.Label(self.reacts)
+            verification.pack(side='left')
+            def verified(path):
+                if path and valid():
+                    def painted(photo):
+                        verification.configure(image=photo)
+                        self.images.append(photo)
+                    self.app.request_photo(path, (22, 22), painted, owner=verification, valid=valid)
+            self.app.emoji_art(icon, self.account, self.backend, verified, valid=valid)
         color=profile.get('profile_color')
+        if color and not self.app.preferences.values.get('peer_colors', True):
+            color = None
         if color:
             from .themes import resolve_theme
             def palette(colors):self.banner_colors=colors;self.art_cache['palette']=colors;self.repaint.request()

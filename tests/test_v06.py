@@ -207,7 +207,7 @@ class AudioTests(unittest.TestCase):
 
     def test_playback_stop_closes_output_stream(self):
         job = AudioJob()
-        source, speaker = Mock(samplerate=48000, channels=1), Mock()
+        source, speaker = Mock(samplerate=48000, channels=1, frames=48000), Mock()
         for obj in (source, speaker):
             obj.__enter__ = Mock(return_value=obj)
             obj.__exit__ = Mock(return_value=False)
@@ -217,6 +217,7 @@ class AudioTests(unittest.TestCase):
             job.play('fixture.ogg')
             self.assertTrue(job.done.wait(2))
         self.assertIsNone(job.error)
+        self.assertEqual(job.duration, 1)
         self.assertEqual(speaker.write.call_count, 1)
         speaker.__exit__.assert_called_once()
 
