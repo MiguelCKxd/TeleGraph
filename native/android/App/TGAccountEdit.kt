@@ -352,6 +352,8 @@ internal fun TGAccountEditScreen(store: TGStore, modern: Boolean, addAccount: ()
                                 profile.businessIntro?.optString("title").orEmpty(), open = { intro = true })
                             TGEditDivider(modern)
                         }
+                        TGAddProfileMusic(own, modern)
+                        TGEditDivider(modern)
                         profile?.savedMusic?.let { song ->
                             TGTrackRow(store, song) { own.playingMusic = song }
                             TGEditDivider(modern)

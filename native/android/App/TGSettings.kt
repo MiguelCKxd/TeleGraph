@@ -236,7 +236,8 @@ private val FEATURES_OFF = setOf("keep_loaded", "preload_startup", "media_origin
 /** «Composición de la interfaz» (presentation.py DEFAULTS), for what the appearance file leaves out. */
 private val PRESENTATION_DEFAULTS: Map<String, Any> = mapOf(
     "controls" to "brackets", "navigation" to "menu", "header_alignment" to "left", "separators" to "dashed",
-    "separator_inset" to 0, "row_height" to 0, "avatar_size" to 0, "title_weight" to 700, "show_online" to true,
+    "list_title_mode" to "app", "list_status" to true,
+    "separator_inset" to 0, "separator_intensity" to 10, "row_height" to 0, "avatar_size" to 0, "title_weight" to 700, "show_online" to true,
     "private_sender_names" to true, "bubble_border" to true, "bubble_width" to 88, "list_title" to "",
     "primary_action" to "menu", "text_decoration" to true, "message_font_size" to 0, "header_font_size" to 0,
     "name_font_size" to 0, "preview_font_size" to 0, "metadata_font_size" to 0, "message_line_height" to 0,
@@ -244,7 +245,9 @@ private val PRESENTATION_DEFAULTS: Map<String, Any> = mapOf(
     "bubble_alignment" to "direction", "list_avatars" to true, "list_times" to true, "list_badges" to true, "compact_list" to false,
     "list_size" to 100, "list_avatar_size" to 100, "archive_row" to true, "margin_bands" to "none",
     "classic_chat_search" to false,
+    "default_photo_quality" to "sd", "default_video_quality" to "original",
     "format_position" to "below", "format_visibility" to "selection",
+    "chat_top_gradient" to false,
     "top_gradient" to false, "pinned_background" to false, "telegram_blur" to false, "peer_colors" to true,
     "tab_style" to "current", "tab_search" to false, "tab_labels" to true, "tab_order" to "",
 )
@@ -435,8 +438,11 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             colour("text_color", "Text color", "text"),
             colour("background_color", "Background color", "bg"),
             colour("accent_color", "Accent color", "strong"),
+            colour("accent_end_color", "Accent gradient end", "strong"),
             colour("bubble_in_color", "Color de burbujas recibidas", "panel"),
+            colour("bubble_in_end_color", "Incoming bubble gradient end", "panel"),
             colour("bubble_out_color", "Color de burbujas enviadas", "selected"),
+            colour("bubble_out_end_color", "Outgoing bubble gradient end", "selected"),
             TGSettingRow.Choice("l:font", t("Typeface"), font, fonts.map { TGSettingOption(it.first, it.second) }),
             toggle("bubbles", "Burbujas"),
             TGSettingRow.Choice("l:layout", t("View"), (look("layout") as? String) ?: "auto", listOf(
@@ -482,8 +488,13 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
                 toggle("tab_search", "Search bubble"),
                 toggle("tab_labels", "Show tab labels"),
                 colour("tab_color", "Tab color", "strong"),
-                TGSettingRow.Field("p:list_title", t("Título de la lista de chats"), (shown("list_title") as? String).orEmpty(),
+                choose("list_title_mode", "Título de la lista de chats", listOf("app" to "App name", "chats" to "Chats",
+                    "account" to "Account name", "custom" to "Custom text")),
+            ) + (if (shown("list_title_mode") == "custom") listOf(
+                TGSettingRow.Field("p:list_title", t("Custom text"), (shown("list_title") as? String).orEmpty(),
                     text("app_display_name").ifEmpty { "TeleGraph" }, 80),
+            ) else emptyList()) + listOf(
+                toggle("list_status", "Show my emoji status in the chat list header"),
                 choose("primary_action", "Acción de cabecera", listOf("menu" to "Menú", "compose" to "Nuevo chat")),
                 choose("header_alignment", "Alineación de cabecera", listOf("left" to "Izquierda", "center" to "Centrada")),
                 number("button_height", "Altura mínima de botones (px)", 44, 80, 44),
@@ -498,6 +509,8 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
                 number("preview_lines", "Líneas de previsualización", 1, 4, 1),
                 number("row_height", "Altura mínima de chats (px)", 0, 160, 0),
                 choose("separators", "Separadores de chats", listOf("dashed" to "Discontinuos", "solid" to "Continuos", "none" to "Ninguno")),
+                colour("separator_color", "Color de separadores", "chatSeparator"),
+                number("separator_intensity", "Chat separator intensity (%)", 0, 100, 0),
                 number("separator_inset", "Margen de separadores (px)", 0, 160, 0),
                 toggle("list_avatars", "Fotos en la lista de chats"),
                 toggle("list_times", "Horas en la lista de chats"),
@@ -510,6 +523,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
                 toggle("peer_colors", "Show peer colors"),
             )),
             TGSettingSection(t("Mensajes y burbujas"), listOf(
+                toggle("chat_top_gradient", "Chat header gradient"),
                 choose("bubble_alignment", "Alineación de burbujas", listOf("direction" to "Según remitente", "start" to "Todas al inicio",
                     "end" to "Todas al final", "center" to "Centradas")),
                 number("bubble_width", "Ancho máximo de burbujas (%)", 50, 100, 50),
@@ -520,6 +534,11 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
                 toggle("bubble_border", "Bordes de burbujas"),
                 // 5.1.1: the search the app had until 5.1 (a sheet) instead of Telegram's, in the chat itself.
                 toggle("classic_chat_search", "Classic in-chat search"),
+            )),
+            TGSettingSection(t("Media quality"), listOf(
+                choose("default_photo_quality", "Default photo quality", TGAttachment.QUALITIES),
+                choose("default_video_quality", "Default video quality", listOf(
+                    "original" to "Original", "480" to "480p", "720" to "720p", "1080" to "1080p")),
             )),
             TGSettingSection(t("Formatting"), listOfNotNull(
                 choose("format_position", "Format bar position", listOf("menu" to "Selection menu only",
@@ -532,7 +551,6 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
                 colour("title_color", "Color de títulos", "strong"),
                 colour("secondary_color", "Color secundario", "muted"),
                 colour("panel_color", "Color de paneles", "panel"),
-                colour("separator_color", "Color de separadores", "line"),
                 colour("badge_color", "Color de contadores", "text"),
                 colour("control_color", "Color de controles", "text"),
                 colour("incoming_text_color", "Texto de mensajes recibidos", "text"),

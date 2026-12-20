@@ -63,6 +63,17 @@ private struct TelevisionLook: Codable, Equatable {
     var font = "", scale = 1.0
     var large_emoji: Bool?  // Older phones and saved themes enlarge emoji by default.
     var logo: Data?
+    var accent_gradient: [String]?
+
+    @MainActor func accentRule() -> UIImage? {
+        guard let stops = accent_gradient, stops.count == 2,
+              let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                        colors: stops.map { Self.color($0).cgColor } as CFArray,
+                                        locations: nil) else { return nil }
+        return UIGraphicsImageRenderer(size: CGSize(width: 1024, height: 3)).image { output in
+            output.cgContext.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 1024, y: 0), options: [])
+        }.resizableImage(withCapInsets: .zero, resizingMode: .stretch)
+    }
 
     /// 3.2: the phone's typeface with Apple's system designs (SF Pro, SF Pro
     /// Rounded, SF Mono, New York), sized from the text style and scale.
@@ -481,7 +492,12 @@ final class Television: UITableViewController {
         let bar = UINavigationBarAppearance()
         bar.configureWithOpaqueBackground()
         bar.backgroundColor = background
-        bar.shadowColor = .clear
+        if let rule = look.accentRule() {
+            bar.shadowImage = rule
+            bar.shadowColor = nil
+        } else {
+            bar.shadowColor = .clear
+        }
         bar.titleTextAttributes = [.foregroundColor: TelevisionLook.color(look.strong), .font: look.uiFont(.headline, bold: true)]
         bar.largeTitleTextAttributes = [.foregroundColor: TelevisionLook.color(look.strong), .font: look.uiFont(.title1, bold: true)]
         navigationItem.standardAppearance = bar
@@ -595,6 +611,17 @@ final class Television: UITableViewController {
         present(TelevisionReader(title: chat.title, body: body, look: look), animated: true)
     }
 
+    /// Navigation stays within the messages the phone explicitly shared. Resolve
+    /// the destination at activation, since a new share can replace this page.
+    private func jumpToMessage(last: Bool, in key: String) {
+        guard selected == key, chat?.news_id == nil else { return }
+        let rows = source.snapshot().itemIdentifiers
+        let isMessage: (TelevisionRow) -> Bool = { if case .message = $0 { return true }; return false }
+        if let target = last ? rows.last(where: isMessage) : rows.first(where: isMessage) {
+            focus(on: target)
+        }
+    }
+
     /// 5.1: holding the remote's click on a shared chat offers to take it off the TV without disconnecting the
     /// iPhone, for when others are watching; on a message it opens it whole.
     @available(tvOS 17.0, *)
@@ -615,10 +642,27 @@ final class Television: UITableViewController {
                 ])
             }
         case .contact, .message:
+            guard let key = selected else { return nil }
+            let generation = selectionGeneration
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-                UIMenu(children: [UIAction(title: "Leer completo", image: UIImage(systemName: "doc.plaintext")) { _ in
-                    self?.read(row)
-                }])
+                guard let self, self.selected == key, self.selectionGeneration == generation else { return nil }
+                var actions = [UIAction(title: "Leer completo", image: UIImage(systemName: "doc.plaintext")) { [weak self] _ in
+                    guard let self, self.selected == key, self.selectionGeneration == generation,
+                          self.source.indexPath(for: row) != nil else { return }
+                    self.read(row)
+                }]
+                if let chat = self.chat, chat.news_id == nil, chat.messages.count > 1 {
+                    let messages = self.source.snapshot().itemIdentifiers.filter { if case .message = $0 { return true }; return false }
+                    for last in [false, true] where row != (last ? messages.last : messages.first) {
+                        let name = last ? "Ir al último mensaje compartido" : "Ir al primer mensaje compartido"
+                        let image = UIImage(systemName: last ? "arrow.down.to.line" : "arrow.up.to.line")
+                        actions.append(UIAction(title: name, image: image) { [weak self] _ in
+                            guard let self, self.selectionGeneration == generation else { return }
+                            self.jumpToMessage(last: last, in: key)
+                        })
+                    }
+                }
+                return UIMenu(children: actions)
             }
         default:
             return nil

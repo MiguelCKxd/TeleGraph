@@ -758,7 +758,11 @@ struct TGStickerSheet: View {
     @Namespace private var selection
     @Namespace private var scrollSpace
     @State private var active: TGStickerChoice?
-    @State private var jump: TGStickerChoice?
+    private struct Jump: Equatable {
+        let choice: TGStickerChoice
+        let token = UUID()
+    }
+    @State private var jump: Jump?
     private struct PageKey: Hashable { let choice: TGStickerChoice }
     @GestureState private var browsingPacks = false
     @State private var settings: SettingsDestination?
@@ -1008,7 +1012,7 @@ struct TGStickerSheet: View {
                     ForEach(picker.choices, id: \.self) { choice in
                         let on = choice == (active ?? picker.choices.first)
                         Button {
-                            jump = choice
+                            jump = Jump(choice: choice)
                             active = choice
                             if choice == picker.choices.first {
                                 vertical.scrollTo("start", anchor: .top)
@@ -1165,10 +1169,10 @@ struct TGStickerSheet: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 field.padding(.top, 5).padding(.bottom, 7).id("start")
                 if picker.gifs { results }
-                ForEach(picker.choices, id: \.self) { choice in
+                ForEach(picker.choices.map(PageKey.init), id: \.self) { key in
+                    let choice = key.choice
                     section(choice)
                         .padding(.bottom, 8)
-                        .id(PageKey(choice: choice))
                         .onGeometryChange(for: Bool.self) { proxy in
                             let frame = proxy.frame(in: .named(space))
                             return frame.minY <= 18 && frame.maxY > 18
@@ -1209,22 +1213,31 @@ struct TGStickerSheet: View {
                 })
                 pages
             }
+            .onChange(of: picker.generation) { _, _ in jump = nil }
+            .onChange(of: picker.query) { _, _ in jump = nil }
             .task(id: jump) {
-                guard let target = jump else { return }
-                // LazyVStack's first offscreen jump estimates the heights of intervening
-                // packs. Align once after their placeholders are laid out, unless a newer
-                // gesture or a tab change has taken over.
-                try? await Task.sleep(for: .milliseconds(90))
-                guard !Task.isCancelled, jump == target else { return }
-                jump = nil
+                guard let request = jump else { return }
+                let target = request.choice
+                // Keep one reader alive even when the initial estimate puts this
+                // section outside LazyVStack's live range. The page shares its request.
+                if case .pack = target { _ = await picker.section(target) }
+                guard !Task.isCancelled, jump == request, picker.choices.contains(target) else { return }
                 if target != picker.choices.first {
-                    vertical.scrollTo(PageKey(choice: target), anchor: .top)
+                    // Align again after the grid replaces the count placeholder.
+                    for delay in [0, 40, 100] {
+                        do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                        guard !Task.isCancelled, jump == request else { return }
+                        vertical.scrollTo(PageKey(choice: target), anchor: .top)
+                    }
                 }
+                active = target
+                jump = nil
             }
         }
     }
 
     private func refresh() {
+        jump = nil
         active = nil
         text = ""
         Task { await picker.refresh() }

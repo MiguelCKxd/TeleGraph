@@ -217,7 +217,10 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, channel:
         var photoBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
         val top: @Composable () -> Unit = {
         // 4.0.1: «Modo transparente»: the header is an island of glass.
-        val headerBar = Modifier.fillMaxWidth().then(if (glassChat) Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+        val headerBar = Modifier.fillMaxWidth()
+            .then(if (theme.presentation.chatTopGradient) Modifier.tgChatHeaderShade(theme) else Modifier)
+            .then(if (glassChat) Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                else if (theme.presentation.chatTopGradient && !theme.transparent) Modifier
                 else if (theme.transparent) Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                 .tgGlass(theme, RoundedCornerShape(26.dp)) else Modifier.background(theme.fill(theme.bar)))
             .heightIn(min = 60.dp).padding(horizontal = if (glassChat) 0.dp else 4.dp)
@@ -344,7 +347,7 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, channel:
                     .padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(TGModernIcons.Pin, null, tint = theme.strong, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(10.dp))
-                    Box(Modifier.width(2.dp).height(30.dp).background(theme.strong))
+                    Box(Modifier.width(2.dp).height(30.dp).tgAccentFill(theme))
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
                         Text(store.t("Pinned messages") + if (count > 1) " ($count)" else "",
@@ -386,7 +389,9 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, channel:
                 lines.size == 0 -> TGEmptyConversation(store, chat, conversation)
                 else -> TGRecomposeScope {
                     TGLoadOlder(store, list, lines.size)
-                    val fadeNewest = TGFollowNewest(list, lines.key(0), conversation.focusRevision)
+                    TGLoadNewer(store, list, conversation)
+                    // Keep the first visible key stable as a history page is inserted.
+                    val fadeNewest = !conversation.detached && TGFollowNewest(list, lines.key(0), conversation.focusRevision)
                     TGPlaceUnread(store, list, conversation, lines)
                     val unreadRow = conversation.firstUnread?.let { lines.rowMessage(it) }
                     // 5.1: no swipe to answer where there is no composer to answer in (not a member, a closed topic).
@@ -481,12 +486,17 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, channel:
                         }
                     }
                     // Back to the newest ones: 5.1: also once the reader scrolled up, not only after going to an old message.
-                    androidx.compose.animation.AnimatedVisibility(rememberShowsDown(list, conversation.detached), Modifier.align(Alignment.BottomEnd).padding(12.dp),
-                        enter = fadeIn(theme.spring()), exit = fadeOut(theme.spring())) {
-                        Box(Modifier.size(42.dp).clip(CircleShape).background(theme.fill(theme.panel))
-                            .clickable(role = Role.Button, onClickLabel = store.t("Bajar")) { scope.launch { tgGoDown(store, list, theme.reduceMotion) } },
-                            contentAlignment = Alignment.Center) {
-                            Icon(Icons.Filled.KeyboardArrowDown, store.t("Bajar"), tint = theme.controlStrong)
+                    Column(Modifier.align(Alignment.BottomEnd).padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        TGUnreadReactions(store, chats.chat(chat.id) ?: chat, conversation, lines, list, lit,
+                            !searching && menu.lifted == null && viewer == null && !more && !pinnedMenu,
+                            if (glassChat) glassTop else 0.dp)
+                        androidx.compose.animation.AnimatedVisibility(rememberShowsDown(list, conversation.detached),
+                            enter = fadeIn(theme.spring()), exit = fadeOut(theme.spring())) {
+                            Box(Modifier.size(42.dp).clip(CircleShape).background(theme.fill(theme.panel))
+                                .clickable(role = Role.Button, onClickLabel = store.t("Bajar")) { scope.launch { tgGoDown(store, list, theme.reduceMotion) } },
+                                contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.KeyboardArrowDown, store.t("Bajar"), tint = theme.controlStrong)
+                            }
                         }
                     }
                 }
@@ -783,7 +793,7 @@ private fun TGModernMessageView(
             TGCommentsButton(store, message, modern = true, ink = if (tinted) ink else null)
             if (reactions.isNotEmpty()) {
                 val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.tgReactionPulse(message).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     reactions.forEach { reaction ->
                         // Phase 3h: a custom emoji reaction shows its picture.
                         val style = theme.style(TGTextStyle.FOOTNOTE, bold = reaction.chosen,
@@ -1156,7 +1166,7 @@ private fun TGModernComposer(store: TGStore, chat: TGChat, conversation: TGConve
             } else Box {
                 // Holding it: its menu (without sound, for later, the messages for later; app.js sendOptions).
                 val choices = remember(conversation, chat) { conversation.sendChoices(chat) }
-                Box(Modifier.size(46.dp).graphicsLayer { alpha = shown.value }.clip(CircleShape).background(theme.strong)
+                Box(Modifier.size(46.dp).graphicsLayer { alpha = shown.value }.clip(CircleShape).tgAccentFill(theme)
                     .combinedClickable(role = Role.Button, onClickLabel = action, onLongClickLabel = store.t("More options"),
                         onLongClick = {
                             if (choices.isNotEmpty()) {
@@ -1166,7 +1176,7 @@ private fun TGModernComposer(store: TGStore, chat: TGChat, conversation: TGConve
                         }) { if (ready) scope.launch { store.conversation.submit() } },
                     contentAlignment = Alignment.Center) {
                     Icon(if (conversation.editing != null) Icons.Filled.Check else Icons.AutoMirrored.Filled.Send, action,
-                        tint = theme.background, modifier = Modifier.size(22.dp))
+                        tint = theme.accentInk, modifier = Modifier.size(22.dp))
                 }
                 TGChatPopup(sendMenu, { sendMenu = false }, rounded = true) {
                     choices.map { choice ->

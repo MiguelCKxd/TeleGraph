@@ -3,6 +3,8 @@
 // As native/ios/App/TGStickers.swift.
 package org.tgas.nativeui
 
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+
 import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -477,19 +479,32 @@ private fun TGStickerGrid(
             first..last
         }
     }
-    val activeIndex = visible.first
-    for (index in visible) {
+    var target by remember(tab, state.query, epoch, state.choices) { mutableStateOf<TGStickerChoice?>(null) }
+    val dragging by grid.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(dragging) { if (dragging) target = null }
+    val targetIndex = sections.indexOfFirst { it.choice == target }
+    val destination = sections.getOrNull(targetIndex)
+    val activeIndex = if (targetIndex >= 0) targetIndex else visible.first
+    // A neighbouring section can change length while our target is loading.
+    // Use its latest start and re-anchor when the real cells arrive.
+    LaunchedEffect(target, destination?.start, destination?.docs != null, destination?.failed) {
+        val section = destination ?: return@LaunchedEffect
+        if (dragging) return@LaunchedEffect
+        grid.scrollToItem(if (targetIndex == 0) 0 else section.start)
+        if (section.docs != null || section.failed) target = null
+    }
+    for (index in if (destination == null || targetIndex in visible) visible.toList() else visible.toList() + targetIndex) {
         val section = sections.getOrNull(index) ?: continue
         key(section.key) {
             if (section.docs == null && !section.failed) LaunchedEffect(section.choice, epoch) {
                 try {
-                    if (section.choice is TGStickerChoice.Pack) delay(50)
+                    if (section.choice is TGStickerChoice.Pack && section.choice != target) delay(50)
                     val docs = picker.page(section.choice)
                     if (section.choice is TGStickerChoice.Pack) sizes[section.choice] = docs.size
                     // All visible sections, plus at most four packs on either side.
                     val keep = (visible.first - 4)..(visible.last + 4)
                     loaded = (loaded + (section.choice to docs)).filterKeys { choice ->
-                        choice !is TGStickerChoice.Pack || sections.indexOfFirst { it.choice == choice } in keep
+                        choice == target || choice !is TGStickerChoice.Pack || sections.indexOfFirst { it.choice == choice } in keep
                     }
                 } catch (error: Exception) {
                     if (error is CancellationException) throw error
@@ -542,7 +557,7 @@ private fun TGStickerGrid(
                 val on = index == activeIndex
                 Column(Modifier.width(if (strip.isScrollInProgress) 58.dp else 44.dp)
                     .clip(RoundedCornerShape(18.dp)).background(if (on) theme.text.copy(alpha = .14f) else Color.Transparent)
-                    .clickable(role = Role.Tab) { scope.launch { grid.scrollToItem(if (index == 0) 0 else section.start) } }
+                    .clickable(role = Role.Tab) { target = section.choice }
                     .semantics { selected = on; contentDescription = choice.label(store) }.padding(vertical = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     when (choice) {

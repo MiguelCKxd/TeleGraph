@@ -204,7 +204,7 @@ private fun TGModernNoticeBanner(store: TGStore, notice: TGNotice, state: TGNoti
                     }
                     TGModernPrimaryButton({ store.launch { store.notices.send() } }, Modifier.weight(1f),
                         enabled = state.canSend && !state.sending && state.text.isNotBlank()) {
-                        Text(store.t("Enviar"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.background))
+                        Text(store.t("Enviar"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.accentInk))
                     }
                 }
             } else {

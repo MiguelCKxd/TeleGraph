@@ -1,6 +1,27 @@
 import Foundation
 import WatchConnectivity
 
+/// Counts already included in the dialog or topic page. Opening a list never
+/// fetches individual chats or marks any reactions as seen.
+struct WatchBadges {
+    var mentions: Int?
+    var reactions: Int?
+
+    var caption: String {
+        var labels: [String] = []
+        if let mentions, mentions > 0 { labels.append("@\(mentions)") }
+        if let reactions, reactions > 0 { labels.append("♡\(reactions)") }
+        return labels.joined(separator: "  ")
+    }
+
+    var spoken: String {
+        var labels: [String] = []
+        if let mentions, mentions > 0 { labels.append("\(mentions) " + L("Menciones sin leer", "Unread mentions")) }
+        if let reactions, reactions > 0 { labels.append("\(reactions) " + L("Reacciones sin leer", "Unread reactions")) }
+        return labels.joined(separator: ", ")
+    }
+}
+
 struct ChatItem: Identifiable, Codable, Hashable {
     let id: Int64
     let name: String
@@ -13,6 +34,17 @@ struct ChatItem: Identifiable, Codable, Hashable {
     var account: String? = nil
     var bot_active_users: Int? = nil
     var bot_has_main_app: Bool? = nil
+    // Optional for caches and iPhones from previous releases.
+    var unread_mark: Bool? = nil
+    var mentions: Int? = nil
+    var reactions: Int? = nil
+
+    var badges: WatchBadges { WatchBadges(mentions: mentions, reactions: reactions) }
+    var unreadLabel: String? { unread > 0 ? "\(unread)" : (unread_mark == true ? "•" : nil) }
+    var spokenUnread: String {
+        guard unreadLabel != nil else { return "" }
+        return (unread > 0 ? "\(unread) " : "") + L("sin leer", "unread")
+    }
 
     var audience: String? {
         guard kind == "bot", let count = bot_active_users, count > 0 else { return nil }
@@ -35,6 +67,9 @@ struct WatchTopic: Identifiable, Decodable {
     let id: Int64
     let title: String
     let unread_count: Int
+    var unread_reactions: Int?
+    var reactions: Int?
+    var badges: WatchBadges { WatchBadges(reactions: unread_reactions ?? reactions) }
     let closed: Bool
     let can_send: Bool
 }

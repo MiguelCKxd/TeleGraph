@@ -180,7 +180,7 @@ fun TGModernLoginView(store: TGStore, state: TGState) {
                             Text(state.coreError.ifEmpty { store.t("Error") }, style = theme.style(TGTextStyle.BODY, color = ErrorRed),
                                 textAlign = TextAlign.Center)
                             TGModernPrimaryButton({ scope.launch { store.retry() } }, enabled = !state.busy) {
-                                Text(store.t("Reintentar"), style = theme.style(TGTextStyle.HEADLINE, color = theme.background))
+                                Text(store.t("Reintentar"), style = theme.style(TGTextStyle.HEADLINE, color = theme.accentInk))
                             }
                         }
                     }
@@ -240,7 +240,7 @@ private fun TGModernField(label: String, value: String, change: (String) -> Unit
         )
         help?.let { Text(it, style = theme.style(TGTextStyle.CAPTION, color = theme.muted)) }
         TGModernPrimaryButton(submit, Modifier.padding(top = 6.dp), enabled = ready) {
-            Text(store.t("Continuar"), style = theme.style(TGTextStyle.HEADLINE, color = theme.background))
+            Text(store.t("Continuar"), style = theme.style(TGTextStyle.HEADLINE, color = theme.accentInk))
         }
     }
 }
@@ -276,7 +276,7 @@ private fun TGModernSignupStep(store: TGStore, state: TGState) {
         Text(store.t("Create your account in the official Telegram app for iPhone or Android, then return here to sign in."),
             style = theme.style(TGTextStyle.BODY), textAlign = TextAlign.Center)
         TGModernPrimaryButton({ runCatching { links.openUri("https://telegram.org/apps") } }) {
-            Text(store.t("Open") + " Telegram (Android / iOS)", style = theme.style(TGTextStyle.HEADLINE, color = theme.background))
+            Text(store.t("Open") + " Telegram (Android / iOS)", style = theme.style(TGTextStyle.HEADLINE, color = theme.accentInk))
         }
         TGModernSecondaryButton({ scope.launch { store.signupBack() } }, enabled = !state.busy) {
             Text(store.t("Sign in again"), style = theme.style(TGTextStyle.BODY, color = theme.strong))
@@ -377,7 +377,7 @@ fun TGModernLockView(store: TGStore, state: TGState) {
         }
         Column(Modifier.widthIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             TGModernPrimaryButton({ unlock() }, enabled = pin.isNotEmpty() && !state.busy) {
-                Text(store.t("Unlock"), style = theme.style(TGTextStyle.HEADLINE, color = theme.background))
+                Text(store.t("Unlock"), style = theme.style(TGTextStyle.HEADLINE, color = theme.accentInk))
             }
             if (device) {
                 TGModernSecondaryButton({ scope.launch { store.unlockWithDevice() } }, enabled = !state.busy) {

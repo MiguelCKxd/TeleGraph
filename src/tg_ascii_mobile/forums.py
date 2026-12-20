@@ -41,6 +41,12 @@ class MobileForums:
         # Keep the decimal document id for clients whose JSON numbers use Double.
         if isinstance(result, dict):
             for topic in result.get('topics') or [result]:
+                if isinstance(topic, dict) and 'unread_reactions' in topic and args:
+                    topic['reactions'] = topic['unread_reactions']
+                    counts = backend.__dict__.setdefault('_topic_reactions', {})
+                    if len(counts) >= 1024:
+                        counts.pop(next(iter(counts)))
+                    counts[(int(args[0]), topic['id'])] = topic['reactions']
                 if isinstance(topic, dict) and topic.get('icon_emoji_id'):
                     topic['icon_document'] = str(topic['icon_emoji_id'])
         return result

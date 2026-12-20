@@ -86,3 +86,33 @@ class MobilePhotoQualityTests(IsolatedAsyncioTestCase):
                     await self.core.api_draft(10, 'first', 'Caption', files=[self.photo.name], photo_quality=quality)
         self.assertFalse(self.core.outbox.items)
         self.assertFalse(self.core.draft_store.records)
+
+    async def test_defaults_are_independent_and_locked_on_enqueue(self):
+        from unittest.mock import patch
+        prefs = {'presentation': {'default_photo_quality': 'hd', 'default_video_quality': '720'}}
+        self.core.prefs = SimpleNamespace()
+        with patch.object(Core, 'stored_appearance', return_value=prefs):
+            await self.core.api_send_files(12, [self.photo.name, self.video.name], account='first')
+            prefs['presentation']['default_photo_quality'] = 'original'
+            await self.core.api_send_files(13, [self.video.name], account='first')
+            await self.core.api_send_files(14, [self.video.name], account='first', photo_quality='original')
+            prefs['presentation']['default_video_quality'] = '480'
+        self.assertEqual([(i.photo_quality, i.video_quality) for i in Outbox(self.host).items],
+                         [('hd', '720'), ('sd', '720'), ('original', None)])
+
+    async def test_mobile_export_does_not_remove_an_open_file_on_cancel(self):
+        from tg_ascii_mobile.video_export import wait_export
+        job = SimpleNamespace(state=0)
+        def cancel():
+            asyncio.get_running_loop().call_later(.01, setattr, job, 'state', -1)
+        job.cancel = cancel
+        task = asyncio.create_task(wait_export(job, lambda: job.state))
+        await asyncio.sleep(.01)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(job.state, -1)
+        self.assertFalse(await wait_export(job, lambda: 2))
+        self.assertTrue(await wait_export(job, lambda: 1))
+        with self.assertRaises(ValueError):
+            await wait_export(job, lambda: -1)

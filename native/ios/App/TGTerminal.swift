@@ -29,34 +29,50 @@ extension TGTheme {
 struct TGLine: View {
     var style = "dashed"
     var color: Color
-    /// 5.1: a solid line one pixel thick, as the system's lists draw theirs (the chat rows); bars keep the web's point.
+    /// Chat separators are a physical pixel thick. Bars keep the original point-wide dashes.
     var hairline = false
     @Environment(\.displayScale) private var scale
 
     var body: some View {
         if style != "none" {
             // 5.1: a shape, not a Canvas: one drawing context per row of the list cost more than the row's text.
-            let width = hairline && style != "dashed" ? 1 / max(scale, 1) : 1
+            let width = hairline ? 1 / max(scale, 1) : 1
+            let dash: [CGFloat] = style == "dashed" ? (hairline ? [0.01, 2] : [3, 3]) : []
             TGLineShape()
-                .stroke(color, style: StrokeStyle(lineWidth: width, dash: style == "dashed" ? [3, 3] : []))
-                .frame(height: 1)
+                .stroke(color, style: StrokeStyle(lineWidth: width, lineCap: hairline ? .round : .butt, dash: dash))
+                .frame(height: width)
+                .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
     }
 }
 
-/// A line across the top of its box, half a point down (so a one-point stroke covers exactly one point).
+/// Centre the stroke in its own box for exact one-pixel rendering at any scale.
 struct TGLineShape: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: rect.minY + 0.5))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + 0.5))
+        path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
         return path
     }
 }
 
 @available(iOS 17.0, *)
 extension View {
+    /// One overlay per row. Keep the row layout, gestures and accessibility target intact.
+    func tgChatSeparator(_ theme: TGTheme, inset: CGFloat, bottom: CGFloat = 0) -> some View {
+        overlay(alignment: .bottom) {
+            if theme.presentation.separatorIntensity > 0 {
+                TGLine(style: theme.presentation.separators,
+                       color: theme.chatSeparatorColor.opacity(theme.presentation.separatorIntensity / 100), hairline: true)
+                    .padding(.leading, inset)
+                    .offset(y: bottom)
+                    .allowsHitTesting(false)
+            }
+        }
+        .listRowSeparator(.hidden)
+    }
+
     /// A separator along the bottom edge (`border-bottom`), starting `inset` points in.
     func tgSeparator(_ theme: TGTheme, style: String? = nil, inset: CGFloat = 0, color: Color? = nil, hairline: Bool = false) -> some View {
         overlay(alignment: .bottom) {
@@ -89,6 +105,7 @@ struct TGControlFace: View {
 
     var body: some View {
         let icon = symbol.flatMap { TGTheme.icons[$0] }
+        let bracket = bold && color == theme.accentPaint?.ink ? color : theme.muted
         let compact = symbol != nil || text.count == 1 || Int(text) != nil
         let face = theme.ems(1, bold: bold, px: compact ? 17 * theme.barFontScale : 0)
         let limit = typeSize.isAccessibilitySize ? nil : max(1, lines)
@@ -98,9 +115,9 @@ struct TGControlFace: View {
         case "brackets":
             // Symbol buttons ([≡], [<]) sit tight; words get the space of «[ Text ]».
             let gap = symbol != nil && text == symbol ? "" : " "
-            (Text("[" + gap).foregroundStyle(theme.muted).fontWeight(.regular)
+            (Text("[" + gap).foregroundStyle(bracket).fontWeight(.regular)
              + Text(text).foregroundStyle(color)
-             + Text(gap + "]").foregroundStyle(theme.muted).fontWeight(.regular))
+             + Text(gap + "]").foregroundStyle(bracket).fontWeight(.regular))
                 .font(face).lineLimit(limit).multilineTextAlignment(lines > 1 ? .center : .leading)
         default:
             Text(text).font(face).foregroundStyle(color).lineLimit(limit).multilineTextAlignment(lines > 1 ? .center : .leading)
@@ -113,6 +130,7 @@ struct TGControlFace: View {
 struct TGPressStyle: ButtonStyle {
     var minHeight: CGFloat?
     var fill = false
+    var primary = false
     @Environment(\.tgTheme) private var theme
     @Environment(\.isEnabled) private var enabled
 
@@ -121,7 +139,14 @@ struct TGPressStyle: ButtonStyle {
             .frame(minWidth: minHeight ?? theme.presentation.buttonHeight, minHeight: minHeight ?? theme.presentation.buttonHeight)
             .frame(maxWidth: fill ? .infinity : nil, alignment: .leading)
             .contentShape(theme.buttonShape)
-            .background(configuration.isPressed ? theme.selected : .clear, in: theme.buttonShape)
+            .background {
+                if primary, let paint = theme.accentPaint {
+                    theme.buttonShape.fill(paint.style)
+                        .overlay { if configuration.isPressed { theme.buttonShape.fill(paint.ink.opacity(0.10)) } }
+                } else {
+                    theme.buttonShape.fill(configuration.isPressed ? theme.selected : .clear)
+                }
+            }
             .tgButtonEffects(theme, theme.buttonShape)
             .opacity(enabled ? 1 : 0.45)
             .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
@@ -153,11 +178,11 @@ struct TGButton: View {
 
     var body: some View {
         Button(action: action) {
-            TGControlFace(text: text, color: danger ? theme.danger : primary ? theme.controlStrong : theme.control,
+            TGControlFace(text: text, color: danger ? theme.danger : primary ? (theme.accentPaint?.ink ?? theme.controlStrong) : theme.control,
                           symbol: symbol, bold: primary, lines: lines)
                 .padding(.horizontal, theme.emLength(0.35))
         }
-        .buttonStyle(TGPressStyle())
+        .buttonStyle(TGPressStyle(primary: primary && !danger))
         .accessibilityLabel(label ?? text)
         .modifier(TGLargeSymbol(symbol: symbol, label: label ?? text))
     }
@@ -227,17 +252,19 @@ private struct TGStandardSizeContent<Content: View>: View {
 /// «[<] Title … [≡]».
 @available(iOS 17.0, *)
 struct TGBar<Content: View>: View {
+    var chat = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         // Phase 4b: like the system's bars, it stops growing at the largest standard text size (with the accessibility
         // sizes a name broke in the middle of its words); its symbol buttons show the large content viewer instead.
-        TGBarRow(content: content).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        TGBarRow(chat: chat, content: content).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 }
 
 @available(iOS 17.0, *)
 private struct TGBarRow<Content: View>: View {
+    let chat: Bool
     @ViewBuilder let content: () -> Content
     @Environment(\.tgTheme) private var theme
 
@@ -246,7 +273,8 @@ private struct TGBarRow<Content: View>: View {
             .padding(.horizontal, theme.emLength(0.6))
             .padding(.vertical, theme.emLength(0.2))
             .frame(maxWidth: .infinity, minHeight: max(theme.emLength(3), 48))
-            .background(theme.fill(theme.bar), ignoresSafeAreaEdges: .top)
+            .background(chat && theme.presentation.chatTopGradient ? AnyShapeStyle(theme.chatHeaderShade) : theme.fill(theme.bar),
+                        ignoresSafeAreaEdges: .top)
             .tgSeparator(theme, style: "solid", color: theme.line)
     }
 }

@@ -139,6 +139,9 @@ def _send_packet(core, link, connection, packet):
     image = png_bytes(mark['variant'], mark['theme'], 128, color=mark['color'])
     appearance = {key: look[key] for key in ('name', 'bg', 'text', 'strong', 'font', 'scale')}
     appearance['large_emoji'] = look.get('large_emoji') is not False
+    # TV is a text reader, without sender metadata. Its navigation bar can follow the accent.
+    if accent := look.get('gradients', {}).get('accent'):
+        appearance['accent_gradient'] = [accent['start'], accent['end']]
     appearance['logo'] = base64.b64encode(image).decode('ascii')
     packet['appearance'] = appearance
     payload = json.dumps(packet, ensure_ascii=False)

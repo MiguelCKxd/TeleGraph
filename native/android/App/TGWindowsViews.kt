@@ -333,7 +333,7 @@ private fun TGWindowMessages(store: TGStore, item: TGWindow, modern: Boolean) {
     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(6.dp)) {
         if (messages.isEmpty()) item { Text(store.t("No hay mensajes en este chat."), style = theme.small(0.9f, theme.muted)) }
         items(messages, key = { it.id }) { msg ->
-            val bubble = theme.chatColors != null && theme.bubbles && !msg.service
+            val bubble = (theme.chatColors != null || theme.bubblePaint(msg.out) != null) && theme.bubbles && !msg.service
             val ink = if (bubble) theme.bubbleInk(msg.out) else null
             val accent = if (msg.out) theme.chatColors?.outbox else theme.chatColors?.accent
             val fill = if (msg.out) theme.bubbleOut ?: theme.strong else theme.bubbleIn ?: theme.panel

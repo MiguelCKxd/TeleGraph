@@ -3,6 +3,29 @@
 import PhotosUI
 import SwiftUI
 
+@available(iOS 17.0, *)
+extension TGStore {
+    private var headingAccount: TGAccount? {
+        locked ? nil : accounts.first { $0.current && $0.key == account }
+    }
+
+    func listHeading(_ theme: TGTheme) -> String {
+        switch theme.presentation.listTitleMode {
+        case "chats": return t("Chats")
+        case "account":
+            if let me = headingAccount, !me.alias.isEmpty || !me.label.isEmpty { return me.title }
+        case "custom":
+            if !theme.presentation.listTitle.isEmpty { return theme.presentation.listTitle }
+        default: break
+        }
+        return theme.name
+    }
+
+    func listHeadingStatus(_ theme: TGTheme) -> TGEmojiStatus? {
+        theme.presentation.listStatus ? headingAccount?.emojiStatus : nil
+    }
+}
+
 enum TGHeaderAction: String, CaseIterable, Hashable {
     case edit, stories, compose, search, saved, archive, contacts, calls, news, downloads, settings, camera
 

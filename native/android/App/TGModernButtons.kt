@@ -45,7 +45,7 @@ fun TGModernPrimaryButton(onClick: () -> Unit, modifier: Modifier = Modifier, en
                     content: @Composable RowScope.() -> Unit) {
     val theme = LocalTGTheme.current
     TGModernButtonFrame(onClick, modifier.defaultMinSize(minHeight = 50.dp), enabled, theme.strong.copy(alpha = if (enabled) 1f else 0.4f),
-        pressedScale = 0.97f, pressedAlpha = 1f, content = content)
+        pressedScale = 0.97f, pressedAlpha = 1f, primary = true, content = content)
 }
 
 /** Secondary actions: the accent text on the panel colour. */
@@ -59,7 +59,7 @@ fun TGModernSecondaryButton(onClick: () -> Unit, modifier: Modifier = Modifier, 
 
 @Composable
 private fun TGModernButtonFrame(onClick: () -> Unit, modifier: Modifier, enabled: Boolean, fill: Color, pressedScale: Float,
-                          pressedAlpha: Float, content: @Composable RowScope.() -> Unit) {
+                          pressedAlpha: Float, primary: Boolean = false, content: @Composable RowScope.() -> Unit) {
     val theme = LocalTGTheme.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -70,7 +70,8 @@ private fun TGModernButtonFrame(onClick: () -> Unit, modifier: Modifier, enabled
             .scale(scale)
             .alpha(if (pressed) pressedAlpha else 1f)
             .clip(ButtonShape)
-            .background(fill)
+            .then(if (primary && theme.accentPaint != null) Modifier.background(theme.accentPaint.brush, alpha = fill.alpha)
+                else Modifier.background(fill))
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button,
                 onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),

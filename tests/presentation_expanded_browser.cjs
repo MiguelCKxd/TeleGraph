@@ -75,7 +75,9 @@ const server = http.createServer(async (req, res) => {
       const find = selector => fixture.querySelector(selector);
       const style = selector => getComputedStyle(find(selector));
       const box = selector => {const b = find(selector).getBoundingClientRect(); return {x:b.x, y:b.y, width:b.width, height:b.height};};
+      const rule = getComputedStyle(find('#chatlist .row'), '::after');
       return {
+        separator:[rule.borderBottomStyle, rule.borderBottomColor, rule.opacity, rule.insetInlineStart, rule.display],
         message:style('.msg .text').fontSize, header:style('.bar .title').fontSize, name:style('.row .name').fontSize,
         preview:style('.row .preview').fontSize, metadata:style('.msg .meta').fontSize,
         lineHeight:style('.msg .text').lineHeight, gap:style('.messages').gap,
@@ -98,6 +100,22 @@ const server = http.createServer(async (req, res) => {
     await page.waitForFunction(() => state.started);
     await settings(); measured.before = await metrics();
     assert.ok(measured.before.menuItemHeight >= 48, 'the existing 48px menu target is preserved');
+    const separator = async () => (await metrics()).separator;
+    const dots = await separator();
+    assert.deepEqual(dots.slice(0, 3), ['dotted', 'rgb(255, 255, 255)', '0.1']);
+    await color('separator_color', '#123456');
+    await number('separator_intensity', 45);
+    await number('separator_inset', 38);
+    await choose('separators', 'solid');
+    assert.deepEqual((await separator()).slice(0, 4), ['solid', 'rgb(18, 52, 86)', '0.45', '38px']);
+    await number('separator_intensity', 0);
+    assert.equal((await separator())[2], '0');
+    await choose('separators', 'none');
+    assert.equal((await separator())[4], 'none');
+    await page.getByRole('button', {name:'Restablecer composición', exact:true}).click();
+    await settle();
+    assert.deepEqual(await separator(), dots);
+    checks.push('chat separator dots, colour, opacity, inset, solid, hidden and reset');
     for (const [key, value] of [['message_font_size',24], ['header_font_size',27], ['name_font_size',20],
       ['preview_font_size',18], ['metadata_font_size',12]]) await number(key, value);
     measured.sizes = await metrics();

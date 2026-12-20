@@ -1,6 +1,6 @@
 // One fullscreen surface serves chat and profile galleries. A history update
 // changes the strip and arrows without replacing the image being pinched.
-function presentGallery({layer, title, items, selected, source, olderStep, hasMore, loadPage, exportItem, active, onSelected, goToMessage, allowSystemPlayer = false}) {
+function presentGallery({layer, title, items, selected, source, olderStep, hasMore, loadPage, exportItem, active, onSelected, onPlaying, goToMessage, allowSystemPlayer = false}) {
   let current = selected, pending = null, moveRevision = 0, exporting = false;
   const tiles = new Map();
   const titleNode = h('span', {});
@@ -139,7 +139,10 @@ function presentGallery({layer, title, items, selected, source, olderStep, hasMo
       });
       media.addEventListener('error', failed);
       media.addEventListener('loadeddata', loaded);
-      media.addEventListener('playing', loaded);
+      media.addEventListener('playing', () => {
+        loaded();
+        if (onPlaying && media.isConnected && live() && !media.muted && media.volume > 0) onPlaying(item);
+      });
       media.addEventListener('waiting', () => { if (media.isConnected && live()) status(t('Cargando...')); });
       media.addEventListener('stalled', () => { if (!ready) failed(); });
       releaseMedia = () => {

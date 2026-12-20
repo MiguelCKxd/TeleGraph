@@ -40,6 +40,7 @@ data class TGForumTopic(
     val canHide: Boolean = false,
     val canPin: Boolean = false,
     val canDelete: Boolean = false,
+    val reactions: Int = 0,
 ) {
     /** «Tema cerrado · Oculto», by the catalogue's keys; empty for an ordinary topic. */
     val statusKeys: List<String> get() = listOfNotNull(if (closed) "Tema cerrado" else null, if (hidden) "Oculto" else null)
@@ -56,6 +57,7 @@ data class TGForumTopic(
                 hidden = flag("hidden"),
                 pinned = flag("pinned"),
                 unread = item.optInt("unread_count"),
+                reactions = item.optInt("reactions"),
                 iconColor = if (item.isNull("icon_color") || !item.has("icon_color")) null else item.optInt("icon_color"),
                 iconEmoji = if (item.isNull("icon_emoji_id") || !item.has("icon_emoji_id")) null
                     else item.optString("icon_emoji_id").takeIf { it.isNotEmpty() },

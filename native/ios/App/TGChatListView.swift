@@ -428,7 +428,7 @@ struct TGChatListView: View {
             chatMenu(request)
         }
         .sheet(isPresented: $listMenu, onDismiss: go) {
-            TGSheet(title: theme.presentation.listTitle.isEmpty ? theme.name : theme.presentation.listTitle) {
+            TGSheet(title: store.listHeading(theme)) {
                 TGListMenu(store: store, chats: chats, canEdit: rows.contains(where: \.pinned) && !searching,
                            edit: { withAnimation(theme.spring) { editing = .active } }, compose: compose,
                            savedMessages: openSavedMessages,
@@ -525,7 +525,9 @@ struct TGChatListView: View {
             if !archive && !editingList && chats.selection.isEmpty && !header.left.isEmpty {
                 TGHeaderButtons(header: header, leading: true)
             }
-            TGBarTitle(archive ? store.t("Archivados") : theme.presentation.listTitle.isEmpty ? theme.name : theme.presentation.listTitle)
+            let title = archive ? store.t("Archivados") : store.listHeading(theme)
+            TGBarTitle(text: title, label: TGInlineLabel(store: store, text: title,
+                status: archive ? nil : store.listHeadingStatus(theme), account: store.account)) { EmptyView() }
             if !archive { TGConnectionStatus(store: store) { Task { await chats.reconnect() } } }
             if editing.isEditing {
                 TGButton(store.t("Listo"), primary: true) { withAnimation(theme.spring) { editing = .inactive; chats.selection.removeAll() } }
@@ -1109,14 +1111,14 @@ struct TGChatRow: View {
         .padding(.horizontal, length(0.7, cap: 16))
         .padding(.vertical, theme.listPadding(modern: false))
         .frame(minHeight: compact ? look.rowHeight : max(look.rowHeight, theme.listRowHeight(modern: false)), alignment: .center)
-        .tgSeparator(theme, inset: separatorStart, hairline: true)
+        .tgChatSeparator(theme, inset: separatorStart)
         .contentShape(Rectangle())
     }
 
     private var separatorStart: CGFloat {
         let look = theme.presentation
-        if look.separatorInset > 0 || !look.listAvatars { return look.separatorInset }
-        return length(0.7, cap: 16) + theme.listAvatar(modern: false) + length(0.6, cap: 12)
+        if look.separatorInset > 0 { return look.separatorInset }
+        return length(0.7, cap: 16) + (look.listAvatars ? theme.listAvatar(modern: false) + length(0.6, cap: 12) : 0)
     }
 
     /// Online or typing, the ticks and the time, after the name (`spaced`) or on their own line.
@@ -1178,8 +1180,13 @@ struct TGArchiveRow: View {
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
-        // Clásico's rows draw their own line; Moderno's list draws it, from the text on.
-        if modern { content } else { content.tgSeparator(theme, inset: theme.presentation.separatorInset, hairline: true) }
+        if modern {
+            content // The list applies the same separator as every other modern row.
+        } else {
+            let look = theme.presentation
+            let start = min(theme.emLength(0.7), 16) + (look.listAvatars ? theme.listAvatar(modern: false) + min(theme.emLength(0.6), 12) : 0)
+            content.tgChatSeparator(theme, inset: look.separatorInset > 0 ? look.separatorInset : start)
+        }
     }
 
     private var content: some View {

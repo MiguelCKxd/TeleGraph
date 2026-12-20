@@ -47,7 +47,10 @@ const server = http.createServer((req, res) => {
       const name = pathname.slice(5), data = JSON.parse(body || '{}');
       requests.push({name, data});
       res.writeHead(200, {'Content-Type': 'application/json'});
-      res.end(JSON.stringify({ok: true, result: respond(name, data)}));
+      const finish = () => res.end(JSON.stringify({ok: true, result: respond(name, data)}));
+      if (name === 'sticker_documents' && String(data.pack) === packs(false)[83].id) setTimeout(finish, 580);
+      else if (name === 'sticker_documents' && String(data.pack) === packs(false)[48].id) setTimeout(finish, 205);
+      else finish();
     });
     return;
   }
@@ -108,9 +111,15 @@ const server = http.createServer((req, res) => {
     const before = await page.locator('.sticker-panel').evaluate(node => node.clientHeight);
     await page.click('.picker-resize');
     await page.waitForFunction(height => document.querySelector('.sticker-panel').clientHeight > height + 200, before);
+    await page.locator('.pack-jump[title="Moon 83"]').click();
+    await page.waitForSelector('.picker-section:nth-child(86) [aria-busy="true"]');
     await page.locator('.pack-jump[title="Moon 48"]').click();
     await page.waitForSelector('.pack-jump[title="Moon 48"][aria-current]');
     await page.waitForFunction(() => document.querySelectorAll('.picker-section')[50].querySelector('.sticker-cell img[src]'));
+    await page.waitForFunction(() => !document.querySelector('.picker-section:nth-child(86) [aria-busy="true"]'));
+    assert.equal(await page.locator('.pack-jump[aria-current]').getAttribute('title'), 'Moon 48');
+    assert(await page.evaluate(() => Math.abs(document.querySelector('.picker-scroll').scrollTop -
+      document.querySelectorAll('.picker-section')[50].offsetTop) < 3));
     assert.equal(await page.locator('.picker-feed .sticker-grid').first().evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length), 5);
     await page.evaluate(() => { document.querySelector('.picker-scroll').scrollTop += 700; });
     await page.waitForFunction(() => Number(document.querySelector('.pack-jump[aria-current]').title.split(' ')[1]) > 48);

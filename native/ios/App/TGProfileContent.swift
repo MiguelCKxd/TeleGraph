@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import Combine
 
 @available(iOS 17.0, *)
 struct TGGreeting: View {
@@ -77,6 +78,9 @@ struct TGProfileHighlights: View {
                 Label(song.songTitle(model.store), systemImage: "play.circle.fill")
                     .lineLimit(2).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
+        }
+        if profile.isSelf {
+            TGAddProfileMusic(store: model.store) { await model.load() }
         }
         if profile.isSelf && profile.premium {
             Button(model.store.t("Business introduction"), systemImage: "hand.wave") { model.editor = .introduction }
@@ -165,6 +169,104 @@ private extension JSONValue {
 }
 
 @available(iOS 17.0, *)
+struct TGAddProfileMusic: View {
+    @ObservedObject var store: TGStore
+    let changed: @MainActor () async -> Void
+    @State private var choosing = false
+
+    var body: some View {
+        Button { choosing = true } label: {
+            Label(store.t("Add music"), systemImage: "music.note.list").frame(minHeight: 44)
+        }
+        .sheet(isPresented: $choosing) {
+            if let account = store.account {
+                TGProfileSongPicker(store: store, account: account, revision: store.revision, changed: changed)
+            }
+        }
+        .onChange(of: store.revision) { choosing = false }
+        .onChange(of: store.locked) { if store.locked { choosing = false } }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGProfileSongPicker: View {
+    @ObservedObject var store: TGStore
+    let account: String
+    let revision: Int
+    let changed: @MainActor () async -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var request = UUID()
+    @State private var rows: [JSONValue] = []
+    @State private var failure: String?
+    @State private var reading = true
+    @State private var saving = false
+    private var current: Bool { store.account == account && !store.locked && store.revision == revision }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if reading || saving { ProgressView() }
+                if let failure {
+                    Text(failure).foregroundStyle(.red)
+                    Button(store.t("Reintentar")) { request = UUID() }.disabled(saving)
+                } else if rows.isEmpty && !reading { Text(store.t("No results.")) }
+                ForEach(rows.indices, id: \.self) { i in
+                    let row = rows[i]
+                    Button { add(row) } label: {
+                        HStack {
+                            Text(row.songTitle(store)).lineLimit(2).foregroundStyle(.primary)
+                            Spacer()
+                            Label(store.t("Add to profile"), systemImage: "plus.circle").labelStyle(.iconOnly)
+                        }.frame(minHeight: 44)
+                    }.disabled(saving || reading)
+                }
+            }
+            .navigationTitle(store.t("Add music"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) {
+                Button(store.t("Cerrar")) { dismiss() }.disabled(saving)
+            } }
+            .searchable(text: $query, prompt: store.t("Search music in your chats"))
+            .onSubmit(of: .search) { if !saving { request = UUID() } }
+            .onChange(of: query) { if query.isEmpty && !saving { request = UUID() } }
+        }
+        .interactiveDismissDisabled(saving)
+        .task(id: request) {
+            guard current else { return }
+            reading = true
+            failure = nil
+            rows = []
+            defer { if !Task.isCancelled { reading = false } }
+            do {
+                let songs = try await store.client.bound(to: account).call("profile_music_search",
+                    ["account": .string(account), "query": .string(String(query.prefix(160)))])
+                guard !Task.isCancelled, current else { return }
+                rows = songs.array ?? []
+            } catch { if !Task.isCancelled && current { failure = store.failureText(error) } }
+        }
+    }
+
+    private func add(_ row: JSONValue) {
+        guard current, !saving, let message = row["message"]?.int, let peer = row["peer"],
+              let expected = row["id"] else { return }
+        saving = true
+        failure = nil
+        Task {
+            defer { saving = false }
+            do {
+                _ = try await store.client.bound(to: account).call("profile_music_save",
+                    ["account": .string(account), "id": .string(String(message)), "peer": peer, "expected": expected])
+                guard current else { return }
+                dismiss()
+                store.toast = store.t("Saved.")
+                await changed()
+            } catch { if current { failure = store.failureText(error) } }
+        }
+    }
+}
+
+@available(iOS 17.0, *)
 struct TGProfileMusic: View {
     @ObservedObject var model: TGProfileModel
     let classic: Bool
@@ -174,6 +276,7 @@ struct TGProfileMusic: View {
     @State private var next: JSONValue? = 0
     @State private var saved: Set<String>?
     @State private var player = AVPlayer()
+    @State private var generation = UUID()
     @State private var playing = false
     @State private var elapsed = 0.0
     @State private var loop = false
@@ -197,9 +300,9 @@ struct TGProfileMusic: View {
         .task {
             guard model.current, let account = model.account else { return }
             if rows.isEmpty { await load() }
-            if let ids = try? await model.api.profileMusicIds(account: .string(account)), model.current {
-                saved = Set(ids.array?.compactMap(\.string) ?? [])
-            }
+            guard model.current, !Task.isCancelled, model.profile?.isSelf != true else { return }
+            let ids = try? await model.api.profileMusicIds(account: .string(account))
+            if model.current && !Task.isCancelled { saved = Set(ids?.array?.compactMap(\.string) ?? []) }
         }
         .task(id: playing) {
             while playing && !Task.isCancelled {
@@ -214,8 +317,21 @@ struct TGProfileMusic: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { event in
-            guard let item = event.object as? AVPlayerItem, item === player.currentItem, model.current else { return }
+            guard playing, let item = event.object as? AVPlayerItem, item === player.currentItem, model.current else { return }
             if loop { play(index) } else { advance(1) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification).receive(on: RunLoop.main)) { note in
+            if let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+               AVAudioSession.InterruptionType(rawValue: raw) == .began { pause() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: RunLoop.main)) { note in
+            if let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+               AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable { pause() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification).receive(on: RunLoop.main)) { event in
+            guard let item = event.object as? AVPlayerItem, item === player.currentItem else { return }
+            failure = store.t("Media unavailable.")
+            stop()
         }
         .onChange(of: model.current) { if !model.current { stop() } }
         .onDisappear { stop() }
@@ -223,6 +339,9 @@ struct TGProfileMusic: View {
 
     private var contents: some View {
         VStack(spacing: 14) {
+            if model.profile?.isSelf == true {
+                TGAddProfileMusic(store: store) { await refresh() }.disabled(reading || saving)
+            }
             if rows.indices.contains(index) { controls(rows[index]) }
             if let failure { Text(failure).foregroundStyle(theme.danger) }
             if rows.isEmpty && !reading && next == nil { Text(store.t("No results.")) }
@@ -235,11 +354,10 @@ struct TGProfileMusic: View {
                                 .lineLimit(2).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         }.buttonStyle(.plain)
                         Text(time(Double(row["duration"]?.int ?? 0))).font(.caption.monospacedDigit())
-                        if let saved {
-                            let remove = saved.contains(id)
+                        if let remove = action(id) {
                             Button { change(id, remove) } label: {
                                 Image(systemName: remove ? "minus.circle" : "plus.circle").frame(width: 44, height: 44)
-                            }.accessibilityLabel(store.t(remove ? "Remove from profile" : "Add to profile")).disabled(saving)
+                            }.accessibilityLabel(store.t(remove ? "Remove from profile" : "Add to profile")).disabled(saving || reading)
                         }
                     }
                     Divider()
@@ -267,8 +385,8 @@ struct TGProfileMusic: View {
                 Button { advance(-1) } label: { Image(systemName: "backward.end.fill") }
                     .accessibilityLabel(store.t("Previous"))
                 Button {
-                    if playing { player.pause(); playing = false }
-                    else if player.currentItem != nil { player.play(); playing = true }
+                    if playing { pause() }
+                    else if player.currentItem != nil { resume() }
                     else { play(index) }
                 } label: { Image(systemName: playing ? "pause.fill" : "play.fill").font(.title) }
                     .accessibilityLabel(store.t(playing ? "Pause" : "Play"))
@@ -277,15 +395,37 @@ struct TGProfileMusic: View {
                 Button { loop.toggle() } label: { Image(systemName: "repeat.1").opacity(loop ? 1 : 0.45) }
                     .accessibilityLabel(store.t("Repeat"))
             }.buttonStyle(.borderless).controlSize(.large).font(.title3).frame(minHeight: 48)
+            if let id = song["id"]?.string, let remove = action(id) {
+                Button(store.t(remove ? "Remove from profile" : "Add to profile")) {
+                    change(id, remove)
+                }.disabled(saving || reading)
+            }
         }
     }
 
     private func time(_ seconds: Double) -> String { String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60) }
 
-    private func stop() {
+    private func action(_ id: String) -> Bool? {
+        model.profile?.isSelf == true ? true : saved?.contains(id)
+    }
+
+    private func resume() {
+        guard model.current, player.currentItem != nil else { return }
+        if !playing { TGAudioRoute.claim(.default) }
+        player.play()
+        playing = true
+    }
+
+    private func pause() {
+        generation = UUID()
         player.pause()
-        player.replaceCurrentItem(with: nil)
+        if playing { TGAudioRoute.release() }
         playing = false
+    }
+
+    private func stop() {
+        pause()
+        player.replaceCurrentItem(with: nil)
         elapsed = 0
     }
 
@@ -296,9 +436,9 @@ struct TGProfileMusic: View {
         index = position
         elapsed = 0
         let url = model.api.resource("/profile-music", ["id": id, "account": account])
+        generation = UUID()
         player.replaceCurrentItem(with: AVPlayerItem(url: url))
-        player.play()
-        playing = true
+        resume()
     }
 
     private func advance(_ direction: Int) {
@@ -306,11 +446,13 @@ struct TGProfileMusic: View {
             play((index + Int.random(in: 1..<rows.count)) % rows.count)
         } else if rows.indices.contains(index + direction) { play(index + direction) }
         else if direction == 1 && next != nil {
-            let previous = index
+            guard !reading else { return }
+            let previous = generation
             Task {
                 await load()
-                if previous == index && rows.indices.contains(index + 1) { play(index + 1) }
-                else if previous == index { stop() }
+                guard previous == generation, model.current else { return }
+                if rows.indices.contains(index + 1) { play(index + 1) }
+                else { stop() }
             }
         } else { stop() }
     }
@@ -328,6 +470,15 @@ struct TGProfileMusic: View {
         } catch { failure = store.failureText(error) }
     }
 
+    private func refresh() async {
+        stop()
+        rows = []
+        index = 0
+        next = 0
+        await load()
+        await model.load()
+    }
+
     private func change(_ id: String, _ remove: Bool) {
         guard model.current, let account = model.account, !saving else { return }
         saving = true
@@ -337,14 +488,7 @@ struct TGProfileMusic: View {
                 _ = try await model.api.profileMusicSave(account: .string(account), id: .string(id), remove: .bool(remove))
                 guard model.current else { return }
                 if remove { saved?.remove(id) } else { saved?.insert(id) }
-                if model.profile?.isSelf == true {
-                    stop()
-                    rows = []
-                    index = 0
-                    next = 0
-                    await load()
-                    await model.load()
-                }
+                if model.profile?.isSelf == true { await refresh() }
             } catch { failure = store.failureText(error) }
         }
     }

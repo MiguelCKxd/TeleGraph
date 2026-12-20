@@ -22,6 +22,13 @@ public final class TGForums: ObservableObject {
     @Published public private(set) var query = ""
 
     private var account: String?
+    func reactionCount(_ count: Int, for forum: Int64, topic: Int64) {
+        guard peer == forum, account == store.account,
+              let index = topics?.firstIndex(where: { $0.id == topic }),
+              topics?[index].reactions != count else { return }
+        topics?[index].reactions = count
+    }
+
     private var cursor: JSONValue?
     /// Later pages were added: a refresh keeps them after the first one.
     private var paged = false

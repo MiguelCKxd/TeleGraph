@@ -90,3 +90,28 @@ class ProfileTests(IsolatedAsyncioTestCase):
         with self.assertRaises(PermissionError):
             await self.core.api_profile_music_save('qa', '25', peer=20)
         self.backend.save_profile_music.assert_not_awaited()
+
+    async def test_music_picker_revalidates_audio_and_session_before_saving(self):
+        message = NS(id=25, chat_id=20, chat=self.user, media=types.MessageMediaDocument(document=self.song))
+        self.backend.checked_message = AsyncMock(return_value=message)
+        self.client.get_messages.return_value = [message]
+        result = await self.core.api_profile_music_search('qa', 'Song')
+        self.assertEqual(result, [dict(id='42', title='Song', performer='Group', duration=90, peer=20, message=25)])
+        self.backend.save_profile_music.return_value = True
+        self.core.forget_details = lambda: None
+        self.assertTrue(await self.core.api_profile_music_save('qa', '25', peer=20, expected='42'))
+        self.backend.save_profile_music.assert_awaited_once_with(self.song, remove=False)
+        with self.assertRaises(LookupError):
+            await self.core.api_profile_music_save('qa', '25', peer=20, expected='43')
+        self.core.restriction = lambda *a: 'restricted'
+        self.assertEqual(await self.core.api_profile_music_search('qa'), [])
+        with self.assertRaises(PermissionError):
+            await self.core.api_profile_music_save('qa', '25', peer=20, expected='42')
+        self.core.restriction = lambda *a: None
+        async def changed(*args, **kwargs):
+            self.core.accounts.current = 'other'
+            return message
+        self.backend.checked_message.side_effect = changed
+        with self.assertRaises(ValueError):
+            await self.core.api_profile_music_save('qa', '25', peer=20, expected='42')
+        self.assertEqual(self.backend.save_profile_music.await_count, 1)

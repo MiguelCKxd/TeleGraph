@@ -90,6 +90,34 @@ struct TGClassicListBar<Content: View>: View {
     }
 }
 
+@available(iOS 17.0, *)
+extension TGTheme {
+    var chatHeaderShade: LinearGradient {
+        LinearGradient(colors: [bar.opacity(0.94), bar.opacity(0.72), bar.opacity(0)],
+                       startPoint: .top, endPoint: .bottom)
+    }
+}
+
+/// Draw behind the navigation buttons, above the wallpaper. No new insets or hit targets.
+@available(iOS 17.0, *)
+struct TGChatTopFade: View {
+    @Environment(\.tgTheme) private var theme
+    @Environment(\.accessibilityReduceTransparency) private var reduced
+
+    var body: some View {
+        GeometryReader { proxy in
+            let offset = min(140, max(0, proxy.frame(in: .global).minY))
+            let height = max(offset, proxy.safeAreaInsets.top)
+            Rectangle()
+                .fill(reduced ? AnyShapeStyle(theme.bar) : AnyShapeStyle(theme.chatHeaderShade))
+                .frame(height: height + (reduced ? 0 : 16))
+                .offset(y: -offset)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 /// A gradual, non-interactive edge for the rows that move under the top of the list.
 @available(iOS 17.0, *)
 struct TGListFade: View {
@@ -105,7 +133,7 @@ struct TGListFade: View {
             }
             if theme.presentation.topGradient || reduced {
                 TGListSurface(edge: edge, base: theme.background, pins: pins)
-                    .opacity(reduced ? 1 : 0.9)
+                    .opacity(reduced ? 1 : theme.presentation.telegramBlur ? 0.68 : 0.9)
             } else if pins {
                 theme.pinnedFill.opacity(0.7 * edge.fraction)
             }
@@ -113,6 +141,39 @@ struct TGListFade: View {
         .mask(LinearGradient(stops: [.init(color: .black, location: 0),
                                      .init(color: .black.opacity(0.82), location: 0.46),
                                      .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The list can start below the navigation bar or extend behind it. The
+/// backing colour and the translucent edge must cover the same coordinates.
+@available(iOS 17.0, *)
+private struct TGListBarBounds {
+    let offset: CGFloat
+    let height: CGFloat
+
+    init(_ proxy: GeometryProxy) {
+        offset = max(0, proxy.frame(in: .global).minY)
+        height = max(offset, proxy.safeAreaInsets.top)
+    }
+}
+
+/// Keep the resting search row and the area behind the toolbar on the same
+/// background. Rows still scroll above this layer, under the existing fade.
+@available(iOS 17.0, *)
+struct TGListBarUnderlay: View {
+    @ObservedObject var edge: TGPinCoverage
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        GeometryReader { proxy in
+            let bar = TGListBarBounds(proxy)
+            theme.pinnedFill
+                .opacity(edge.fraction)
+                .frame(height: bar.height)
+                .offset(y: -bar.offset)
+        }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -126,23 +187,20 @@ struct TGListTopSurface: View {
 
     var body: some View {
         GeometryReader { proxy in
-            // List extends behind the bar from iOS 26. Earlier layouts put its origin below the bar.
-            let offset = max(0, proxy.frame(in: .global).minY)
-            let height = max(offset, proxy.safeAreaInsets.top)
-            let fade = theme.presentation.topGradient || theme.presentation.telegramBlur
+            let bar = TGListBarBounds(proxy)
+            let fade = theme.presentation.topGradient || theme.presentation.telegramBlur || theme.glassBars
             ZStack(alignment: .top) {
                 if fade {
-                    if pins {
-                        theme.pinnedFill.opacity(edge.fraction).frame(height: height)
-                    }
-                    TGListFade(edge: edge, pins: pins).frame(height: height + 8)
+                    // Mask the tint together with the blur. A second solid pin layer
+                    // here used to cut off the rows exactly at the navigation bar.
+                    TGListFade(edge: edge, pins: pins).frame(height: bar.height + 16)
                 } else {
                     TGListSurface(edge: edge, base: theme.glassBars ? .clear : theme.bar, pins: pins)
-                        .frame(height: height)
+                        .frame(height: bar.height)
                 }
             }
-            .offset(y: -offset)
-            .onChange(of: CGPoint(x: offset, y: height), initial: true) { _, layout in
+            .offset(y: -bar.offset)
+            .onChange(of: CGPoint(x: bar.offset, y: bar.height), initial: true) { _, layout in
                 edge.header(layout.y, offset: layout.x)
             }
         }

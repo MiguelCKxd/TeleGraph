@@ -38,6 +38,21 @@ class PresentationSettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reset['font'], 'sf')
         self.assertEqual(self.core.prefs.values['button_radius'], 18)
 
+    async def test_chat_separator_controls_keep_zero_and_old_custom_colours(self):
+        from tg_ascii_mobile.presentation import validated
+        defaults = validated({})
+        self.assertEqual((defaults['separators'], defaults['separator_intensity']), ('dashed', 10))
+        self.assertEqual(validated({'separator_color': '#112233'})['separator_intensity'], 100)
+        for invalid in (-1, 101, False, 'red'):
+            self.assertEqual(validated({'separator_intensity': invalid})['separator_intensity'], 10)
+        values = dict(separators='solid', separator_color='#123456', separator_intensity=0, separator_inset=104)
+        await self.core.api_appearance({'presentation': values})
+        shown = (await self.core.api_native_look())['presentation']
+        self.assertEqual({key: shown[key] for key in values}, values)
+        self.assertEqual(self.core.stored_appearance()['presentation']['separator_intensity'], 0)
+        reset = await self.core.api_appearance({'presentation': {}})
+        self.assertEqual(reset['presentation']['separator_intensity'], 10)
+
     async def test_invalid_import_cannot_inject_styles_or_unbounded_dimensions(self):
         result = await self.core.api_appearance({'presentation':{
             'title_color':'url(https://invalid.test)', 'avatar_size':1000000, 'row_height':True,

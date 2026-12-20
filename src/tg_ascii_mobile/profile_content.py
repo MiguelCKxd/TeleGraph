@@ -48,23 +48,28 @@ class ProfileContent:
         self.check_backend_context(account, backend)
         return [str(i) for i in getattr(result, 'ids', ())]
 
-    async def api_profile_music_save(self, account, id, remove=False, peer=None):
+    async def api_profile_music_search(self, account, query=''):
+        """Recent shareable music or matching songs, without downloading audio."""
+        from tg_ascii.peer_tools import profile_music_search
+        backend = self.gallery_backend(account)
+        songs = await asyncio.wait_for(profile_music_search(backend.client, query, self.restriction), 20)
+        self.check_backend_context(account, backend)
+        return songs
+
+    async def api_profile_music_save(self, account, id, remove=False, peer=None, expected=None):
         """Add a song from a playlist or an accessible audio message, or remove it from this profile."""
         backend = self.gallery_backend(account)
         if type(remove) is not bool:
             raise ValueError('Invalid music action')
         if peer is not None:
-            from tg_ascii.peer_tools import is_secret_peer
-            if is_secret_peer(int(peer)) or remove:
+            from tg_ascii.peer_tools import profile_music_source
+            if remove:
                 raise ValueError('Invalid music source')
-            msg = await asyncio.wait_for(backend.checked_message(int(peer), int(id)), 15)
-            self.check_backend_context(account, backend)
-            chat = getattr(msg, 'chat', None) or await asyncio.wait_for(msg.get_chat(), 15)
-            if (not chat or getattr(msg, 'noforwards', False) or getattr(chat, 'noforwards', False)
-                    or getattr(msg.media, 'ttl_seconds', None) or self.restriction(msg, chat) is not None):
-                raise PermissionError('Protected music')
-            doc = msg.document
+            doc = await asyncio.wait_for(
+                profile_music_source(backend, int(peer), int(id), expected, self.restriction), 15)
         else:
+            if expected is not None:
+                raise ValueError('Invalid music source')
             doc = self._music(account, backend).get(int(id))
         if music_info(doc) is None:
             raise LookupError('Music unavailable')

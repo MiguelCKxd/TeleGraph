@@ -57,6 +57,8 @@ class TgAsciiMobile(toga.App):
         # Core.start launches its worker and boot task. Resolve shared ObjC
         # superclass caches before that thread can touch any native bridge.
         # 4.3: never block the launch on the local server; the page opens when it is ready (see `ready` below).
+        from .video_export import install_video_encoder
+        install_video_encoder(system, self)
         self.core = get_core(data_folder(self.paths.data, system), system, device_locale(), wait=False)
         if system == 'iOS':
             # Toga calls startup synchronously inside didFinishLaunchingWithOptions.

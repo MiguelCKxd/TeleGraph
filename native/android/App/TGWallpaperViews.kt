@@ -154,7 +154,7 @@ internal fun TGMessageBody(store: TGStore, message: TGMessage, style: TextStyle,
 
 /** Accents are also used for links and ticks, provided they stand out over the bubble. */
 private fun TGTheme.withPalette(palette: TGChatPalette, height: Float): TGTheme {
-    val accent = palette.accent?.let(TGTheme::hex)
+    val accent = if (accentPaint == null) palette.accent?.let(TGTheme::hex) else null
     val incoming = palette.incoming?.let(TGTheme::hex) ?: bubbleIn
     val outgoing = palette.outgoing.map(TGTheme::hex)
     val ink = outgoing.takeIf { it.isNotEmpty() }?.let(TGTheme::gradientInk)
@@ -162,11 +162,11 @@ private fun TGTheme.withPalette(palette: TGChatPalette, height: Float): TGTheme 
     val outbox = palette.outbox?.let(TGTheme::hex) ?: accent
     return copy(strong = accent ?: strong,
         presentation = if (accent != null) presentation.copy(controlColor = accent) else presentation,
-        bubbleIn = incoming, bubbleOut = outgoing.firstOrNull() ?: bubbleOut,
+        bubbleIn = incomingPaint?.start ?: incoming, bubbleOut = outgoingPaint?.start ?: outgoing.firstOrNull() ?: bubbleOut,
         chatColors = TGTheme.ChatColors(
-            accent = if (bubbles && incoming != null && accent != null && !accent.readableOver(incoming))
+            accent = incomingPaint?.ink?.takeIf { bubbles } ?: if (bubbles && incoming != null && accent != null && !accent.readableOver(incoming))
                 TGTheme.gradientInk(listOf(incoming)) else accent,
-            outbox = outbox?.takeIf { !bubbles || outgoing.all { fill -> it.readableOver(fill) } } ?: ink,
+            outbox = outgoingPaint?.ink?.takeIf { bubbles } ?: outbox?.takeIf { !bubbles || outgoing.all { fill -> it.readableOver(fill) } } ?: ink,
             gradient = when {
                 animated -> Brush.verticalGradient(outgoing, endY = height, tileMode = TileMode.Mirror)
                 outgoing.size > 1 -> Brush.verticalGradient(outgoing)
@@ -187,6 +187,9 @@ internal fun TGChatThemeProvider(store: TGStore, peer: Long, content: @Composabl
 
 @Composable
 internal fun Modifier.tgChatBubble(theme: TGTheme, outgoing: Boolean, color: Color): Modifier {
+    if (theme.bubbles && color != Color.Transparent) {
+        theme.bubblePaint(outgoing)?.let { return background(it.brush) }
+    }
     val paint = theme.chatColors
     val gradient = paint?.gradient
     if (!outgoing || !theme.bubbles || gradient == null) return if (color == Color.Transparent) this else background(color)

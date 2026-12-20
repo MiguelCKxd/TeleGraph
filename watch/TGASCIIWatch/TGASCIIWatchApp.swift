@@ -60,6 +60,14 @@ private struct WatchLayout: Hashable {
 /// asked for over WatchConnectivity and kept for when the phone is away.
 struct Look: Codable, Hashable {
     var bg = "#08100c", panel = "#0e1b13", text = "#8cf5a6", muted = "#80a98c", strong = "#bdffcd"
+    struct Paint: Codable, Hashable {
+        let start: String, end: String, ink: String
+        var style: LinearGradient {
+            LinearGradient(colors: [Color(hex: start), Color(hex: end)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+        var foreground: Color { Color(hex: ink) }
+    }
+    var gradients: [String: Paint]?
     var brand_logo: LogoChoice?
     var name: String?
     var photo_previews: Bool?
@@ -114,6 +122,16 @@ enum Theme {
     @MainActor static var text: Color { Color(hex: look.text) }
     @MainActor static var muted: Color { Color(hex: look.muted) }
     @MainActor static var strong: Color { Color(hex: UserDefaults.standard.string(forKey: "watchAccent").flatMap { $0.isEmpty ? nil : $0 } ?? look.strong) }
+    @MainActor static var accentPaint: Look.Paint? {
+        guard (UserDefaults.standard.string(forKey: "watchAccent") ?? "").isEmpty else { return nil }
+        return look.gradients?["accent"]
+    }
+
+    @MainActor @ViewBuilder static func bubbleBackground(_ paint: Look.Paint?, visible: Bool) -> some View {
+        if let paint { Rectangle().fill(paint.style) }
+        else { visible ? panel : Color.clear }
+    }
+
     @MainActor static func mono(_ size: CGFloat, bold: Bool = false) -> Font {
         typeface(look.font, size: size * CGFloat(look.scale) * textScale, bold: bold || look.bold, italic: look.italic)
     }
