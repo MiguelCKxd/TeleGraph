@@ -541,11 +541,11 @@ class TGStories(private val store: TGStore) {
     // ---- publishing
 
     /** «Publish story»: a photo or a video from the system's picker, staged by the core; then the caption and the audience. */
-    suspend fun pick() {
+    suspend fun pick(camera: Boolean = false) {
         if (mutable.value.uploading) return
         mutable.update { it.copy(uploading = true) }
         val files = try {
-            call { TGAttachment.list(api.pickFiles(kind = "gallery")) }?.getOrNull()
+            call { TGAttachment.list(api.pickFiles(kind = if (camera) "camera" else "gallery")) }?.getOrNull()
         } finally {
             mutable.update { it.copy(uploading = false) }
         }

@@ -66,6 +66,7 @@ struct TGModernChatScreen: View {
     private var searching: Bool { mine && conversation.finding }
     /// 5.1.1: the chat's width, so the search field and «Cancelar» fill the bar (the bar's middle does not stretch).
     @State private var barWidth: CGFloat = 0
+    @State private var expandedPicker = false
     /// The header's name: the topic's (as it is now), «Comments», or the chat's.
     private var heading: String {
         if comments != nil { return store.t("Comments") }
@@ -274,7 +275,7 @@ struct TGModernChatScreen: View {
                                             .equatable()
                                     }
                                 }
-                                .environment(\.tgMenuLink, selecting ? nil : TGMenuLink(host: messageMenu, id: message.id, modern: true) {
+                                .environment(\.tgMenuLink, selecting ? nil : TGMenuLink(host: messageMenu, message: message, modern: true) {
                                     TGMenuContent(store: store, conversation: conversation, chat: chat,
                                                   message: message, actions: actions(message))
                                 })
@@ -303,7 +304,7 @@ struct TGModernChatScreen: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 if mine, conversation.preview { TGPreviewStrip(store: store, conversation: conversation, modern: true) }
-                if mine, !searching, let latest = conversation.pinned.first { pinnedBar(latest) }
+                if mine, !searching, !expandedPicker, let latest = conversation.pinned.first { pinnedBar(latest) }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -341,6 +342,7 @@ struct TGModernChatScreen: View {
             .animation(theme.spring, value: conversation.sendBlocked)
         }
         .tgKeyboardHeld($keyboardHold)
+        .onPreferenceChange(TGStickerExpanded.self) { expandedPicker = $0 }
         // Phase 3l: the chat's own background (or the interface's picture).
         .background { ZStack { theme.background; TGChatBackdropView(store: store, wallpapers: store.wallpapers, peer: chat.id) }.ignoresSafeArea() }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
@@ -667,7 +669,7 @@ struct TGModernMessageView: View, Equatable {
         let quiet = tinted ? ink.opacity(0.72) : theme.muted
         // A sticker on its own goes without a bubble, as in the system's chat apps.
         // 5.1: and so do one to three emoji, drawn large (TGBigEmoji).
-        let big = message.bigEmoji(store, translated: translation != nil)
+        let big = theme.presentation.largeEmoji ? message.bigEmoji(store, translated: translation != nil) : nil
         let bare = message.round || message.bareEmoji(big)
             || (message.kind == "sticker" && message.body.isEmpty && message.replyTo == nil && message.forwarded == nil)
         let fill: Color = bare ? .clear : chosen ?? (filled ? theme.strong : theme.bubbles ? theme.panel : .clear)
@@ -969,12 +971,23 @@ struct TGModernComposer: View {
     @State private var showWriter = false
     @State private var caret: Int?
 
+    private var formatting: TGComposerFormatting {
+        TGComposerFormatting(store: store, conversation: conversation) { caret = $0 }
+    }
+
+    private var formatBar: some View {
+        TGFormatBar(store: store, formatting: formatting, choice: choice,
+                    modern: true, focused: focused, hasText: !text.isEmpty)
+    }
+
     var body: some View {
         let target = conversation.replyTarget(store)
         let ready = conversation.canSubmit
         VStack(spacing: 6) {
             if conversation.composesAttachments { TGModernAttachmentsBar(store: store, conversation: conversation) }
             TGComposerPreview(store: store, conversation: conversation, modern: true).padding(.horizontal, 12)
+            TGStickerSuggestions(store: store, conversation: conversation, focused: focused,
+                                 text: text, choice: choice, caret: $caret)
             if chat.kind == "bot", conversation.editing == nil { TGMiniAppMenu(store: store, chat: chat) }
             if let target {
                 HStack(spacing: 10) {
@@ -996,6 +1009,7 @@ struct TGModernComposer: View {
                 // Only this line springs: animating the whole composer fought the keyboard rising with it.
                 .transition(.move(edge: .bottom).combined(with: .opacity).animation(theme.spring))
             }
+            if theme.presentation.formatPosition == "above" { formatBar }
             HStack(alignment: .bottom, spacing: 6) {
                 if conversation.composesAttachments {
                     Menu {
@@ -1021,7 +1035,7 @@ struct TGModernComposer: View {
                 HStack(alignment: .bottom, spacing: 0) {
                     TGComposerField(text: menu.draft($text), choice: $choice, caret: $caret,
                                     prompt: TGPrompt(conversation.composerPrompt(store.t("Escribe un mensaje")), theme),
-                                    focus: $focused, store: store, emoji: conversation.visibleEmoji(in: text),
+                                    focus: $focused, formatting: formatting, emoji: conversation.visibleEmoji(in: text),
                                     send: returnSends)
                         .modifier(TGComposerLineLimit())
                         .modifier(TGAIWriterMeasure(visible: $showWriter))
@@ -1034,6 +1048,12 @@ struct TGModernComposer: View {
                         .padding(.leading, 16).padding(.vertical, 8)
                         .frame(minHeight: 44)
                         .accessibilityLabel(store.t("Escribe un mensaje"))
+                    if chat.isSelf && text.isEmpty && conversation.editing == nil {
+                        Button { conversation.showScheduled(chat) } label: {
+                            Image(systemName: "clock.arrow.circlepath").font(.system(size: 19))
+                                .frame(width: 36, height: 44).foregroundStyle(theme.muted)
+                        }.accessibilityLabel(store.t("Reminders"))
+                    }
                     TGReplyKeyboardToggle(store: store, conversation: conversation, modern: true, focused: $focused)
                     // Phase 3h: stickers and custom emoji (app.js stickerPicker, custom emoji first).
                     if conversation.composesAttachments || conversation.editsSent {
@@ -1050,7 +1070,9 @@ struct TGModernComposer: View {
                 // 4.0.1: «Modo transparente»: the field is an island of glass over the conversation.
                 .tgIsland(theme, fill: theme.fill(theme.panel), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 let audio = conversation.editing == nil && conversation.attachments.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                if audio {
+                if audio && stickerHeight != nil {
+                    TGStickerExpandButton(store: store, height: $stickerHeight, lift: keyboardLift)
+                } else if audio {
                     TGNoteControl(store: store, modern: true, secret: chat.kind == "secret") {
                         attaching = .voice
                     }.disabled(conversation.uploading > 0)
@@ -1078,8 +1100,7 @@ struct TGModernComposer: View {
                   }
                 }
             }
-            // Phase 3i: the format bar, under the field (the system's menu goes over the chosen words).
-            TGFormatBar(store: store, conversation: conversation, choice: choice, modern: true, focused: focused) { caret = $0 }
+            if theme.presentation.formatPosition == "below" { formatBar }
             TGReplyKeyboardPanel(store: store, conversation: conversation, modern: true)
         }
         .modifier(TGReplyKeyboardFollow(conversation: conversation, focused: $focused))

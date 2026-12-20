@@ -184,6 +184,7 @@ sealed class TGSettingsSheet {
 
     data object News : TGSettingsSheet()
     data object TabOrder : TGSettingsSheet()
+    data object ListHeader : TGSettingsSheet()
 
     /** 4.3 (punto 21): a chat or person to add as an exception, with a search field. 5.1: cancelling it shows [back]
      *  again (the privacy form with the changes not saved yet, which were lost before), or nothing. */
@@ -243,6 +244,7 @@ private val PRESENTATION_DEFAULTS: Map<String, Any> = mapOf(
     "bubble_alignment" to "direction", "list_avatars" to true, "list_times" to true, "list_badges" to true, "compact_list" to false,
     "list_size" to 100, "list_avatar_size" to 100, "archive_row" to true, "margin_bands" to "none",
     "classic_chat_search" to false,
+    "format_position" to "below", "format_visibility" to "selection",
     "top_gradient" to false, "pinned_background" to false, "telegram_blur" to false, "peer_colors" to true,
     "tab_style" to "current", "tab_search" to false, "tab_labels" to true, "tab_order" to "",
 )
@@ -475,6 +477,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
                 choose("controls", "Estilo de controles", listOf("brackets" to "Entre corchetes", "plain" to "Sin corchetes", "icons" to "Iconos")),
                 choose("navigation", "Navegación", listOf("menu" to "Menú", "tabs" to "Pestañas inferiores")),
                 TGSettingRow.Button("a:tab_order", t("Tab order"), ""),
+                TGSettingRow.Button("a:list_header", t("Chat list header buttons"), ""),
                 choose("tab_style", "Bottom bar style", listOf("current" to "Default", "telegram" to "Telegram", "custom" to "Custom")),
                 toggle("tab_search", "Search bubble"),
                 toggle("tab_labels", "Show tab labels"),
@@ -517,6 +520,13 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
                 toggle("bubble_border", "Bordes de burbujas"),
                 // 5.1.1: the search the app had until 5.1 (a sheet) instead of Telegram's, in the chat itself.
                 toggle("classic_chat_search", "Classic in-chat search"),
+            )),
+            TGSettingSection(t("Formatting"), listOfNotNull(
+                choose("format_position", "Format bar position", listOf("menu" to "Selection menu only",
+                    "above" to "Above the message field", "below" to "Below the message field")),
+                if (shown("format_position") == "menu") null else choose("format_visibility", "Show format bar", listOf(
+                    "always" to "Always", "keyboard" to "When the message field has focus",
+                    "typing" to "From the first character", "selection" to "Only when selecting text")),
             )),
             TGSettingSection(t("Colores de interfaz y mensajes"), listOf(
                 colour("title_color", "Color de títulos", "strong"),
@@ -710,8 +720,11 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             "f" -> save(JSONObject().put("advanced_features", JSONObject().put(name, value)))
             "l" -> saveLook(JSONObject().put(name, value))
             "p" -> {
-                val merged = JSONObject(presentation.toString()).put(name, value)
-                saveLook(JSONObject().put("presentation", merged))
+                val changes = JSONObject().put(name, value)
+                if (name == "list_avatar_size") changes.put("avatar_size", 0)
+                // Apply only this setting so that a photo slider cannot restore a previous
+                // row size (or the other way round) while its neighbour is still saving.
+                saveLook(JSONObject().put("presentation_changes", changes))
             }
             "m" -> saveProfile(name, value as? String ?: "")
             "k" -> lockOption(name, value)
@@ -832,6 +845,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             "a:chat_folders" -> show(TGSettingsSheet.Folders)
             "a:news" -> show(TGSettingsSheet.News)
             "a:tab_order" -> show(TGSettingsSheet.TabOrder)
+            "a:list_header" -> show(TGSettingsSheet.ListHeader)
             "a:check_notifications" -> checkNotifications()
             "a:notification_history" -> history("notifications")
             "a:download_history" -> history("downloads")

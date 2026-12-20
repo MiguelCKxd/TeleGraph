@@ -21,7 +21,11 @@ class StickerEditorAndroid(unittest.TestCase):
 package org.tgas.nativeui
 import kotlin.math.*
 
-class TGStore(val client: TGClient) { fun t(key: String) = key }
+data class Shell(val account: String? = "A", val revision: Int = 0, val locked: Boolean = false)
+class TGStore(val client: TGClient) {
+    val state = kotlinx.coroutines.flow.MutableStateFlow(Shell())
+    fun t(key: String) = key
+}
 class TGChat(val id: Long, val kind: String = "user")
 data class TGMessage(val id: Long, val kind: String = "image", val protected: Boolean = false,
                      val service: Boolean = false, val albumItems: List<TGMessage> = emptyList()) {
@@ -32,6 +36,13 @@ class TGMessageTool { data class CreateSticker(val peer: Long, val account: Stri
 
 ''' + menu + '''
 fun main() {
+    val pack = TGStickerPack.from(org.json.JSONObject().put("id", "9007199254740993")
+        .put("title", "Moon").put("cover", "pack_9007199254740993_-2").put("short_name", "Moon_1"))!!
+    check(pack.cover == "pack_9007199254740993_-2")
+    check(pack.link == "https://t.me/addstickers/Moon_1")
+    check(pack.copy(emoji = true).link == "https://t.me/addemoji/Moon_1")
+    check(pack.copy(shortName = "Moon?start=x").link == null)
+    check(TGStickerChoice.Pack(pack).request == "9007199254740993")
     val chat = TGChat(15)
     val context = TGConversationState(15, "A")
     val first = TGMessage(100)

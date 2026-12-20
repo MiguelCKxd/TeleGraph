@@ -625,6 +625,7 @@ private struct TGBackdropPicture: View {
     let url: URL
     let dim: Color
     @State private var loaded: UIImage?
+    @State private var loadedKey: NSString?
     @Environment(\.displayScale) private var scale
 
     /// Enough for the picture to cover the screen in either orientation.
@@ -632,15 +633,19 @@ private struct TGBackdropPicture: View {
 
     var body: some View {
         Group {
-            if let image = loaded ?? TGPictureCache.cached(url, side: side) {
+            if let image = (loadedKey == TGPictureCache.key(url, side: side) ? loaded : nil) ?? TGPictureCache.cached(url, side: side) {
                 ZStack {
                     Image(uiImage: image).resizable().scaledToFill()
                     dim
                 }
             }
         }
-        .task(id: TGPictureCache.key(url, side: side)) {
-            loaded = await TGPictureCache.load(url, side: side, scale: scale)
+        .task(id: url) {
+            let key = TGPictureCache.key(url, side: side)
+            guard loadedKey != key, let image = await TGPictureCache.load(url, side: side, scale: scale),
+                  !Task.isCancelled else { return }
+            loadedKey = key
+            loaded = image
         }
     }
 }

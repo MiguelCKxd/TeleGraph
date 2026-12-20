@@ -245,7 +245,8 @@
   },
   {
    "emitted_in": [
-    "tg_ascii_mobile/core.py"
+    "tg_ascii_mobile/core.py",
+    "tg_ascii_mobile/sticker_library.py"
    ],
    "handled_by_web": true,
    "type": "settings"
@@ -1333,6 +1334,41 @@
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.reminders.Reminders",
+   "name": "date_reminder",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "message",
+     "required": true
+    },
+    {
+     "name": "when",
+     "required": true
+    },
+    {
+     "default": 0,
+     "name": "repeat_period",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "silent",
+     "required": false
+    }
+   ],
+   "summary": "Forward exactly the selected message, never to any other destination.",
    "while_locked": false
   },
   {
@@ -3814,6 +3850,61 @@
     }
    ],
    "summary": "Change only the specified Telegram feed settings for the active account.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.reminders.Reminders",
+   "name": "note_reminder",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "text",
+     "required": true
+    },
+    {
+     "name": "when",
+     "required": true
+    },
+    {
+     "default": 0,
+     "name": "repeat_period",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "silent",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "spans",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "custom",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "reply_to",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "clear_draft",
+     "required": false
+    }
+   ],
+   "summary": "A new note composed in the Reminders screen, independent of the current draft.",
    "while_locked": false
   },
   {
@@ -6546,6 +6637,66 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.sticker_library.StickerLibrary",
+   "name": "sticker_library",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": "installed",
+     "name": "section",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "custom",
+     "required": false
+    },
+    {
+     "default": "",
+     "name": "query",
+     "required": false
+    },
+    {
+     "default": "",
+     "name": "offset",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.sticker_library.StickerLibrary",
+   "name": "sticker_manage",
+   "parameters": [
+    {
+     "name": "action",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "custom",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "ids",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.sticker_editor.StickerEditor",
    "name": "sticker_owned",
    "parameters": [],
@@ -6596,6 +6747,33 @@
     {
      "default": 0,
      "name": "offset",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.sticker_library.StickerLibrary",
+   "name": "sticker_suggestions",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "emoji",
+     "required": true
+    },
+    {
+     "default": false,
+     "name": "custom",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "installed",
      "required": false
     }
    ],

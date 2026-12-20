@@ -131,6 +131,82 @@ NATIVE_CHAT_KEYS += (
 NATIVE_CHAT_KEYS += ('Preview: not marked as read', 'Mark as read')
 NATIVE_CHAT_KEYS += ('Send when online',)
 
+
+
+
+
+# 5.2.1 labels
+NATIVE_CHAT_KEYS += ('Chat list header buttons',
+ 'The main menu stays available. Extra buttons are grouped when space is limited.',
+ 'When tabs do not fit',
+ 'The system bar fits five buttons, including Search. Choose how to show the rest.',
+ 'Use the custom bar only on overflow',
+ 'Use the system More tab',
+ 'Choose visible tabs',
+ 'Format bar position',
+ 'Selection menu only',
+ 'Above the message field',
+ 'Below the message field',
+ 'Show format bar',
+ 'Always',
+ 'When the message field has focus',
+ 'From the first character',
+ 'Only when selecting text',
+ 'Mono',
+ 'Code',
+ 'Add date',
+ 'Remove date',
+ 'Time',
+ 'Copy date',
+ 'Date copied to clipboard.',
+ 'Add to calendar',
+ 'Create a reminder',
+ 'Reminder',
+ 'Remind {date}',
+ 'You created a reminder in Saved Messages.',
+ 'Select up to 127 characters for a date.',
+ 'Choose a later time.',
+ 'Repeating reminders require Telegram Premium.',
+ 'Every day',
+ 'Every week',
+ 'Every two weeks',
+ 'Every month',
+ 'Every three months',
+ 'Every six months',
+ 'Every year',
+ 'Stickers and emojis',
+ 'Featured stickers',
+ 'Archived emojis',
+ 'Archived stickers',
+ 'Quick reaction',
+ 'Suggest stickers by emoji',
+ 'Large emojis',
+ 'Dynamic pack order',
+ 'Installed packs',
+ 'My sticker packs',
+ 'Suggest animated emojis',
+ 'When you type an emoji, you can replace it with an animated one.',
+ 'Recently used sticker packs appear above older ones.',
+ 'Create your own packs with @stickers',
+ 'Tap a pack to preview it.',
+ 'Older packs were archived.',
+ 'Search stickers',
+ 'Expand picker',
+ 'Collapse picker',
+ 'Add stickers',
+ 'Clear recent stickers',
+ 'Clear recent emoji',
+ 'Reminders',
+ 'No reminders yet.',
+ 'Invalid reminder.',
+ 'Check your reminders in Saved Messages.',
+ 'Sticker packs changed. Refresh and try again.',
+ 'Sticker pack update failed.',
+ 'Sticker pack added',
+ 'Copied.',
+ 'Remove overlapping formatting first.',
+ 'None', 'Archive')
+# end 5.2.1
 NATIVE_ACCESSIBILITY_KEYS = ("Move to next corner",)
 
 # 4.0.1: what a chat is doing in the chat list, and the options of points 4–6.
@@ -528,6 +604,12 @@ def install():
     if packed_languages.install(i18n, CATALOGUES):
         _installed = True
         return
+    # A release ships the compiled overlays only. If its index is unreadable,
+    # keep the independent shared catalogue instead of importing absent sources.
+    from importlib.util import find_spec
+    if find_spec(__package__ + '.translations_mobile') is None:
+        _installed = True
+        return
     from . import translations_mobile
     translations_mobile.install(CATALOGUES)
     for english, spanish in {
@@ -647,4 +729,6 @@ def install():
     translations_mobile_52_list.install(CATALOGUES)
     from . import translations_mobile_52
     translations_mobile_52.install(CATALOGUES)
+    from . import translations_mobile_521
+    translations_mobile_521.install(CATALOGUES)
     _installed = True

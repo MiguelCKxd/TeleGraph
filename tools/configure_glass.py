@@ -14,6 +14,7 @@ NATIVE_APP = ('TGKeyboardBoundary.swift', 'TGListSurface.swift', 'TGProfileConte
               'TGConversation.swift', 'TGChatView.swift', 'TGModernChatView.swift', 'TGMedia.swift',
               'TGProfile.swift', 'TGModernProfile.swift', 'TGDownloads.swift', 'TGViewer.swift',
               'TGContacts.swift', 'TGShare.swift', 'TGAttach.swift', 'TGForum.swift', 'TGCompose.swift',
+              'TGFormattedDate.swift', 'TGListHeader.swift', 'TGStickerSettings.swift', 'TGStickerSuggestions.swift',
               'TGMessageTools.swift', 'TGStickers.swift', 'TGRichText.swift', 'TGChatExtras.swift',
               'TGSecretExport.swift', 'TGWallpapers.swift', 'TGWallpaperViews.swift',
               'TGSettings.swift', 'TGSettingsViews.swift',

@@ -10,13 +10,29 @@ struct TGStickerRequest: Identifiable {
     let account: String
     let thread: Int64?
     let topic: Int64?
-    let source: URL
+    let source: URL?
+    let localPhoto: Data?
+
+    /// The keyboard's Create button hands the editor only the selected image, in memory.
+    /// No message or staged attachment is created until the user finishes the editor.
+    @MainActor init?(store: TGStore, photo: Data) {
+        guard !store.locked, let account = store.account, account == store.conversation.account,
+              let peer = store.conversation.peer, store.conversation.composesAttachments else { return nil }
+        self.id = 0
+        self.peer = peer
+        self.account = account
+        self.thread = store.conversation.threadRoot
+        self.topic = store.conversation.topic?.id
+        source = nil
+        localPhoto = photo
+    }
 
     @MainActor init?(store: TGStore, chat: TGChat, message: TGMessage) {
         let photo = message.albumItems.isEmpty ? message : message.albumItems.first { $0.id == TGAlbumTile.pressed }
         guard let photo, photo.kind == "image", chat.forwards([photo]), !store.locked,
               let account = store.account, account == store.conversation.account,
               chat.id == store.conversation.peer else { return nil }
+        localPhoto = nil
         self.id = photo.id
         self.peer = chat.id
         self.account = account

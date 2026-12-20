@@ -281,8 +281,12 @@ private extension TGMessage {
             let i = TGChatRows.lowerBound(messages, original.id)
             guard messages.indices.contains(i) else { return false }
             let current = messages[i]
+            // Telegram's edit timestamp is in seconds. Two edits within a second can still
+            // select different words, formatting or emoji.
             return current.id == original.id && current.editedAt == original.editedAt &&
-                current.protected == original.protected && current.album == original.album
+                current.protected == original.protected && current.album == original.album &&
+                current.text == original.text && current.caption == original.caption &&
+                current.formats == original.formats && current.emoji == original.emoji
         }
     }
 }
@@ -290,14 +294,16 @@ private extension TGMessage {
 @available(iOS 17.0, *)
 @MainActor struct TGMenuLink: Equatable {
     let host: TGMessageMenuHost
-    let id: Int64
+    let message: TGMessage
+    var id: Int64 { message.id }
     let modern: Bool
     let content: @MainActor () -> TGMenuContent
 
-    /// 5.1: the same message in the same menu is the same link. With a closure inside, every redraw of the chat
-    /// was a new link: no row could skip its redraw and the hold source was reset mid-gesture.
+    /// Keep a stable source across unrelated chat redraws. An edit keeps the ID but changes the
+    /// message captured by content. Refresh that closure too, or matches() will reject every
+    /// subsequent long press until the row is recreated, including edits to items in an album.
     nonisolated static func == (a: TGMenuLink, b: TGMenuLink) -> Bool {
-        a.id == b.id && a.modern == b.modern && a.host === b.host
+        a.message == b.message && a.modern == b.modern && a.host === b.host
     }
 }
 

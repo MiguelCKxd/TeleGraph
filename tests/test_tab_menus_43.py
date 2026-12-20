@@ -87,8 +87,12 @@ precondition(TGFolder(chats: [1]).unreadChats(in: []) == 0)
         self.assertIn('.simultaneousGesture(hold(width))', bar)
         self.assertIn('TGTabBar(store: store, tabs: tabs, chosen: router.tab, unread: unread, modern: modern,', swift)
         # The menus held down stay on the system's bar (Moderno on iOS 26), as in 4.2.
-        self.assertIn('TGTabBarMenus(count: tabs.count', swift)
-        self.assertIn('TabView(selection: Binding(get:', swift)
+        # 5.2.1: Search and More are system items. Only regular, visible tabs have a held menu.
+        self.assertIn('TGTabBarMenus(count: min(TGTab.systemRoom, tabs.count + (systemSearch ? 1 : 0))', swift)
+        self.assertIn('let visible = overflow ? TGTab.systemRoom - 1 - (systemSearch ? 1 : 0) : tabs.count', swift)
+        self.assertIn('index < visible && tabs.indices.contains(index) ? tabMenu(tabs[index]) : nil', swift)
+        self.assertIn('TabView(selection: Binding<TGSystemTab>(get:', swift)
+        self.assertIn('Tab(value: TGSystemTab.search, role: .search)', swift)
         self.assertIn('NotificationCenter.default.post(name: .tgNewsCommand, object: key)', swift)
         self.assertIn('tgNewsCommands.tryEmit(key)', android)
         for file in ('TGChatList.kt', 'TGModernChatList.kt'):

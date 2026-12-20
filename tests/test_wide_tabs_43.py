@@ -14,7 +14,7 @@ class DualViewUsesSystemTabs(unittest.TestCase):
 
     def test_column_bar_sits_at_the_foot(self):
         # A regular-width iPad would put the system tabs at the top as a pill.
-        self.assertIn('TGTabBarMenus(count: tabs.count, compact: wide)', WIDE)
+        self.assertIn('TGTabBarMenus(count: min(TGTab.systemRoom, tabs.count + (systemSearch ? 1 : 0)), compact: wide)', WIDE)
         self.assertIn('traitOverrides.horizontalSizeClass = .compact', WIDE)
         # Reading an override that was never set throws, so it is checked with contains.
         self.assertIn('traitOverrides.contains(UITraitHorizontalSizeClass.self)', WIDE)

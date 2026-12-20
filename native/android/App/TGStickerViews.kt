@@ -4,6 +4,28 @@
 package org.tgas.nativeui
 
 import android.util.LruCache
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.text.style.TextAlign
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,6 +33,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,8 +49,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -35,8 +56,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SheetState
@@ -273,7 +292,7 @@ private fun TGStickerSearchField(store: TGStore, value: String, onChange: (Strin
         modifier = Modifier.fillMaxWidth().semantics { contentDescription = prompt },
         decorationBox = { inner ->
             if (modern) {
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(theme.text.copy(alpha = 0.08f))
+                Row(Modifier.fillMaxWidth().clip(CircleShape).background(theme.text.copy(alpha = 0.08f))
                     .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.Search, null, tint = theme.muted, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
@@ -281,6 +300,9 @@ private fun TGStickerSearchField(store: TGStore, value: String, onChange: (Strin
                         if (value.isEmpty()) Text(prompt, style = theme.style(TGTextStyle.BODY, color = theme.muted), maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                         inner()
+                    }
+                    if (value.isNotEmpty()) IconButton({ onChange("") }, Modifier.size(26.dp)) {
+                        Icon(Icons.Filled.Close, store.t("Cerrar"), tint = theme.muted)
                     }
                 }
             } else {
@@ -319,16 +341,14 @@ internal fun TGStickerSheet(
         val docs = reactions?.let { row ->
             row.custom.map { TGStickerDoc(it, "◆") } + row.values.map { TGStickerDoc(null, it, true) }
         }
-        TGStickerPicker(store, tool.custom || tool.reactTo != null, scope, docs)
+        TGStickerPicker(store, tool.custom || tool.reactTo != null, scope, docs).apply { continuous = true }
     }
     val state by picker.state.collectAsState()
-    var text by remember { mutableStateOf("") }
-    var choosing by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { picker.start() }
     DisposableEffect(Unit) { onDispose { picker.stop() } }
     val chosen = tool.reactTo?.let { store.conversation.state.value.message(it)?.reactions }
         ?.filter { it.chosen }?.map { it.value }?.toSet().orEmpty()
-    val side = if (state.custom) 44.dp else if (state.gifs) 104.dp else 84.dp
     val title = pickTitle ?: if (state.gifs) "GIF" else store.t(if (state.custom) "Custom emoji" else "Stickers")
     // 5.1: the sheet takes a moment to go; a second tap meanwhile sent the sticker twice or took the reaction back.
     var leaving by remember { mutableStateOf(false) }
@@ -344,7 +364,8 @@ internal fun TGStickerSheet(
     }
     var cursor by remember(tool) { mutableStateOf(tool.at) }
     val choose: (() -> Unit) -> Unit = if (only || theme.closePicker) leave else { work -> work() }
-    val use: (TGStickerDoc) -> Unit = { doc ->
+    val use: (TGStickerDoc) -> Unit = use@{ doc ->
+        if (!picker.current() || pick != null && (doc.standard || doc.docId == null)) return@use
         if (only || theme.closePicker) picker.stop()
         val id = doc.docId
         val reactTo = tool.reactTo
@@ -369,99 +390,282 @@ internal fun TGStickerSheet(
             leave { store.conversation.showTool(TGMessageTool.Pack(id, custom, cursor)) }
         }
     }
-    val search: (String) -> Unit = { value ->
-        text = value
-        picker.search(value)
-    }
-    val tabs = listOf("GIF", store.t("Stickers"), store.t("Emoji"))
-    val tab = if (state.gifs) 0 else if (state.custom) 2 else 1
-    val changeTab: (Int) -> Unit = { index ->
-        if (index != tab) {
-            text = ""
-            scope.launch { picker.show(index == 2, gifs = index == 0) }
-        }
-    }
+    val changeTab: (Int) -> Unit = { index -> scope.launch { picker.show(index == 2, gifs = index == 0) } }
+    val expand = { expanded = !expanded }
+    val height = LocalConfiguration.current.screenHeightDp.dp * (if (expanded) .78f else .39f)
     if (!modern) {
         TGSheet(gone, sheet, if (only) title else null) {
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = theme.emDp(0.4f)), verticalArrangement = Arrangement.spacedBy(theme.emDp(0.4f))) {
-                TGStickerSearchField(store, text, search, modern = false)
-                if (!state.gifs) Box {
-                    Row(Modifier.fillMaxWidth().clip(theme.buttonShape).border(1.dp, theme.line, theme.buttonShape)
-                        .clickable(enabled = state.choices.isNotEmpty(), role = Role.DropdownList) { choosing = true }
-                        .padding(horizontal = theme.emDp(0.6f), vertical = theme.emDp(0.35f)),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text(state.choice?.label(store).orEmpty(), style = theme.small(0.95f, theme.text), maxLines = 1,
-                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        Text("▾", style = theme.small(0.95f, theme.text))
+            TGStickerGrid(store, picker, state, only, false, tool, use, hold, chosen, picker::search, changeTab,
+                expand, expanded, Modifier.weight(1f, fill = false).height(height))
+            TGSheetItem(store.t("Cancelar"), onClick = close)
+        }
+    } else {
+        TGToolModernSheet(sheet, title, store.t("Cancelar"), close, gone) {
+            TGStickerGrid(store, picker, state, only, true, tool, use, hold, chosen, picker::search, changeTab,
+                expand, expanded, Modifier.weight(1f, fill = false).height(height))
+        }
+    }
+}
+
+/** One section per pack, with a header and cells in the same virtualized grid.
+ * Reserve the size advertised by Telegram until this part of the list is visible. */
+private data class StickerSection(
+    val choice: TGStickerChoice, val start: Int, val docs: List<TGStickerDoc>?, val count: Int,
+    val create: Boolean, val failed: Boolean,
+) {
+    val key = (choice as? TGStickerChoice.Pack)?.let { "pack-${it.pack.id}" } ?: choice.toString()
+}
+
+@Composable
+internal fun TGPackCover(store: TGStore, pack: TGStickerPack, side: Dp) {
+    val client = store.client
+    val owner = store.state.value.account
+    val cover = pack.cover
+    // Opaque revision tokens are for the still endpoint alone. They never enter the
+    // animation or send paths, both of which expect numeric document identifiers.
+    val url = remember(client, owner, LocalTGResourceKey.current, cover) {
+        cover?.let { (owner?.let(client::forAccount) ?: client).resource("/sticker", mapOf("id" to it)) }
+    }
+    val image = url?.let { rememberStickerPicture(it) }
+    if (image != null) Image(image, null, Modifier.size(side), contentScale = ContentScale.Fit)
+    else Icon(TGModernIcons.StickerPack, null, Modifier.size(side), tint = LocalTGTheme.current.muted)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TGStickerGrid(
+    store: TGStore, picker: TGStickerPicker, state: TGStickerPickerState, only: Boolean, modern: Boolean,
+    tool: TGMessageTool.Stickers, use: (TGStickerDoc) -> Unit, hold: ((TGStickerDoc) -> Unit)?,
+    chosen: Set<String>, search: (String) -> Unit, changeTab: (Int) -> Unit, expand: () -> Unit,
+    expanded: Boolean, modifier: Modifier = Modifier,
+) {
+    val theme = LocalTGTheme.current
+    val scope = rememberCoroutineScope()
+    val grid = rememberLazyGridState()
+    val strip = rememberLazyListState()
+    val tab = if (state.gifs) 0 else if (state.custom) 2 else 1
+    val side = if (state.gifs) 94.dp else if (state.custom) 40.dp else 64.dp
+    var library by remember { mutableStateOf<Boolean?>(null) }
+    var clear by remember { mutableStateOf(false) }
+    var epoch by remember { mutableIntStateOf(0) }
+    var loaded by remember(tab, state.query, epoch) {
+        mutableStateOf<Map<TGStickerChoice, List<TGStickerDoc>?>>(emptyMap())
+    }
+    // Keep exact heights for visited packs even after dropping their documents.
+    val sizes = remember(tab, state.query, epoch) { mutableMapOf<TGStickerChoice, Int>() }
+    val sections = remember(state.choices, state.documents, state.more, loaded, only) {
+        var index = 1 // the search field
+        state.choices.map { choice ->
+            val single = choice == TGStickerChoice.Results || choice == TGStickerChoice.Gifs
+            val docs = if (single) state.documents.distinct() else loaded[choice]
+            val failed = !single && choice in loaded && docs == null
+            val create = !only && choice == TGStickerChoice.Recent
+            val count = if (failed) 0 else (docs?.size ?: sizes[choice] ?: (choice as? TGStickerChoice.Pack)?.pack?.count?.coerceIn(1, 200) ?: 1)
+            val item = StickerSection(choice, index, docs, count, create, failed)
+            index += 1 + count + (if (create) 1 else 0) + (if (single && state.more) 1 else 0)
+            item
+        }
+    }
+
+    // Only the visible packs are loaded. Each pending request is cancelled if
+    // its section disappears or a new search, account, tab or order takes over.
+    val visible by remember(grid, sections) {
+        derivedStateOf {
+            val info = grid.layoutInfo.visibleItemsInfo
+            val first = sections.indexOfLast { it.start <= grid.firstVisibleItemIndex }.coerceAtLeast(0)
+            val last = sections.indexOfLast { it.start <= (info.lastOrNull()?.index ?: 0) }
+            first..last
+        }
+    }
+    val activeIndex = visible.first
+    for (index in visible) {
+        val section = sections.getOrNull(index) ?: continue
+        key(section.key) {
+            if (section.docs == null && !section.failed) LaunchedEffect(section.choice, epoch) {
+                try {
+                    if (section.choice is TGStickerChoice.Pack) delay(50)
+                    val docs = picker.page(section.choice)
+                    if (section.choice is TGStickerChoice.Pack) sizes[section.choice] = docs.size
+                    // All visible sections, plus at most four packs on either side.
+                    val keep = (visible.first - 4)..(visible.last + 4)
+                    loaded = (loaded + (section.choice to docs)).filterKeys { choice ->
+                        choice !is TGStickerChoice.Pack || sections.indexOfFirst { it.choice == choice } in keep
                     }
-                    TGModernMaterial {
-                        DropdownMenu(choosing, { choosing = false }, containerColor = theme.fill(theme.panel), shape = theme.buttonShape) {
-                            state.choices.forEachIndexed { index, choice ->
-                                DropdownMenuItem({
-                                    // 5.0.1: Clásico marks the chosen set in bold, as the web; Material's check is Moderno's.
-                                    Text(choice.label(store), style = theme.small(0.95f, if (index == state.chosen) theme.strong else theme.text,
-                                        bold = index == state.chosen))
-                                }, {
-                                    choosing = false
-                                    scope.launch { picker.choose(index) }
-                                })
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    loaded = loaded + (section.choice to null)
+                }
+            }
+        }
+    }
+    LaunchedEffect(tab, state.query, epoch) {
+        grid.scrollToItem(0)
+        if (!state.gifs) strip.scrollToItem(0)
+    }
+    val featured = !only && tab == 1
+    LaunchedEffect(activeIndex, tab) {
+        val target = activeIndex + if (featured) 1 else 0
+        if (strip.layoutInfo.visibleItemsInfo.none { it.index == target } && target < strip.layoutInfo.totalItemsCount) {
+            strip.scrollToItem((target - 2).coerceAtLeast(0))
+        }
+    }
+    val before = store.conversation.state.value
+    val photo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        val chat = store.conversation.state.value
+        val owner = chat.account
+        val peer = chat.peer
+        if (uri?.scheme == "content" && owner != null && peer != null && owner == before.account && peer == before.peer &&
+            chat.threadRoot == before.threadRoot && chat.topic?.id == before.topic?.id && picker.current() &&
+            chat.tool == tool && chat.composesAttachments) {
+            store.conversation.showTool(TGMessageTool.CreateSticker(peer, owner, selectedImage = uri.toString()))
+        }
+    }
+
+    Column(modifier.fillMaxWidth()) {
+        val resize = if (only) Modifier else Modifier.pointerInput(expanded) {
+            var drag = 0f
+            detectVerticalDragGestures(
+                onDragStart = { drag = 0f },
+                onDragEnd = {
+                    if (drag < -40.dp.toPx() && !expanded || drag > 40.dp.toPx() && expanded) expand()
+                },
+                onVerticalDrag = { change, distance -> change.consume(); drag += distance },
+            )
+        }
+        if (!state.gifs) LazyRow(Modifier.fillMaxWidth().then(resize), state = strip, contentPadding = PaddingValues(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (featured) item("featured") {
+                IconButton({ library = true }) { Icon(Icons.Filled.Add, store.t("Add stickers"), tint = theme.text) }
+            }
+            itemsIndexed(sections, key = { _, section -> section.key }) { index, section ->
+                val choice = section.choice
+                val on = index == activeIndex
+                Column(Modifier.width(if (strip.isScrollInProgress) 58.dp else 44.dp)
+                    .clip(RoundedCornerShape(18.dp)).background(if (on) theme.text.copy(alpha = .14f) else Color.Transparent)
+                    .clickable(role = Role.Tab) { scope.launch { grid.scrollToItem(if (index == 0) 0 else section.start) } }
+                    .semantics { selected = on; contentDescription = choice.label(store) }.padding(vertical = 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    when (choice) {
+                        is TGStickerChoice.Pack -> TGPackCover(store, choice.pack, if (strip.isScrollInProgress) 35.dp else 29.dp)
+                        else -> Icon(when (choice) {
+                            TGStickerChoice.Results -> Icons.Filled.Search
+                            TGStickerChoice.Favourites -> Icons.Filled.Star
+                            TGStickerChoice.Reactions -> TGModernIcons.Smiley
+                            else -> TGModernIcons.Clock
+                        }, null, Modifier.size(27.dp), tint = theme.text)
+                    }
+                    if (strip.isScrollInProgress) Text(choice.label(store), style = theme.small(0.65f, theme.muted),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+
+        LazyVerticalGrid(GridCells.Adaptive(side), state = grid, modifier = Modifier.fillMaxWidth().weight(1f),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            item("search", span = { GridItemSpan(maxLineSpan) }) {
+                TGStickerSearchField(store, state.query, search, modern)
+            }
+            for (section in sections) {
+                item("header-${section.key}", span = { GridItemSpan(maxLineSpan) }) {
+                    if (section.failed) {
+                        TextButton({ loaded = loaded - section.choice }) { Text(store.t("Reintentar")) }
+                    } else if (section.create || section.count > 0) {
+                        Box(Modifier.fillMaxWidth().heightIn(min = 32.dp), contentAlignment = Alignment.Center) {
+                            Text(section.choice.label(store).uppercase(), style = theme.style(TGTextStyle.CAPTION,
+                                bold = true, color = theme.muted), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 34.dp))
+                            val recent = section.choice == TGStickerChoice.Recent || section.choice == TGStickerChoice.RecentEmoji
+                            if (!only && recent && !section.docs.isNullOrEmpty()) {
+                                IconButton({ clear = true }, Modifier.align(Alignment.CenterEnd).size(34.dp)) {
+                                    Icon(Icons.Filled.Close, store.t(if (state.custom) "Clear recent emoji" else "Clear recent stickers"),
+                                        Modifier.size(18.dp), tint = theme.muted)
+                                }
                             }
                         }
                     }
                 }
-                Text(state.status, style = theme.small(0.82f, theme.muted))
-                if (state.failed) TGButton(store.t("Reintentar"), { scope.launch { picker.retry() } })
-                TGStickerGrid(store, state.documents, side, 0.36f, use, hold, chosen)
-                if (state.more) TGButton(store.t("More"), { scope.launch { picker.runSearch(page = true) } })
-                if (state.custom) Text(store.t("Some emoji require Telegram Premium."), style = theme.small(0.82f, theme.muted))
-                if (!only) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    tabs.forEachIndexed { index, label ->
-                        TGButton(label, { changeTab(index) }, primary = index == tab,
-                            modifier = Modifier.weight(1f).semantics { selected = index == tab })
+                if (section.create) item("create") {
+                    Column(Modifier.size(side).clip(RoundedCornerShape(18.dp)).background(theme.text.copy(alpha = .08f))
+                        .clickable(role = Role.Button) {
+                            photo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Icon(Icons.Filled.Add, null, tint = theme.muted)
+                        Text(store.t("Create sticker"), style = theme.style(TGTextStyle.CAPTION2, color = theme.muted),
+                            textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                items(section.count, key = { "${section.key}-$it" }, contentType = { "doc" }) { index ->
+                    val doc = section.docs?.getOrNull(index)
+                    if (doc == null) {
+                        Box(Modifier.size(side).clip(RoundedCornerShape(12.dp)).background(theme.text.copy(alpha = .04f)))
+                    } else {
+                        val on = (doc.docId ?: doc.emoji) in chosen
+                        val mark = if (on) Modifier.background(theme.strong.copy(alpha = .22f), CircleShape) else Modifier
+                        Box(mark.semantics { selected = on }, contentAlignment = Alignment.Center) {
+                            TGStickerCell(store, doc, side, { use(doc) }, hold?.takeIf { !doc.standard && doc.docId != null }
+                                ?.let { open -> { open(doc) } })
+                        }
+                    }
+                }
+                if (state.more && (section.choice == TGStickerChoice.Results || section.choice == TGStickerChoice.Gifs)) {
+                    item("more", span = { GridItemSpan(maxLineSpan) }) {
+                        TextButton({ scope.launch { picker.runSearch(page = true) } }) { Text(store.t("More")) }
                     }
                 }
             }
-            Box(Modifier.padding(top = theme.emDp(0.3f))) { TGSheetItem(store.t("Cancelar"), onClick = close) }
+            if (state.failed || sections.isEmpty() || sections.singleOrNull()?.count == 0) {
+                item("status", span = { GridItemSpan(maxLineSpan) }) {
+                    if (state.failed) TextButton({ scope.launch { picker.retry() } }) { Text(store.t("Reintentar")) }
+                    else Text(if (sections.isEmpty()) state.status else store.t("No results."), style = theme.small(.9f, theme.muted))
+                }
+            }
+            if (state.custom) item("premium", span = { GridItemSpan(maxLineSpan) }) {
+                Text(store.t("Some emoji require Telegram Premium."), style = theme.small(.82f, theme.muted))
+            }
         }
-    } else {
-        TGToolModernSheet(sheet, title, store.t("Cancelar"), close, gone) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (!state.gifs) LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    itemsIndexed(state.choices) { index, choice ->
-                        val on = index == state.chosen
-                        Text(choice.label(store), style = theme.style(TGTextStyle.SUBHEADLINE, bold = on,
-                            color = if (on) theme.background else theme.text), maxLines = 1,
-                            modifier = Modifier.clip(CircleShape).background(if (on) theme.strong else theme.text.copy(alpha = 0.08f))
-                                .clickable(role = Role.Button) { scope.launch { picker.choose(index) } }.semantics { selected = on }
-                                .padding(horizontal = 12.dp, vertical = 6.dp))
-                    }
-                }
-                TGStickerSearchField(store, text, search, modern = true)
-                if (state.documents.isEmpty() || state.failed) Text(state.status, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.muted))
-                if (state.failed) {
-                    TextButton({ scope.launch { picker.retry() } }, Modifier.fillMaxWidth()) {
-                        Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
-                    }
-                }
-                TGStickerGrid(store, state.documents, side, if (only) 0.5f else 0.39f, use, hold, chosen)
-                if (state.more) {
-                    TextButton({ scope.launch { picker.runSearch(page = true) } }, Modifier.fillMaxWidth()) {
-                        Text(store.t("More"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
-                    }
-                }
-                if (state.custom) Text(store.t("Some emoji require Telegram Premium."), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.muted))
-                if (!only) Row(Modifier.fillMaxWidth().clip(CircleShape).background(theme.text.copy(alpha = 0.08f)).padding(3.dp)) {
-                    tabs.forEachIndexed { index, label ->
-                        val on = index == tab
-                        Text(label, style = theme.style(TGTextStyle.SUBHEADLINE, bold = on, color = theme.text), maxLines = 1,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            modifier = Modifier.weight(1f).clip(CircleShape)
-                                .background(if (on) theme.fill(theme.panel) else Color.Transparent)
-                                .clickable(role = Role.Tab) { changeTab(index) }.semantics { selected = on }
-                                .padding(vertical = 10.dp))
-                    }
+        if (!only) Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(expand) {
+                Icon(if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
+                    store.t(if (expanded) "Collapse picker" else "Expand picker"), tint = theme.text)
+            }
+            Row(Modifier.weight(1f).clip(CircleShape).background(theme.text.copy(alpha = .09f)).padding(3.dp)) {
+                listOf("GIF", store.t("Stickers"), store.t("Emojis")).forEachIndexed { index, label ->
+                    val on = tab == index
+                    Text(label, style = theme.style(TGTextStyle.SUBHEADLINE, bold = on, color = theme.text), maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f).clip(CircleShape)
+                            .background(if (on) theme.text.copy(alpha = .14f) else Color.Transparent)
+                            .clickable(role = Role.Tab) { changeTab(index) }.semantics { selected = on }
+                            .padding(vertical = 10.dp))
                 }
             }
+            IconButton({ library = false }) {
+                Icon(Icons.Filled.Settings, store.t("Stickers and emojis"), tint = theme.text)
+            }
+        }
+    }
+    if (clear) AlertDialog(onDismissRequest = { clear = false }, title = {
+        Text(store.t(if (state.custom) "Clear recent emoji" else "Clear recent stickers"))
+    }, confirmButton = {
+        TextButton({
+            clear = false
+            scope.launch {
+                try {
+                    picker.clearRecent()
+                    epoch++
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    if (picker.current()) store.showToast(store.t("Error"))
+                }
+            }
+        }) { Text(store.t("Eliminar"), color = theme.danger) }
+    }, dismissButton = { TextButton({ clear = false }) { Text(store.t("Cancelar")) } })
+    library?.let { showFeatured ->
+        TGStickerSettings(store, showFeatured) {
+            library = null
+            epoch++
+            scope.launch { picker.refresh() }
         }
     }
 }

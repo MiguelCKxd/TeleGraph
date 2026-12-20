@@ -828,7 +828,7 @@ private fun TGChatScreenBody(store: TGStore, chats: TGChatsState, channel: TGCha
             TGChoice(store.t("Profile")) { open(TGRoute.Profile(channel, fromChat = true)) },
             TGChoice(store.t("Pinned messages")) { pinnedList = true }.takeIf { !conversation?.pinned.isNullOrEmpty() },
             // 4.3: «Scheduled messages» left «Enviar»'s choices for the chat's own menu.
-            TGChoice(store.t("Scheduled messages")) { store.conversation.showTool(TGMessageTool.Scheduled) }.takeIf { chat.kind != "secret" },
+            TGChoice(store.t(if (chat.isSelf) "Reminders" else "Scheduled messages")) { store.conversation.showTool(TGMessageTool.Scheduled) }.takeIf { chat.kind != "secret" },
             TGChoice(store.t("Debate vinculado")) {
                 scope.launch { store.chats.linkedDiscussion(chat)?.let { open(TGRoute.Chat(it)) } }
             }.takeIf { whole && chat.hasLink },
@@ -939,7 +939,7 @@ private fun TGChatMessageView(
     val round = message.round || message.kind == "round"
     val photo = tgPhotoGeometry(store, message)
     val overlayTime = photo != null && theme.bubbles && shown.body.isEmpty() && message.keyboard.isEmpty()
-    val emoji = remember(message.body, message.formats, message.kind, message.emoji) { message.largeEmoji() }
+    val emoji = remember(message.body, message.formats, message.kind, message.emoji) { message.largeEmoji() }.takeIf { theme.presentation.largeEmoji }
     val effect = rememberMessageEffect(store, chat.id, message, emoji)
     val bare = round || emoji != null || message.kind == "sticker" && message.body.isEmpty()
     val ink = theme.bubbleInk(message.out).takeIf { theme.bubbles && !bare }
@@ -1197,6 +1197,7 @@ private fun TGChatComposer(store: TGStore, chat: TGChat, conversation: TGConvers
     val scope = rememberCoroutineScope()
     var field by remember(conversation.peer, conversation.composerRevision) { mutableStateOf(conversation.composerField()) }
     val writer = remember(conversation.account, conversation.peer) { TGAIWriterAccess() }
+    val formatting = tgComposerFormatting(store, conversation, field) { field = it }
     val target = conversation.scheduledEditing ?: conversation.message(conversation.editing ?: conversation.replyTo)
     val focus = remember { FocusRequester() }
     // Answering or editing a message brings the keyboard, as the web's field takes the focus.
@@ -1223,6 +1224,8 @@ private fun TGChatComposer(store: TGStore, chat: TGChat, conversation: TGConvers
                 })
             }
         }
+        if (formatting.focused) TGStickerSuggestions(store, conversation, field)
+        if (theme.presentation.formatPosition == "above") TGFormatBar(store, formatting, modern = false)
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.3f))) {
             if (!conversation.savingEdit) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1230,6 +1233,9 @@ private fun TGChatComposer(store: TGStore, chat: TGChat, conversation: TGConvers
                     if (conversation.composesAttachments) TGSymbolButton("+", store.t("Adjuntar"), { attaching = true }, enabled = conversation.attachmentRoom > 0)
                 }
                 // Phase 3h: stickers and custom emoji (app.js stickerPicker, custom emoji first), where the cursor is.
+                if (chat.isSelf && !conversation.hasContent(field.text) && conversation.editing == null) {
+                    TGSymbolButton("◷", store.t("Reminders"), { store.conversation.showTool(TGMessageTool.Scheduled) })
+                }
                 TGSymbolButton("☺", store.t("Custom emoji") + " / " + store.t("Stickers"), {
                     store.conversation.showTool(TGMessageTool.Stickers(custom = true, at = field.selection.min))
                 })
@@ -1239,7 +1245,7 @@ private fun TGChatComposer(store: TGStore, chat: TGChat, conversation: TGConvers
                     field = it
                     store.conversation.edited(it.text)
                 }
-            }, store.t("Escribe un mensaje"), Modifier.weight(1f).focusRequester(focus),
+            }, store.t("Escribe un mensaje"), Modifier.weight(1f).focusRequester(focus).then(formatting.modifier),
                 art = writer.observe(tgComposerArt(store, conversation, field)))
             // Holding it: without sound, for later, the messages for later (app.js sendOptions).
             val hasContent = conversation.hasContent(field.text)
@@ -1256,9 +1262,7 @@ private fun TGChatComposer(store: TGStore, chat: TGChat, conversation: TGConvers
                     }
                 })
         }
-        // Phase 3i: the format bar, while words are chosen or the text has formatting; under the field, so
-        // the system's own menu over the chosen words does not hide it.
-        TGFormatBar(store, conversation, field, modern = false) { field = it }
+        if (theme.presentation.formatPosition == "below") TGFormatBar(store, formatting, modern = false)
     }
     if (attaching) {
         TGChoices(store.t("Adjuntar"), { attaching = false },

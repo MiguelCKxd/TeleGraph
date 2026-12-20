@@ -138,6 +138,7 @@ def _send_packet(core, link, connection, packet):
     mark = look['brand_logo']
     image = png_bytes(mark['variant'], mark['theme'], 128, color=mark['color'])
     appearance = {key: look[key] for key in ('name', 'bg', 'text', 'strong', 'font', 'scale')}
+    appearance['large_emoji'] = look.get('large_emoji') is not False
     appearance['logo'] = base64.b64encode(image).decode('ascii')
     packet['appearance'] = appearance
     payload = json.dumps(packet, ensure_ascii=False)

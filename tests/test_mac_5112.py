@@ -120,16 +120,15 @@ class ReturnSendsOnAMac(unittest.TestCase):
     def test_only_on_a_mac(self):
         rich = read('TGRichText.swift')
         self.assertIn('send: TGMac.running ? send : nil)', rich)
-        self.assertIn('.modifier(TGReturnSends(send: TGMac.running ? send : nil))', rich)
-        modifier = block(rich, 'struct TGReturnSends: ViewModifier {', '\n}\n')
-        self.assertIn('if let send {', modifier)
-        self.assertIn('content.onKeyPress(.return, phases: .down)', modifier)
-        self.assertIn('!TGFirstResponder.composing()', modifier)
-        self.assertIn('return .ignored', modifier)
+        # Both drafts now use TextKit. Its pressesBegan handles Return once, including
+        # marked text. A second SwiftUI key handler could also send the same message.
+        composer = block(rich, 'struct TGComposerField: View {', '\n}\n')
+        self.assertEqual(composer.count('TGEmojiField('), 1)
+        self.assertNotIn('TextField(', composer)
+        self.assertNotIn('.onKeyPress(', composer)
 
     def test_modifiers_add_a_line(self):
         rich = read('TGRichText.swift')
-        self.assertIn('modifiers.subtracting([.capsLock, .numericPad, .function]).isEmpty', rich)
         self.assertIn('flags.subtracting([.alphaShift, .numericPad]).isEmpty', rich)
 
     def test_the_emoji_field(self):
