@@ -83,6 +83,7 @@ class EntityField(ttk.Frame):
             try: link_target(url)
             except ValueError as exc: self.app.show_error(exc); return 'break'
             entity = cls(0, 0, url)
+        elif cls is t.MessageEntityPre: entity = cls(0, 0, '')
         elif cls is t.MessageEntityBlockquote: entity = cls(0, 0, collapsed=collapsed)
         else: entity = cls(0, 0)
         self._tag(start, end, entity)
@@ -105,7 +106,7 @@ class EntityField(ttk.Frame):
         entries = [(tr(label), lambda cls=cls: self.apply(cls)) for label, cls in (
             ('Bold', t.MessageEntityBold), ('Italic', t.MessageEntityItalic),
             ('Underline', t.MessageEntityUnderline), ('Strikethrough', t.MessageEntityStrike),
-            ('Spoiler', t.MessageEntitySpoiler), ('Monospace', t.MessageEntityCode),
+            ('Spoiler', t.MessageEntitySpoiler), ('Monospace', t.MessageEntityCode), ('Code block', t.MessageEntityPre),
             ('Link', t.MessageEntityTextUrl), ('Clear formatting', None))]
         entries += [(tr('Cita'), lambda: self.apply(t.MessageEntityBlockquote)),
                     (tr('Texto desplegable'), lambda: self.apply(t.MessageEntityBlockquote, collapsed=True)),

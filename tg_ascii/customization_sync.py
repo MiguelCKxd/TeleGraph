@@ -118,7 +118,7 @@ async def render_cached_wallpaper(backend, wallpaper, directory):
     from .telegram_wallpapers import wallpaper_file
     # Settings distinguish day/night variants that share a Telegram wallpaper ID.
     signature = json.dumps(wallpaper.to_dict(), sort_keys=True, default=str).encode('utf-8')
-    digest = hashlib.sha256(signature).hexdigest()[:24]
+    digest = hashlib.sha256((b'52/' if getattr(wallpaper, 'pattern', False) else b'') + signature).hexdigest()[:24]
     folder = Path(directory) / digest
     target = folder / f'telegram-wallpaper-{wallpaper.id}.jpg'
     if target.is_file():

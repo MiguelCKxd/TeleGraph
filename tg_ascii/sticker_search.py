@@ -113,3 +113,27 @@ class PickerRequests:
             if valid():self.future=self.app.worker.submit(operation(),lambda value:done(value) if valid() else None,lambda error:failed(error) if valid() else None)
         if delay:self.timer=self.window.after(delay,start)
         else:start()
+
+
+async def search_gifs(backend, query=None, offset=None):
+    """Use only the configured Telegram provider and Telegram-hosted results."""
+    from telethon import types
+    if query is None:
+        saved = await cached(backend, ('saved-gifs',), lambda: backend.client(
+            functions.messages.GetSavedGifsRequest(hash=0)), ttl=5)
+        if saved.gifs:
+            return dict(documents=list(saved.gifs), packs=[], next=None)
+        query = ''
+    query, offset = str(query).strip()[:100], str(offset or '')[:256]
+
+    async def fetch():
+        config = getattr(backend.client, '_config', None)
+        if not config:
+            config = await cached(backend, ('gif-provider',), lambda: backend.client(
+                functions.help.GetConfigRequest()), ttl=3600)
+        if not getattr(config, 'gif_search_username', None):
+            return dict(documents=[], packs=[], next=None)
+        page = await backend.client.inline_query(config.gif_search_username, query, offset=offset)
+        return dict(documents=[row.document for row in page if row.type in ('gif', 'mpeg4_gif')
+                               and isinstance(row.document, types.Document)], packs=[], next=page.next_offset or None)
+    return await cached(backend, ('gif-search', query, offset), fetch)

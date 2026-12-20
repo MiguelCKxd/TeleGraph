@@ -26,7 +26,7 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
             ('polls', 'poll'), ('checklists', 'checklist'), ('locations', 'location'),
             ('contacts', 'contact'), ('articles', 'article'), ('stars_gifts', 'gift')))
         flags = {'attach_button': media or demo, 'send_button': caps.writable or demo,
-                 'advanced_button': optional, 'sticker_button': caps.allows('send_stickers') or demo,
+                 'advanced_button': optional, 'sticker_button': caps.allows('send_stickers') or caps.allows('send_gifs') or demo,
                  'custom_emoji_button': caps.allows('send_text') or demo}
         from .desktop_calls import call_allowed
         flags.update(
@@ -121,9 +121,8 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
 
     def open_bot_app(self):
         if self.busy or self.demo or self.active is None: return
-        backend,peer=self.service.backend,self.active
-        if not messagebox.askyesno(tr('Open Mini App'),tr('Open this bot’s Mini App in your browser using your Telegram account? Some native Telegram features may be unavailable.'),parent=self.root): return
-        self.call(backend.webapp(peer),self.open_link,tr('Cargando...'))
+        from .bot_apps import open_bot_app
+        open_bot_app(self, self.active)
 
     def new_story(self):
         from .advanced_features import feature_enabled
@@ -233,6 +232,8 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
         from .expandable_text import presentation, toggle, control_label
         message,quote_controls=presentation(self,message)
         start = self.history.index('end-1c')
+        from .message_media import large_emoji, effect_trigger
+        large=large_emoji(message) if not self.preferences.values.get('ascii_text') else None
         raw=message.raw_text if message.raw_text is not None else message.text
         prefix=message.text[:-len(raw)] if raw and message.text.endswith(raw) else message.text if not raw else ''
         if prefix:self.history.insert('end',self.text_display(prefix))
@@ -243,6 +244,12 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
                     self._link_counter=getattr(self,'_link_counter',0)+1;tag=f'link_{self._link_counter}'
                     self.history.tag_configure(tag,underline=True)
                     bind_text_action(self.history,tag,'<Button-1>',lambda _,u=url:self.open_link(u))
+                if large:
+                    tag=f'emoji_pack_{message.id}_{index}'
+                    self.history.tag_configure(tag,font=(self.font_family,-large[0]))
+                    if large[2]:
+                        play=effect_trigger(self,self.history,start,message,large[2])
+                        if play:bind_text_action(self.history,tag,'<Button-1>',play)
                 self.history.insert('end',self.text_display(text),tag)
             else:
                 mark = f'preview_custom_{message.id}_{index}'
@@ -250,8 +257,9 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
                 self.history.insert('end','◇')
                 tag=f'emoji_pack_{message.id}_{index}'
                 self.history.tag_add(tag,mark,mark+' +1 chars')
-                bind_text_action(self.history,tag,'<Button-1>',lambda e,doc=segment:self.show_document_pack(doc))
-                self.emoji_at(segment,mark,self.preview_generation)
+                play=effect_trigger(self,self.history,mark,message,large[2]) if large and large[2] else None
+                bind_text_action(self.history,tag,'<Button-1>',play or (lambda e,doc=segment:self.show_document_pack(doc)))
+                self.emoji_at(segment,mark,self.preview_generation,size=large[0] if large else 28)
         self.history.insert('end','\n')
         for offset,expanded in quote_controls:
             tag=f'quote_toggle_{message.id}_{offset}'
@@ -266,7 +274,7 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
                                        rmargin=8 if message.outgoing else 48,spacing1=7,spacing3=7)
             self.history.tag_add(tag,start,'end-1c')
 
-    def emoji_at(self, document_id, mark, epoch):
+    def emoji_at(self, document_id, mark, epoch, size=28):
         if self.demo:return
         backend,account=self.service.backend,self.ui_account
         def current():
@@ -281,7 +289,7 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
                 self.history.image_create(mark,image=photo,padx=1)
                 for tag in tags:self.history.tag_add(tag,mark,mark+' +1 chars')
                 self.history.configure(state='disabled')
-            self.request_photo(path,(28,28),painted,owner=self.history,tint=self.emoji_tint(document_id,account),valid=current)
+            self.request_photo(path,(size,size),painted,owner=self.history,tint=self.emoji_tint(document_id,account),valid=current)
         self.emoji_art(document_id,account,backend,show,valid=current)
 
     def message_actions(self, message):
@@ -365,6 +373,18 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
         if caps.allows_message('forward',message):
             entries.insert(2,(tr('Save to Saved Messages'),lambda:self.save_message_to_self(message,backend,account,peer)))
         entries.extend(self.advanced_message_actions(message))
+        if caps.kind != 'secret' and message.media_kind == 'audio' and caps.allows_message('forward',message):
+            from telethon import functions, types, utils
+            document=getattr(message.media,'document',None)
+            if any(isinstance(a,types.DocumentAttributeAudio) and not a.voice for a in getattr(document,'attributes',())):
+                def add_music():
+                    if (account,peer)!=(self.ui_account,self.active) or backend is not self.service.backend or self.busy:return
+                    if not chat_capabilities(self,peer).allows_message('forward',message):return
+                    async def publish():
+                        original=await backend.checked_message(peer,message.id)
+                        return await backend.client(functions.account.SaveMusicRequest(utils.get_input_document(original.media.document)))
+                    self.call(publish(),lambda _:self.status.set(tr('Saved.')) if self.ui_account==account else None,tr('Guardando...'))
+                entries.append((tr('Add to profile'),add_music))
         self.show_message_menu(message,entries,caps,backend,account,peer)
 
     def show_message_menu(self,message,entries,caps,backend,account,peer):
@@ -379,7 +399,12 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
         def present(read):
             if (account,peer)!=(self.ui_account,self.active) or backend is not self.service.backend:return
             info=([(tr('Read time')+': '+read,lambda:None,False)] if read else [])+edited
-            popup_menu(self.root,info+[None]+entries if info else entries)
+            def open_menu(extra=()):
+                if (account,peer)!=(self.ui_account,self.active) or backend is not self.service.backend:return
+                actions=entries+list(extra)
+                popup_menu(self.root,info+[None]+actions if info else actions)
+            from .sticker_picker import message_pack_menu
+            message_pack_menu(self,message,backend,account,peer,open_menu)
         if not caps.allows_message('read_time',message):
             present(None);return
         cache=self.__dict__.setdefault('_read_dates',{})
@@ -432,7 +457,7 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
         self.update_reply()
 
     def edit_message_dialog(self, backend, account, peer, message):
-        window, frame = self.dialog('Edit message', '580x460')
+        window, frame = self.dialog('Edit message', '600x520')
         # The message keeps its bold, links and custom emoji when its text is
         # corrected: they are edited with it and sent back.
         from telethon import types as tl
@@ -442,14 +467,53 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
                     if hasattr(entity, 'offset') and hasattr(entity, 'length')]
         field = EntityField(frame, self, tl.TextWithEntities(original or '', entities), height=8)
         field.pack(fill='both', expand=True)
+        from .chat_capabilities import chat_capabilities, edit_file_types
         editor = field.editor
+        toolbar = ttk.Frame(frame)
+        toolbar.pack(fill='x', pady=4)
+        ttk.Button(toolbar, text=tr('Formatting'), command=field.menu).pack(side='left')
+        ttk.Button(toolbar, text=tr('Custom emoji'), command=field.custom_emoji).pack(side='left')
+
+        def current():
+            return (window.winfo_exists() and account == self.ui_account and backend is self.service.backend
+                    and peer == self.active and chat_capabilities(self,peer).allows_message('edit',message))
+
+        def writer():
+            if self.busy or not current():return
+            original=field.value()
+            if not original.text.strip():return
+            tools,body=self.dialog('Telegram AI','500x330')
+            target=self.language_target(body)
+            ttk.Label(body,text=tr('Telegram processes this text. Availability and quotas depend on your account.'),
+                      wraplength=440).pack(anchor='w',pady=8)
+            def request(mode):
+                if self.busy or not current():return
+                from .message_tools import entity_spans
+                spans,emojis=entity_spans(original.text,original.entities)
+                language=target()
+                tools.destroy()
+                def apply(result):
+                    if not current() or bytes(field.value())!=bytes(original):
+                        self.status.set(tr('Draft changed. The result was not applied.'));return
+                    field.set(result)
+                    editor.focus_set()
+                self.call(backend.compose_ai(original.text,spans,emojis,mode,language),
+                          lambda result:self.result_dialog('Telegram AI',result,apply) if current() else None,tr('Cargando...'))
+            for mode,label in [('proofread','Proofread'),('emojify','Add emojis'),('translate','Translation')]:
+                ttk.Button(body,text=tr(label),command=lambda mode=mode:request(mode)).pack(fill='x',pady=4)
+        ttk.Button(toolbar,text=tr('Telegram AI'),command=writer).pack(side='left')
         replacement = [None]
         info = tk.StringVar()
         ttk.Label(frame,textvariable=info,wraplength=500).pack(fill='x',pady=5)
         def choose():
-            value = filedialog.askopenfilename(parent=window,title=tr('Replace attachment'))
-            if value: replacement[0] = value; info.set(Path(value).name)
-        if message.media: ttk.Button(frame,text=tr('Replace attachment'),command=choose).pack(fill='x',pady=4)
+            if not current():return
+            kinds=edit_file_types(chat_capabilities(self,peer),message)
+            if not kinds:return
+            value=filedialog.askopenfilename(parent=window,title=tr('Replace attachment'),
+                                             filetypes=[(tr(label),pattern) for label,pattern in kinds])
+            if value and current():replacement[0]=value;info.set(Path(value).name)
+        if edit_file_types(chat_capabilities(self,peer),message):
+            ttk.Button(toolbar,text=tr('Replace attachment') if message.media else tr('Adjuntar'),command=choose).pack(side='right')
         def save():
             if self.busy or account!=self.ui_account or backend is not self.service.backend:return
             from .chat_capabilities import chat_capabilities
@@ -459,6 +523,8 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
                 if (account,peer)==(self.ui_account,self.active):
                     self.messages = [item if m.id==item.id else m for m in self.messages]; self.render_messages(False)
             value = field.value()
+            if not current() or not (value.text.strip() or replacement[0] or message.media):return
+            if replacement[0] and not edit_file_types(chat_capabilities(self,peer),message):return
             self.call(backend.edit_existing(peer,message.id,value.text,replacement[0],entities=list(value.entities)),done,tr('Guardando...'))
         ttk.Label(frame,text=tr('Telegram decides whether this message or attachment can be edited.'),wraplength=500).pack(pady=6)
         ttk.Button(frame,text=tr('Save'),command=save).pack(fill='x',pady=4)

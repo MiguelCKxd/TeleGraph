@@ -406,8 +406,19 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
                 else:canvas.photos.append(photo)
                 canvas.itemconfigure(item,text='')
                 canvas.create_image(*coords,image=photo,anchor='nw',tags=canvas.gettags(item))
-            self.request_photo(path,size,painted,owner=canvas,valid=current)
-        self.fetch_art((account,peer,message.id,animated_emoji_enabled(self.preferences.values)) if message.media_kind=='sticker' else (account,peer,message.id),fetch,loaded,valid=current)
+            if message.media_kind=='sticker':
+                self.request_photo(path,size,painted,owner=canvas,valid=current)
+            else:
+                from .message_media import fitted_thumbnail
+                def ready(image):
+                    if current():
+                        from PIL import ImageTk
+                        painted(ImageTk.PhotoImage(image,master=canvas))
+                self.worker.submit(asyncio.to_thread(fitted_thumbnail,path,size),ready,
+                                   lambda _:self.request_photo(path,size,painted,owner=canvas,valid=current) if current() else None)
+        key=(account,peer,message.id,animated_emoji_enabled(self.preferences.values)) if message.media_kind=='sticker' else (account,peer,message.id)
+        if getattr(message,'edited_at',None):key=(*key,message.edited_at)
+        self.fetch_art(key,fetch,loaded,valid=current)
 
     def open_image_message(self,message,peer=None):
         if message.media_kind=='image':
@@ -454,7 +465,9 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         if not message: return
         tag='lightbox_'+str(ident)
         self.history.tag_add(tag,mark,f'{mark}+1c')
-        bind_text_action(self.history,tag,'<Button-1>',lambda e:self.open_image_message(message))
+        from .message_media import effect_trigger
+        play=effect_trigger(self,self.history,mark,message) if message.media_kind=='sticker' else None
+        bind_text_action(self.history,tag,'<Button-1>',play or (lambda e:self.open_image_message(message)))
 
     def open_comments(self, message):
         if self.demo or self.active is None or message.comments_count is None:
@@ -619,6 +632,9 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
                             self.editor.delete('1.0','end');self.attachment=None;self.update_attachment()
                             self.cancel_reply()
                         self.render_messages(False)
+                        if clear and not self.messages:
+                            from .desktop_greeting import sync_greeting
+                            sync_greeting(self, confirmed=True)
                     if not clear:
                         self.chats=[c for c in self.chats if c.id!=peer]
                         self.drafts.pop(peer,None)

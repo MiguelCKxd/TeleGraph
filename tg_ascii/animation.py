@@ -33,7 +33,7 @@ def frame_duration(value):
 
 def renderer_available(mime):
     import importlib.util
-    module = 'rlottie_python' if mime == 'application/x-tgsticker' else 'av' if mime == 'video/webm' else None
+    module = 'rlottie_python' if mime == 'application/x-tgsticker' else 'av' if mime in ('video/webm','video/mp4') else None
     return module is None or importlib.util.find_spec(module) is not None
 
 
@@ -79,11 +79,11 @@ def _render_animation(path,destination,mime,animated,side,frames):
                 try:frames.append(rendered.convert('RGBA'))
                 finally:rendered.close()
                 durations.append(max(shortest, round(min(step, total-index) * 1000 / fps)))
-    elif mime == 'video/webm':
+    elif mime in ('video/webm','video/mp4'):
         import av
         with av.open(str(path)) as container:
             stream = container.streams.video[0]
-            if stream.width * stream.height > 512 * 512: raise ValueError('Animation is too large')
+            if stream.width * stream.height > (1024 * 1024 if mime == 'video/mp4' else 512 * 512): raise ValueError('Animation is too large')
             # libvpx preserves VP9 alpha, unlike FFmpeg's native VP9 decoder.
             decoder=stream.codec_context
             if decoder.name=='vp9':

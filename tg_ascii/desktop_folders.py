@@ -80,7 +80,7 @@ class DesktopFolders:
         from .row_emoji import PLACEHOLDER
         for folder in self.folder_records:
             if getattr(folder,'color',None)==-1:continue
-            runs=list(preview_runs(folder.title.text,folder.title.entities,12))
+            runs=list(preview_runs(folder.title.text,folder.title.entities))
             # 1.5.0.1: a gap where the real custom emoji is drawn (row_emoji).
             title=''.join(PLACEHOLDER if doc else value for value,doc in runs)
             docs=[doc for _,doc in runs if doc]

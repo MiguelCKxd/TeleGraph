@@ -31,6 +31,7 @@ import uuid
 
 from telethon import functions as f, types as t, utils
 from telethon.crypto import AES
+from telethon.errors import EncryptionAlreadyDeclinedError
 
 from .i18n import tr
 from .peer_tools import SECRET_PEER_OFFSET, is_secret_peer
@@ -804,9 +805,14 @@ class SecretChatManager:
         chat_id = secret_chat_id(peer_or_chat_id)
         if chat_id not in self.sessions:
             return
-        confirmed = await self.client(f.messages.DiscardEncryptionRequest(
-            chat_id=chat_id, delete_history=delete_history or None
-        ))
+        try:
+            confirmed = await self.client(f.messages.DiscardEncryptionRequest(
+                chat_id=chat_id, delete_history=delete_history or None
+            ))
+        except EncryptionAlreadyDeclinedError:
+            # The remote session is already closed. Honour this device's history
+            # choice just as on a successful discard. A timeout is not confirmation.
+            confirmed = True
         if not confirmed:
             raise ValueError(tr('Could not complete the operation ({error}).').format(error='DiscardEncryption'))
         self._discard_local(chat_id, delete_history, outgoing=True)

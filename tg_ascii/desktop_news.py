@@ -1,4 +1,5 @@
 """The news reader shares the account and navigation of the main notebook."""
+import asyncio
 import io
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -37,6 +38,7 @@ class NewsTab:
     def build(self):
         toolbar = ttk.Frame(self.page)
         toolbar.pack(fill='x')
+        ttk.Button(toolbar, text='⚙ ' + tr('Ajustes'), command=self.settings).pack(side='left', padx=(0, 5))
         for section, label in [('added', 'Añadidos'), ('for_you', 'Para ti')]:
             ttk.Button(toolbar, text=tr(label), command=lambda s=section: self.choose(s)).pack(side='left')
         ttk.Button(toolbar, text='↻ ' + tr('Actualizar'), command=self.refresh).pack(side='right')
@@ -98,6 +100,94 @@ class NewsTab:
             self.active = False
             self.reset()
 
+    def settings(self):
+        from .app_lock import is_locked
+        from .news_feed import _read
+        from .news_settings import change_request, feed, settings_json, news_interests
+        if not self.visible() or is_locked(self.app) or feed is None:
+            return
+        client = self.backend.client
+        window, frame = self.app.dialog('Noticias', '460x510')
+        status = ttk.Label(frame, text=tr('Cargando...'), wraplength=390)
+        status.pack(fill='x', pady=6)
+        body = ttk.Frame(frame)
+        body.pack(fill='both', expand=True)
+        saving = False
+
+        def current():
+            return window.winfo_exists() and self.visible() and not is_locked(self.app) and self.backend.client is client
+
+        def failed(error):
+            nonlocal saving
+            saving = False
+            if current():
+                status.configure(text=str(error))
+
+        def show(settings):
+            nonlocal saving
+            saving = False
+            if not current():
+                return
+            status.configure(text='')
+            for child in body.winfo_children():
+                child.destroy()
+
+            def change(values):
+                nonlocal saving
+                if saving or not current():
+                    return
+                saving = True
+                status.configure(text=tr('Cargando...'))
+                async def apply():
+                    result = await asyncio.wait_for(client(change_request(settings, values)), 25)
+                    if 'selected' in values:
+                        if result is not True:
+                            raise ValueError(tr('No se pudieron cargar las noticias.'))
+                        return settings
+                    return settings_json(getattr(result, 'settings', result))
+                def done(updated):
+                    if current():
+                        if 'section' in values:
+                            self.section = updated['section']
+                        self.refresh()
+                        show(updated)
+                self.app.worker.submit(apply(), done, failed)
+
+            for key, label in [('include_archived', 'Incluir archivados'), ('expanded', 'Vista ampliada')]:
+                value = tk.BooleanVar(master=window, value=settings[key])
+                widget = ttk.Checkbutton(body, text=tr(label), variable=value,
+                                         command=lambda k=key, v=value: change({k: v.get()}))
+                widget.pack(anchor='w', pady=5)
+            ttk.Label(body, text=tr('Noticias')).pack(anchor='w', pady=(8, 0))
+            section = tk.StringVar(master=window, value=settings['section'])
+            for key, label in [('added', 'Añadidos'), ('for_you', 'Para ti')]:
+                ttk.Radiobutton(body, text=tr(label), variable=section, value=key,
+                                command=lambda: change({'section': section.get()})).pack(anchor='w')
+            language = tk.StringVar(master=window, value=settings['translate_to'])
+            ttk.Label(body, text=tr('Traducir') + ' · es, en, fr…').pack(anchor='w', pady=(10, 0))
+            ttk.Entry(body, textvariable=language).pack(fill='x')
+            ttk.Button(body, text=tr('Guardar'), command=lambda: change({'translate_to': language.get().strip()})).pack(pady=5)
+
+            def interests(data):
+                if not current():
+                    return
+                for child in body.winfo_children():
+                    child.destroy()
+                box = tk.Listbox(body, selectmode='multiple', exportselection=False)
+                keys = []
+                for item in data['categories']:
+                    keys.append(item['id'])
+                    box.insert('end', item['emoji'] + ' ' + item['title'])
+                    if item['id'] in data['selected']:
+                        box.selection_set(len(keys) - 1)
+                box.pack(fill='both', expand=True)
+                ttk.Button(body, text=tr('Guardar'),
+                           command=lambda: change({'selected': [keys[i] for i in box.curselection()]})).pack(pady=5)
+                ttk.Button(body, text=tr('Volver'), command=lambda: show(settings)).pack()
+            ttk.Button(body, text=tr('Intereses'), command=lambda: self.app.worker.submit(
+                news_interests(client), interests, failed) if current() and not saving else None).pack(pady=5)
+        self.app.worker.submit(_read(client, feed.GetSettingsRequest()), lambda value: show(settings_json(value)), failed)
+
     def refresh(self, _event=None):
         """Start the current section again from the newest posts."""
         if self.visible():
@@ -158,7 +248,14 @@ class NewsTab:
             if self.ad_rows:
                 self.page.after_idle(self.impressions)
 
-        self.request = self.app.worker.submit(news_page(client, self.section, self.cursor, first=self.first, embedded_previews=True), loaded, failed)
+        async def read(section, cursor, first):
+            try:
+                return await news_page(client, section, cursor, first=first, embedded_previews=True, sponsored_timeout=.35)
+            except TimeoutError:
+                if not first:
+                    raise
+                return await news_page(client, section, cursor, limit=8, first=first, embedded_previews=True, sponsored_timeout=.35)
+        self.request = self.app.worker.submit(read(self.section, self.cursor, self.first), loaded, failed)
 
     def append(self, row, title, text):
         self.rows.append(row)

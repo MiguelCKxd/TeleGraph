@@ -286,6 +286,10 @@ class DesktopSettings:
             return value
         list_size_value=percent_row('Chat size',list_size(self.preferences.values))
         photo_size_value=percent_row('Photo size',photo_size(self.preferences.values))
+        for key, title, initial in (('pinned_background', 'Gray background for pinned chats', False),
+                                    ('peer_colors', 'Show peer colors', True)):
+            flags[key] = tk.BooleanVar(value=self.preferences.values.get(key, initial))
+            ttk.Checkbutton(list_rows, text=tr(title), variable=flags[key], style='Settings.TCheckbutton').pack(fill='x', pady=4)
         # 5.1.1: lines of the last message in the chat list, apart from the size (the text adapts).
         from .chat_list_size import PREVIEW_LINES, chosen_preview_lines
         lines_row=ttk.Frame(list_rows);lines_row.pack(fill='x',pady=4)

@@ -19,6 +19,9 @@ class ProfileTabPane:
         self.listing.configure(yscrollcommand=scrollbar.set)
         self.listing.bind('<Double-Button-1>', lambda _: self.open())
         self.listing.bind('<Return>', lambda _: self.open())
+        if kind == 'profile_music':
+            from .profile_player import ProfilePlayer
+            self.player = ProfilePlayer(self, parent)
         self.status = ttk.Label(parent); self.status.pack(fill='x')
         buttons = ttk.Frame(parent); buttons.pack(fill='x', pady=8)
         ttk.Button(buttons, text=tr('Open'), command=self.open).pack(side='left')
@@ -26,6 +29,8 @@ class ProfileTabPane:
         ttk.Button(buttons, text=tr('Actualizar'), command=self.fetch).pack(side='left')
         if view.profile.get('is_self') and kind in ('posts', 'profile_music'):
             ttk.Button(buttons, text=tr('Quitar del perfil'), command=self.remove).pack(side='right')
+        if not view.profile.get('is_self') and kind == 'profile_music':
+            ttk.Button(buttons, text=tr('Añadir al perfil'), command=self.add_music).pack(side='right')
         if view.profile.get('is_self') and kind == 'posts':
             ttk.Button(buttons, text=tr('Publish story'), command=self.app.new_story).pack(side='right')
 
@@ -50,6 +55,8 @@ class ProfileTabPane:
         def loaded(result):
             if not view.valid() or not profile_feature_enabled(self.app,self.kind):return
             if not more:
+                if self.kind == 'profile_music':
+                    self.player.stop()
                 self.rows.clear(); self.listing.delete(0, 'end')
             def identity(item):
                 if self.kind=='gifts':return (getattr(item,'saved_id',None),getattr(item,'msg_id',None),getattr(item,'date',None),item.gift.id)
@@ -95,8 +102,7 @@ class ProfileTabPane:
         elif self.kind == 'gifts':
             self.app.open_saved_gift(item, view.peer, own=bool(view.profile.get('is_self')))
         elif self.kind == 'profile_music':
-            filename=next((a.file_name for a in item.attributes if isinstance(a,types.DocumentAttributeFilename)),None)
-            self.app.media_dialog(item, filename or 'profile-music'+(utils.get_extension(item) or '.audio'), 'audio', '')
+            self.player.play(self.listing.curselection()[0])
         else:
             media = getattr(item, 'media', None)
             if media is None:
@@ -106,6 +112,18 @@ class ProfileTabPane:
             kind = 'image' if isinstance(media, types.MessageMediaPhoto) else 'video'
             self.app.media_dialog(media, tr('Historia'), kind, story.caption,
                                   getattr(getattr(media, 'document', None), 'size', 0) or 0, story=story)
+
+    def add_music(self):
+        item = self.selected()
+        if item is None or self.kind != 'profile_music' or self.app.busy:
+            return
+        view = self.view
+        if not messagebox.askyesno(tr('Añadir al perfil'), tr('Añadir al perfil') + '?', parent=view.window):
+            return
+        if view.valid() and not self.app.busy:
+            view.requests.submit('profile-save-music', view.backend.save_profile_music(item),
+                                 lambda ok: self.status.configure(text=tr('Saved.') if ok else tr('No se pudo completar la operacion ({error}).').format(error=tr('Música del perfil'))),
+                                 self.app.show_error)
 
     def remove(self):
         item = self.selected()
