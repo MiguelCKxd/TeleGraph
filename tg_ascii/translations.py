@@ -617,3 +617,6 @@ install_message_controls(CATALOGUES)
 
 from .translations_v521 import install as install_compose_controls
 install_compose_controls(CATALOGUES)
+
+from .translations_v53 import install as install_parity_controls
+install_parity_controls(CATALOGUES)

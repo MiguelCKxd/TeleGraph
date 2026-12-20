@@ -1,6 +1,9 @@
 """Local appearance choices, independent of Telegram peer colours and app logos."""
 import math
-from PIL import Image,ImageDraw,ImageTk
+from functools import lru_cache
+from PIL import Image,ImageDraw,ImageTk,ImageOps
+
+from .color_gradients import gradients
 
 
 def blend(a,b,weight):
@@ -25,6 +28,51 @@ def app_palette(values):
     return result
 
 
+def local_gradients(values):
+    from .themes import resolve_theme
+    return gradients(values, resolve_theme(values.get('theme', 'dark')) == 'light')
+
+
+@lru_cache(maxsize=48)
+def _bands(start, end):
+    difference = max(abs(int(start[i:i+2],16) - int(end[i:i+2],16)) for i in (1,3,5))
+    count = max(2, min(32, math.ceil(difference / 4)))
+    return tuple(blend(start, end, i / (count - 1)) for i in range(count))
+
+
+def gradient_surface(canvas, x, y, width, height, paint, radius=0, tag=None):
+    """Bound the drawing cost even for a whole book pasted into one message.
+
+    Use canvas items in the message's own group, not a full-resolution bitmap
+    per bubble. The usual move/discard path works unchanged during scrolling.
+    """
+    if width <= 0 or height <= 0:
+        return
+    radius = max(0, min(radius, width / 2, height / 2))
+    def margin(offset):
+        delta = max(0, radius - min(offset, width - offset))
+        return radius - math.sqrt(max(0, radius**2 - delta**2))
+    colors = _bands(paint['start'], paint['end'])
+    left = 0
+    for i, color in enumerate(colors):
+        right = round(width * (i+1) / len(colors)) if i+1 < len(colors) else width
+        if right <= left:
+            continue
+        options = dict(fill=color, outline='')
+        if tag is not None:
+            options['tags'] = tag
+        if radius and (left < radius or right > width-radius):
+            # A few extra samples near the two arcs keep small corners round.
+            edges = [(x+dx, margin(dx)) for dx in (left, (left+right)/2, right)]
+            points = [(a, y+b) for a,b in edges] + [(a, y+height-b) for a,b in reversed(edges)]
+            item = canvas.create_polygon(points, **options)
+        else:
+            item = canvas.create_rectangle(x+left, y, x+right, y+height, **options)
+        if tag is not None:
+            canvas.tag_lower(item)
+        left = right
+
+
 def rounded_points(x,y,width,height,radius):
     radius=max(0,min(radius,width/2,height/2))
     if not radius:return [x,y,x+width,y,x+width,y+height,x,y+height]
@@ -36,7 +84,7 @@ def rounded_points(x,y,width,height,radius):
 
 
 def _surface_image(radius, fill, border, background, border_width=0,
-                   shadow_size=0, shadow_color='#000000', narrow=False):
+                   shadow_size=0, shadow_color='#000000', narrow=False, gradient=None):
     """Stable nine-patch dimensions allow updating photos instead of elements.
 
     ttk has no element-delete API. A new element per colour/theme change leaked
@@ -56,6 +104,12 @@ def _surface_image(radius, fill, border, background, border_width=0,
         draw.rounded_rectangle((inset+delta,inset+delta,right+delta,bottom+delta),radius=radius*scale,fill=shadow_color)
         picture.alpha_composite(layer.filter(ImageFilter.GaussianBlur(shadow_size*scale/3)))
     draw=ImageDraw.Draw(picture)
+    if gradient:
+        mask = Image.new('L', picture.size)
+        ImageDraw.Draw(mask).rounded_rectangle((inset,inset,right,bottom), radius=radius*scale, fill=255)
+        ramp = Image.frombytes('L', (256,1), bytes(range(256)))
+        picture.paste(ImageOps.colorize(ramp,*gradient).resize(picture.size), (0,0), mask)
+        fill = None
     draw.rounded_rectangle((inset,inset,right,bottom),radius=radius*scale,fill=fill,
                            outline=border if border_width else None,width=max(1,border_width*scale))
     return picture.convert('RGB').resize((size,size),Image.Resampling.LANCZOS)
@@ -65,7 +119,8 @@ def configure_shapes(root,style,values,colors):
     """Swap drawing only: native ttk children, focus and bindings are preserved."""
     from .visual_effects import EFFECT_DEFAULTS
     if not hasattr(root,'_original_button_layout'):root._original_button_layout=style.layout('TButton')
-    signature=tuple((key,values.get(key)) for key in ('button_radius','menu_radius',*EFFECT_DEFAULTS))+tuple(sorted(colors.items()))
+    accent = local_gradients(values).get('accent')
+    signature=tuple((key,values.get(key)) for key in ('button_radius','menu_radius','accent_end_color',*EFFECT_DEFAULTS))+tuple(sorted(colors.items()))
     root._shape_values=dict(values)
     if getattr(root,'_shape_signature',None)==signature:
         configure_effect_padding(root,style,values)
@@ -78,7 +133,13 @@ def configure_shapes(root,style,values,colors):
     def enabled(group):
         return any(values.get(f'{group}_{suffix}',0) for suffix in ('radius','border_width','shadow_size'))
     def photo(group,fill_role='panel',state='normal',narrow=False):
-        key=(group,fill_role,state,narrow);fill=colors[fill_role]
+        key=(group,fill_role,state,narrow)
+        gradient = None
+        fill=colors['panel' if fill_role == 'accent' else fill_role]
+        if fill_role == 'accent' and accent:
+            gradient = (accent['start'], accent['end'])
+            if state == 'active':
+                gradient = gradient[::-1]
         border=values.get(f'{group}_border_color') or colors['line']
         if state in ('active','focus'):
             fill=colors['selected'] if state=='active' else fill
@@ -86,7 +147,7 @@ def configure_shapes(root,style,values,colors):
         elif state=='disabled':fill=colors['bg']
         args=(values.get(f'{group}_radius',0),fill,border,colors['bg'],
               values.get(f'{group}_border_width',0),values.get(f'{group}_shadow_size',0),
-              values.get(f'{group}_shadow_color') or '#000000',narrow)
+              values.get(f'{group}_shadow_color') or '#000000',narrow,gradient)
         if root._shape_art.get(key)!=args:
             picture=_surface_image(*args)
             if key in root._shape_photos:root._shape_photos[key].paste(picture)
@@ -101,8 +162,8 @@ def configure_shapes(root,style,values,colors):
             root._shape_elements.add(name)
         return name
     root._shape_photo=photo;root._shape_element=element;root._shape_enabled=enabled
-    if enabled('button'):
-        name=element('Tgas.Button.border','button')
+    if enabled('button') or accent:
+        name=element('Tgas.Accent.border','button','accent') if accent else element('Tgas.Button.border','button')
         style.layout('TButton',[(name,{'sticky':'nsew','children':[('Button.padding',{'sticky':'nsew','children':[('Button.label',{'sticky':'nsew'})]})]})])
     else:style.layout('TButton',root._original_button_layout)
     if not hasattr(root,'_original_frame_layout'):root._original_frame_layout=style.layout('TFrame')

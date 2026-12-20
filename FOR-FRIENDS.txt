@@ -2,7 +2,7 @@ TeleGraph / Tg-Gr
 
 Este ZIP de código fuente se prepara con Crear-Windows.cmd o Crear-Mac.command.
 Las aplicaciones compiladas se encuentran en releases; conserva todo su contenido.
-Para una app compilada: Windows abre TG-ASCII.exe junto a _internal; Mac abre la .app.
+Para una app compilada: Windows abre TeleGraph.exe junto a _internal; Mac abre la .app.
 
 Inicia sesión con tu propia cuenta. Las sesiones se conservan. Si hay varias
 cuentas, el selector inicial se puede desactivar en Ajustes. El menú de un chat

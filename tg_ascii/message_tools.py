@@ -114,7 +114,7 @@ def display_segments(message):
 
 class MessageTools:
     @tracked_transfer
-    async def send_batch(self,peer,paths,text='',spans=(),emojis=(),progress=None,reply_to=None,silent=False,schedule=None,*,photo_quality=None):
+    async def send_batch(self,peer,paths,text='',spans=(),emojis=(),progress=None,reply_to=None,silent=False,schedule=None,*,photo_quality=None,video_quality=None):
         from contextlib import ExitStack
         from .backend import attachment_path
         from .secret_chats import is_secret_peer
@@ -122,7 +122,7 @@ class MessageTools:
         if not 2<=len(paths)<=10:raise ValueError(tr('Choose up to 10 files for one album.'))
         photos=all(is_photo_path(path) for path in paths)
         media=photos or (photo_quality is not None and all(is_media_path(path) for path in paths))
-        async with photo_paths(paths,photo_quality,photos=media) as paths:
+        async with photo_paths(paths,photo_quality,photos=media,video_quality=video_quality if media else None) as paths:
             if is_secret_peer(peer):
                 import secrets
                 gid = secrets.randbits(62) or 1
@@ -153,10 +153,10 @@ class MessageTools:
             return [self.message(message) for message in messages]
 
     @tracked_transfer
-    async def send_formatted(self, peer, text, spans, emojis=(), path=None, progress=None, reply_to=None, as_photo=False, silent=False, schedule=None, *, photo_quality=None):
+    async def send_formatted(self, peer, text, spans, emojis=(), path=None, progress=None, reply_to=None, as_photo=False, silent=False, schedule=None, *, photo_quality=None, video_quality=None):
         from .backend import attachment_path
         files=[attachment_path(path)] if path else []
-        async with photo_paths(files,photo_quality,photos=as_photo) as prepared:
+        async with photo_paths(files,photo_quality,photos=as_photo,video_quality=video_quality) as prepared:
             path=prepared[0] if prepared else None
             as_photo=as_photo and photo_quality!='original'
             as_video=bool(path and is_video_path(path) and photo_quality not in (None,'original'))
