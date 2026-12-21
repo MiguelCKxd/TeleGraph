@@ -15,10 +15,20 @@ def _signature(entity):
         'paid_reactions_available', 'blocked', 'voice_messages_forbidden',
         'can_pin_message', 'contact_require_premium', 'send_paid_messages_stars',
         'translations_disabled', 'read_dates_private', 'stargifts_available',
+        'can_view_stats', 'stats_dc',
         'phone_calls_available', 'phone_calls_private', 'video_calls_available')),
         *(_rights(getattr(entity, key, None)) for key in (
             'admin_rights', 'banned_rights', 'default_banned_rights',
             'disallowed_gifts', 'available_reactions', 'emojiset')))
+
+
+def cached_stats(backend, peer):
+    """Only show the shortcut when this account has a usable statistics route."""
+    if type(peer) is not int or peer > -1_000_000_000_000:
+        return False
+    state = getattr(backend, '__dict__', {})
+    full = state.get('_capability_full', {}).get(peer)
+    return bool(getattr(full, 'can_view_stats', False) and getattr(full, 'stats_dc', None))
 
 
 def remember(backend, entity, full=None, *, notify=True):

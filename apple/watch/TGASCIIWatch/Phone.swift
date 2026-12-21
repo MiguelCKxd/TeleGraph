@@ -2,15 +2,17 @@ import Foundation
 import WatchConnectivity
 
 /// Counts already included in the dialog or topic page. Opening a list never
-/// fetches individual chats or marks any reactions as seen.
+/// fetches individual chats or marks reactions or poll votes as seen.
 struct WatchBadges {
     var mentions: Int?
     var reactions: Int?
+    var pollVotes: Int?
 
     var caption: String {
         var labels: [String] = []
         if let mentions, mentions > 0 { labels.append("@\(mentions)") }
         if let reactions, reactions > 0 { labels.append("♡\(reactions)") }
+        if let pollVotes, pollVotes > 0 { labels.append("📊\(pollVotes)") }
         return labels.joined(separator: "  ")
     }
 
@@ -18,6 +20,7 @@ struct WatchBadges {
         var labels: [String] = []
         if let mentions, mentions > 0 { labels.append("\(mentions) " + L("Menciones sin leer", "Unread mentions")) }
         if let reactions, reactions > 0 { labels.append("\(reactions) " + L("Reacciones sin leer", "Unread reactions")) }
+        if let pollVotes, pollVotes > 0 { labels.append("\(pollVotes) " + L("Votos de encuestas pendientes", "Unread poll votes")) }
         return labels.joined(separator: ", ")
     }
 }
@@ -30,6 +33,8 @@ struct ChatItem: Identifiable, Codable, Hashable {
     let preview: String
     let kind: String?
     var forum: Bool? = nil
+    var forum_as_messages: Bool? = nil
+    var protected: Bool? = nil
     var has_link: Bool? = nil
     var account: String? = nil
     var bot_active_users: Int? = nil
@@ -38,8 +43,12 @@ struct ChatItem: Identifiable, Codable, Hashable {
     var unread_mark: Bool? = nil
     var mentions: Int? = nil
     var reactions: Int? = nil
+    var poll_votes: Int? = nil
+    var can_send_as: Bool? = nil
+    var sender_name: String? = nil
+    var is_self: Bool? = nil
 
-    var badges: WatchBadges { WatchBadges(mentions: mentions, reactions: reactions) }
+    var badges: WatchBadges { WatchBadges(mentions: mentions, reactions: reactions, pollVotes: poll_votes) }
     var unreadLabel: String? { unread > 0 ? "\(unread)" : (unread_mark == true ? "•" : nil) }
     var spokenUnread: String {
         guard unreadLabel != nil else { return "" }
@@ -67,11 +76,41 @@ struct WatchTopic: Identifiable, Decodable {
     let id: Int64
     let title: String
     let unread_count: Int
+    var mentions: Int?
+    var unread_mentions: Int?
     var unread_reactions: Int?
     var reactions: Int?
-    var badges: WatchBadges { WatchBadges(reactions: unread_reactions ?? reactions) }
+    var unread_poll_votes: Int?
+    var poll_votes: Int?
+    var has_draft: Bool?
+    var badges: WatchBadges {
+        WatchBadges(mentions: unread_mentions ?? mentions, reactions: unread_reactions ?? reactions, pollVotes: unread_poll_votes ?? poll_votes)
+    }
     let closed: Bool
     let can_send: Bool
+}
+
+struct WatchTopicDraft: Decodable {
+    let text: String?
+    let protected: Bool?
+    let conflict: Bool?
+}
+
+struct WatchPollPage: Decodable {
+    struct Poll: Decodable {
+        struct Answer: Decodable {
+            let text: String
+            let votes: Int?
+        }
+        let question: String
+        let date: Double?
+        let answers: [Answer]
+        let total: Int?
+    }
+    let id: Int64?
+    let count: Int
+    let last: Bool?
+    let poll: Poll?
 }
 
 struct WatchTopicCursor: Decodable {
@@ -117,6 +156,18 @@ struct MessageItem: Identifiable, Codable, Hashable {
     var edit_caption: String?
     var preview_kind: String?
     var ordinary_text: Bool?
+    var member_tag: String?
+    var reply_quote: String?
+    var effect_id: String?
+    var effect_emoji: String?
+    var gif: Bool?
+    var protected: Bool?
+    var expires_at: Double?
+
+    var expired: Bool {
+        guard let expires_at else { return false }
+        return !expires_at.isFinite || expires_at <= Date().timeIntervalSince1970
+    }
 
     func clock(seconds: Bool?) -> String {
         guard let date, let seconds else { return time }
@@ -416,4 +467,78 @@ final class OnceContinuation<Value>: @unchecked Sendable {
         lock.unlock()
         continuation.resume(with: result)
     }
+}
+
+struct WatchMentionPage: Decodable, Sendable {
+    let count: Int
+    let id: Int64?
+    let text: String?
+    let date: Double?
+    let needs_playback: Bool?
+}
+
+/// Compact pages only expose simple arguments and a narrow list of operations.
+/// An unexpected page (including paid search or editing identities) is inert.
+struct WatchTelegramAction: Decodable, Sendable, Identifiable {
+    enum Argument: Decodable, Sendable {
+        case number(Int64), string(String), flag(Bool)
+        init(from decoder: Decoder) throws {
+            let item = try decoder.singleValueContainer()
+            if let value = try? item.decode(Bool.self) { self = .flag(value) }
+            else if let value = try? item.decode(Int64.self) { self = .number(value) }
+            else { self = .string(try item.decode(String.self)) }
+        }
+        var raw: Any {
+            switch self {
+            case .number(let value): value
+            case .string(let value): value
+            case .flag(let value): value
+            }
+        }
+    }
+
+    var id: String { page + title }
+    let page: String
+    let title: String
+    var confirm: String?
+    var replace: Bool?
+    var args: [String: Argument]?
+
+    func allowed(in section: String) -> Bool {
+        switch section {
+        case "calendar": ["calendar", "day", "open_media"].contains(page)
+        case "forum_view", "forum_timeline": ["forum_view", "forum_timeline", "forum_open"].contains(page)
+        case "effects": page == "effects"
+        case "gif": page == "gif" || (page == "gif_apply" && !(confirm ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        case "identity": page == "identity" && (args ?? [:]).isEmpty
+        case "shortcuts": ["shortcuts", "shortcut"].contains(page)
+            || (page == "quick_send" && !(confirm ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        default: false
+        }
+    }
+}
+
+struct WatchTelegramPage: Decodable, Sendable {
+    struct Row: Decodable, Sendable {
+        let title: String
+        let detail: String?
+        let action: WatchTelegramAction?
+        let selected: Bool?
+    }
+    struct Destination: Decodable, Sendable {
+        struct Message: Decodable, Sendable { let text: String?; let date: Double? }
+        let peer: Int64
+        let topic_id: Int64?
+        let id: Int64?
+        let message: Message?
+    }
+    let title: String?
+    let info: String?
+    let month: String?
+    var rows: [Row]?
+    var more: WatchTelegramAction?
+    let buttons: [WatchTelegramAction]?
+    let done: Bool?
+    let notice: String?
+    let open: Destination?
 }

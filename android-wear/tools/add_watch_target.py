@@ -94,7 +94,7 @@ def copy_python():
     shutil.copytree(PYTHON_SOURCE, target / 'app', ignore=ignore_bytecode)
     shutil.copy2(ROOT / 'src/tg_ascii_mobile/watch_news.py', target / 'app/tgwatch/watch_news.py')
     # store_restrictions: Telegram's iOS restrictions, active only with the App Store marker below.
-    for module in ('watch_messages.py', 'watch_stories.py', 'story_actions.py', 'opus_mux.py', 'store_restrictions.py'):  # opus_mux: 3.6 voice messages
+    for module in ('watch_cloud.py', 'watch_messages.py', 'watch_stories.py', 'story_actions.py', 'opus_mux.py', 'store_restrictions.py'):  # opus_mux: 3.6 voice messages
         shutil.copy2(ROOT / 'src/tg_ascii_mobile' / module, target / 'app/tgwatch' / module)
     for module in ('message_translation.py', 'pin_order.py'):
         shutil.copy2(ROOT / 'src' / 'tg_ascii' / module, target / 'app' / 'tgwatch' / module)
@@ -122,7 +122,7 @@ def copy_forum_core(shared, watch_shared):
     # Build the small English/Spanish catalogue from the existing translations.
     watch_shared.mkdir()
     (watch_shared / '__init__.py').touch()
-    modules = ('forum_topics', 'peer_tools', 'community_management', 'profile_details', 'sticker_search',
+    modules = ('forum_topics', 'mentions', 'send_as', 'cloud_business', 'cloud_panel', 'unread_poll_votes', 'peer_tools', 'community_management', 'profile_details', 'sticker_search',
                'capability_cache', 'transfers', 'news_feed', 'flood_control', 'news_settings', 'contact_facts', 'takeout_slot')
     keys = set()
     for name in modules:

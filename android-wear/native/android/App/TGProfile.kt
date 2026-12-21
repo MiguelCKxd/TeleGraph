@@ -348,7 +348,11 @@ class TGSharedModel(private val store: TGStore, val peer: Long, kind: String) {
     companion object {
         /** The tabs (SHARED_KINDS), and the filters of «Photos and videos». */
         val KINDS = listOf("photos" to "Photos and videos", "files" to "Files", "audio" to "Audio", "voice" to "Voice messages",
-            "links" to "Links", "gifs" to "GIF", "polls" to "Encuestas")
+            "links" to "Links", "gifs" to "GIF", "saved" to "Saved", "polls" to "Encuestas")
+        // Preserve the profile's enabled sections and order, including private Saved history.
+        fun tabs(sections: List<Pair<String, String>>) = sections.mapNotNull { (key, _) ->
+            KINDS.firstOrNull { it.first == key }
+        }
         val FILTERS = listOf("photos" to "All", "photos_only" to "Photos", "videos" to "Videos")
     }
 
@@ -379,6 +383,8 @@ class TGSharedModel(private val store: TGStore, val peer: Long, kind: String) {
         loading = false
         failed = false
         val mine = ++generation
+        // Saved messages are a private history of my own account, not the peer's shared media.
+        if (kind == "saved") { items = emptyList(); done = true; return }
         val found = page(null)
         if (mine != generation) return
         failed = found == null
@@ -571,6 +577,15 @@ internal fun TGProfileScreen(store: TGStore, chats: TGChatsState, seed: TGChat, 
                         TGProfileActions(store, model, profile, tools, false, !fromChat && !chat.isSelf,
                             message = { open(TGRoute.Chat(chat)) }, settings = { open(TGRoute.Settings(it)) },
                             manage = { selected = "settings" }) {
+                            if (chat.kind != "secret") ProfileButton(store, "Story albums", false) {
+                                store.openPanel(if (chat.isSelf) "stories" else "albums", if (chat.isSelf) 0L else chat.id)
+                            }
+                            chat.managementItems().forEach { (page, label) ->
+                                ProfileButton(store, label, false) { store.openManagement(chat, page) }
+                            }
+                            if (profile.manage?.canViewStats == true) ProfileButton(store, "Statistics", false) {
+                                store.openPanel("stats", chat.id)
+                            }
                             ProfileButton(store, if (chat.muted) "Activar sonido" else "Silenciar", false) {
                                 if (chat.muted) scope.launch { store.chats.mute(chat, false) } else muting = true
                             }
@@ -586,7 +601,7 @@ internal fun TGProfileScreen(store: TGStore, chats: TGChatsState, seed: TGChat, 
                 }
                 item("sections") {
                     TGTabs(store, sections, { it == section }) { key ->
-                        if (TGSharedModel.KINDS.any { it.first == key }) open(TGRoute.Shared(chat, key)) else selected = key
+                        if (TGSharedModel.KINDS.any { it.first == key }) open(TGRoute.Shared(chat, key, TGSharedModel.tabs(sections))) else selected = key
                     }
                 }
                 if (section == "info") item("info") {
@@ -745,7 +760,7 @@ private fun TGProfileField(label: String, value: String, hint: String? = null, c
 /** Shared media (app.js's sharedView): the tabs, the filters of photos and videos, then a grid of
  *  thumbnails or a list of files, songs and links; the next page comes when the end shows. */
 @Composable
-internal fun TGSharedScreen(store: TGStore, chat: TGChat, kind: String, close: () -> Unit) {
+internal fun TGSharedScreen(store: TGStore, chat: TGChat, kind: String, tabs: List<Pair<String, String>>, close: () -> Unit) {
     val theme = LocalTGTheme.current
     val model = remember(chat.id) { TGSharedModel(store, chat.id, kind) }
     val scope = rememberCoroutineScope()
@@ -757,14 +772,16 @@ internal fun TGSharedScreen(store: TGStore, chat: TGChat, kind: String, close: (
         TGBar {
             TGSymbolButton("<", store.t("Volver"), close)
             TGBarTitle(store.t("Shared media"), sub = if (chat.isSelf) store.t("Saved Messages") else chat.name)
+            if (chat.kind != "secret") TGSymbolButton("▦", store.t("Media calendar"), { store.openPanel("calendar", chat.id) })
         }
-        TGTabs(store, TGSharedModel.KINDS, { it == model.kind || (it == "photos" && model.visual) }) {
+        TGTabs(store, tabs, { it == model.kind || (it == "photos" && model.visual) }) {
             scope.launch { model.select(it) }
         }
         if (model.visual) TGTabs(store, TGSharedModel.FILTERS, { it == model.kind }) { scope.launch { model.select(it) } }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val items = model.items
             when {
+                model.kind == "saved" -> TGSavedProfileHistory(store, chat.id, modern = false)
                 items == null -> TGEmpty(store.t("Cargando..."), busy = true)
                 items.isEmpty() && model.failed ->
                     TGButton(store.t("Reintentar"), { scope.launch { model.select(model.kind) } }, Modifier.align(Alignment.Center))

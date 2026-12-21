@@ -1,0 +1,14 @@
+// !$*UTF8*$!
+{ archiveVersion = 1; classes = {}; objectVersion = 56; objects = {
+AA0000000000000000000001 = { isa = PBXProject; buildConfigurationList = AA0000000000000000000002; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; knownRegions = (en, Base); mainGroup = AA0000000000000000000003; targets = (AA0000000000000000000004,); };
+AA0000000000000000000002 = { isa = XCConfigurationList; buildConfigurations = (AA0000000000000000000005,); defaultConfigurationName = Debug; };
+AA0000000000000000000003 = { isa = PBXGroup; children = (AA0000000000000000000007,AA0000000000000000000008,); sourceTree = "<group>"; };
+AA0000000000000000000004 = { isa = PBXNativeTarget; buildConfigurationList = AA0000000000000000000006; buildPhases = (AA0000000000000000000009,); buildRules = (); dependencies = (); name = QA; productName = QA; productReference = AA0000000000000000000008; productType = "com.apple.product-type.bundle.ui-testing"; };
+AA0000000000000000000005 = { isa = XCBuildConfiguration; name = Debug; buildSettings = { ALWAYS_SEARCH_USER_PATHS = NO; SWIFT_VERSION = 5.0; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; TARGETED_DEVICE_FAMILY = 1; SUPPORTED_PLATFORMS = iphonesimulator; }; };
+AA0000000000000000000006 = { isa = XCConfigurationList; buildConfigurations = (AA000000000000000000000A,); defaultConfigurationName = Debug; };
+AA0000000000000000000007 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QA.swift; sourceTree = "<group>"; };
+AA0000000000000000000008 = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = QA.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+AA0000000000000000000009 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (AA000000000000000000000B,); runOnlyForDeploymentPostprocessing = 0; };
+AA000000000000000000000A = { isa = XCBuildConfiguration; name = Debug; buildSettings = { PRODUCT_NAME = QA; PRODUCT_BUNDLE_IDENTIFIER = org.tgas.synthetic.qa.tests; GENERATE_INFOPLIST_FILE = YES; }; };
+AA000000000000000000000B = { isa = PBXBuildFile; fileRef = AA0000000000000000000007; };
+}; rootObject = AA0000000000000000000001; }

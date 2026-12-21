@@ -30,9 +30,13 @@ val TG_METHODS: List<String> = listOf(
     "article",
     "auto_download",
     "auto_save",
+    "birthdays",
     "block",
     "bot_button",
+    "business_hours",
+    "business_info",
     "business_intro",
+    "business_location",
     "cache_size",
     "call_action",
     "call_frames",
@@ -131,6 +135,7 @@ val TG_METHODS: List<String> = listOf(
     "forward_origin",
     "frequent_peers",
     "gallery_origin",
+    "global_page",
     "global_privacy",
     "greeting",
     "group_call_action",
@@ -168,6 +173,7 @@ val TG_METHODS: List<String> = listOf(
     "member_restrict",
     "members",
     "members_add",
+    "mentions",
     "message_effect",
     "message_packs",
     "message_read_details",
@@ -216,6 +222,7 @@ val TG_METHODS: List<String> = listOf(
     "played",
     "poll_answer",
     "poll_close",
+    "poll_votes",
     "premium",
     "premium_settings",
     "privacy_rules",
@@ -259,7 +266,15 @@ val TG_METHODS: List<String> = listOf(
     "save_notify_preferences",
     "save_notify_reactions",
     "save_to_saved",
+    "saved_dialogs",
+    "saved_history",
     "saved_messages",
+    "saved_order",
+    "saved_pin",
+    "saved_tag",
+    "saved_tag_title",
+    "saved_tags",
+    "saved_view",
     "scan_qr",
     "scan_qr_photo",
     "scheduled",
@@ -338,6 +353,10 @@ val TG_METHODS: List<String> = listOf(
     "sync_background",
     "system_window",
     "take_notification_chat",
+    "telegram_panel",
+    "tone_change",
+    "tone_library",
+    "tone_preview",
     "transcribe",
     "translate",
     "tv_disconnect",
@@ -398,6 +417,8 @@ val TG_EVENT_TYPES: List<String> = listOf(
     "qr",
     "read",
     "reply_styles",
+    "ringtones",
+    "saved_changed",
     "settings",
     "stage",
     "status",
@@ -492,15 +513,23 @@ class TGApi(private val client: TGClient) {
         client.call("auto_download", params("account" to account))
     suspend fun autoSave(account: Any? = Unset): Any? =
         client.call("auto_save", params("account" to account))
+    suspend fun birthdays(account: Any?): Any? =
+        client.call("birthdays", params("account" to account))
     suspend fun block(peer: Any?, blocked: Any?): Any? =
         client.call("block", params("peer" to peer, "blocked" to blocked))
     suspend fun botButton(peer: Any?, id: Any?, row: Any?, column: Any?, signature: Any?): Any? =
         client.call("bot_button", params("peer" to peer, "id" to id, "row" to row, "column" to column, "signature" to signature))
+    suspend fun businessHours(account: Any?, timezone: Any?, hours: Any?): Any? =
+        client.call("business_hours", params("account" to account, "timezone" to timezone, "hours" to hours))
+    suspend fun businessInfo(account: Any?): Any? =
+        client.call("business_info", params("account" to account))
     /**
      * Set the introduction for empty chats. An entirely empty selection restores the default.
      */
     suspend fun businessIntro(account: Any?, title: Any? = Unset, description: Any? = Unset, sticker: Any? = Unset): Any? =
         client.call("business_intro", params("account" to account, "title" to title, "description" to description, "sticker" to sticker))
+    suspend fun businessLocation(account: Any?, address: Any?, lat: Any? = Unset, lon: Any? = Unset): Any? =
+        client.call("business_location", params("account" to account, "address" to address, "lat" to lat, "lon" to lon))
     suspend fun cacheSize(): Any? =
         client.call("cache_size", params())
     suspend fun callAction(action: Any?, peer: Any? = Unset, token: Any? = Unset, video: Any? = Unset, value: Any? = Unset): Any? =
@@ -816,6 +845,8 @@ class TGApi(private val client: TGClient) {
      */
     suspend fun galleryOrigin(peer: Any?, id: Any?, account: Any?): Any? =
         client.call("gallery_origin", params("peer" to peer, "id" to id, "account" to account))
+    suspend fun globalPage(account: Any?, query: Any?, offset: Any? = Unset, kind: Any? = Unset, scope: Any? = Unset, minDate: Any? = Unset, maxDate: Any? = Unset, archived: Any? = Unset): Any? =
+        client.call("global_page", params("account" to account, "query" to query, "offset" to offset, "kind" to kind, "scope" to scope, "min_date" to minDate, "max_date" to maxDate, "archived" to archived))
     suspend fun globalPrivacy(changes: Any?): Any? =
         client.call("global_privacy", params("changes" to changes))
     /**
@@ -919,6 +950,11 @@ class TGApi(private val client: TGClient) {
         client.call("members", params("peer" to peer, "offset" to offset, "query" to query, "admins" to admins, "mode" to mode))
     suspend fun membersAdd(peer: Any?, users: Any?, account: Any? = Unset): Any? =
         client.call("members_add", params("peer" to peer, "users" to users, "account" to account))
+    /**
+     * Navigate or acknowledge mentions in the visible chat or topic.
+     */
+    suspend fun mentions(account: Any?, peer: Any?, action: Any? = Unset, ids: Any? = Unset, topicId: Any? = Unset, windowPeer: Any? = Unset, includeMessage: Any? = Unset): Any? =
+        client.call("mentions", params("account" to account, "peer" to peer, "action" to action, "ids" to ids, "topic_id" to topicId, "window_peer" to windowPeer, "include_message" to includeMessage))
     /**
      * Effect document for a single emoji or a Premium sticker.
      */
@@ -1102,6 +1138,8 @@ class TGApi(private val client: TGClient) {
         client.call("poll_answer", params("peer" to peer, "id" to id, "answer" to answer, "account" to account))
     suspend fun pollClose(peer: Any?, id: Any?, account: Any? = Unset): Any? =
         client.call("poll_close", params("peer" to peer, "id" to id, "account" to account))
+    suspend fun pollVotes(peer: Any?, action: Any? = Unset, ids: Any? = Unset, topicId: Any? = Unset, account: Any? = Unset, windowPeer: Any? = Unset, includeMessage: Any? = Unset): Any? =
+        client.call("poll_votes", params("peer" to peer, "action" to action, "ids" to ids, "topic_id" to topicId, "account" to account, "window_peer" to windowPeer, "include_message" to includeMessage))
     suspend fun premium(): Any? =
         client.call("premium", params())
     suspend fun premiumSettings(): Any? =
@@ -1250,8 +1288,27 @@ class TGApi(private val client: TGClient) {
         client.call("save_notify_reactions", params("changes" to changes, "account" to account))
     suspend fun saveToSaved(peer: Any?, id: Any?): Any? =
         client.call("save_to_saved", params("peer" to peer, "id" to id))
+    suspend fun savedDialogs(account: Any?, offset: Any? = Unset): Any? =
+        client.call("saved_dialogs", params("account" to account, "offset" to offset))
+    suspend fun savedHistory(account: Any?, peer: Any? = Unset, offset: Any? = Unset, query: Any? = Unset, tags: Any? = Unset): Any? =
+        client.call("saved_history", params("account" to account, "peer" to peer, "offset" to offset, "query" to query, "tags" to tags))
     suspend fun savedMessages(): Any? =
         client.call("saved_messages", params())
+    suspend fun savedOrder(account: Any?, peers: Any?): Any? =
+        client.call("saved_order", params("account" to account, "peers" to peers))
+    suspend fun savedPin(account: Any?, peer: Any?, pinned: Any?): Any? =
+        client.call("saved_pin", params("account" to account, "peer" to peer, "pinned" to pinned))
+    suspend fun savedTag(account: Any?, id: Any?, value: Any?, enabled: Any?): Any? =
+        client.call("saved_tag", params("account" to account, "id" to id, "value" to value, "enabled" to enabled))
+    suspend fun savedTagTitle(account: Any?, value: Any?, title: Any? = Unset): Any? =
+        client.call("saved_tag_title", params("account" to account, "value" to value, "title" to title))
+    suspend fun savedTags(account: Any?, peer: Any? = Unset): Any? =
+        client.call("saved_tags", params("account" to account, "peer" to peer))
+    /**
+     * Only the menu changes the next opening mode. Tapping the title is transient.
+     */
+    suspend fun savedView(account: Any?, chats: Any? = Unset): Any? =
+        client.call("saved_view", params("account" to account, "chats" to chats))
     /**
      * Read a QR code with the device camera (native scanner). Returns its text, and whether it is a
      * Telegram login code.
@@ -1297,8 +1354,8 @@ class TGApi(private val client: TGClient) {
      * spans: text formatting [[start, end, style, argument]] (bold, italic, underline, strike, spoiler,
      * code, pre, link, quote, collapsed_quote); emojis: custom emoji [[id, alt]].
      */
-    suspend fun send(peer: Any?, text: Any?, replyTo: Any? = Unset, silent: Any? = Unset, schedule: Any? = Unset, spans: Any? = Unset, emojis: Any? = Unset, custom: Any? = Unset, account: Any? = Unset, threadRoot: Any? = Unset, topicId: Any? = Unset): Any? =
-        client.call("send", params("peer" to peer, "text" to text, "reply_to" to replyTo, "silent" to silent, "schedule" to schedule, "spans" to spans, "emojis" to emojis, "custom" to custom, "account" to account, "thread_root" to threadRoot, "topic_id" to topicId))
+    suspend fun send(peer: Any?, text: Any?, replyTo: Any? = Unset, silent: Any? = Unset, schedule: Any? = Unset, spans: Any? = Unset, emojis: Any? = Unset, custom: Any? = Unset, account: Any? = Unset, threadRoot: Any? = Unset, topicId: Any? = Unset, preserveDraft: Any? = Unset): Any? =
+        client.call("send", params("peer" to peer, "text" to text, "reply_to" to replyTo, "silent" to silent, "schedule" to schedule, "spans" to spans, "emojis" to emojis, "custom" to custom, "account" to account, "thread_root" to threadRoot, "topic_id" to topicId, "preserve_draft" to preserveDraft))
     suspend fun sendArticle(peer: Any?, source: Any?, format: Any? = Unset, rtl: Any? = Unset, noautolink: Any? = Unset, replyTo: Any? = Unset, account: Any? = Unset, threadRoot: Any? = Unset, topicId: Any? = Unset): Any? =
         client.call("send_article", params("peer" to peer, "source" to source, "format" to format, "rtl" to rtl, "noautolink" to noautolink, "reply_to" to replyTo, "account" to account, "thread_root" to threadRoot, "topic_id" to topicId))
     suspend fun sendChecklist(peer: Any?, title: Any?, items: Any?, replyTo: Any? = Unset, account: Any? = Unset, threadRoot: Any? = Unset, topicId: Any? = Unset): Any? =
@@ -1310,8 +1367,8 @@ class TGApi(private val client: TGClient) {
      * `caption` (with its formatting) goes on the first file; `captions`, aligned with `keys`, is each
      * other file's own text from the photo editor.
      */
-    suspend fun sendFiles(peer: Any?, keys: Any?, caption: Any? = Unset, replyTo: Any? = Unset, silent: Any? = Unset, schedule: Any? = Unset, account: Any? = Unset, threadRoot: Any? = Unset, spans: Any? = Unset, custom: Any? = Unset, topicId: Any? = Unset, photoQuality: Any? = Unset, captions: Any? = Unset): Any? =
-        client.call("send_files", params("peer" to peer, "keys" to keys, "caption" to caption, "reply_to" to replyTo, "silent" to silent, "schedule" to schedule, "account" to account, "thread_root" to threadRoot, "spans" to spans, "custom" to custom, "topic_id" to topicId, "photo_quality" to photoQuality, "captions" to captions))
+    suspend fun sendFiles(peer: Any?, keys: Any?, caption: Any? = Unset, replyTo: Any? = Unset, silent: Any? = Unset, schedule: Any? = Unset, account: Any? = Unset, threadRoot: Any? = Unset, spans: Any? = Unset, custom: Any? = Unset, topicId: Any? = Unset, photoQuality: Any? = Unset, captions: Any? = Unset, captionAbove: Any? = Unset): Any? =
+        client.call("send_files", params("peer" to peer, "keys" to keys, "caption" to caption, "reply_to" to replyTo, "silent" to silent, "schedule" to schedule, "account" to account, "thread_root" to threadRoot, "spans" to spans, "custom" to custom, "topic_id" to topicId, "photo_quality" to photoQuality, "captions" to captions, "caption_above" to captionAbove))
     suspend fun sendPoll(peer: Any?, question: Any?, answers: Any?, multiple: Any? = Unset, quiz: Any? = Unset, correct: Any? = Unset, anonymous: Any? = Unset, replyTo: Any? = Unset, threadRoot: Any? = Unset, account: Any? = Unset, solution: Any? = Unset, openAnswers: Any? = Unset, revoting: Any? = Unset, shuffle: Any? = Unset, hiddenResults: Any? = Unset, subscribersOnly: Any? = Unset, countries: Any? = Unset, closePeriod: Any? = Unset, files: Any? = Unset, topicId: Any? = Unset): Any? =
         client.call("send_poll", params("peer" to peer, "question" to question, "answers" to answers, "multiple" to multiple, "quiz" to quiz, "correct" to correct, "anonymous" to anonymous, "reply_to" to replyTo, "thread_root" to threadRoot, "account" to account, "solution" to solution, "open_answers" to openAnswers, "revoting" to revoting, "shuffle" to shuffle, "hidden_results" to hiddenResults, "subscribers_only" to subscribersOnly, "countries" to countries, "close_period" to closePeriod, "files" to files, "topic_id" to topicId))
     suspend fun sendSticker(peer: Any?, id: Any?, replyTo: Any? = Unset, threadRoot: Any? = Unset, account: Any? = Unset, topicId: Any? = Unset): Any? =
@@ -1502,6 +1559,17 @@ class TGApi(private val client: TGClient) {
     suspend fun takeNotificationChat(): Any? =
         client.call("take_notification_chat", params())
     /**
+     * Account-bound Telegram tools. Actions are never replayed automatically.
+     */
+    suspend fun telegramPanel(account: Any?, page: Any?, peer: Any? = Unset, topicId: Any? = Unset, args: Any? = Unset): Any? =
+        client.call("telegram_panel", params("account" to account, "page" to page, "peer" to peer, "topic_id" to topicId, "args" to args))
+    suspend fun toneChange(account: Any?, action: Any?, tone: Any? = Unset, peer: Any? = Unset, messageId: Any? = Unset, filename: Any? = Unset, data: Any? = Unset): Any? =
+        client.call("tone_change", params("account" to account, "action" to action, "tone" to tone, "peer" to peer, "message_id" to messageId, "filename" to filename, "data" to data))
+    suspend fun toneLibrary(account: Any?): Any? =
+        client.call("tone_library", params("account" to account))
+    suspend fun tonePreview(account: Any?, tone: Any?): Any? =
+        client.call("tone_preview", params("account" to account, "tone" to tone))
+    /**
      * Transcribe a voice or round video message; the text also stays for next time.
      */
     suspend fun transcribe(peer: Any?, id: Any?): Any? =
@@ -1576,6 +1644,6 @@ class TGApi(private val client: TGClient) {
      */
     suspend fun windowOpen(peer: Any?, account: Any?, read: Any? = Unset): Any? =
         client.call("window_open", params("peer" to peer, "account" to account, "read" to read))
-    suspend fun windowSend(peer: Any?, account: Any?, text: Any? = Unset, keys: Any? = Unset, replyTo: Any? = Unset, spans: Any? = Unset, custom: Any? = Unset, photoQuality: Any? = Unset): Any? =
-        client.call("window_send", params("peer" to peer, "account" to account, "text" to text, "keys" to keys, "reply_to" to replyTo, "spans" to spans, "custom" to custom, "photo_quality" to photoQuality))
+    suspend fun windowSend(peer: Any?, account: Any?, text: Any? = Unset, keys: Any? = Unset, replyTo: Any? = Unset, spans: Any? = Unset, custom: Any? = Unset, photoQuality: Any? = Unset, captionAbove: Any? = Unset): Any? =
+        client.call("window_send", params("peer" to peer, "account" to account, "text" to text, "keys" to keys, "reply_to" to replyTo, "spans" to spans, "custom" to custom, "photo_quality" to photoQuality, "caption_above" to captionAbove))
 }

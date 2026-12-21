@@ -206,6 +206,7 @@ private fun Modifier.windowDrag(model: TGWindows, item: TGWindow, screenW: Int, 
 private fun TGWindowPane(store: TGStore, item: TGWindow, modern: Boolean, wide: Boolean, docked: Boolean,
                          width: Int, height: Int, modifier: Modifier, openMain: (TGChat) -> Unit,
                          closeSystem: (() -> Unit)? = null) {
+    TGProtectedWindow(item.chat.protected || item.messages.any { it.protected })
     val model = store.windows
     val theme = LocalTGTheme.current
     val shape = RoundedCornerShape(if (modern && !docked && !item.system) 14.dp else 0.dp)
@@ -248,7 +249,10 @@ private fun TGWindowPane(store: TGStore, item: TGWindow, modern: Boolean, wide: 
                         store.launch { model.topic(peer, topic) }
                     }.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         TGTopicIcon(store, topic, 28.dp)
-                        Text(topic.title, style = theme.style(TGTextStyle.BODY))
+                        Column(Modifier.weight(1f)) {
+                            Text(topic.title, style = theme.style(TGTextStyle.BODY))
+                            TGTopicDraftLabel(store, topic)
+                        }
                     }
                 }
                 if (item.topics.isEmpty() && !item.busy) item { Text(store.t("Sin resultados."), style = theme.style(TGTextStyle.BODY)) }
@@ -271,9 +275,12 @@ private fun TGWindowPane(store: TGStore, item: TGWindow, modern: Boolean, wide: 
                         WindowTool(store, "×", "Cancelar", modern) { model.reply(peer, null) }
                     }
                 }
+                if (item.draftUnsupported) TGUnsupportedDraftNotice(store)
                 if (item.draft.files.isNotEmpty()) {
                     Text(item.draft.files.joinToString(" · ") { it.name }, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, style = theme.small(0.85f, theme.muted))
+                    if (item.movableCaption) ProfileButton(store, if (item.captionAbove) "Caption below" else "Caption above",
+                        modern, !item.sending) { model.toggleCaption(peer) }
                     if (item.draft.files.any { it.isPhoto }) {
                         var choosing by remember(item.token) { mutableStateOf(false) }
                         val choices = TGAttachment.QUALITIES.map { (value, label) ->
@@ -341,8 +348,23 @@ private fun TGWindowMessages(store: TGStore, item: TGWindow, modern: Boolean) {
                 .clip(if (modern) theme.modernBubbleShape else RoundedCornerShape(theme.bubbleRadius.dp))
                 .tgChatBubble(theme, msg.out, fill) else Modifier)
                 .clickable(enabled = !msg.service, role = Role.Button) { selected = msg }.padding(5.dp)) {
-                if (!msg.service) Text(listOf(msg.sender, msg.time).filter(String::isNotBlank).joinToString(" · "),
+                if (!msg.service) Text(listOf(msg.sender, msg.attribution, msg.effectEmoji, msg.time).filter(String::isNotBlank).joinToString(" · "),
                     style = theme.small(0.8f, accent ?: ink ?: theme.muted))
+                if (msg.replyQuote.isNotBlank()) Text("↩ " + msg.replyQuote, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis, style = theme.small(0.85f, ink ?: theme.secondary))
+                val caption: @Composable () -> Unit = {
+                    if (msg.body.isNotBlank()) {
+                        val translation = item.translations[msg.id]?.takeIf { item.language != null && it.text.isNotBlank() }
+                        var original by remember(item.language, msg.body) { mutableStateOf(false) }
+                        val shown = translation?.takeUnless { original }
+                        TGRichText(theme, shown?.text ?: msg.body, shown?.formats ?: msg.formats,
+                            theme.style(TGTextStyle.BODY, color = ink ?: theme.text), linkColor = accent ?: ink,
+                            store = store, client = client, emoji = if (shown == null) msg.emoji else emptyList())
+                        if (translation != null) Text(store.t(if (original) "Translation" else "Show original"), style = theme.small(0.8f, ink ?: theme.muted),
+                            modifier = Modifier.clickable(role = Role.Button) { original = !original })
+                    }
+                }
+                if (msg.captionAbove) caption()
                 if (msg.kind == "sticker" && msg.stickerId != null && store.state.value.inlineMedia) {
                     TGStickerImage(store, msg.stickerId, "", 120.dp, client = client, label = store.t("Stickers"))
                 } else if (msg.visual && msg.viewable) {
@@ -356,17 +378,8 @@ private fun TGWindowMessages(store: TGStore, item: TGWindow, modern: Boolean) {
                             ?: Text(store.t(if (msg.kind == "video") "Vídeo" else "Foto"), style = theme.small(0.9f, theme.muted))
                     }
                 }
-                if (msg.body.isNotBlank()) {
-                    val translation = item.translations[msg.id]?.takeIf { item.language != null && it.text.isNotBlank() }
-                    var original by remember(item.language, msg.body) { mutableStateOf(false) }
-                    val shown = translation?.takeUnless { original }
-                    TGRichText(theme, shown?.text ?: msg.body, shown?.formats ?: msg.formats,
-                        theme.style(TGTextStyle.BODY, color = ink ?: theme.text), linkColor = accent ?: ink,
-                        store = store, client = client, emoji = if (shown == null) msg.emoji else emptyList())
-                    if (translation != null) Text(store.t(if (original) "Translation" else "Show original"), style = theme.small(0.8f, ink ?: theme.muted),
-                        modifier = Modifier.clickable(role = Role.Button) { original = !original })
-                }
-                if (!msg.visual && msg.fileBox) ProfileButton(store, "Open", modern) {
+                if (!msg.captionAbove) caption()
+                if (!msg.visual && msg.fileBox && !msg.protected && !item.chat.protected) ProfileButton(store, "Open", modern) {
                     store.launch { store.downloads.start(item.peer, msg, "file", panel = false) }
                 }
                 // Phase 3w: «Join call» under a conference invitation, as in the chat (calls are the active account's).
@@ -390,7 +403,7 @@ private fun TGWindowMessages(store: TGStore, item: TGWindow, modern: Boolean) {
         val close = { selected = null }
         val choices = buildList {
             add(TGChoice(store.t("Responder")) { store.windows.reply(item.peer, msg.id) })
-            add(TGChoice(store.t("Copiar")) { clipboard.setText(AnnotatedString(msg.body)) })
+            if (!msg.protected && !item.chat.protected) add(TGChoice(store.t("Copiar")) { clipboard.setText(AnnotatedString(msg.body)) })
             for (emoji in listOf("👍", "❤", "😂", "😮", "😢", "🔥", "👏", "🎉")) add(TGChoice(emoji) {
                 store.launch { store.windows.react(item, msg.id, emoji) }
             })

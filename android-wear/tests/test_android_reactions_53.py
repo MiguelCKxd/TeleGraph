@@ -26,6 +26,11 @@ class Layout(val visibleItemsInfo: List<Item>, val viewportStartOffset: Int = 0,
 class LazyListState(val layoutInfo: Layout, var isScrollInProgress: Boolean = false)
 ''' + checks + '''
 fun main() {
+    check(!tgUnreadNeedsRow(213, 400, 90))
+    check(!tgUnreadNeedsRow(213, 213, 0))
+    check(tgUnreadNeedsRow(213, 212, 0))
+    check(tgUnreadNeedsRow(213, 250, 70))
+    check(tgUnreadNeedsRow(99, 65, 0))
     val list = LazyListState(Layout(listOf(Item(0,"m1",-20,60), Item(1,"m2",40,50), Item(2,"m3",90,130),
         Item(3,"m6",220,40), Item(4,"m7",260,90), Item(5,"m8",350,90))))
     val rows = TGChatLines(listOf(TGMessage(1), TGMessage(2), TGMessage(3, false,

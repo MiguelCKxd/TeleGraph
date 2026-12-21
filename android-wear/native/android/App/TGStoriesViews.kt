@@ -5,6 +5,8 @@
 // the next person and a swipe down closes it. As native/ios/App/TGStoriesViews.swift.
 package org.tgas.nativeui
 
+import androidx.compose.foundation.horizontalScroll
+
 import android.content.Context
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
@@ -189,6 +191,9 @@ private fun TGClassicStories(store: TGStore, stories: TGStories, state: TGStorie
                 horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.4f)), verticalArrangement = Arrangement.spacedBy(theme.emDp(0.3f))) {
                 if (state.uploading) Box(Modifier.align(Alignment.CenterVertically)) { TGSpinner(theme.strong) }
                 TGButton(store.t("Publish story"), { store.launch { stories.pick() } }, primary = true, enabled = !state.uploading)
+                TGButton(store.t("Close friends"), { store.openPanel("friends") })
+                TGButton(store.t("Edit story"), { store.openPanel("story_editor") })
+                TGButton(store.t("Story albums"), { store.openPanel("stories") })
                 TGButton(store.t(if (state.hidden) "Stories" else "Hidden stories"), { store.launch { stories.refresh(!state.hidden) } },
                     modifier = Modifier.semantics { selected = state.hidden })
             }
@@ -270,6 +275,9 @@ private fun TGModernStories(store: TGStore, stories: TGStories, state: TGStories
                 else androidx.compose.foundation.layout.Spacer(Modifier.padding(start = 12.dp))
                 Text(store.t(if (state.hidden) "Hidden stories" else "Stories"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong),
                     maxLines = tgReadableLines(), modifier = Modifier.tgHeading().weight(1f))
+                IconButton({ store.openPanel("stories") }) {
+                    Icon(TGModernIcons.FolderAdd, store.t("Story albums"), tint = theme.controlStrong)
+                }
                 IconButton({ store.launch { stories.refresh(!state.hidden) } }) {
                     Icon(if (state.hidden) TGModernIcons.Eye else TGModernIcons.EyeOff, store.t(if (state.hidden) "Stories" else "Hidden stories"),
                         tint = theme.controlStrong)
@@ -596,7 +604,7 @@ private class TGStoryFace(val group: TGStoryGroup, val story: Int, val active: B
 
 /** The stories over everything: one person's at a time, the next person's coming round as a cube's face. */
 @Composable
-private fun TGStoryViewer(store: TGStore, stories: TGStories, state: TGStories.State, modern: Boolean, openChat: (TGChat) -> Unit) {
+internal fun TGStoryViewer(store: TGStore, stories: TGStories, state: TGStories.State, modern: Boolean, openChat: (TGChat) -> Unit) {
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     val shown = remember { Animatable(0f) }
@@ -1029,6 +1037,14 @@ private fun TGStoryPage(store: TGStore, stories: TGStories, face: TGStoryFace, m
                         Text(story.caption, style = if (modern) theme.style(TGTextStyle.BODY, color = Color.White) else theme.small(0.95f, Color.White))
                     }
                     if (group.own) {
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                            TextButton({ stories.close(); store.openPanel("story_editor", args = org.json.JSONObject().put("story_id", story.id)) }) {
+                                Text(store.t("Edit story"), color = Color.White)
+                            }
+                            TextButton({ stories.close(); store.openPanel("friends") }) {
+                                Text(store.t("Close friends"), color = Color.White)
+                            }
+                        }
                         story.views?.let { views ->
                             val style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = Color.White.copy(alpha = 0.8f))
                                 else theme.small(0.85f, Color.White.copy(alpha = 0.8f))

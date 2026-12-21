@@ -692,6 +692,7 @@ class PreviewCore:
         self.chats = sample_chats()
         self.histories = {}
         self.shared = {}
+        self.saved_states = {}
         self.contact_notes = {}
         self.contact_pictures = {}
         self.card_preferences = {}
@@ -1674,8 +1675,6 @@ class PreviewCore:
                     chat['muted'] = bool(changes['mute_until']) and changes['mute_until'] > time.time()
                     self.emit_chats()
             return True
-        if name == 'ringtones':
-            return [{'id': 'ringtone:5001', 'title': 'Campanita'}, {'id': 'ringtone:5002', 'title': 'Aviso suave'}]
         if name == 'notify_exceptions':
             def kind(chat):
                 return {'user': 'private', 'channel': 'channels'}.get(chat.get('kind'), 'groups')
@@ -3624,10 +3623,21 @@ class PreviewCore:
                 return {'opened': True}
         return None
 
+    def _saved_state(self):
+        return self.saved_states.setdefault(self.account, {
+            'chats': False, 'pins': [201, -1001000000301], 'names': {'❤️': 'Favoritos', '📚': 'Estudios'},
+            'tags': {1003: ['❤️', '📚'], 1004: ['📚'], 1013: ['❤️']}})
+
     def history(self, peer):
         if peer not in self.histories:
             chat = self.find(peer)
             self.histories[peer] = self.forum_history(peer) if chat['forum'] else sample_history(chat)
+        if peer == 900:
+            tags = self._saved_state()['tags']
+            for row in self.histories[peer]:
+                if row['id'] in tags:
+                    row.update(saved_tags=tags[row['id']][:], legacy_reactions=False,
+                               reactions=[[v, 1, True] for v in tags[row['id']]])
         return self.histories[peer]
 
     def forum_history(self, peer):
@@ -3665,6 +3675,8 @@ class PreviewCore:
         from tg_ascii.i18n import tr
         if name == 'forum_topics':
             rows = sorted(self.topics_of(peer), key=lambda item: not item['pinned'])
+            for row in rows:
+                row['draft'] = self.draft_record(peer, row['id'])['text']
             query = str(params.get('query') or '').strip().lower()
             if query:
                 return {'topics': copy.deepcopy([item for item in rows if query in item['title'].lower()]),
@@ -4469,7 +4481,139 @@ class PreviewCore:
             return True
         return None
 
+    def saved_call(self, name, params):
+        if self.account != params.get('account') or self.locked:
+            raise ValueError('The active account changed.')
+        premium = self.account in PREMIUM
+        state = self._saved_state()
+        if name == 'saved_view':
+            if params.get('chats') is not None:
+                state['chats'] = bool(params['chats'])
+            return state['chats']
+        origins = [201, -1001000000301, 900, 2666000, -1001000000302]
+        peer = params.get('peer')
+        peer = int(peer) if peer is not None else None
+        rows = list(reversed(self.history(900)))
+        source = lambda row: origins[(row['id'] - 1000) % len(origins)]
+        if name == 'saved_dialogs':
+            dialogs = []
+            for key in state['pins'] + [k for k in origins if k not in state['pins']]:
+                latest = next((r for r in rows if source(r) == key), None)
+                if latest:
+                    dialogs.append({'id': key, 'name': self.find(key)['name'] if key != 2666000 else 'Hidden Author',
+                                    'preview': latest['text'] or latest.get('caption') or 'Foto', 'date': latest['date'],
+                                    'pinned': key in state['pins'], 'self': key == 900, 'anonymous': key == 2666000})
+            return dict(dialogs=dialogs, next='', me=900, premium=premium)
+        rows = [r for r in rows if peer is None or peer == source(r)]
+        if name == 'saved_history':
+            query = (params.get('query') or '').casefold()
+            tags = set(params.get('tags') or [])
+            offset = int(params.get('offset') or 0)
+            matches = []
+            for row in rows:
+                values = state['tags'].get(row['id'], [])
+                if ((not offset or row['id'] < offset) and tags.issubset(values)
+                        and query in (row['text'] or row.get('caption') or '').casefold()):
+                    matches.append(dict(row, saved_tags=values, legacy_reactions=False))
+            return {'messages': matches[:8], 'next': matches[7]['id'] if len(matches) > 8 else 0,
+                    'me': 900, 'premium': premium}
+        if name == 'saved_tags':
+            values = [tag for row in rows for tag in state['tags'].get(row['id'], [])]
+            tags = [dict(value=v, title=state['names'].get(v, ''), count=values.count(v)) for v in dict.fromkeys(values)]
+            return dict(tags=tags, defaults=['❤️', '📚', '⭐', '🔥', '👍'], premium=premium)
+        result = True
+        if name == 'saved_pin':
+            pins = [v for v in state['pins'] if v != peer]
+            state['pins'] = [peer] + pins if params['pinned'] else pins
+        elif name == 'saved_order':
+            state['pins'] = list(params['peers'])
+        elif name == 'saved_tag_title' and premium:
+            state['names'][params['value']] = params.get('title') or ''
+        elif name == 'saved_tag' and premium:
+            ident, value = int(params['id']), params['value']
+            values = [v for v in state['tags'].get(ident, []) if v != value]
+            if params['enabled']:
+                values.append(value)
+            state['tags'][ident] = values
+            updated = next((r for r in self.history(900) if r['id'] == ident), None)
+            if updated:
+                self.emit('edit', dict(peer=900, message=copy.deepcopy(updated)))
+            result = dict(saved_tags=values)
+        else:
+            raise ValueError('Unavailable')
+        self.emit('saved_changed', {})
+        return result
+
+    def discovery_call(self, name, params):
+        if params.get('account', self.account) != self.account:
+            raise ValueError('The active account changed.')
+        settings = self.__dict__.setdefault('_discovery', {}).setdefault(self.account, {})
+        if name == 'birthdays':
+            from datetime import date, timedelta
+            today = date.today()
+            return [dict(id=peer, name=self.find(peer)['name'], when=delta, day=day.day, month=day.month, year=None)
+                    for peer, delta in ((201, 0), (202, 1), (203, -1)) for day in [today + timedelta(days=delta)]]
+        if name == 'global_page':
+            query = str(params.get('query', '')).strip().lower()
+            offset = int(params.get('offset') or 0)
+            rows = self.archived if params.get('archived') else self.chats
+            kind = params.get('kind', 'all')
+            scope = {'groups': 'group', 'users': 'user', 'channels': 'channel'}.get(params.get('scope'))
+            rows = [c for c in rows if not scope or c['kind'] == scope]
+            chats = [c for c in rows if query in c['name'].lower()] if query and not offset and kind == 'all' else []
+            found = [dict(peer=c['id'], name=c['name'], message=m) for c in rows for m in self.history(c['id'])
+                     if query in str(m.get('text') or '').lower()
+                     and (kind == 'all' or kind.rstrip('s') == m.get('kind'))
+                     and (params.get('min_date') or 0) <= m['date'] <= (params.get('max_date') or 2**31)]
+            return dict(chats=chats, messages=found[offset:offset+10], next=str(offset+10) if len(found)>offset+10 else '')
+        if name == 'poll_votes':
+            peer, topic = int(params['peer']), params.get('topic_id')
+            row = self.topic(peer, topic) if topic else self.find(peer)
+            if params.get('action') == 'all':
+                row['poll_votes'] = 0
+            ids = [m['id'] for m in self.history(peer) if not topic or topic == m.get('topic_id')]
+            count = row.get('poll_votes', 0)
+            key = ('poll', peer, topic)
+            index = settings.get(key, 0)
+            pending = ids[-count:] if count else []
+            last = index + 1 >= len(pending)
+            settings[key] = 0 if last else index+1
+            return dict(id=pending[index % len(pending)] if pending else None, count=count, last=last)
+        if name.startswith('business_'):
+            info = settings.setdefault('business', dict(allowed=True, timezone='Europe/Madrid',
+                zones=[dict(id='Europe/Madrid', name='Madrid', offset=3600), dict(id='UTC', name='UTC', offset=0)],
+                hours=[[540, 840], [960, 1200], [10000, 10140]], address='Calle Mayor', lat=None, lon=None))
+            if name == 'business_info':
+                return copy.deepcopy(info)
+            for k in (('hours', 'timezone') if name == 'business_hours' else ('address', 'lat', 'lon')):
+                info[k] = params.get(k)
+            return True
+        items = settings.setdefault('tones', [{'id': 'ringtone:5001', 'title': 'Campanita'},
+                                              {'id': 'ringtone:5002', 'title': 'Aviso suave'}])
+        if name == 'ringtones':
+            return copy.deepcopy(items)
+        if name == 'tone_library':
+            return dict(items=copy.deepcopy(items), max_size=307200, max_duration=5, max_count=100)
+        if name == 'tone_preview':
+            import base64, io, math, wave
+            stream = io.BytesIO()
+            with wave.open(stream, 'wb') as audio:
+                audio.setparams((1, 1, 8000, 0, 'NONE', ''))
+                audio.writeframes(bytes(int(128 + 12 * math.sin(i * 0.3)) for i in range(1600)))
+            return dict(base64=base64.b64encode(stream.getvalue()).decode(), mime='audio/wav', filename='preview.wav')
+        if params['action'] == 'remove':
+            items[:] = [r for r in items if r['id'] != params['tone']]
+        else:
+            items.append(dict(id='ringtone:' + str(time.time_ns()), title=params.get('filename') or 'Audio'))
+        return True
+
     async def call(self, name, params):
+        if name in ('birthdays', 'business_info', 'business_hours', 'business_location', 'global_page',
+                    'poll_votes', 'tone_library', 'tone_change', 'tone_preview', 'ringtones'):
+            return self.discovery_call(name, params)
+        if name in ('saved_dialogs', 'saved_history', 'saved_tags', 'saved_tag', 'saved_tag_title',
+                    'saved_view', 'saved_order', 'saved_pin'):
+            return self.saved_call(name, params)
         from tg_ascii.i18n import tr
         if name == 'state':
             return self.snapshot(params.get('window_account'))

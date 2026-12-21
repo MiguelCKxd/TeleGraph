@@ -2,6 +2,14 @@
 import asyncio
 
 
+def remember_topic_count(backend, scope, field, value):
+    """Override only requests that were in flight when the count changed."""
+    peer, topic = scope
+    for target, changes in backend.__dict__.get('_forum_reads', {}).values():
+        if target == peer:
+            changes[topic, field] = value
+
+
 class MobileForums:
     def is_forum_chat(self, peer):
         known = self.__dict__.get('forum_peers', {})
@@ -35,18 +43,41 @@ class MobileForums:
         selected, backend = self.account, self.backend
         if self.locked or backend is None:
             raise PermissionError('locked')
-        result = await asyncio.wait_for(getattr(backend, operation)(*args, **kwargs), 60)
+        # Keep deltas only while a list or detail request is outstanding.
+        # An acknowledgement must not suppress a later, genuine new vote.
+        changes = {}
+        reads = backend.__dict__.setdefault('_forum_reads', {}) if args and operation in (
+            'forum_topics', 'forum_topic') else None
+        if reads is not None:
+            token = object()
+            reads[token] = (int(args[0]), changes)
+        try:
+            result = await asyncio.wait_for(getattr(backend, operation)(*args, **kwargs), 60)
+        finally:
+            if reads is not None:
+                reads.pop(token, None)
         if self.account != selected or self.backend is not backend or self.locked:
             raise ValueError('The active account changed.')
         # Keep the decimal document id for clients whose JSON numbers use Double.
         if isinstance(result, dict):
             for topic in result.get('topics') or [result]:
                 if isinstance(topic, dict) and 'unread_reactions' in topic and args:
-                    topic['reactions'] = topic['unread_reactions']
-                    counts = backend.__dict__.setdefault('_topic_reactions', {})
-                    if len(counts) >= 1024:
-                        counts.pop(next(iter(counts)))
-                    counts[(int(args[0]), topic['id'])] = topic['reactions']
+                    peer = int(args[0])
+                    self.__dict__.setdefault('forum_peers', {})[(selected, peer)] = True
+                    draft = self._thread_record(peer, topic['id'])
+                    topic['draft'] = ' '.join(draft.get('text', '').split())[:120]
+                    topic['has_draft'] = bool(draft.get('text') or draft.get('reply') or draft.get('files')
+                                              or (peer, topic['id']) in getattr(backend, '_protected_drafts', ()))
+                    scope = peer, topic['id']
+                    for key, field, name in (('unread_poll_votes', 'poll_votes', '_topic_votes'),
+                                             ('mentions', 'mentions', '_topic_mentions'),
+                                             ('unread_reactions', 'reactions', '_topic_reactions')):
+                        value = changes.get((topic['id'], field), topic.get(key, 0))
+                        topic[key] = topic[field] = value
+                        counts = backend.__dict__.setdefault(name, {})
+                        if scope not in counts and len(counts) >= 1024:
+                            counts.pop(next(iter(counts)))
+                        counts[scope] = value
                 if isinstance(topic, dict) and topic.get('icon_emoji_id'):
                     topic['icon_document'] = str(topic['icon_emoji_id'])
         return result
@@ -73,6 +104,7 @@ class MobileForums:
             else:
                 self.window_discussions[window_peer] = (None, {})
         self.__dict__.setdefault('forum_peers', {})[(self.account, peer)] = True
+        result['forum_as_messages'] = bool(getattr(self.backend,'_unified_forums',{}).get(peer))
         return result
 
     async def api_forum_topic_info(self, peer, topic_id, account=None):

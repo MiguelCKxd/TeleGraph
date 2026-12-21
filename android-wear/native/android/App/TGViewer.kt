@@ -241,6 +241,8 @@ private fun viewerThumb(url: String): ImageBitmap? = key(url) {
 @Composable
 fun TGViewer(store: TGStore, request: TGViewerRequest, modern: Boolean, jumpInChat: ((Long) -> Unit)? = null,
              close: () -> Unit) {
+    val restricted = request.selected.protected || store.chats.state.value.chat(request.peer)?.protected == true ||
+        request.items().any { it.protected }
     var leaving by remember(request) { mutableStateOf(false) }
     val startLeaving = {
         val started = !leaving
@@ -249,7 +251,8 @@ fun TGViewer(store: TGStore, request: TGViewerRequest, modern: Boolean, jumpInCh
     }
     Dialog(
         onDismissRequest = { startLeaving() },
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false,
+            securePolicy = if (restricted) androidx.compose.ui.window.SecureFlagPolicy.SecureOn else androidx.compose.ui.window.SecureFlagPolicy.Inherit),
     ) {
         // The viewer draws its own black under the system bars, with light icons over it.
         val view = LocalView.current
@@ -486,7 +489,7 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
             if (message.kind == "video" || message.kind == "gif") {
                 TGViewerVideo(store, media(message, false), if (shell.inlineMedia) media(message, true) else null, active,
                     loop = message.kind == "gif",
-                    external = if (message.protected || request.profilePhotos != null) null else { { export("file") } },
+                    external = if (message.protected || store.chats.state.value.chat(request.peer)?.protected == true || request.profilePhotos != null) null else { { export("file") } },
                     toggle = { chrome = !chrome })
             } else {
                 val full = media(message, false)
@@ -503,7 +506,7 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
                 // the bar
                 val sub = listOfNotNull(item?.time?.takeIf { it.isNotEmpty() },
                     if (entries.size > 1) "${(index ?: 0) + 1} / ${entries.size}" else null).joinToString(" · ")
-                val canExport = item?.protected == false
+                val canExport = item?.protected == false && store.chats.state.value.chat(request.peer)?.protected != true
                 Row(
                     Modifier.fillMaxWidth()
                         .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent)))

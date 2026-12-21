@@ -31,6 +31,10 @@ public struct TGForumTopic: Identifiable, Hashable, Sendable {
     public var closed = false, hidden = false, pinned = false
     public var unread = 0
     public var reactions = 0
+    public var pollVotes = 0
+    public var mentions = 0
+    public var draft = ""
+    public var hasDraft = false
     /// Its colour (0xRRGGBB) and, when it has one, the custom emoji it shows instead of «#».
     public var iconColor: Int?
     public var iconEmoji: String?
@@ -52,6 +56,10 @@ public struct TGForumTopic: Identifiable, Hashable, Sendable {
         pinned = flag("pinned")
         unread = Int(value?["unread_count"]?.int ?? 0)
         reactions = max(0, Int(value?["reactions"]?.int ?? 0))
+        mentions = max(0, Int(value?["mentions"]?.int ?? 0))
+        pollVotes = max(0, Int(value?["poll_votes"]?.int ?? 0))
+        draft = value?["draft"]?.string ?? ""
+        hasDraft = flag("has_draft") || !draft.isEmpty
         iconColor = value?["icon_color"]?.int.map { Int($0) }
         iconEmoji = value?["icon_document"]?.string ?? value?["icon_emoji_id"]?.string ?? value?["icon_emoji_id"]?.int.map(String.init)
         canSend = value?["can_send"]?.bool ?? true
@@ -59,6 +67,15 @@ public struct TGForumTopic: Identifiable, Hashable, Sendable {
         canHide = flag("can_hide")
         canPin = flag("can_pin")
         canDelete = flag("can_delete")
+    }
+
+    /// A draft may contain only an attachment, a reply, or material that the
+    /// local composer cannot represent. Missing text is not an explicit clear.
+    mutating func updateDraft(_ record: JSONValue) {
+        guard let text = record["text"]?.string else { return }
+        draft = String(text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").prefix(120))
+        hasDraft = !draft.isEmpty || record["has_draft"]?.bool == true || record["unsupported"]?.bool == true
+            || (record["reply"]?.int ?? 0) > 0 || record["files"]?.array?.isEmpty == false
     }
 
     static func list(_ value: JSONValue?) -> [TGForumTopic] { value?.array?.compactMap { TGForumTopic($0) } ?? [] }

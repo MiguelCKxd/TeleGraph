@@ -49,7 +49,7 @@ def visible_message_ids(app):
     """Ids of real (sent) messages currently drawn in the open chat's viewport."""
     # 3.5: a forum's topic list (or one topic) covers the forum's whole history.
     from .desktop_forums import covers_chat
-    if covers_chat(app):
+    if covers_chat(app) or getattr(app, '_saved_browser', None) is not None:
         return []
     try:
         canvas_view = getattr(app, '_canvas_chat_view', app.preferences.values.get('bubbles', True))

@@ -1,14 +1,40 @@
 // Forum navigation shares the existing composer and discussion message view.
+const pendingForumPages = new Set();
+
+function forumDraftPreview(record) {
+  const draft = [...record.text.trim().replace(/\s+/g, ' ')].slice(0, 120).join('');
+  return {draft, has_draft: !!(record.has_draft || draft || record.files.length || record.reply || record.unsupported)};
+}
+
+// Only changes received during this request supersede its snapshot. A later refresh starts clean.
+async function readForumPage(params) {
+  const revision = state.accountRevision;
+  const pending = {account: params.account, peer: params.peer, changes: new Map()};
+  pendingForumPages.add(pending);
+  try {
+    const page = await api('forum_topics', params);
+    if (!page || state.locked || state.account !== params.account || state.accountRevision !== revision) return null;
+    if (pending.changes.size) {
+      for (const topic of page.topics) {
+        const draft = pending.changes.get(topic.id);
+        if (draft) Object.assign(topic, draft);
+      }
+    }
+    return page;
+  } finally { pendingForumPages.delete(pending); }
+}
+
 async function openForumList(chat, navigate = true, query = '') {
   const account = state.account;
   const request = state.openRequest = (state.openRequest || 0) + 1;
   if (state.open && !state.open.forumList && !(await saveDraft())) return;
-  const data = await attempt(() => api('forum_topics', {peer: chat.id, query, account, open_view: true, window_peer: WINDOW_CHAT}));
+  const data = await attempt(() => readForumPage({peer: chat.id, query, account, open_view: true, window_peer: WINDOW_CHAT}));
   if (!data || state.account !== account || state.openRequest !== request || state.locked) return;
   state.open = {peer: chat.id, chat, forumList: {...data, query}, messages: [], outbox: []};
   state.reply = state.editing = state.selection = null;
   state.attachments = [];
   if (navigate && state.view !== 'chat') go('chat'); else {state.view = 'chat'; render();}
+  if(!query && data.forum_as_messages && navigate) telegramTools('forum_timeline',chat.id);
   return state.open;
 }
 
@@ -17,6 +43,7 @@ function forumListView(open) {
   const bar = h('div', {class: 'bar'}, backButton(),
     peerControl({class: 'title with-avatar peer-control', onclick: () => openProfile(chat)},
       avatar(chat.id, chat.name, 'small'), h('div', {class: 'names'}, nameWithStatus(chat.name, chat.emoji_status, true))),
+    symbolButton('☷', t('Forum view'),()=>telegramTools('forum_view',chat.id)),
     symbolButton('⋯', t('More options'), () => conversationMenu(chat)));
   const search = h('input', {type: 'search', value: list.query, placeholder: t('Buscar temas'),
     'aria-label': t('Buscar temas')});
@@ -32,7 +59,10 @@ function forumListView(open) {
       if (topic.icon_emoji_id) icon.classList.add('topic-emoji');
       const row = h('div', {class: 'topic-row'},
         h('button', {class: 'topic-open', type: 'button', onclick: () => openForumTopic(chat, topic)},
-          icon, h('span', {class: 'topic-name'}, topic.title, status ? h('small', {}, status) : null),
+          icon, h('span', {class: 'topic-name'}, topic.title,
+            h('small',{class:'topic-draft',id:'topic-draft-'+topic.id,hidden:!(topic.has_draft||topic.draft)},t('Draft')+(topic.draft?' · '+topic.draft:'')),
+            status ? h('small', {}, status) : null),
+          topic.poll_votes ? h('span',{class:'badge','aria-label':t('Unread poll votes')+' · '+topic.poll_votes},'▥ '+topic.poll_votes) : null,
           topic.pinned ? h('span', {'aria-label': t('Fijar')}, '⌖') : null,
           topic.unread_count ? h('span', {class: 'unread'}, String(topic.unread_count)) : null),
         symbolButton('⋯', t('More options') + ' · ' + topic.title, () => forumTopicMenu(chat, topic)));
@@ -41,7 +71,7 @@ function forumListView(open) {
     if (!list.topics.length) results.append(h('p', {class: 'muted'}, t('Sin resultados.')));
     if (list.next_cursor) results.append(button(t('Cargar más'), async () => {
       const token = ++revision;
-      const page = await attempt(() => api('forum_topics', {peer: chat.id, query: list.query, cursor: list.next_cursor, account: state.account}));
+      const page = await attempt(() => readForumPage({peer: chat.id, query: list.query, cursor: list.next_cursor, account: state.account}));
       if (!page || state.open !== open || token !== revision) return;
       const seen = new Set(list.topics.map(item => item.id));
       list.topics.push(...page.topics.filter(item => !seen.has(item.id)));
@@ -55,7 +85,8 @@ function forumListView(open) {
     clearTimeout(timer);
     const token = ++revision, account = state.account;
     timer = setTimeout(async () => {
-      const page = await attempt(() => api('forum_topics', {peer: chat.id, query: search.value, account}));
+      if (state.open !== open || token !== revision || state.account !== account || state.locked) return;
+      const page = await attempt(() => readForumPage({peer: chat.id, query: search.value, account}));
       if (!page || state.open !== open || token !== revision || state.account !== account) return;
       Object.assign(list, page, {query: search.value, paged: false});
       fill();
@@ -65,9 +96,9 @@ function forumListView(open) {
     if (!results.isConnected || search.value !== list.query) return;
     const token = ++revision, query = list.query;
     let page;
-    try { page = await api('forum_topics', {account: state.account, peer: chat.id, query}); }
+    try { page = await readForumPage({account: state.account, peer: chat.id, query}); }
     catch { return; }
-    if (state.open !== open || token !== revision || !results.isConnected || state.locked) return;
+    if (!page || state.open !== open || token !== revision || !results.isConnected || state.locked) return;
     const ids = new Set(page.topics.map(topic => topic.id));
     const older = list.paged && page.next_cursor ? list.topics.filter(topic => !ids.has(topic.id)) : [];
     if (!older.length) {list.next_cursor = page.next_cursor; list.paged = false;}
@@ -84,11 +115,12 @@ function forumListView(open) {
 }
 
 async function openForumTopic(chat, topic, navigate = true) {
-  const account = state.account;
+  const account = state.account, revision = state.accountRevision;
   const request = state.openRequest = (state.openRequest || 0) + 1;
   if (state.open && !state.open.forumList && !(await saveDraft())) return;
+  const key = chat.id + '/' + topic.id, initialDraft = state.drafts[key];
   const data = await attempt(() => api('forum_open', {peer: chat.id, topic_id: topic.id, account, window_peer: WINDOW_CHAT}));
-  if (!data || account !== state.account || request !== state.openRequest || state.locked) return;
+  if (!data || account !== state.account || revision !== state.accountRevision || request !== state.openRequest || state.locked) return;
   const previous = state.open;
   const open = {peer: chat.id, chat, topic: data.topic,
     thread: {root: topic.id, source: chat.id, channel: chat, topic: true, cursor: data.next},
@@ -99,8 +131,8 @@ async function openForumTopic(chat, topic, navigate = true) {
   state.open = open; state.view = 'chat';
   state.reply = state.editing = state.selection = null;
   state.attachments = [];
-  const key = composerPeer(open);
-  if (!draftWrites.has(draftKey(key)) && !failedDraftWrites.has(draftKey(key))) state.drafts[key] = data.draft;
+  if (state.drafts[key] === initialDraft && !draftWrites.has(draftKey(key)) &&
+      !failedDraftWrites.has(draftKey(key))) state.drafts[key] = data.draft;
   render();
   if (!data.topic.can_send) {
     document.querySelector('.composer')?.querySelectorAll('input, textarea, button').forEach(node => {node.disabled = true;});
@@ -149,6 +181,7 @@ function forumTopicMenu(chat, topic) {
   };
   sheet(topic.title, [
     [t('Abrir tema'), () => openForumTopic(chat, topic)],
+    [t('Media calendar'), () => telegramTools('calendar',chat.id,topic.id)],
     [t('Exportar chat'), () => chatExporter.open(chat.id)],
     PLATFORM === 'iOS' ? [t('Compartir con Apple TV'), () => shareChatWithTV(chat, topic, account)] : null,
     topic.can_edit ? [t('Cambiar nombre'), () => promptThen(t('Nombre del tema'), {value: topic.title}, title => change('edit', {title}))] : null,

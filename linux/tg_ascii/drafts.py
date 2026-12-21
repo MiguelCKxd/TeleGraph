@@ -27,6 +27,8 @@ def valid_record(record):
     text = record.get('text', '')
     result = {'text': text, 'files': [], 'custom': [], 'formats': [], 'reply': None,
               'pending': record.get('pending') is True, 'unsupported': record.get('unsupported') is True}
+    if record.get('topic_sync') is True:
+        result['topic_sync'] = True
     if 'photo_quality' in record and record['photo_quality'] in (None, 'sd', 'hd', 'original'):
         result['photo_quality'] = record['photo_quality']
     files = record.get('files', [])
@@ -44,7 +46,7 @@ def valid_record(record):
                 continue
             if kind=='custom' and (type(value) is not int or value<=0 or text[start:end]!=extra):
                 continue
-            if kind=='formats' and value not in ('bold', 'italic', 'underline', 'strike', 'code', 'spoiler', 'link', 'quote', 'collapsed_quote'):
+            if kind=='formats' and value not in ('bold', 'italic', 'underline', 'strike', 'code', 'date', 'pre', 'spoiler', 'link', 'quote', 'collapsed_quote'):
                 continue
             result[kind].append((start, end, value, extra))
     if type(record.get('reply')) is int and record['reply']>0:
@@ -216,11 +218,12 @@ class DraftStore:
 
     def remove_account(self, account):
         """Purge an explicitly logged-out identity and its private window slots."""
+        from .desktop_topic_drafts import slot_account
         linked = 'linked:' + account
         with self._lock:
             for owner in tuple(self.records):
                 suffix = owner[len(linked) + 1:] if owner.startswith(linked + ':') else ''
-                if owner in (account, linked) or (suffix.isascii() and suffix.isdecimal() and suffix.strip('0')):
+                if slot_account(owner) in (account, linked) or (suffix.isascii() and suffix.isdecimal() and suffix.strip('0')):
                     self.remove(owner)
 
     def flush(self):
@@ -476,19 +479,41 @@ class DraftManager:
             self.sync_lock = asyncio.Lock()
         async with self.sync_lock:
             failures = []
-            records = self.store.pending_records(account)
+            from .desktop_topic_drafts import topic_scope
+            records = self.store.pending_records()
+            unavailable = set()
+            # Capture the connection before yielding, including for later topics.
+            services = self.app.service
+            backends = {key: getattr(service, 'backend', None)
+                        for key, service in services.services.items()}
+
+            def connected(identity, backend):
+                return (self.app.service is services and identity in services.entries
+                        and getattr(services.services.get(identity), 'backend', None) is backend
+                        and (allow_logout or identity not in getattr(self.app, '_logging_out_accounts', ())))
+
             for owner, chats in records.items():
-                if account is not None and owner != account:
+                identity, topic = topic_scope(owner) or (owner, None)
+                if account is not None and identity != account:
                     continue
-                if owner not in self.app.service.entries or (not allow_logout and owner in getattr(self.app, '_logging_out_accounts', ())):
+                if identity in unavailable:
                     continue
-                service = self.app.service.services.get(owner)
-                backend = getattr(service, 'backend', None)
+                backend = backends.get(identity)
                 if backend is None:
                     continue
                 rejected = self._rejected_drafts()
-                for peer, record in chats.items():
-                    if not record['pending'] or record['unsupported']:
+                for peer in chats:
+                    if not connected(identity, backend):
+                        break
+                    # Other uploads can take seconds. Never send a deleted draft
+                    # or overwrite a newer revision using the original snapshot.
+                    record = self.store.get(owner, peer)
+                    if not record or not record['pending'] or record['unsupported']:
+                        continue
+                    if topic and not record.get('topic_sync'):
+                        continue
+                    scope = (int(peer), topic) if topic else int(peer)
+                    if scope in getattr(backend, '_protected_drafts', ()):
                         continue
                     content = draft_content(record)
                     if rejected.get((owner, str(peer))) == content:
@@ -498,8 +523,11 @@ class DraftManager:
                         # (different content) tries again.
                         continue
                     try:
-                        await backend.save_draft(int(peer), record['text'], record['formats'], record['custom'], record['reply'])
+                        await backend.save_draft(int(peer), record['text'], record['formats'], record['custom'],
+                                                 record['reply'], **({'topic_id': topic} if topic else {}))
                     except PERMANENT_DRAFT_ERRORS as exc:
+                        if not connected(identity, backend):
+                            break
                         # Before 1.3.2 this broke the loop: one channel without
                         # write permission blocked every other chat's draft of
                         # the account, and was retried forever.
@@ -509,15 +537,18 @@ class DraftManager:
                         continue
                     except Exception as exc:
                         failures.append(exc)
+                        unavailable.add(identity)
                         break  # One offline/rate-limited account must not block other accounts.
+                    if not connected(identity, backend):
+                        break
                     rejected.pop((owner, str(peer)), None)
                     self.store.mark_synced(owner, peer, record)
             await asyncio.to_thread(self.store.flush)
             if failures:
                 raise failures[0]
             if allow_logout and account is not None:
-                with self.store._lock:
-                    unsaved = any(record['pending'] for record in self.store.records.get(account, {}).values())
+                unsaved = any(owner == account or (topic_scope(owner) or (None,))[0] == account and record.get('topic_sync')
+                              for owner, records in self.store.pending_records().items() for record in records.values())
                 if unsaved:
                     from .interface_layout import caption
                     raise ValueError(caption(
@@ -542,14 +573,25 @@ class DraftManager:
             return
         self.loaded.add(key)
         versions = {peer: version for (owner, peer), version in self._remote_versions.items() if owner == account}
+        from .desktop_topic_drafts import apply_remote, previous_topics
+        cloud_versions = dict(getattr(backend, '_draft_versions', {}))
         def loaded(records):
+            service = getattr(app.service, 'services', {}).get(account)
+            if service is not None and getattr(service, 'backend', None) is not backend:
+                return
             # GetAllDrafts is a full snapshot. Missing clean drafts were cleared
             # on another client while this app was offline. Keep pending edits.
             with self.store._lock:
                 previous = {int(peer) for peer in self.store.records.get(account, {})}
-            for peer in previous | {int(peer) for peer in records}:
+            previous.update(previous_topics(self.store, account))
+            for peer in previous | set(records):
+                if getattr(backend, '_draft_versions', {}).get(peer, 0) != cloud_versions.get(peer, 0):
+                    continue
                 if self._remote_versions.get((account, peer), 0) != versions.get(peer, 0):
                     continue  # A newer push update won while this snapshot was in flight.
+                if isinstance(peer, tuple):
+                    apply_remote(self, account, *peer, records.get(peer, {'text': ''}), from_snapshot=True)
+                    continue
                 if peer not in records:
                     old = self.store.get(account, peer)
                     if old and old.get('files'):

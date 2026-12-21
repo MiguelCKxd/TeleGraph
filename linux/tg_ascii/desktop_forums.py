@@ -42,7 +42,16 @@ def topic_label(row):
     title = row.get('title') or (caption('General', 'General') if row.get('id') == GENERAL else '#' + str(row.get('id')))
     unread = row.get('unread_count') or 0
     new_reactions = row.get('unread_reactions') or 0
-    badge = ' '.join(s for s in (str(unread) if unread else '', f'♡{new_reactions}' if new_reactions else '') if s)
+    votes = row.get('unread_poll_votes') or 0
+    mentions = row.get('mentions') or 0
+    badge = ' '.join(s for s in (str(unread) if unread else '', f'♡{new_reactions}' if new_reactions else '',
+                                 f'@{mentions}' if mentions else '',
+                                 f'☑{votes}' if votes else '') if s)
+    if row.get('has_draft') or row.get('draft'):
+        title += ' · ' + tr('Draft')
+        preview = ' '.join((row.get('draft') or '').split())[:65]
+        if preview:
+            title += ' · ' + preview
     return (marks + ' ' if marks else '') + title, badge
 
 
@@ -98,6 +107,8 @@ class TopicBrowser:
             top = ttk.Frame(frame)
             top.pack(fill='x')
             ttk.Label(top, text=title, style='Title.TLabel').pack(side='left')
+        from .desktop_cloud import direct_button
+        direct_button(frame, app, 'forum_view', peer, valid=self.valid).pack(fill='x', pady=(3, 0))
         self.query = tk.StringVar(master=self.window)
         search = ttk.Frame(frame)
         search.pack(fill='x', pady=(8, 4))
@@ -179,7 +190,7 @@ class TopicBrowser:
         def loaded(result):
             if serial != self.serial or not self.valid():
                 return
-            rows = list(result.get('topics') or ())
+            rows = [dict(row) for row in result.get('topics') or ()]
             self.rows = merge_topics(self.rows, rows) if more else merge_topics([], rows)
             self.cursor = result.get('next_cursor')
             self.can_create = bool(result.get('can_create'))
@@ -194,11 +205,25 @@ class TopicBrowser:
         self.requests.submit('topics', self.backend.forum_topics(self.peer, query, cursor), loaded, failed)
 
     def render(self):
+        from .desktop_topic_drafts import set_preview
+        store = getattr(getattr(self.app, 'draft_manager', None), 'store', None)
         selected = self.tree.selection()
         self.tree.delete(*self.tree.get_children())
+        badges = []
         for row in sort_topics(self.rows):
+            if store:
+                # Pinning or renaming also replaces rows with fresh server metadata.
+                draft = store.get(f"topic:{self.account}:{row['id']}", self.peer)
+                if draft:
+                    set_preview(row, draft)
             text, unread = topic_label(row)
+            if unread:
+                badges.append(unread)
             self.tree.insert('', 'end', iid=str(row['id']), text=text, values=(unread,))
+        if badges:
+            from tkinter import font
+            face = font.nametofont('TkDefaultFont', root=self.window)
+            self.tree.column('unread', width=max(60, max(map(face.measure, set(badges))) + 12))
         if selected and self.tree.exists(selected[0]):
             self.tree.selection_set(selected[0])
         if self.cursor:
@@ -231,6 +256,13 @@ class TopicBrowser:
         row = self.row(ident)
         entries = [(tr('Abrir chat'), self.open_selected),
                    (tr('Open chat in new window'), lambda r=row: open_topic(self.app, self.account, self.peer, r, window=True))]
+        if row.get('mentions'):
+            def jump():
+                if self.valid():
+                    view = open_topic(self.app, self.account, self.peer, row)
+                    if view and not view.closed:
+                        view.mention_nav.open_first()
+            entries.append(('@ ' + caption('Mentions', 'Menciones'), jump))
         for label, action, value in topic_actions(row):
             entries.append((label, lambda a=action, v=value, r=row: self.run(r, a, v)))
         from .app_dialogs import popup_menu
@@ -329,10 +361,8 @@ def open_topic(app, account, peer, row, message=None, *, window=False):
                 window.reveal_message(message)
             return window
     from .interface_windows import LinkedChatWindow
-    window = LinkedChatWindow(app, account, peer, topic=row)
+    window = LinkedChatWindow(app, account, peer, topic=row, initial_message=message)
     app.__dict__.setdefault('_chat_windows', []).append(window)
-    if message:
-        window.reveal_message(message)
     return window
 
 
@@ -514,7 +544,13 @@ def forward_to(app, account, backend, chat, source, ids, done):
     def chosen(row):
         if account != app.ui_account or backend is not app.service.backend:
             return
-        app.call(backend.forum_forward(chat.id, row['id'], source, list(ids)), done, tr('Enviando...'))
+        from .desktop_cloud import direct_sender, refresh_senders
+        from .send_as import selection
+        def sent(result):
+            refresh_senders(app)
+            done(result)
+        operation = direct_sender(backend, chat.id)(backend.forum_forward, chat.id, row['id'], source, list(ids))
+        app.call(operation, sent if selection(backend, chat.id)[0] else done, tr('Enviando...'))
     choose_topic(app, account, chat.id, chat.name, chosen)
     return True
 
@@ -536,6 +572,9 @@ def topic_search(window):
     listing = tk.Listbox(top, exportselection=False)
     listing.pack(fill='both', expand=True, padx=8, pady=4)
     status = tk.StringVar(master=top)
+    from .image_tools import release_variables
+    top.bind('<Destroy>', lambda event: release_variables([query, pinned, status])
+             if event.widget is top else None, add='+')
     ttk.Label(top, textvariable=status).pack(fill='x', padx=8)
     found = []
     serial = [0]  # only the newest search may fill the list
@@ -761,6 +800,8 @@ class ForumPane:
             chat = next((item for item in getattr(app, 'chats', ()) if item.id == peer), None)
             if chat is None or getattr(app, 'busy', False) or not hasattr(app, 'open_resolved'):
                 return None
+            # open_resolved selects the row in the unfiltered main or archived list.
+            app.archive_view = bool(getattr(chat, 'archived', False))
             app.open_resolved(chat)  # selecting the chat shows this pane (chat_selected)
             return self if self.current(peer) else None
         if not (self.peer == peer and self.account == app.ui_account and self.backend is app.service.backend):
@@ -820,14 +861,12 @@ class ForumPane:
         remembered = self.memory.get((self.account, self.peer, self.topic_id)) or {}
         from .interface_windows import LinkedChatWindow
         view = LinkedChatWindow(self.app, self.account, self.peer, topic=row, host=self.topic_frame,
-                                retitled=self.retitled, cached=remembered.get('messages'))
+                                retitled=self.retitled, cached=remembered.get('messages'), initial_message=message)
         if remembered and not message and not remembered.get('bottom', True):
             view.follow = False
             view._restore_view = remembered.get('position')
         self.app.__dict__.setdefault('_chat_windows', []).append(view)
         self.view = view
-        if message:
-            view.reveal_message(message)
         try:
             view.editor.focus_set()
         except tk.TclError:
@@ -891,6 +930,8 @@ class ForumPane:
         self.as_messages = False
 
     def destroyed(self):
+        from .image_tools import release_variables
+        release_variables([self.heading])
         view, self.view = self.view, None
         if view is not None and not view.closed:
             view.close(destroy=False)
@@ -907,7 +948,14 @@ def chat_selected(app, chat_id):
     pane = forum_pane(app, create=False)
     chat = next((item for item in getattr(app, 'chats', ()) if item.id == chat_id), None)
     if chat_flags(chat)[0] and not getattr(app, 'demo', False) and can_host(app):
-        forum_pane(app).show(chat_id)
+        selected = forum_pane(app)
+        if getattr(chat, 'forum_as_messages', False):
+            selected.reset()
+            selected.account, selected.peer, selected.backend = app.ui_account, chat_id, app.service.backend
+            selected.title = chat.name
+            selected.view_as_messages()
+        else:
+            selected.show(chat_id)
     elif pane is not None:
         pane.hide()
 

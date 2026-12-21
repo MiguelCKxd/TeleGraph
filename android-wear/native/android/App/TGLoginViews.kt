@@ -77,6 +77,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -321,14 +323,31 @@ fun TGLockView(store: TGStore, state: TGState) {
     }
 }
 
+// A fixed logo and a multiline startup option can leave no height for the accounts.
+// On a short screen keep the title and scroll the option together with the rows.
+@Composable
+internal fun compactAccountChooser(): Boolean {
+    val window = LocalConfiguration.current
+    return window.screenHeightDp < 600 || (window.screenWidthDp < 480 && LocalDensity.current.fontScale >= 1.5f)
+}
+
 @Composable
 fun TGChooserView(store: TGStore, state: TGState) {
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     var ask by rememberSaveable { mutableStateOf(state.askAccountAtStartup) }
+    val compact = compactAccountChooser()
+    val startupOption: @Composable () -> Unit = {
+        Row(Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(horizontal = if (compact) 8.dp else 0.dp).padding(bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.5f))) {
+            TGToggle(ask, store.t("Choose account at startup when several are saved"), enabled = !state.busy) { ask = it }
+            Text(store.t("Choose account at startup when several are saved"), style = theme.style(TGTextStyle.BODY),
+                modifier = Modifier.weight(1f))
+        }
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = theme.emDp(1.5f)), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(theme.emDp(1f))) {
-        TGLogo(store, Modifier.padding(top = 40.dp))
+        if (!compact) TGLogo(store, Modifier.padding(top = 40.dp))
         Text(store.t("Choose account"), style = theme.small(1.17f, theme.strong, bold = true))
         // `.accounts-list`: one bordered box, the accounts as rows over dashed lines.
         LazyColumn(
@@ -342,7 +361,7 @@ fun TGChooserView(store: TGStore, state: TGState) {
                     Modifier
                         .animateItem()
                         .fillMaxWidth()
-                        .then(if (index < state.accounts.lastIndex) Modifier.tgSeparator(theme, "dashed", color = theme.line) else Modifier)
+                        .then(if (index < state.accounts.lastIndex || compact) Modifier.tgSeparator(theme, "dashed", color = theme.line) else Modifier)
                         .clickable(enabled = !state.busy) { scope.launch { store.choose(account, ask) } }
                         .padding(theme.emDp(0.7f)),
                     verticalAlignment = Alignment.CenterVertically,
@@ -355,13 +374,9 @@ fun TGChooserView(store: TGStore, state: TGState) {
                     }
                 }
             }
+            if (compact) item { startupOption() }
         }
-        Row(Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.5f))) {
-            TGToggle(ask, store.t("Choose account at startup when several are saved"), enabled = !state.busy) { ask = it }
-            Text(store.t("Choose account at startup when several are saved"), style = theme.style(TGTextStyle.BODY),
-                modifier = Modifier.weight(1f))
-        }
+        if (!compact) startupOption()
         Spacer(Modifier.weight(0.01f))
     }
 }

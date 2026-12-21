@@ -385,7 +385,12 @@ class DesktopPlus(DesktopModern):
 
     def notification_dialog(self):
         if self.busy: return
+        from .desktop_discovery import account_current
+        account, backend = self.ui_account, self.service.backend
+        def current_account():
+            return account_current(self, account, backend)
         def loaded(settings):
+            if not current_account(): return
             window, outer = self.dialog('Notifications', '700x670')
             from .app_dialogs import scrollable
             frame = scrollable(outer)
@@ -420,9 +425,18 @@ class DesktopPlus(DesktopModern):
                 for key, text in [('enabled', 'Enabled'), ('show_previews', 'Preview'), ('sound', 'Sound'), ('stories_muted', 'Mute stories')]:
                     variable = tk.BooleanVar(value=values[key]); rows[category][1][key] = variable
                     ttk.Checkbutton(row, text=tr(text), variable=variable).pack(side='left', padx=3)
+            if not self.demo:
+                from .desktop_ringtones import library
+                def applied(target, tone):
+                    if window.winfo_exists() and current_account():
+                        before, variables = rows['private' if target == 'users' else target]
+                        before['sound'] = tone != 'none'
+                        variables['sound'].set(before['sound'])
+                ttk.Button(frame, text=tr('Notification sounds'), command=lambda: library(self, applied=applied)
+                           if current_account() else None).pack(fill='x', pady=6)
             ttk.Label(frame, text=tr('Quit stops notifications. Closing the window keeps the app running.'), wraplength=600).pack(anchor='w', pady=8)
             def save():
-                if self.busy: return
+                if self.busy or not current_account(): return
                 changes = []
                 for category, (before, variables) in rows.items():
                     update = {}
@@ -433,17 +447,21 @@ class DesktopPlus(DesktopModern):
                         elif key == 'sound': update['sound'] = types.NotificationSoundDefault() if value else types.NotificationSoundNone()
                         else: update[key] = value
                     if update: changes.append((category, update))
+                prefs = {key: value.get() for key, value in local.items()}
+                push = push_var.get()
                 async def apply():
                     if not self.demo:
-                        for category, values in changes: await self.service.backend.save_notification_settings(category, values)
+                        for category, values in changes: await backend.save_notification_settings(category, values)
                 def done(_):
-                    prefs = {key: value.get() for key, value in local.items()}
+                    if not current_account():
+                        return
                     adv = dict(self.preferences.values.get('advanced_features') or {})
-                    adv['push_notifications'] = push_var.get()
+                    adv['push_notifications'] = push
                     prefs['advanced_features'] = adv
                     self.preferences.save(prefs)
                     self.configure_push_notifications()
-                    window.destroy()
+                    if window.winfo_exists():
+                        window.destroy()
                     self.status.set(tr('Ajustes guardados.'))
                 self.call(apply(), done, tr('Guardando...'))
             ttk.Button(frame, text=tr('Guardar ajustes'), command=save).pack(anchor='e', pady=10)
@@ -535,6 +553,8 @@ class DesktopPlus(DesktopModern):
         if not current():
             failed(tr('Inicia sesion de nuevo')); return
         from .app_lock import is_locked
+        from .desktop_cloud import direct_sender, refresh_senders
+        deliver = direct_sender(backend, peer)
         class Held(Exception):
             """The app locked again while the reply waited for the worker."""
         def ready():
@@ -569,9 +589,13 @@ class DesktopPlus(DesktopModern):
                 failed(error)
         def sent(message):
             if current() and not self.closed and not self.closing:
+                refresh_senders(self)
                 self.account_event((account, peer, message))
                 self.status.set(tr('Reply sent.'))
-        self.worker.submit(send(), sent, not_sent)
+        async def submit():
+            ready()
+            return await deliver(send)
+        self.worker.submit(submit(), sent, not_sent)
 
     def notification_reply_orphaned(self, payload, attempt=0):
         """A reply typed on a card of an earlier run (macOS relaunched TeleGraph to deliver it).
@@ -734,13 +758,14 @@ class DesktopPlus(DesktopModern):
             if is_locked(self):
                 title=APP_NAME;body=tr('New message');reply=None;view=None
                 notice_content = APP_NAME + ': ' + tr('New message')
-            from .media_cache import has_expiry
-            from .secret_chats import is_secret_peer
-            if has_expiry(message) or getattr(message, 'protected', False) or is_secret_peer(peer):
-                notice_content = ''
+            from .desktop_media_lifetime import restricted
+            if restricted(message, self if account == self.ui_account else None, peer):
+                body, reply, notice_content = tr('New message'), None, ''
             if view is not None:
                 try:
-                    if policy['sound'] and self.preferences.values['notify_sound']: view.root.bell()
+                    if policy['sound'] and self.preferences.values['notify_sound']:
+                        from .desktop_ringtones import notice
+                        notice(self, view, account, backend, policy.get('tone'))
                     view.inline_notice.show(title, body, activate, reply)
                     record_notice(self,'in_app',source,key,content=notice_content)
                     commit()
@@ -914,9 +939,9 @@ class DesktopPlus(DesktopModern):
                 schedule(self, 250)
             return
         self._read_retry = (None, 0)
-        nav = getattr(self, 'reaction_nav', None)
-        if nav is not None and nav.count and nav.timer is None:
-            nav.schedule()
+        for nav in (getattr(self, 'reaction_nav', None), getattr(self, 'mention_nav', None)):
+            if nav is not None and nav.count and nav.timer is None:
+                nav.schedule()
         message_id = max(visible)
         from .read_visibility import at_bottom
         bottom = at_bottom(self)
@@ -979,6 +1004,8 @@ class DesktopPlus(DesktopModern):
         self.worker.submit(mark(), done, failed)
 
     def chat_visible(self):
+        if getattr(self, '_saved_browser', None) is not None:
+            return False
         if getattr(self, '_chat_only', False):
             focus = self.root.focus_displayof()
             return self.root.winfo_viewable() and focus is not None and focus.winfo_toplevel() == self.root
@@ -1002,6 +1029,10 @@ class DesktopPlus(DesktopModern):
             return
         from .interface_windows import forward_chat_change
         forward_chat_change(self, account, kind, payload)
+        from .desktop_saved import changed as saved_changed
+        saved_changed(self, account, kind, payload)
+        if kind == 'saved_changed':
+            return
         if kind in ('edit', 'advanced_media'):
             observer = getattr(self, 'advanced_media_changed', None)
             if observer: observer(account, *payload)
@@ -1016,6 +1047,15 @@ class DesktopPlus(DesktopModern):
             if account == self.ui_account and payload == self.active and self.stage == 'ready':
                 self.update_chat_capabilities()
                 self.refresh_bot_keyboard(force=True)
+            return
+        if kind == 'ringtones':
+            from .desktop_ringtones import changed
+            changed(self, account)
+            return
+        if kind == 'topic_draft':
+            if hasattr(self, 'draft_manager'):
+                from .desktop_topic_drafts import apply_remote
+                apply_remote(self.draft_manager, account, *payload)
             return
         if kind=='draft':
             if hasattr(self, 'draft_manager'):

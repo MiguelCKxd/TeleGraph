@@ -119,7 +119,7 @@ internal fun TGLargeEmoji(store: TGStore, display: TGEmojiDisplay, message: TGMe
     }
 }
 
-internal class TGEffectTrigger(val emoji: String?, val sticker: String?) {
+internal class TGEffectTrigger(val emoji: String?, val sticker: String?, val peer: Long, val source: Long?) {
     var play by mutableIntStateOf(0)
     fun restart() { play++ }
 }
@@ -128,8 +128,9 @@ internal class TGEffectTrigger(val emoji: String?, val sticker: String?) {
 internal fun rememberMessageEffect(store: TGStore, peer: Long, message: TGMessage, emoji: TGEmojiDisplay?): TGEffectTrigger? {
     val sticker = message.stickerId.takeIf { message.stickerEffect }
     val single = emoji?.single
-    if (single == null && sticker == null) return null
-    val effect = remember(peer, message.id, single, sticker) { TGEffectTrigger(single, sticker) }
+    val source = message.id.takeIf { message.effectId.isNotBlank() }
+    if (single == null && sticker == null && source == null) return null
+    val effect = remember(peer, message.id, single, sticker, source) { TGEffectTrigger(single, sticker, peer, source) }
     LaunchedEffect(effect) {
         if (store.conversation.takeArrival(peer, message.id)) effect.restart()
     }
@@ -154,9 +155,14 @@ internal fun BoxScope.TGMessageEffect(store: TGStore, out: Boolean, effect: TGEf
         if (!focused) { effect.play = 0; return@LaunchedEffect }
         try {
             val client = store.client.forAccount(owner)
-            val data = if (effect.sticker != null) client.api.messageEffect(sticker = effect.sticker)
-                else client.api.messageEffect(emoji = effect.emoji)
-            val id = (data as? JSONObject)?.optString("id")?.toLongOrNull() ?: return@LaunchedEffect
+            val data = when {
+                effect.source != null -> client.callOnce("telegram_panel", mapOf("page" to "effects", "peer" to effect.peer,
+                    "account" to owner, "args" to JSONObject().put("message_id", effect.source)))
+                effect.sticker != null -> client.api.messageEffect(sticker = effect.sticker)
+                else -> client.api.messageEffect(emoji = effect.emoji)
+            }
+            val key = if (effect.source != null) "animation_id" else "id"
+            val id = (data as? JSONObject)?.optString(key)?.toLongOrNull() ?: return@LaunchedEffect
             val url = client.resource("/sticker", mapOf("id" to id.toString()))
             playStickerEffect(context, url) { frame.value = it }
         } catch (error: Exception) {

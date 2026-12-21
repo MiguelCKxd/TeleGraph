@@ -85,6 +85,7 @@ public struct TGProfile: Hashable, Sendable {
     public var secret = false
     /// Phase 3m: a group's or channel's rights and settings (its members and «Ajustes»).
     public var manage: TGCommunityInfo?
+    public var canViewStats = false
     /// Phase 3s: the person takes calls and video calls (their privacy allows them).
     public var phoneCalls = false, videoCalls = false
 
@@ -175,6 +176,7 @@ public struct TGProfile: Hashable, Sendable {
         peerStyle = TGPeerStyle(value["peer_style"])
         secret = flag("is_secret")
         manage = TGCommunityInfo(value)
+        canViewStats = value["rights"]?["can_view_stats"]?.bool == true
         phoneCalls = flag("phone_calls_available")
         videoCalls = flag("video_calls_available")
     }
@@ -312,6 +314,7 @@ final class TGSharedModel: ObservableObject {
     /// The tabs (SHARED_KINDS), and the filters of «Photos and videos».
     static let kinds = [("photos", "Photos and videos"), ("files", "Files"), ("audio", "Audio"), ("voice", "Voice messages"),
                         ("links", "Links"), ("gifs", "GIF"), ("polls", "Encuestas")]
+    let choices: [(String, String)]
     static let filters = [("photos", "All"), ("photos_only", "Photos"), ("videos", "Videos")]
 
     let store: TGStore
@@ -325,7 +328,9 @@ final class TGSharedModel: ObservableObject {
     @Published private(set) var failed = false
     private var generation = 0
 
-    init(store: TGStore, peer: Int64, kind: String) {
+    init(store: TGStore, peer: Int64, kind: String, sections: [String]) {
+        let options = Self.kinds + [("saved", "Saved")]
+        choices = sections.compactMap { key in options.first { $0.0 == key } }
         self.store = store
         self.peer = peer
         self.kind = kind
@@ -344,6 +349,8 @@ final class TGSharedModel: ObservableObject {
         generation += 1
         let mine = generation
         failed = false
+        // Saved rows are addressed by their origin but belong to the self chat.
+        if kind == "saved" { return }
         let found = await page(before: nil)
         guard mine == generation else { return }
         if found == nil, !Task.isCancelled { failed = true }
@@ -574,6 +581,7 @@ struct TGProfileScreen: View {
     @Environment(\.tgNavigate) private var navigate
     @State private var section = "info"
     @State private var shared: String?
+    @State private var savedJump: TGProfileMessageJump?
     @State private var muting: TGMenuRequest?
     @State private var question: TGProfileQuestion?
     @State private var common: TGCommonChats?
@@ -629,7 +637,18 @@ struct TGProfileScreen: View {
         }
         .onChange(of: contacts.revision) { Task { await model.load() } }
         .navigationDestination(item: $shared) { kind in
-            TGSharedScreen(store: store, peer: chat.id, name: name, kind: kind)
+            TGSharedScreen(store: store, peer: chat.id, name: name, kind: kind,
+                           sections: model.profile.map { model.visibleSections($0) } ?? []) { peer, id, topic in
+                let destination = chat.id == peer ? chat : (store.chats.chat(peer)
+                    ?? TGChat(id: peer, name: store.t("Saved Messages"), isSelf: true))
+                savedJump = TGProfileMessageJump(chat: destination, message: id, topic: topic, revision: store.revision)
+                shared = nil
+            }
+            .onDisappear {
+                guard let jump = savedJump else { return }
+                savedJump = nil
+                jump.open(store: store, fromChat: fromChat ? chat.id : nil, dismiss: dismiss, navigate: navigate)
+            }
         }
         .navigationDestination(item: $membersOf) { info in TGMembersScreen(store: store, chats: chats, chat: chat, info: info) }
         .tgCommunitySheets(store, community, modern: false) { place in
@@ -790,6 +809,23 @@ struct TGProfileScreen: View {
         else { TGSheetItem(store.t("Notifications")) { Task { await store.notifications.chat(chat.id, name: name) } } }
         TGSheetItem(store.t(chat.muted ? "Activar sonido" : "Silenciar")) { mute() }
         TGProfileContactControls(model: model, profile: profile, modern: false)
+        if !profile.secret {
+            VStack(spacing: 0) {
+                TGCloudLink(store: store, entry: .calendar, peer: chat.id, fromChat: fromChat)
+                ForEach(TGCloudEntry.tools(for: chat).filter { [.tags, .protect, .invites, .moderation].contains($0) }) { entry in
+                    TGCloudLink(store: store, entry: entry, peer: chat.id, fromChat: fromChat)
+                }
+                if !profile.bot, profile.kind != "group" || chat.canSendAs {
+                    TGCloudLink(store: store, entry: .albums, peer: chat.id, fromChat: fromChat)
+                }
+                if chat.canAdmin || profile.manage?.manages == true {
+                    TGCloudLink(store: store, entry: .admin, peer: chat.id, fromChat: fromChat)
+                }
+                if profile.canViewStats {
+                    TGCloudLink(store: store, entry: .stats, peer: chat.id, fromChat: fromChat)
+                }
+            }.foregroundStyle(theme.controlStrong).padding(.horizontal, theme.emLength(0.6))
+        }
         // Phase 3m: the members and «Ajustes» of a group or channel.
         if let manage = profile.manage {
             if manage.viewMembers { TGSheetItem(store.t("Members")) { membersOf = manage } }
@@ -939,10 +975,13 @@ struct TGSharedScreen: View {
     @Environment(\.openURL) private var openURL
     @State private var viewer: TGViewerRequest?
 
-    init(store: TGStore, peer: Int64, name: String, kind: String) {
+    let openMessage: (Int64, Int64, Int64?) -> Void
+
+    init(store: TGStore, peer: Int64, name: String, kind: String, sections: [String], openMessage: @escaping (Int64, Int64, Int64?) -> Void) {
+        self.openMessage = openMessage
         self.store = store
         self.name = name
-        _model = StateObject(wrappedValue: TGSharedModel(store: store, peer: peer, kind: kind))
+        _model = StateObject(wrappedValue: TGSharedModel(store: store, peer: peer, kind: kind, sections: sections))
     }
 
     var body: some View {
@@ -952,8 +991,11 @@ struct TGSharedScreen: View {
                 TGBar {
                     TGSymbolButton("<", label: store.t("Volver")) { dismiss() }
                     TGBarTitle(store.t("Shared media"), sub: name)
+                    if model.visual, let chat = store.chats.chat(model.peer), chat.kind != "secret" {
+                        TGCloudLink(store: store, entry: .calendar, peer: model.peer, compact: true, jump: openMessage)
+                    }
                 }
-                tabs(TGSharedModel.kinds) { $0 == model.kind || ($0 == "photos" && model.visual) }
+                tabs(model.choices) { $0 == model.kind || ($0 == "photos" && model.visual) }
                 if model.visual { tabs(TGSharedModel.filters) { $0 == model.kind } }
                 content.frame(maxHeight: .infinity, alignment: .top)
             }
@@ -998,7 +1040,10 @@ struct TGSharedScreen: View {
     }
 
     @ViewBuilder private var content: some View {
-        if let items = model.items {
+        if model.kind == "saved" {
+            TGSavedHistory(store: store, peer: model.peer, modern: false) { openMessage($0, $1, nil) }
+                .id("\(model.peer)/\(store.revision)")
+        } else if let items = model.items {
             if items.isEmpty {
                 TGEmpty(text: store.t("Sin resultados."))
             } else {

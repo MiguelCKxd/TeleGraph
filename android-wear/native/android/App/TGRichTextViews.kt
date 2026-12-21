@@ -583,13 +583,22 @@ private fun TGPeerBlock(
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun TGReplyPreview(
-    store: TGStore, chat: TGChat, original: TGMessage?, reply: TGMessage, modern: Boolean,
+    store: TGStore, chat: TGChat, candidate: TGMessage?, reply: TGMessage, modern: Boolean,
     fallback: Color, quiet: Color, jump: (() -> Unit)?, menu: (() -> Unit)?,
 ) {
     val theme = LocalTGTheme.current
+    // A cross-chat quote may share its message id with an unrelated local message.
+    val original = candidate.takeIf { reply.quotePeer == null || reply.quotePeer == chat.id }
+    val fragment = reply.replyQuote.ifBlank { original?.quote().orEmpty() }
+    val quotedEmoji = when {
+        original == null -> emptyList()
+        reply.replyQuote.isEmpty() -> original.emoji
+        else -> tgQuotedEmoji(original, reply.replyQuote, reply.quoteOffset)
+    }
     val source = original?.authorStyle(chat)?.takeUnless { it.isEmpty } ?: reply.replyStyle
     val style = theme.peer(store.peerPalette.apply(source))
-    val name = original?.who(store, chat) ?: reply.replySender ?: "↩"
+    val name = original?.who(store, chat) ?: reply.replySender
+        ?: reply.quotePeer?.let { store.chats.state.value.chat(it)?.name } ?: "↩"
     val custom = !style.isEmpty
     val textColor = if (custom) theme.text else quiet
     val action = if (jump == null) Modifier else Modifier.combinedClickable(role = Role.Button,
@@ -598,16 +607,17 @@ internal fun TGReplyPreview(
         if (modern) {
             Column {
                 Text(name, style = theme.style(TGTextStyle.FOOTNOTE, bold = true, color = accent), maxLines = tgReadableLines())
-                if (original != null) TGInlineLabel(store, original.quote(), original.emoji,
+                if (fragment.isNotBlank()) TGInlineLabel(store, fragment, quotedEmoji,
                     style = theme.style(TGTextStyle.FOOTNOTE, color = textColor), maxLines = tgReadableLines(),
                     overflow = TextOverflow.Ellipsis)
             }
         } else {
             val label = buildAnnotatedString {
-                withStyle(SpanStyle(color = accent)) { append(name); if (original != null) append(": ") }
-                if (original != null) append(original.quote())
+                withStyle(SpanStyle(color = accent)) { append(name); if (fragment.isNotBlank()) append(": ") }
+                append(fragment)
             }
-            TGInlineLabel(store, label, original?.emoji.orEmpty(), style = theme.small(0.82f, textColor),
+            TGInlineLabel(store, label, quotedEmoji.map { it.copy(at = it.at + name.length + 2) },
+                style = theme.small(0.82f, textColor),
                 maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
         }
     }
@@ -677,13 +687,15 @@ internal fun TGLinkPreviewCard(
                     // decoded the photo again, and the card grew when it arrived.
                     // 5.1: its box is reserved before the photo comes (the card grew under the reader when it did),
                     // and it is decoded at the size it is drawn. Only a photo that cannot come gives its room back.
-                    val decodeSide = tgPreviewSide(268.dp)
+                    val compact = message.previewSize == "small"
+                    val side = if (compact) 72.dp else if (message.previewSize == "large") 332.dp else 268.dp
+                    val decodeSide = tgPreviewSide(side)
                     var missing by remember { mutableStateOf(false) }
                     val photo by produceState(mediaCache.get(url)) {
                         if (value == null) value = fetchImage(url, decodeSide, fit = true)?.also { mediaCache.keep(url, it) }
                         if (value == null) missing = true
                     }
-                    if (!missing) Box(Modifier.widthIn(max = 268.dp).fillMaxWidth().aspectRatio(16f / 9f)
+                    if (!missing) Box(Modifier.widthIn(max = side).fillMaxWidth().aspectRatio(if (compact) 1f else 16f / 9f)
                         .clip(RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
                         photo?.let { Image(it, null, modifier = Modifier.matchParentSize(), contentScale = ContentScale.Fit) }
                     }

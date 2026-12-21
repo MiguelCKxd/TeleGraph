@@ -169,6 +169,18 @@ public final class TGClient: @unchecked Sendable {
         return request
     }
 
+    /// Losing a response does not imply the server skipped the operation.
+    /// A second poll jump can miss the final poll and a repeated upload can
+    /// create a second tone. Apply this regardless of the account transport.
+    static func canReplay(_ method: String, accountBound: Bool) -> Bool {
+        let oneShot = ["system_window", "window_send", "send", "send_files"]
+        guard method != "tone_change", method != "poll_votes", method != "telegram_panel", method != "mentions",
+              method != "sticker_create", method != "mini_app_open", method != "mini_app_session",
+              method != "ai_write", method != "ai_tone", method != "news_update", method != "news_action",
+              !accountBound || !oneShot.contains(method) else { return false }
+        return true
+    }
+
     /// POST /api/<method>. Retries while the local server comes back, like the web interface did.
     public func call(_ method: String, _ params: [String: JSONValue]) async throws -> JSONValue {
         let body = try JSONEncoder().encode(JSONValue.object(params))
@@ -190,12 +202,9 @@ public final class TGClient: @unchecked Sendable {
                 return answer["result"] ?? .null
             } catch let error as URLError {
                 if error.code == .cancelled || Task.isCancelled { throw CancellationError() }
-                // A window may have opened or its message reached the outbox before the reply was lost.
-                let oneShot = ["system_window", "window_send", "send", "send_files"]
-                // A lost response must never launch a second session or resend the bot's data.
-                guard method != "sticker_create", method != "mini_app_open", method != "mini_app_session",
-                      method != "ai_write", method != "ai_tone", method != "news_update", method != "news_action",
-                      windowAccount == nil || !oneShot.contains(method), attempt < 6 else { throw TGClientError.reconnecting }
+                guard Self.canReplay(method, accountBound: windowAccount != nil), attempt < 6 else {
+                    throw TGClientError.reconnecting
+                }
                 attempt += 1
                 try await Task.sleep(nanoseconds: UInt64(400_000_000 * attempt))
             }

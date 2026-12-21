@@ -146,7 +146,8 @@ internal fun rememberStickerPicture(url: String, onFailure: () -> Unit = {}): Im
 /** A sticker's or custom emoji's picture (/sticker, the still one); its emoji while it comes or if it cannot. */
 @Composable
 internal fun TGStickerImage(store: TGStore, id: String, emoji: String, side: Dp, modifier: Modifier = Modifier,
-                            client: TGClient = store.client, label: String? = null) {
+                            client: TGClient = store.client, label: String? = null,
+                            tint: androidx.compose.ui.graphics.Color? = null) {
     val owner = client.windowAccount ?: store.state.value.account
     val url = remember(client, LocalTGResourceKey.current, owner, id) {
         (owner?.let(client::forAccount) ?: client).resource("/sticker", mapOf("id" to id))
@@ -158,7 +159,7 @@ internal fun TGStickerImage(store: TGStore, id: String, emoji: String, side: Dp,
     val moving = rememberHasFrame(frame)
     val size = with(LocalDensity.current) { (side * 0.6f).toSp() }
     Box(modifier.size(side).semantics { contentDescription = label ?: emoji }, contentAlignment = Alignment.Center) {
-        (if (moving || still != null) Box(Modifier.matchParentSize().tgStickerFrame(frame, still)) else null)
+        (if (moving || still != null) Box(Modifier.matchParentSize().tgStickerFrame(frame, still, tint)) else null)
             ?: label?.let { Text(it, style = LocalTGTheme.current.small(0.9f, LocalTGTheme.current.muted)) }
             ?: Text(emoji.ifEmpty { "◆" }, fontSize = size, modifier = Modifier.alpha(if (failed.value) 1f else 0.35f))
     }
@@ -347,6 +348,10 @@ internal fun TGStickerSheet(
     }
     val state by picker.state.collectAsState()
     var expanded by remember { mutableStateOf(false) }
+    val gifRevision by store.gifRevision.collectAsState()
+    LaunchedEffect(gifRevision) {
+        if (state.gifs && picker.current()) picker.runSearch(false)
+    }
     LaunchedEffect(Unit) { picker.start() }
     DisposableEffect(Unit) { onDispose { picker.stop() } }
     val chosen = tool.reactTo?.let { store.conversation.state.value.message(it)?.reactions }
@@ -385,7 +390,13 @@ internal fun TGStickerSheet(
             else -> choose { run { store.conversation.sendSticker(id) } }
         }
     }
-    val hold: ((TGStickerDoc) -> Unit)? = if (only || state.gifs) null else { doc ->
+    val hold: ((TGStickerDoc) -> Unit)? = if (only) null else if (state.gifs) { doc ->
+        val peer = store.conversation.state.value.peer
+        if (picker.current() && peer != null && doc.docId != null && store.chats.state.value.chat(peer)?.kind != "secret") {
+            val topic = store.conversation.state.value.topic?.id
+            store.openPanel("gif", peer, topic, org.json.JSONObject().put("document_id", doc.docId))
+        }
+    } else { doc ->
         doc.docId?.let { id ->
             picker.stop()
             val custom = state.custom

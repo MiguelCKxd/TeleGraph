@@ -43,16 +43,21 @@ data class TGWallpaperOptions(
     val intensity: Int? = null,
     val motion: Boolean? = null,
     val blur: Boolean? = null,
+    val dimming: Int? = null,
+    val patternColors: List<String> = emptyList(),
 ) {
     companion object {
         fun from(value: Any?): TGWallpaperOptions {
             val item = value as? JSONObject ?: return TGWallpaperOptions()
             val colors = item.optJSONArray("colors")
+            val ink = item.optJSONArray("pattern_colors")
             fun number(key: String) = if (item.has(key) && !item.isNull(key)) item.optInt(key) else null
             fun flag(key: String) = if (item.has(key) && !item.isNull(key)) item.optBoolean(key) else null
             return TGWallpaperOptions(
                 colors = (0 until (colors?.length() ?: 0)).map { colors!!.optString(it) }.filter { TG_COLOR.matches(it) },
-                rotation = number("rotation"), intensity = number("intensity"), motion = flag("motion"), blur = flag("blur"))
+                rotation = number("rotation"), intensity = number("intensity"), motion = flag("motion"), blur = flag("blur"),
+                dimming = number("dimming")?.coerceIn(0, 100),
+                patternColors = (0 until minOf(4, ink?.length() ?: 0)).map { ink!!.optString(it) }.filter(TG_COLOR::matches))
         }
     }
 }
@@ -95,6 +100,7 @@ data class TGGalleryWallpaper(
     val rotation: Int? = null,
     /** 4.1: made for dark mode (Telegram's own dark ones and those of its themes' night versions). */
     val dark: Boolean = false,
+    val dimming: Int? = null,
 ) {
     companion object {
         fun list(value: Any?): List<TGGalleryWallpaper> {
@@ -108,7 +114,7 @@ data class TGGalleryWallpaper(
                     colors = (0 until (colors?.length() ?: 0)).map { colors!!.optString(it) }.filter { TG_COLOR.matches(it) },
                     hasFile = item.optBoolean("has_file"), pattern = item.optBoolean("pattern"), motion = item.optBoolean("motion"),
                     blur = item.optBoolean("blur"), intensity = number("intensity"), rotation = number("rotation"),
-                    dark = item.optBoolean("dark"))
+                    dark = item.optBoolean("dark"), dimming = number("dimming")?.coerceIn(0, 100))
             }
         }
     }
@@ -120,6 +126,8 @@ data class TGChatPalette(
     val colors: List<String>, val file: String?, val motion: Boolean,
     val animated: Boolean, val pattern: String, val intensity: Int, val rotation: Int,
     val name: String, val creator: Boolean, val link: String,
+    val photo: String = "", val blur: Boolean = false,
+    val incomingColors: List<String> = emptyList(), val accentColors: List<String> = emptyList(),
 ) {
     companion object {
         fun from(item: JSONObject?, theme: String): TGChatPalette? {
@@ -134,7 +142,9 @@ data class TGChatPalette(
                 colors("colors"), item.optString("file").takeIf(TG_WALLPAPER_FILE::matches), item.optBoolean("motion"),
                 item.optBoolean("animated"), (item.opt("pattern") as? String).orEmpty(),
                 item.optInt("intensity", 50).coerceIn(-100, 100), item.optInt("rotation").mod(360),
-                (item.opt("name") as? String).orEmpty(), item.optBoolean("creator"), item.themeLink())
+                (item.opt("name") as? String).orEmpty(), item.optBoolean("creator"), item.themeLink(),
+                (item.opt("photo") as? String).orEmpty(), item.optBoolean("blur"),
+                colors("incoming_colors"), colors("accent_colors"))
         }
     }
 }
@@ -234,12 +244,14 @@ data class TGWallpaperEditor(
     val problem: String? = null,
     /** 5.1: the last preview could not be drawn. The sheet showed a spinner for ever; now it offers to try again. */
     val previewFailed: Boolean = false,
+    val dimming: Int? = null,
+    val patternColors: List<String> = emptyList(),
 ) {
     /** The colours are chosen for a fill, a pattern, and a Telegram background that has them. */
     val editableColors: Boolean get() = source == "fill" || record?.pattern == true || record?.colors?.isNotEmpty() == true
     val pattern: Boolean get() = record?.pattern == true
     /** Blur is for pictures: not for a fill nor a pattern. */
-    val blurs: Boolean get() = !(source == "fill" || pattern)
+    val blurs: Boolean get() = source == "image" || record?.let { it.hasFile && !it.pattern } == true
     /** Phase 3p: what «Restablecer» gives back: the Telegram background's colours, or the app's green. */
     val ownColors: List<String> get() = record?.colors.orEmpty().take(4).ifEmpty { listOf(TG_DEFAULT_WALLPAPER) }
     val ownColorsShown: Boolean get() = colors.map { it.lowercase() } == ownColors.map { it.lowercase() }
@@ -263,7 +275,11 @@ data class TGWallpaperEditor(
             put("colors", JSONArray(colors))
             put("rotation", rotation)
         }
-        if (pattern) put("intensity", intensity)
+        if (pattern) {
+            put("intensity", intensity)
+            if (patternColors.isNotEmpty()) put("pattern_colors", JSONArray(patternColors.take(4)))
+        }
+        if (blurs && dimming != null) put("dimming", dimming.coerceIn(0, 100))
     }
 
     companion object {
@@ -275,7 +291,10 @@ data class TGWallpaperEditor(
             val editor = TGWallpaperEditor(chat = chat, source = source, key = key, record = record, colors = colors,
                 rotation = ((options.rotation ?: record?.rotation ?: 0) / 45 * 45).mod(360),
                 intensity = (options.intensity ?: record?.intensity ?: 50).coerceIn(-100, 100),
-                motion = options.motion ?: record?.motion ?: false, blur = options.blur ?: record?.blur ?: false)
+                motion = options.motion ?: record?.motion ?: false, blur = options.blur ?: record?.blur ?: false,
+                patternColors = options.patternColors.takeIf { record?.pattern == true }.orEmpty(),
+                dimming = options.dimming ?: record?.dimming ?: if (record?.hasFile == true && !record.pattern)
+                    record.intensity?.coerceIn(0, 100) else null)
             return editor.copy(sync = current?.sync?.takeIf { it in editor.syncChoices }.orEmpty())
         }
     }
@@ -286,22 +305,33 @@ data class TGThemeDraft(
     val id: String, val name: String, val dark: Boolean, val colors: List<String>, val rotation: Int,
     val pattern: String, val intensity: Int, val accent: String, val outbox: String,
     val incoming: String, val outgoing: List<String>, val animated: Boolean, val sourceId: String,
+    val photo: String = "", val motion: Boolean = false, val blur: Boolean = false,
+    val incomingColors: List<String> = emptyList(), val accentColors: List<String> = emptyList(),
 ) {
     fun settings() = JSONObject().put("colors", JSONArray(colors)).put("rotation", rotation)
-        .put("pattern", pattern).put("intensity", intensity).put("accent", accent).put("outbox", outbox)
+        .put("pattern", if (photo.isEmpty()) pattern else "").put("photo", photo)
+        .put("motion", motion && (pattern.isNotEmpty() || photo.isNotEmpty())).put("blur", photo.isNotEmpty() && blur)
+        .put("intensity", intensity.coerceIn(if (photo.isEmpty()) -100 else 0, 100))
+        .put("accent", accentColors.firstOrNull() ?: accent).put("outbox", outbox)
+        .put("incoming_colors", JSONArray(incomingColors)).put("accent_colors", JSONArray(accentColors))
         .put("outgoing", JSONArray(outgoing)).put("animated", animated && outgoing.size > 1).put("source_id", sourceId)
 
     fun keepsBackground(source: TGChatTheme?): Boolean {
         if (source?.palette(dark) == null) return false
         val original = start(source, dark, edit = true)
         return colors == original.colors && rotation == original.rotation &&
-            pattern.substringBefore("-d") == original.pattern && intensity == original.intensity
+            pattern == original.pattern && photo == original.photo && intensity == original.intensity &&
+            motion == original.motion && blur == original.blur
     }
 
     /** The gallery may use a "-dN" suffix to disambiguate night versions of the same wallpaper. */
     fun matchingPattern(patterns: List<TGGalleryWallpaper>): TGGalleryWallpaper? {
-        if (pattern.isEmpty()) return null
-        return patterns.firstOrNull { it.id == pattern } ?: patterns.firstOrNull { it.id.substringBefore("-d") == pattern }
+        val selected = photo.ifBlank { pattern }
+        if (selected.isEmpty()) return null
+        val matching = patterns.filter { it.pattern == photo.isEmpty() && (it.pattern || it.hasFile) }
+        return matching.firstOrNull { it.id == selected }
+            ?: matching.firstOrNull { it.dark == dark && it.id.substringBefore("-d") == selected }
+            ?: matching.firstOrNull { it.id.substringBefore("-d") == selected }
     }
 
     companion object {
@@ -316,7 +346,9 @@ data class TGThemeDraft(
                 palette?.rotation ?: 0, palette?.pattern.orEmpty(), palette?.intensity ?: 50, accent, palette?.outbox ?: accent,
                 source?.palette(dark)?.incoming ?: if (dark) "#182533" else "#ffffff",
                 palette?.outgoing.orEmpty().ifEmpty { listOf(if (dark) "#2b5278" else "#effdde") },
-                palette?.animated == true, if (own == null) source?.id.orEmpty() else "")
+                palette?.animated == true, if (own == null) source?.id.orEmpty() else "",
+                palette?.photo.orEmpty(), palette?.motion == true, palette?.blur == true,
+                palette?.incomingColors.orEmpty(), palette?.accentColors.orEmpty())
         }
     }
 }
@@ -368,6 +400,7 @@ data class TGPattern(
     val white: Boolean,
     val opacity: Float,
     val shapes: List<TGPatternShape>,
+    val patternColors: List<Long> = emptyList(),
 ) {
     companion object {
         private val NUMBER = Regex("[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?")
@@ -443,7 +476,9 @@ data class TGPattern(
                 .orEmpty().ifEmpty { listOf(0xd6e2d1L) }
             val rotation = Regex("rotate\\(\\s*([-+0-9.eE]+)").find(gradient?.getAttribute("gradientTransform").orEmpty())
                 ?.groupValues?.get(1)?.toFloatOrNull() ?: 0f
-            val group = children(root).firstOrNull { name(it) == "g" } ?: return null
+            val mask = children(root).filter { name(it) == "defs" }.flatMap(::children)
+                .firstOrNull { name(it) == "mask" && it.getAttribute("id") == "silhouette" }
+            val group = children(mask ?: root).firstOrNull { name(it) == "g" } ?: return null
             val shapes = ArrayList<TGPatternShape>()
             fun walk(element: org.w3c.dom.Element, outer: List<Float>) {
                 if (shapes.size >= 20_000) return
@@ -464,7 +499,9 @@ data class TGPattern(
             walk(group, IDENTITY)
             if (shapes.isEmpty()) return null
             return TGPattern(box, colors, rotation, white = group.getAttribute("fill") == "white",
-                opacity = group.getAttribute("opacity").toFloatOrNull()?.coerceIn(0f, 1f) ?: 0.5f, shapes = shapes)
+                opacity = group.getAttribute("opacity").toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f,
+                shapes = shapes, patternColors = root.getAttribute("data-pattern-colors").take(32).split(',')
+                    .filter(TG_COLOR::matches).take(4).map { it.drop(1).toLong(16) })
         }
     }
 }
@@ -763,10 +800,25 @@ class TGWallpapers(private val store: TGStore) {
         }
     }
 
-    suspend fun themePatterns(): List<TGGalleryWallpaper> {
+    suspend fun themeBackgrounds(): List<TGGalleryWallpaper> {
         val owner = account ?: return emptyList()
         if (!current(owner)) return emptyList()
-        return gallery(owner).orEmpty().filter { it.pattern }
+        return gallery(owner).orEmpty().filter { it.pattern || it.hasFile }
+    }
+
+    /** Preview uses the same Telegram photo, blur and dimming renderer as the applied theme. */
+    suspend fun themePhoto(id: String, dimming: Int, blur: Boolean): String? {
+        val owner = account ?: return null
+        if (!current(owner) || id.isBlank()) return null
+        return try {
+            val settings = JSONObject().put("dimming", dimming.coerceIn(0, 100)).put("blur", blur)
+            val result = api.applyChatWallpaper(account = owner, target = "all", source = "gallery", catalogId = id,
+                options = settings, preview = true) as? JSONObject
+            result?.optString("file")?.takeIf { current(owner) && TG_WALLPAPER_FILE.matches(it) }
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            null
+        }
     }
 
     /** One black-on-white mask per selected pattern. All subsequent tint, opacity and angle changes are local. */
@@ -906,7 +958,7 @@ class TGWallpapers(private val store: TGStore) {
     suspend fun applyEditor(): Boolean {
         val owner = account ?: return false
         val editor = mutable.value.editor ?: return false
-        if (editor.busy || !current(owner)) return false
+        if (editor.busy || editor.sync !in editor.syncChoices || !current(owner)) return false
         previewing?.cancel()
         mutable.update { it.copy(editor = editor.copy(busy = true, problem = null)) }
         return try {

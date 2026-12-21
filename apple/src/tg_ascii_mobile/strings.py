@@ -660,6 +660,8 @@ def install():
         for catalogue in CATALOGUES.values():
             if 'Encuestas' in catalogue and 'Polls' not in catalogue:
                 (catalogue.maps[-1] if isinstance(catalogue, ChainMap) else catalogue)['Polls'] = catalogue['Encuestas']
+    # The profile tab is a noun. Punctuation-insensitive matching would pick the 'Saved.' toast.
+    i18n.TRANSLATIONS['Saved'] = 'Saved'
     index = {}
     for english, spanish in CATALOGUES.get('es', {}).items():
         index.setdefault(_norm(spanish), english)
@@ -749,4 +751,12 @@ def install():
     translations_mobile_521.install(CATALOGUES)
     from . import translations_mobile_53
     translations_mobile_53.install(CATALOGUES)
+    from . import translations_mobile_531
+    translations_mobile_531.install(CATALOGUES)
+    from . import translations_cloud_531
+    translations_cloud_531.install(CATALOGUES)
+    from tg_ascii import translations_tools_531
+    translations_tools_531.install(CATALOGUES)
+    # The mobile entry opens the group's moderation controls.
+    CATALOGUES['fil']['Moderation'] = 'Pangangasiwa sa grupo'
     _installed = True

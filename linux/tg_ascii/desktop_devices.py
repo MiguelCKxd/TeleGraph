@@ -51,6 +51,8 @@ def open_devices(app):
         for child in body.winfo_children():
             child.destroy()
         sessions = data['sessions']
+        from .desktop_cloud import direct_button
+        direct_button(body, app, 'privacy', valid=current).pack(fill='x', pady=4)
         mine = [item for item in sessions if item['current']]
         others = [item for item in sessions if not item['current']]
         for heading, items in ((tr('This device'), mine), (tr('Other sessions'), others)):

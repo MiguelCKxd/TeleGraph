@@ -63,7 +63,8 @@ def watch_relative_date(app, argument):
 
 def code_copy(app, message, text):
     latest = next((row for row in app.messages if row.id == message.id), None)
-    if not latest or latest.protected or latest.edited_at != message.edited_at: return
+    from .desktop_composition import blocked
+    if not latest or blocked(app, latest) or latest.edited_at != message.edited_at: return
     app.root.clipboard_clear()
     app.root.clipboard_append(text)
     app.status.set(tr('Copied.'))
@@ -155,7 +156,10 @@ def message_signature(message, app=None):
             message.keyboard_applicable, getattr(message, 'comments_count', None),
             getattr(message, 'edited_at', None),getattr(message,'protected',False),
             getattr(message,'ttl_period',0),getattr(message.media,'ttl_seconds',0),
-            getattr(message,'forward_from',''),
+            getattr(message,'forward_from',''), getattr(message,'effect_id',''), getattr(message,'effect_emoji',''),
+            getattr(message,'via_username',''), getattr(message,'member_tag',''), getattr(message,'quote_text',''),
+            id(getattr(message,'webpage',None)), getattr(message,'preview_size','auto'),
+            getattr(message,'caption_above',False), getattr(message,'quote_peer',None), getattr(message,'quote_offset',0),
             int(time.time()//60) if any(getattr(entity, 'relative', False) for entity in message.entities) else None)
 
 
@@ -198,6 +202,31 @@ def time_and_status(clock,message):
     if not message.outgoing:return clock
     if getattr(message,'pending',False):return clock+' 🕓'
     return clock+(' ✓✓' if message.read else ' ✓')
+
+
+def _draw_preview(self, preview, x, y, bw, small, c, tag):
+    text, url = preview
+    item = canvas_text(self, x+14, y, text=text, anchor='nw', width=max(40,bw-28),
+                       font=small, fill=c['muted'], tags=tag)
+    self.interactive(item, lambda: self.app.open_link(url))
+    return self.bbox(item)[3] + 8
+
+
+def _draw_media(self, m, x, y, bw, epoch, body, c, tag):
+    from .message_media import media_bounds, effect_trigger
+    from .preferences import shows_preview
+    if m.media_kind in ('image','sticker','video') and shows_preview(self.app.preferences.values,m.media_kind):
+        bounds=media_bounds(m,bw-4,True)
+        item=self.create_text(x+2,y+2,text=tr('Loading...'),anchor='nw',font=body,fill=c['text'],tags=tag)
+        play=effect_trigger(self.app,self,item,m,canvas=True) if m.media_kind=='sticker' else None
+        self.interactive(item,play or (lambda msg=m:self.app.open_image_message(msg)))
+        self.app.canvas_media(self,item,m,epoch,bounds)
+        y+=bounds[1]+4
+    else:
+        label = (tr('Join') + ' · ' if not getattr(m.media, 'missed', False) else '') + tr('Conference call') if m.media_kind == 'conference' else m.filename or tr('Attachment')
+        item=canvas_text(self,x+14,y,text=label,anchor='nw',font=body,fill=c['text'],tags=tag)
+        self.interactive(item,lambda msg=m:self.app.view_message_media(msg)); y+=26
+    return y
 
 
 class BubbleView(tk.Canvas):
@@ -403,6 +432,7 @@ class BubbleView(tk.Canvas):
                 linear = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4 for v in rgb]
                 ink = '#000000' if sum(a*b for a, b in zip(linear, (.2126,.7152,.0722))) > .179 else '#ffffff'
                 bubble_palettes[outgoing] = dict(c, text=ink, muted=ink, strong=ink, selected=color, panel=color)
+        from .desktop_saved import tag_titles
         for m,day_header,(first,last) in zip(messages,headers,runs):
             author_gutter=0 if m.outgoing else gutter
             c = base_palette
@@ -410,13 +440,15 @@ class BubbleView(tk.Canvas):
             content=animated_content(self.app,content)
             from .expandable_text import presentation as quote_presentation, toggle, control_label
             content,quote_controls=quote_presentation(self.app,content)
-            original=(by_id.get(m.reply_to_id) or self.app.reply_cache.get((self.app.ui_account,self.app.active,m.reply_to_id))) if m.reply_to_id else None
+            from .desktop_composition import author, open_quote, original as reply_source
+            original=reply_source(self.app, m, by_id)
             accent=self.app.message_accent(m)
             quote_accent=self.app.message_accent(original) if original else accent
             selected=getattr(self.app,'message_selected',lambda _:False)(m.id)
+            labels = tag_titles(self.app, m)
             signature=(message_signature(m, self.app),message_signature(content, self.app),translation_key,translation_label,
                        message_signature(original, self.app),tuple(accent),tuple(quote_accent),selected,quote_controls,day_header,
-                       authors,first,last)
+                       authors,first,last,labels)
             node=self._nodes.get(m.id)
             if node is not None and node['signature']==signature:
                 delta=y-node['start']
@@ -429,7 +461,7 @@ class BubbleView(tk.Canvas):
             large=large_emoji(content) if values.get('large_emoji', True) and not values.get('ascii_text') else None
             bare=bool(large or m.media_kind=='sticker' and not plain)
             m_time = message_time(m, getattr(self.app, 'preferences', None) and self.app.preferences.values)
-            measured=max([measure_body(part) for part in plain.splitlines()]+[measure_small(m.sender),measure_small(m_time+' ✓✓'),90])+28
+            measured=max([measure_body(part) for part in plain.splitlines()]+[measure_small(author(m)),measure_small(m_time+' ✓✓'),90])+28
             if use_bubbles and plain.strip():
                 # Room for the time and ticks after the last line, as in Telegram.
                 measured=max(measured,measure_body(plain.splitlines()[-1])+measure_small(time_and_status(m_time,m))+46)
@@ -438,6 +470,12 @@ class BubbleView(tk.Canvas):
             if m.media:
                 proposed=media_bounds(m,max_width-author_gutter-4,False)[0]+4 if m.media_kind in ('image','video','sticker') else 280
                 measured=max(measured,proposed)
+            if labels:
+                measured=max(measured,max(measure_small(label) for label in labels.values())+56)
+            from .desktop_composition import web_preview
+            from .advanced_features import feature_enabled
+            preview = web_preview(m) if getattr(m,'webpage',None) and feature_enabled(self.app,'links') else None
+            if preview: measured=max(measured,320)
             if m.reply_to_id: measured=max(measured,260)
             if getattr(m,'forward_from',''):
                 measured=max(measured,measure_small(tr('Forwarded from {name}').format(name=self.app.text_display(m.forward_from,True)))+28)
@@ -456,8 +494,8 @@ class BubbleView(tk.Canvas):
                 c = bubble_palettes[m.outgoing]
                 accent = quote_accent = [c['text']]
             marker=('☑ ' if selected else '☐ ') if getattr(self.app,'selection_kind',None)=='messages' else ''
-            name=self.app.text_display(m.sender,True)
-            if first or m.outgoing or marker:
+            name=self.app.text_display(author(m),True)
+            if first or m.outgoing or marker or getattr(m,'via_username','') or getattr(m,'effect_id',''):
                 sender_item=canvas_text(self,x+14,y+10,text=marker+name,anchor='nw',font=small,width=max(30,bw-28),fill=accent[0],tags=(tag,'sender_profile'))
                 y=max(y+31,self.bbox(sender_item)[3]+10)
             else:
@@ -473,13 +511,20 @@ class BubbleView(tk.Canvas):
                 quote_y=y
                 from .rich_preview import draw_line
                 quote=(original.raw_text if original.raw_text is not None else original.text) if original else tr('Reply to message')+f' #{m.reply_to_id}'
-                draw_line(self,self.app,quote,getattr(original,'entities',()),x+14,y,bw-60,small,quote_accent[0],tags=tag,
-                          prefix='↪ '+original.sender+' · ' if original else '↪ ',callback=lambda mid=m.reply_to_id:self.app.jump_message(mid))
+                fragment = getattr(m, 'quote_text', '')
+                draw_line(self,self.app,fragment or quote,() if fragment else getattr(original,'entities',()),x+14,y,bw-60,small,quote_accent[0],tags=tag,
+                          prefix='↪ '+original.sender+' · ' if original else '↪ ',callback=lambda row=m:open_quote(self.app,row))
                 y+=small.metrics('linespace')+12
                 for index,color in enumerate(quote_accent[:3]): self.create_rectangle(x+5+index*2,quote_y,x+7+index*2,y-4,fill=color,outline='',tags=tag)
                 if original and original.reply_icon_id:
                     icon=self.create_text(x+bw-35,quote_y,text='◇',anchor='nw',font=small,fill=quote_accent[0],tags=tag)
                     self.app.canvas_emoji(self,icon,original.reply_icon_id,epoch,22)
+            from .desktop_composition import media_first
+            if preview and m.caption_above:
+                y = _draw_preview(self, preview, x, y, bw, small, c, tag)
+            first_media = media_first(m)
+            if first_media:
+                y = _draw_media(self, m, x, y, bw, epoch, body, c, tag)
             px=x+14; left=px; right=x+bw-14
             body_size=large[0] if large else line
             message_font=(family,-body_size) if large else body
@@ -534,19 +579,10 @@ class BubbleView(tk.Canvas):
                 item=canvas_text(self,x+14,y,text=control_label(expanded),anchor='nw',font=(family,10,'underline'),fill=c['text'],tags=tag)
                 self.interactive(item,lambda ident=m.id,value=offset,scope=(self.app.ui_account,self.app.active):toggle(self.app,ident,value,scope))
                 y+=small.metrics('linespace')+8
-            if m.media:
-                from .preferences import shows_preview
-                if m.media_kind in ('image','sticker','video') and shows_preview(self.app.preferences.values,m.media_kind):
-                    bounds=media_bounds(m,bw-4,True)
-                    item=self.create_text(x+2,y+2,text=tr('Loading...'),anchor='nw',font=body,fill=c['text'],tags=tag)
-                    play=effect_trigger(self.app,self,item,m,canvas=True) if m.media_kind=='sticker' else None
-                    self.interactive(item,play or (lambda msg=m:self.app.open_image_message(msg)))
-                    self.app.canvas_media(self,item,m,epoch,bounds)
-                    y+=bounds[1]+4
-                else:
-                    label = (tr('Join') + ' · ' if not getattr(m.media, 'missed', False) else '') + tr('Conference call') if m.media_kind == 'conference' else m.filename or tr('Attachment')
-                    item=canvas_text(self,x+14,y,text=label,anchor='nw',font=body,fill=c['text'],tags=tag)
-                    self.interactive(item,lambda msg=m:self.app.view_message_media(msg)); y+=26
+            if preview and not m.caption_above:
+                y = _draw_preview(self, preview, x, y, bw, small, c, tag)
+            if m.media and not first_media:
+                y = _draw_media(self, m, x, y, bw, epoch, body, c, tag)
             if translation_key:
                 item=canvas_text(self,x+14,y,text=tr(translation_label),anchor='nw',font=(family,10,'underline'),width=max(30,bw-28),fill=c['text'],tags=tag)
                 self.interactive(item,lambda key=translation_key:toggle_original(self.app,key))
@@ -557,7 +593,11 @@ class BubbleView(tk.Canvas):
                 y+=26
             for value,count,chosen in getattr(m,'reactions',()):
                 custom=isinstance(value,int)
-                item=canvas_text(self,x+14+(18 if custom else 0),y,text=('' if custom else value)+f' {count}'+(' ✓' if chosen else ''),anchor='nw',fill=c['text'],font=small,tags=tag)
+                suffix = labels.get(str(value))
+                caption = '' if custom else value
+                caption += ' ' + suffix if suffix is not None else f' {count}'+(' ✓' if chosen else '')
+                item=canvas_text(self,x+14+(18 if custom else 0),y,text=caption,anchor='nw',
+                                 width=max(32,bw-50) if suffix is not None else 0,fill=c['text'],font=small,tags=tag)
                 self.addtag_withtag(f'reaction:{m.id}', item)
                 action=lambda msg=m,v=value:self.app.send_reaction(msg,v)
                 self.interactive(item,action)
@@ -565,7 +605,8 @@ class BubbleView(tk.Canvas):
                     icon=self.create_text(x+14,y,text='◇',anchor='nw',fill=c['text'],font=small,tags=tag)
                     self.interactive(icon,action)
                     self.app.canvas_emoji(self,icon,value,epoch,18)
-                y+=24
+                bounds = self.bbox(item) if suffix is not None else None
+                y = max(y+24, bounds[3]+4) if bounds else y+24
             stamp=time_and_status(m_time,m)
             if use_bubbles and not bare and y==after_text_y and plain.strip() and text_end_x+measure_small(stamp)+18<=x+bw-12:
                 # Telegram: time and ticks share the last text line when they fit.

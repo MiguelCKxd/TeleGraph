@@ -106,7 +106,8 @@ class AndroidPieces(unittest.TestCase):
         chat = read(ANDROID / 'TGModernChatView.kt')
         self.assertIn('if (!glassChat) top()', chat)
         self.assertIn('top = 8.dp + if (glassChat) glassTop else 0.dp', chat)
-        self.assertIn('IconButton(close, if (glassChat) Modifier.tgGlass(theme, CircleShape, backdrop) else Modifier)', chat)
+        self.assertIn('if (saved?.history == true) saved.back() else close()', chat)
+        self.assertIn('IconButton(goBack, if (glassChat) Modifier.tgGlass(theme, CircleShape, backdrop) else Modifier)', chat)
         self.assertIn('.tgGlassSource(backdrop)', chat)
 
     def test_news_opens_the_viewer(self):

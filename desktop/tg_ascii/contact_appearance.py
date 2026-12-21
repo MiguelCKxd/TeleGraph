@@ -5,7 +5,7 @@ make data available that the server did not supply.
 """
 import re
 
-SECTIONS = ('info', 'photos', 'files', 'audio', 'voice', 'links', 'gifs', 'polls', 'posts', 'gifts', 'profile_music', 'similar', 'settings')
+SECTIONS = ('info', 'photos', 'files', 'audio', 'voice', 'links', 'gifs', 'saved', 'polls', 'posts', 'gifts', 'profile_music', 'similar', 'settings')
 ACTIONS = ('message', 'call', 'video_call', 'notifications', 'edit_contact', 'share', 'add_username', 'membership', 'edit_self', 'profile_design', 'refresh', 'manage')
 DENSITIES = ('compact', 'comfortable', 'spacious')
 CONTACT_DEFAULTS = {

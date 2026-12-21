@@ -17,9 +17,16 @@ def owner_of(app):
 
 def restricted(message, app=None, peer=None):
     from .secret_chats import is_secret_peer
-    chat = next((chat for chat in getattr(app, 'chats', ()) if chat.id == peer), None)
+    owner = getattr(app, 'app', app)
+    if getattr(owner, 'ui_account', None) != getattr(app, 'ui_account', None):
+        owner = app
+    chat = getattr(owner, '_chat_by_id', {}).get(peer) or next((chat for chat in getattr(owner, 'chats', ()) if chat.id == peer), None)
+    backend = getattr(getattr(app, 'service', None), 'backend', None)
+    protected = getattr(backend, '_protected_peers', {})
     return bool(has_expiry(message) or getattr(message, 'protected', False)
                 or getattr(message, 'noforwards', False)
+                or isinstance(protected, dict) and protected.get(peer) is True
+                or getattr(chat, 'protected', False) is True
                 or getattr(getattr(chat, 'entity', None), 'noforwards', False)
                 or (isinstance(peer, int) and is_secret_peer(peer)))
 

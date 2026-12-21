@@ -227,14 +227,15 @@ internal fun standardFrame(store: TGStore, emoji: String, size: Int = 64, client
 
 /** 5.1: draws an animated frame (or [fallback] while there is none) fitted in the element. The frame is read
  *  while drawing only: read in composition, each of its 24 frames a second composed the whole message again. */
-internal fun Modifier.tgStickerFrame(frame: State<ImageBitmap?>, fallback: ImageBitmap? = null): Modifier = drawBehind {
+internal fun Modifier.tgStickerFrame(frame: State<ImageBitmap?>, fallback: ImageBitmap? = null,
+                                    tint: androidx.compose.ui.graphics.Color? = null): Modifier = drawBehind {
     val image = frame.value ?: fallback ?: return@drawBehind
     if (image.width <= 0 || image.height <= 0) return@drawBehind
     val scale = minOf(size.width / image.width, size.height / image.height)
     val width = (image.width * scale).roundToInt()
     val height = (image.height * scale).roundToInt()
     drawImage(image, dstOffset = IntOffset(((size.width - width) / 2).roundToInt(), ((size.height - height) / 2).roundToInt()),
-        dstSize = IntSize(width, height))
+        dstSize = IntSize(width, height), colorFilter = tint?.let { androidx.compose.ui.graphics.ColorFilter.tint(it) })
 }
 
 /** 5.1: whether [frame] has a picture, as a value that changes only when that does (not with every frame). */

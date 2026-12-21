@@ -103,6 +103,8 @@ public struct TGChat: Identifiable, Hashable, Sendable {
     public var muted = false
     public var archived = false
     public var forum = false
+    public var forumAsMessages = false
+    public var protected = false
     public var color: Int?
     public var peerStyle = TGPeerStyle()
     public var photo: String?
@@ -134,7 +136,13 @@ public struct TGChat: Identifiable, Hashable, Sendable {
     public var author: String?
     /// 5.1: unread @-mentions of this account and unread reactions to its messages (the «@» and «♥» badges).
     public var mentions = 0
+    public var senderID: Int64?
+    public var senderName = ""
+    public var canSendAs = false
+    public var canAdmin = false
+    public var canViewStats = false
     public var reactions = 0
+    public var pollVotes = 0
     /// 5.1: Telegram's marks after the name.
     public var botHasMainApp = false
     public var verificationIcon: String?
@@ -187,6 +195,8 @@ public struct TGChat: Identifiable, Hashable, Sendable {
         muted = value["muted"]?.bool ?? false
         archived = value["archived"]?.bool ?? false
         forum = value["forum"]?.bool ?? false
+        forumAsMessages = value["forum_as_messages"]?.bool == true
+        protected = value["protected"]?.bool == true
         color = value["color"]?.int.map { Int($0) }
         peerStyle = TGPeerStyle(value["peer_style"])
         photo = value["photo"]?.string
@@ -208,7 +218,14 @@ public struct TGChat: Identifiable, Hashable, Sendable {
         hasLink = value["has_link"]?.bool ?? false
         author = value["author"]?.string.flatMap { $0.isEmpty ? nil : $0 }
         mentions = Int(value["mentions"]?.int ?? 0)
+        if mentions < 0 { mentions = 0 }
+        senderID = value["sender_id"]?.int
+        senderName = value["sender_name"]?.string ?? ""
+        canSendAs = value["can_send_as"]?.bool == true
+        canAdmin = value["can_admin"]?.bool == true
+        canViewStats = value["can_view_stats"]?.bool == true
         reactions = Int(value["reactions"]?.int ?? 0)
+        pollVotes = max(0, Int(value["poll_votes"]?.int ?? 0))
         botHasMainApp = value["bot_has_main_app"]?.bool == true
         verificationIcon = value["bot_verification_icon"]?.string
         verified = value["verified"]?.bool ?? false
@@ -275,6 +292,7 @@ public struct TGFoundMessage: Identifiable, Hashable, Sendable {
     public let index: Int
     /// 5.1: the message itself, so its chat opens there and not at its end.
     public var message: Int64 = 0
+    public var topicID: Int64?
     public var id: String { "\(peer)-\(index)" }
 }
 
@@ -315,6 +333,19 @@ public struct TGSearchResults: Hashable, Sendable {
     public let messages: [TGFoundMessage]
     /// 5.1: Telegram could not be asked (offline, an error): said as such, not as «no results».
     public var failed = false
+    var next = ""
+    var filter = TGGlobalFilter()
+
+    /// Opaque cursors live on the current backend. A reconnect or a cache
+    /// eviction can invalidate one. Restart only on this specific response,
+    /// without looping on a rejected first page or losing the offline cursor.
+    @MainActor static func page(_ cursor: String, request: (String) async throws -> JSONValue) async
+        -> (response: JSONValue?, replace: Bool) {
+        do { return (try await request(cursor), cursor.isEmpty) }
+        catch TGClientError.core("Invalid search cursor.") where !cursor.isEmpty && !Task.isCancelled {
+            return (try? await request(""), true)
+        } catch { return (nil, cursor.isEmpty) }
+    }
 }
 
 /// A list operation is bound to the unlocked account and revision in which it was opened.
@@ -471,6 +502,9 @@ public final class TGChatList: ObservableObject {
     @Published public private(set) var query = "" { didSet { rowsRevision &+= 1; refreshSignals() } }
     /// Telegram's answer for `query` (2 letters or more), nil while it is on its way.
     @Published public private(set) var global: TGSearchResults?
+    @Published private(set) var globalFilter = TGGlobalFilter()
+    @Published private(set) var loadingGlobalPage = false
+    private var seenCursors = Set<String>()
     @Published public private(set) var searching = false
     @Published public private(set) var localPins = false { didSet { rowsRevision &+= 1 } }
 
@@ -556,6 +590,9 @@ public final class TGChatList: ObservableObject {
         actions = [:]
         query = ""
         global = nil
+        globalFilter = TGGlobalFilter()
+        seenCursors.removeAll()
+        loadingGlobalPage = false
         searching = false
         rowsMemo = [:]
         heldNews = []
@@ -869,6 +906,9 @@ public final class TGChatList: ObservableObject {
         known.status = ""
         known.out = false
         known.unread = 0
+        known.mentions = 0
+        known.reactions = 0
+        known.pollVotes = 0
         known.unreadMark = false
         known.pinned = false
         return known
@@ -876,45 +916,77 @@ public final class TGChatList: ObservableObject {
 
     // MARK: what the screen asks
 
-    /// The search field: filters the list at once and asks Telegram after a pause (2 letters or more).
+    func filterGlobal(_ filter: TGGlobalFilter) {
+        guard globalFilter != filter else { return }
+        globalFilter = filter
+        search(query)
+    }
+
+    private var needle: String { query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+
+    /// Keep the previous answer dimmed while typing. The account, session,
+    /// query, filter and cursor must all still match when a page arrives.
     public func search(_ text: String) {
         query = text
         searchTask?.cancel()
-        let needle = text.trimmingCharacters(in: .whitespaces).lowercased()
-        guard needle.count >= 2 else {
+        loadingGlobalPage = false
+        searching = false
+        guard globalFilter.accepts(needle) else {
             global = nil
-            searching = false
+            seenCursors.removeAll()
             return
         }
-        // 5.1: the answer already shown is this one again (a letter typed and taken back): nothing is under way.
-        if global?.query == needle, global?.failed == false { searching = false; return }
-        // 5.1: the previous results stay until the new ones arrive. Emptied on every letter, the whole
-        // «Search in Telegram» section vanished and came back.
-        guard let account else { searching = false; return }
-        searching = true
+        if global?.query == needle, global?.filter == globalFilter, global?.failed == false { return }
+        requestGlobalPage(first: true)
+    }
+
+    func requestGlobalPage(first: Bool = false, retry: Bool = false) {
+        guard !searching, !loadingGlobalPage, let account, current(account),
+              !store.locked, globalFilter.accepts(needle) else { return }
+        let fresh = first || (retry && global?.next.isEmpty != false)
+        let cursor = fresh ? "" : global?.next ?? ""
+        guard fresh || (!cursor.isEmpty && global?.query == needle && global?.filter == globalFilter) else { return }
+        let revision = store.revision, term = needle, filter = globalFilter
+        if fresh { searching = true } else { loadingGlobalPage = true }
         searchTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 600_000_000)
+            if fresh && !retry {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            }
             guard !Task.isCancelled, let self else { return }
-            let found: JSONValue?
-            do { found = try await self.api.searchGlobal(query: .string(needle)) } catch { found = nil }
-            guard !Task.isCancelled, self.current(account),
-                  self.query.trimmingCharacters(in: .whitespaces).lowercased() == needle else { return }
-            guard let found, found.object != nil else {
-                self.searching = false
-                self.global = TGSearchResults(query: needle, chats: [], messages: [], failed: true)
+            defer { if !Task.isCancelled { self.searching = false; self.loadingGlobalPage = false } }
+            let (found, replace) = await TGSearchResults.page(cursor) { offset in
+                guard !Task.isCancelled, self.current(account), !self.store.locked, self.store.revision == revision,
+                      self.needle == term, self.globalFilter == filter else { throw CancellationError() }
+                return try await self.api.bound(to: account).globalPage(account: .string(account), query: .string(term),
+                    offset: .string(offset), kind: .string(filter.kind), scope: .string(filter.scope),
+                    minDate: .number(Double(filter.minDate)), maxDate: .number(Double(filter.maxDate)), archived: .bool(filter.archived))
+            }
+            guard !Task.isCancelled, self.current(account), !self.store.locked, self.store.revision == revision,
+                  self.needle == term, self.globalFilter == filter else { return }
+            guard let found, let rows = found["messages"]?.array else {
+                if fresh { self.global = TGSearchResults(query: term, chats: [], messages: [], failed: true, filter: filter) }
+                else {
+                    if replace { self.global?.next = "" }
+                    self.global?.failed = true
+                }
                 return
             }
-            let messages = (found["messages"]?.array ?? []).enumerated().compactMap { index, item -> TGFoundMessage? in
-                guard let peer = item["peer"]?.int else { return nil }
-                guard let message = TGMessage(item["message"]) else { return nil }
-                return TGFoundMessage(peer: peer, name: item["name"]?.string ?? "", text: message.body,
-                                      date: message.date, emoji: message.emoji, index: index, message: message.id)
+            if replace { self.seenCursors.removeAll() } else { self.seenCursors.insert(cursor) }
+            var messages = replace ? [] : self.global?.messages ?? []
+            var ids = Set(messages.map { [$0.peer, $0.message] })
+            for item in rows {
+                guard let peer = item["peer"]?.int, let message = TGMessage(item["message"]),
+                      ids.insert([peer, message.id]).inserted else { continue }
+                let preview = message.body.isEmpty ? message.sharedTitle : message.body
+                messages.append(TGFoundMessage(peer: peer, name: item["name"]?.string ?? "", text: preview,
+                    date: message.date, emoji: message.emoji, index: messages.count, message: message.id, topicID: message.topicID))
             }
-            self.searching = false
-            // 5.1: each chat once.
-            var seen = Set<Int64>()
-            let chats = TGChat.list(found["chats"]).filter { seen.insert($0.id).inserted }
-            self.global = TGSearchResults(query: needle, chats: chats, messages: messages)
+            var chats = replace ? [] : self.global?.chats ?? []
+            var seen = Set(chats.map(\.id))
+            chats += TGChat.list(found["chats"]).filter { seen.insert($0.id).inserted }
+            let next = found["next"]?.string ?? ""
+            self.global = TGSearchResults(query: term, chats: chats, messages: messages,
+                                          next: self.seenCursors.contains(next) ? "" : next, filter: filter)
         }
     }
 
@@ -939,6 +1011,10 @@ public final class TGChatList: ObservableObject {
         }
     }
 
+    func forumMode(_ unified: Bool, for peer: Int64) {
+        patch(peer) { $0.forumAsMessages = unified }
+    }
+
     private func patch(_ peer: Int64, _ change: (inout TGChat) -> Void) {
         if let index = chats.firstIndex(where: { $0.id == peer }) { change(&chats[index]) }
         if let index = archived?.firstIndex(where: { $0.id == peer }) { change(&archived![index]) }
@@ -948,6 +1024,21 @@ public final class TGChatList: ObservableObject {
 
     func reactionCount(_ count: Int, for peer: Int64) {
         if chat(peer)?.reactions != count { patch(peer) { $0.reactions = count } }
+    }
+
+    func sender(_ id: Int64?, name: String, for peer: Int64) {
+        patch(peer) {
+            $0.senderID = id
+            $0.senderName = name
+        }
+    }
+
+    func mentionCount(_ count: Int, for peer: Int64) {
+        if chat(peer)?.mentions != count { patch(peer) { $0.mentions = count } }
+    }
+
+    func pollVoteCount(_ count: Int, for peer: Int64) {
+        if chat(peer)?.pollVotes != count { patch(peer) { $0.pollVotes = count } }
     }
 
     public func markRead(_ chat: TGChat) async {

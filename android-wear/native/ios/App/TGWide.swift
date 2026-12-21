@@ -105,6 +105,10 @@ extension EnvironmentValues {
     /// 5.1: side by side, the chat open beside the list: its row stays marked, as in Telegram for iPad and Mac.
     @Entry var tgComposerFocus: TGComposerFocus? = nil
     @Entry var tgOpenChat: Int64? = nil
+    /// nil outside the home stacks. Each stack keeps its underlying chat
+    /// alive until its profile actually pops, including a cancelled back swipe.
+    @Entry var tgChatProfileIDs: Set<Int64>? = nil
+    @Entry var tgChatProfileSpace: Namespace.ID? = nil
     /// 5.1: ⌘F with a keyboard: the chat list's search takes the focus each time this changes.
     @Entry var tgSearchRequest = TGListRequest()
     /// 5.1: «Chats» touched again while it is shown: the list goes back to its top, as every iOS tab bar does.
@@ -182,6 +186,7 @@ final class TGHomeRouter: ObservableObject {
     func go(_ route: TGRoute, fromMain: Bool = false) {
         guard wide else { path.append(route); return }
         if !Self.beside(route) { side.append(route) }
+        else if case .profile(_, true) = route { main.append(route) }
         else if fromMain { main.append(route) }
         else if main != [route] { replaceMain(route) }
     }
@@ -346,6 +351,7 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
     /// 4.0.1: the chat whose card was opened from a row marked with `tgHeroSource`.
     @State private var heroFrom: Int64?
     @Namespace private var heroSpace
+    @Namespace private var chatProfileSpace
 
     init(store: TGStore, router: TGHomeRouter, modern: Bool, tabs: [TGTab] = [], unread: Int = 0, barHidden: Bool = false,
          compose: @escaping () -> Void = {}, @ViewBuilder list: @escaping () -> List,
@@ -398,7 +404,7 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
             ForEach(kept, id: \.self) { tab in tabStack(tab) }
         }
         .environment(\.tgHero, hero)
-        .environment(\.tgNavigate) { router.go($0) }
+        .tgNavigation(router)
         .environment(\.tgOpenChat, openChat)
         .overlay { floating().padding(.bottom, showsBar ? barHeight : 0).animation(theme.spring, value: showsBar) }
         .overlay(alignment: .bottom) {
@@ -421,7 +427,9 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
     }
 
     @ViewBuilder private func screen(_ route: TGRoute) -> some View {
-        if case .profile(let chat) = route, let hero, heroFrom == chat.id {
+        if case .profile(let chat, true) = route, modern {
+            destination(route).tgZoom(chat.id, in: chatProfileSpace, !theme.reduceMotion).modifier(TGLeavingStopsTouches())
+        } else if case .profile(let chat, _) = route, let hero, heroFrom == chat.id {
             destination(route).tgZoom(chat.id, in: hero.space, true).modifier(TGLeavingStopsTouches())
         } else {
             destination(route)
@@ -497,7 +505,7 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
                 }
         }
         .environment(\.tgHero, wide ? nil : hero)
-        .environment(\.tgNavigate) { router.go($0) }
+        .tgNavigation(router)
         // 5.1: the open chat's row stays marked here too, as in the column without the system's bar.
         .environment(\.tgOpenChat, wide ? openChat : nil)
         .overlay { if tab == .chats { floating().padding(.bottom, showsBar ? barHeight : 0) } }
@@ -718,12 +726,22 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
             // As on iPhone the conversation is a destination, so the system Back button
             // dismisses the keyboard and pops exactly one screen. replaceMain still swaps
             // chats without animating a push every time a different row is selected.
-            NavigationStack(path: $router.main) {
+            // SwiftUI can write the same route list back while presenting a local
+            // profile destination. Re-publishing it invalidates both split panes.
+            NavigationStack(path: Binding(get: { router.main }, set: { value, transaction in
+                guard router.main != value else { return }
+                withTransaction(transaction) { router.main = value }
+            })) {
                 TGWidePlaceholder(store: store, modern: modern)
                     .navigationDestination(for: TGRoute.self, destination: destination)
             }
-            .environment(\.tgNavigate) { router.go($0, fromMain: true) }
+            .tgNavigation(router, detail: true)
         }
+        .environment(\.tgChatProfileSpace, router.wide ? nil : chatProfileSpace)
+        .environment(\.tgChatProfileIDs, Set((router.wide ? router.main : router.path).compactMap { route -> Int64? in
+            guard case .profile(let chat, true) = route else { return nil }
+            return chat.id
+        }))
         .environment(\.tgComposerFocus, router.composerFocus)
         .background { TGHomeKeys(store: store, router: router, tabs: tabs, compose: compose) }
         .onChange(of: router.tab, initial: true) { _, tab in
@@ -1219,7 +1237,7 @@ extension View {
     /// only its islands of glass float over them.
     @ViewBuilder
     func tgNoTopBlur(_ theme: TGTheme) -> some View {
-        if #available(iOS 26.0, *), theme.glassChat { scrollEdgeEffectHidden(true, for: .top) } else { self }
+        tgCustomEdge(theme.glassChat || theme.presentation.chatTopGradient)
     }
 
     /// A field or bar of Moderno: on `fill`, or an island of glass with «Modo transparente».

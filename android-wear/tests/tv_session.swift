@@ -92,8 +92,11 @@ extension Television {
         precondition(controller.title == "QA 2 bis", "The open chat's title follows the iPhone")
         // A remote jump crosses a full page, including duplicate text, and skips phone actions.
         controller.receiveSharedChat(SharedChat(id: 2, topic_id: nil, title: "QA 2",
-                                                messages: Array(repeating: "uno", count: 50), appearance: nil,
-                                                export_token: UUID()))
+                                                messages: Array(repeating: "uno", count: 50), pending_polls: [-1, 3, 45, 99],
+                                                appearance: nil, export_token: UUID()))
+        precondition(controller.nextSharedPoll(after: .message("uno", 3), in: "2/") == .message("uno", 45))
+        precondition(controller.nextSharedPoll(after: .message("uno", 45), in: "2/") == .message("uno", 3))
+        precondition(controller.nextSharedPoll(after: .message("uno", 0), in: "1/") == nil)
         controller.jumpToMessage(last: true, in: "2/")
         try await wait { focused() == .message("uno", 49) }
         controller.jumpToMessage(last: false, in: "2/")

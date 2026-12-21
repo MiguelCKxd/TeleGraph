@@ -174,6 +174,7 @@ struct TGSettingsScreen: View {
     var body: some View {
         let searching = !settings.query.trimmingCharacters(in: .whitespaces).isEmpty
         let sections = tgShown(settings, store)
+        let cloud = tgCloudSettings(settings, store)
         ZStack {
             theme.background.ignoresSafeArea()
             TGBackdrop(store: store)
@@ -192,10 +193,18 @@ struct TGSettingsScreen: View {
                                 TGButton(store.t("Retry"), primary: true) { Task { await settings.load() } }
                             }
                             .frame(minHeight: 120)
-                        } else if !settings.loaded || searching && sections.isEmpty {
+                        } else if !settings.loaded || searching && sections.isEmpty && cloud.isEmpty {
                             TGEmpty(text: store.t(settings.loaded ? "Sin resultados." : "Cargando..."), busy: !settings.loaded)
                                 .frame(minHeight: 120)
                         } else {
+                            if !cloud.isEmpty {
+                                VStack(spacing: 0) {
+                                    ForEach(cloud) { item in
+                                        TGCloudLink(store: store, entry: item).foregroundStyle(theme.controlStrong)
+                                    }
+                                }
+                                .padding(.horizontal, theme.emLength(0.7))
+                            }
                             ForEach(sections, id: \.1.id) { item in
                                 section(item.0, item.1)
                             }
@@ -472,6 +481,7 @@ struct TGModernSettingsScreen: View {
     var body: some View {
         let searching = !settings.query.trimmingCharacters(in: .whitespaces).isEmpty
         let sections = tgShown(settings, store)
+        let cloud = tgCloudSettings(settings, store)
         VStack(spacing: 0) {
             searchBox
             if !searching { tabs }
@@ -483,7 +493,7 @@ struct TGModernSettingsScreen: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 120)
                 Spacer(minLength: 0)
-            } else if !settings.loaded || searching && sections.isEmpty {
+            } else if !settings.loaded || searching && sections.isEmpty && cloud.isEmpty {
                 HStack(spacing: 10) {
                     if !settings.loaded { ProgressView().tint(theme.secondary) }
                     Text(store.t(settings.loaded ? "Sin resultados." : "Cargando...")).font(theme.font(.body)).foregroundStyle(theme.secondary)
@@ -492,6 +502,14 @@ struct TGModernSettingsScreen: View {
                 Spacer(minLength: 0)
             } else {
                 List {
+                    if !cloud.isEmpty {
+                        Section {
+                            ForEach(cloud) { item in
+                                TGCloudLink(store: store, entry: item)
+                            }
+                        }
+                        .listRowBackground(theme.panel)
+                    }
                     ForEach(sections, id: \.1.id) { item in
                         Section {
                             ForEach(item.1.rows) { row in
@@ -914,8 +932,9 @@ private struct TGSettingsSheetView: View {
                            then: { work in settings.then { work() } }, pick: { id in settings.statusChosen(id) },
                            pickTitle: store.t("Emoji status"))
         case .accountEditor:
-            TGAccountEditScreen(store: store, modern: modern,
-                                addAccount: { settings.then { [weak settings] in await settings?.accountAct("a:account_add") } })
+            TGAccountEditScreen(store: store, modern: modern, addAccount: { [weak settings] in
+                settings?.then { [weak settings] in await settings?.accountAct("a:account_add") }
+            })
         case .profileStyle(let field):
             TGProfileStyleScreen(store: store, modern: modern, field: field)
         case .folders:
@@ -1535,6 +1554,7 @@ private struct TGNotificationSheetView: View {
                 TGSettingItem(text: t("Channels")) { await model.kind("channels", title: t("Channels")) },
                 TGSettingItem(text: t("Exceptions")) { await model.exceptions() },
                 TGSettingItem(text: t("Reactions")) { await model.reactions() },
+                TGSettingItem(text: t("Telegram sounds")) { model.tones() },
                 TGSettingItem(text: t("Reset all notifications"), danger: true) { model.askReset() },
             ])
         case .exceptions(let chats):
@@ -1563,6 +1583,8 @@ private struct TGNotificationSheetView: View {
                 TGSettingChoices(store: store, title: choices.title, modern: modern, items: choices.items,
                                  then: model.then, cancel: model.dismiss, search: needsSearch)
             }
+        case .tones:
+            TGToneLibrary(store: store, modern: modern, close: model.dismiss)
         case .pick(let chats):
             TGSettingChoices(store: store, title: t("Add exception"), modern: modern, items: chats.map { chat in
                 TGSettingItem(text: chat.name) { await model.chat(chat.id, name: chat.name) }
@@ -1591,6 +1613,7 @@ private struct TGNotifyFormView: View {
     @State private var storiesMuted: Bool
     @State private var hideSender: Bool
     @State private var sound = ""
+    @State private var tones: [TGRingtone]?
     @State private var storiesSound = ""
 
     init(store: TGStore, model: TGNotifications, form: TGNotifyForm, modern: Bool) {
@@ -1622,9 +1645,12 @@ private struct TGNotifyFormView: View {
             TGComposeToggle(label: t("Silent"), isOn: $silent, modern: modern)
             TGComposeToggle(label: t("Mute stories"), isOn: $storiesMuted, modern: modern)
             TGComposeToggle(label: t("Hide sender"), isOn: $hideSender, modern: modern)
-            TGSettingRadio(label: t("Sound"), options: model.soundChoices(form.current.sound, form.ringtones), chosen: $sound, modern: modern)
-            TGSettingRadio(label: t("Stories") + " · " + t("Sound"), options: model.soundChoices(form.current.storiesSound, form.ringtones),
+            TGSettingRadio(label: t("Sound"), options: model.soundChoices(form.current.sound, tones ?? form.ringtones),
+                           chosen: $sound, modern: modern)
+            TGToneButton(store: store, modern: modern, current: form.current.sound, selection: $sound, tones: $tones)
+            TGSettingRadio(label: t("Stories") + " · " + t("Sound"), options: model.soundChoices(form.current.storiesSound, tones ?? form.ringtones),
                            chosen: $storiesSound, modern: modern)
+            TGToneButton(store: store, modern: modern, current: form.current.storiesSound, selection: $storiesSound, tones: $tones)
             if case .chat(let peer) = form.target {
                 // 4.3 (punto 21): the chat stops being an exception.
                 if modern {
@@ -1649,6 +1675,7 @@ private struct TGReactionNotifyFormView: View {
     @State private var polls: String
     @State private var preview: Bool
     @State private var sound = ""
+    @State private var tones: [TGRingtone]?
     @State private var contacts: Bool
 
     init(store: TGStore, model: TGNotifications, form: TGNotifyReactions, modern: Bool) {
@@ -1674,7 +1701,9 @@ private struct TGReactionNotifyFormView: View {
             TGSettingRadio(label: t("Stories"), options: scopes, chosen: $stories, modern: modern)
             TGSettingRadio(label: t("Polls"), options: scopes, chosen: $polls, modern: modern)
             TGComposeToggle(label: t("Preview"), isOn: $preview, modern: modern)
-            TGSettingRadio(label: t("Sound"), options: model.soundChoices(form.current.sound, form.ringtones), chosen: $sound, modern: modern)
+            TGSettingRadio(label: t("Sound"), options: model.soundChoices(form.current.sound, tones ?? form.ringtones),
+                           chosen: $sound, modern: modern)
+            TGToneButton(store: store, modern: modern, current: form.current.sound, selection: $sound, tones: $tones)
             TGComposeToggle(label: t("Contact joined Telegram"), isOn: $contacts, modern: modern)
         }
     }

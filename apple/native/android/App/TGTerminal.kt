@@ -301,7 +301,7 @@ fun RowScope.TGBarTitle(text: String, sub: String? = null, subColor: Color? = nu
 
 /** The connection (statusNode): «● En linea», or «◌ Conectando...» that reconnects when tapped. */
 @Composable
-fun TGConnectionStatus(store: TGStore, connection: String, reconnect: () -> Unit) {
+fun TGConnectionStatus(store: TGStore, connection: String, compact: Boolean = false, reconnect: () -> Unit) {
     val theme = LocalTGTheme.current
     val online = connection == "online" || connection.isEmpty()
     val offline = connection == "offline" || connection == "reconnecting"
@@ -315,7 +315,8 @@ fun TGConnectionStatus(store: TGStore, connection: String, reconnect: () -> Unit
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Phase 4b: TalkBack says the state, not the dot before it.
-        Text((if (online) "●" else "◌") + " " + label,
+        // Preserve the full spoken state and the reconnect action on small screens with large text.
+        Text(if (compact && online) "●" else (if (online) "●" else "◌") + " " + label,
             style = theme.style(TGTextStyle.BODY, color = color).copy(fontSize = theme.ems(0.78f)), maxLines = 1,
             modifier = Modifier.clearAndSetSemantics { text = AnnotatedString(label) })
     }

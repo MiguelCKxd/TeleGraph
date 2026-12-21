@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
@@ -262,6 +263,7 @@ internal fun TGAccountEditScreen(store: TGStore, modern: Boolean, addAccount: ()
     // Access to one's own introduction and music does not depend on a Saved Messages list row.
     val owner = store.state.value.accounts.firstOrNull { it.key == model.accountKey }?.userId
     val own = remember(owner, model.accountKey) { owner?.let { TGProfileModel(store, it) } }
+    var business by remember(own) { mutableStateOf<Boolean?>(null) }
     var intro by remember(own) { mutableStateOf(false) }
     LaunchedEffect(own) { own?.load() }
     val scope = rememberCoroutineScope()
@@ -351,6 +353,10 @@ internal fun TGAccountEditScreen(store: TGStore, modern: Boolean, addAccount: ()
                             TGEditRow(modern, Icons.Filled.Create, Color(0xFF32ADE6), t("Business introduction"),
                                 profile.businessIntro?.optString("title").orEmpty(), open = { intro = true })
                             TGEditDivider(modern)
+                            TGEditRow(modern, Icons.Filled.DateRange, Color(0xFF2F8CF5), t("Business hours"), "", open = { business = true })
+                            TGEditDivider(modern)
+                            TGEditRow(modern, Icons.Filled.LocationOn, Color(0xFF32ADE6), t("Business location"), "", open = { business = false })
+                            TGEditDivider(modern)
                         }
                         TGAddProfileMusic(own, modern)
                         TGEditDivider(modern)
@@ -375,6 +381,7 @@ internal fun TGAccountEditScreen(store: TGStore, modern: Boolean, addAccount: ()
     if (automation) TGAutomationDialog(store, model) { automation = false }
     if (own != null) {
         own.playingMusic?.let { song -> TGProfilePlayer(own, song, modern) { own.playingMusic = null } }
+        business?.let { TGBusinessEditor(own, it, modern) { business = null } }
         if (intro) own.profile?.let { TGIntroEditor(own, it, modern) { intro = false } }
     }
     if (styling) {

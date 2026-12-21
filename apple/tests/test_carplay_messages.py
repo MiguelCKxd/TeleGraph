@@ -24,6 +24,18 @@ class NotificationSearchTests(IsolatedAsyncioTestCase):
     async def query(self, routes, **extra):
         return await perform(self.core, dict(op='search', notificationRoutes=routes, **extra), lambda: True)
 
+    async def test_protected_and_temporary_messages_are_never_read_aloud(self):
+        for restriction in (dict(noforwards=True), dict(protected=True), dict(sender=NS(noforwards=True)),
+                            dict(chat=NS(protected=True)), dict(media=NS(ttl_seconds=10)),
+                            dict(ttl_period=60), dict(expires_at=100)):
+            async def messages(peer, ids):
+                yield NS(id=9, date=datetime.now(timezone.utc), raw_text='QA', sender_id=17, out=False,
+                         mentioned=True, media_unread=True, **restriction)
+            self.backend.client.iter_messages = messages
+            with self.subTest(restriction=restriction):
+                self.assertEqual(await self.query([[70, 17, 9]], unread=True), [])
+                self.assertEqual(await self.query([[70, 17, 9]], terms=['@']), [])
+
     async def test_only_requested_incoming_message_is_returned(self):
         response = await self.query([[70, 17, 9]], unread=True)
         self.assertEqual([r['id'] for r in response], [identifier('a', 17, 9)])

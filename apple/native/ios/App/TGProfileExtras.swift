@@ -2,12 +2,14 @@ import PhotosUI
 import SwiftUI
 
 enum TGProfileEditor: Hashable, Identifiable {
-    case introduction, note, birthday, photo(suggest: Bool), removePhoto, appearance, tab(String)
+    case introduction, businessHours, businessLocation, note, birthday, photo(suggest: Bool), removePhoto, appearance, tab(String)
     var id: Self { self }
 
     var title: String {
         switch self {
         case .introduction: "Business introduction"
+        case .businessHours: "Business hours"
+        case .businessLocation: "Business location"
         case .note: "Note (only you can see it)"
         case .birthday: "Suggest a birthday"
         case .photo(let suggest): suggest ? "Suggest a photo" : "Set a photo for this contact"
@@ -29,6 +31,7 @@ extension TGProfileModel {
     func visibleSections(_ profile: TGProfile) -> [String] {
         let gated = ["polls": "polls", "posts": "stories", "gifts": "stars_gifts", "links": "links"]
         return profile.card.visible("section").filter { key in
+            if key == "saved", profile.secret { return false }
             if key == "similar", profile.kind != "channel" { return false }
             if key == "profile_music", profile.kind != "user" { return false }
             return gated[key].map { store.settings["advanced_features"]?[$0]?.bool != false } ?? true
@@ -176,6 +179,8 @@ struct TGProfileTools: ViewModifier {
                         switch editor {
                         case .appearance: TGEditCardAppearance(model: model)
                         case .introduction: TGBusinessIntro(model: model)
+                        case .businessHours: TGBusinessEditor(model: model, location: false)
+                        case .businessLocation: TGBusinessEditor(model: model, location: true)
                         case .tab(let kind): TGProfileTab(model: model, kind: kind) { chat in
                             model.editor = nil
                             open(.profile(chat))
@@ -671,7 +676,11 @@ struct TGProfileSections: View {
                     else { Text(model.store.t(names[key] ?? key)) }
                 }
             }
-        } label: { Label(model.store.t(names[current] ?? current), systemImage: "chevron.up.chevron.down") }
+        } label: {
+            Label(model.store.t(names[current] ?? current), systemImage: "chevron.up.chevron.down")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
     }
 }
 

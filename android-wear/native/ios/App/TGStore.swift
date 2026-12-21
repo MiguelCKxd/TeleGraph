@@ -1,6 +1,7 @@
 // 4.0: the native interface's state, fed by the core's `state` snapshot and its /events stream,
 // as app.js does with `adopt()` and `EVENTS`. Screens read it; only the store calls the core.
 import Foundation
+import Combine
 import SwiftUI
 
 @available(iOS 17.0, *)
@@ -116,6 +117,8 @@ final class TGListOptions {
 @MainActor
 public final class TGStore: ObservableObject {
     public let client: TGClient
+    /// Notify only open Saved Messages panels, without redrawing the entire store.
+    let savedChanges = PassthroughSubject<Void, Never>()
 
     @Published public private(set) var stage: TGStage = .loading
     @Published public private(set) var locked = false
@@ -386,6 +389,9 @@ public final class TGStore: ObservableObject {
     private func receive(_ event: TGEvent) async {
         windows.receive(event)
         switch event.type {
+        case "saved_changed":
+            guard !locked, let account, event.account == account else { return }
+            savedChanges.send(())
         case "stage":
             let before = account
             adopt(event.data)
@@ -478,6 +484,9 @@ public final class TGStore: ObservableObject {
             peerPalette = TGPeerPalette(event.data)
             chats.applyPeerPalette(peerPalette)
             conversation.applyPeerPalette(peerPalette)
+        case "draft":
+            forums.draftChanged(event)
+            _ = conversation.receive(event)
         case "forum_topics":
             // A forum's topics changed (created, renamed, closed…): its list and the open topic again.
             guard let peer = event.data["peer"]?.int else { return }
@@ -651,6 +660,116 @@ public final class TGStore: ObservableObject {
 
     /// The catalogue keys the native screens use. Kept beside `t()` so a test can check them.
     static let keys = [
+        "Unsupported draft. Changes stay on this device.",
+        "Address (up to 96 characters)",
+        "Next poll",
+        "Unread poll votes",
+        "Mark all poll votes as read",
+        "Search filters",
+        "Chat type",
+        "Video messages",
+        "Archived only",
+        "From date",
+        "To date",
+        "Type at least two characters or choose a media type.",
+        "Birthdays",
+        "Tomorrow",
+        "Telegram sounds",
+        "Your system may use its own sound for some notifications.",
+        "Add sound",
+        "Save for notifications",
+        "Play sound",
+        "Stop playback",
+        "Remove this sound from your account?",
+        "Sound limit reached.",
+        "Choose a shorter or smaller audio file.",
+        "Maximum duration",
+        "Maximum size",
+        "Business hours",
+        "Business location",
+        "Time zone",
+        "Open 24 hours",
+        "Add interval",
+        "Next day",
+        "Opening time",
+        "Closing time",
+        "Address",
+        "Include coordinates",
+        "Latitude",
+        "Longitude",
+        "Remove business hours",
+        "Remove business location",
+        "Telegram Business is unavailable for this account.",
+        "Enter valid coordinates.",
+        "Check the opening and closing times.",
+        "Next poll vote",
+        "GIF",
+        "Archived chats",
+        "Archived chats only",
+        "Clear",
+        "Check the date range.",
+        "Enter two characters or select a media type.",
+        "Today",
+        "Yesterday",
+        "Contacts",
+        "Remove location",
+        "Use both coordinates or leave both blank.",
+        "Check the address and coordinates.",
+        "You need Telegram Business to edit this information.",
+        "Remove interval",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+        "Notification sounds",
+        "Upload sound",
+        "Remove sound",
+        "Remove this notification sound from your Telegram account?",
+        "Sound saved.",
+        "This audio file is too large.",
+        "Could not play this sound.",
+        "Manage sounds",
+        "Use this sound",
+        "No notification sounds yet.",
+        "System notification settings",
+        "Sound settings",
+        "Select a sound",
+        "Choose a time zone",
+        "Notification sound limits",
+        "Saved",
+        "My Notes",
+        "Hidden Author",
+        "No saved messages yet.",
+        "No messages saved from this chat.",
+        "Pin chat",
+        "Unpin chat",
+        "Tags",
+        "Filter by tags",
+        "Edit tag name",
+        "Tag name",
+        "Choose emoji",
+        "Tag names can have up to 12 characters.",
+        "Clear filters",
+        "View as Chats",
+        "View as Messages",
+        "Saved Tags",
+        "Edit tag",
+        "Add tag",
+        "Choose one or more tags to filter.",
+        "Saved message tags require Telegram Premium.",
+        "Remove the old reactions from this message before adding tags.",
+        "Search Saved Messages",
+        "All Messages",
+        "Search by tags",
+        "Edit tags",
+        "Remove the old reactions before adding tags.",
+        "Tags require Telegram Premium.",
+        "Could not save changes.",
+        "All saved chats",
+        "Emoji or custom emoji ID",
         "Default video quality",
         "Default photo quality",
         "Media quality",
@@ -1066,6 +1185,11 @@ public final class TGStore: ObservableObject {
         "Preview: not marked as read", "Mark as read", "Reply to photo", "Hide keyboard", "This reaction is from the pack", "Chats you haven't joined", "Save to Photos", "Maximum video size", "Never", "Delete all exceptions", "Delete all exceptions?",
         "Add exception", "Last seen and online", "Forwarded messages", "Peer-to-peer calls", "Groups and channels", "Find me by phone", "Always allow", "Never allow", "Automatic media download", "Other private chats", "Maximum file size",
         // Phase 4b: accessibility.
+        "Quote selection", "Quote", "Link preview", "Message effects", "Search with bot", "Caption above", "Caption below",
+        "Saved GIFs", "Member tags", "Forum view", "Invite links", "Moderation", "Restrict saving content",
+        "Edit story", "Close friends", "Auto-delete messages", "Pattern colors", "Dimming",
+        "Telegram tools", "Mentions", "Mark all mentions as read", "Media calendar", "Send as", "Story albums",
+        "Public posts", "Telegram Business", "Quick replies", "Requests and recent actions", "Statistics", "Next mention",
         "Move to next corner",
         // 4.0.1: strings.NATIVE_LIST_KEYS.
         "typing…", "recording a voice message…", "recording a video message…", "sending a video…", "sending a photo…",

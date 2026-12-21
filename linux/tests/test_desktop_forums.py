@@ -413,6 +413,13 @@ class TopicToolTests(unittest.TestCase):
         next(b for f in top.winfo_children() if isinstance(f, tk.ttk.Frame) for b in f.winfo_children()
              if str(b.cget('text')) == forums.tr('Go to message')).invoke()
         window.reveal_message.assert_called_with(31)
+        variables = [str(widget.cget(key)) for widget in top.winfo_children()
+                     for key in ('textvariable', 'variable') if key in widget.keys() and widget.cget(key)]
+        self.assertEqual(len(variables), 3)
+        top.destroy()
+        done([])  # a late response must not recreate a Tcl variable
+        for name in variables:
+            self.assertFalse(self.root.getboolean(self.root.tk.call('info', 'exists', name)))
 
     def test_scheduled_lists_only_the_topic(self):
         window = self.window()

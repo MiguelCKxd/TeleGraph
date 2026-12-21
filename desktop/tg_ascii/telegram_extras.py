@@ -195,7 +195,9 @@ class TelegramExtras:
         allowed = {'show_previews', 'silent', 'mute_until', 'sound', 'stories_muted', 'stories_hide_sender', 'stories_sound'}
         settings = types.InputPeerNotifySettings(**{k: v for k, v in values.items() if k in allowed})
         peer = CATEGORIES[category]() if category in CATEGORIES else types.InputNotifyPeer(await self.client.get_input_entity(int(category)))
-        await self.client(functions.account.UpdateNotifySettingsRequest(peer, settings))
+        result = await self.client(functions.account.UpdateNotifySettingsRequest(peer, settings))
+        if result is False:
+            raise ValueError('Telegram did not save the notification settings.')
         self.invalidate_notification_policy()
 
     async def notification_policy(self, peer, platform=None):
@@ -239,6 +241,7 @@ class TelegramExtras:
         if sound is None:
             sound = getattr(defaults, 'other_sound', None)
         return {'enabled': not muted, 'preview': setting('show_previews', True) is not False,
+                **({'tone': f'ringtone:{sound.id}'} if isinstance(sound, types.NotificationSoundRingtone) else {}),
                 'sound': not bool(setting('silent', False)) and not isinstance(sound, types.NotificationSoundNone)}
 
     async def mark_read(self, peer, message_id):

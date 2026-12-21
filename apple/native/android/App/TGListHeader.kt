@@ -21,7 +21,47 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
+
+// Only adaptive emoji use the current accent. Keep the original frames in the shared
+// sticker cache so themes, accounts and ordinary inline emoji cannot recolor each other.
+private val statusStyleCache = android.util.LruCache<Pair<String, String>, Boolean>(384)
+private val statusStyleRequests = kotlinx.coroutines.sync.Semaphore(3)
+private val statusStyleLocks = mutableMapOf<Pair<String, String>, kotlinx.coroutines.sync.Mutex>()
+
+@Composable
+internal fun tgStatusColor(store: TGStore, client: TGClient, id: String): androidx.compose.ui.graphics.Color? {
+    val owner = client.windowAccount ?: store.state.value.account ?: return null
+    val token = owner to id
+    val adaptive by key(token) {
+        produceState(statusStyleCache.get(token) == true, token) {
+            if (statusStyleCache.get(token) != null) return@produceState
+            kotlinx.coroutines.delay(240)
+            val gate = statusStyleLocks.getOrPut(token) { kotlinx.coroutines.sync.Mutex() }
+            gate.withLock {
+                try {
+                    statusStyleCache.get(token)?.let { value = it; return@withLock }
+                    statusStyleRequests.withPermit {
+                        if (store.state.value.locked) return@withPermit
+                        val result = client.forAccount(owner).callOnce("telegram_panel",
+                            mapOf("page" to "status_style", "account" to owner, "peer" to 0L,
+                                "args" to JSONObject().put("document_id", id))) as? JSONObject
+                        val tint = result?.opt("tint") as? Boolean ?: return@withPermit
+                        statusStyleCache.put(token, tint)
+                        value = tint
+                    }
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                } finally {
+                    if (statusStyleLocks[token] === gate) statusStyleLocks.remove(token)
+                }
+            }
+        }
+    }
+    return if (adaptive) LocalTGTheme.current.controlStrong else null
+}
 
 private val TGState.headingAccount: TGAccount?
     get() = if (locked) null else accounts.firstOrNull { it.current && it.key == account }
@@ -59,7 +99,8 @@ internal fun TGListHeadingLabel(
         if (active != null) {
             val client = remember(store.client, account) { account?.let { store.client.forAccount(it) } ?: store.client }
             val side = if (style.fontSize.isSp) with(density) { style.fontSize.toDp().coerceIn(12.dp, 40.dp) } else 20.dp
-            TGStickerImage(store, active.id, "★", side, Modifier.padding(start = 4.dp), client = client)
+            TGStickerImage(store, active.id, "★", side, Modifier.padding(start = 4.dp), client = client,
+                tint = tgStatusColor(store, client, active.id))
         }
     }
 }

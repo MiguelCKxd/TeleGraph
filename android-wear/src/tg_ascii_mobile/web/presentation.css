@@ -237,3 +237,28 @@ html[data-list-gradient] #chatlist::before { background:var(--ui-panel, var(--pa
 .header-editor-side .tab-choice > span { flex:1; min-width:0; overflow-wrap:anywhere; }
 .header-editor-side .btn { min-width:44px; }
 .header-editor-side .btn:disabled { opacity:.45; }
+
+.emoji-status.status-tinted > * {filter:url(#status-ink)}
+.member-tag {color:var(--accent);font-weight:500;overflow-wrap:anywhere}
+.webpage.small-preview img {max-inline-size:6em;max-block-size:5em;object-fit:cover}
+.invite-code {display:block;max-width:min(100%,20em);margin:.7em auto}
+.effect-repeat {border:0;background:transparent;color:inherit;cursor:pointer}
+.tool-body > .custom-emoji {width:min(50vw,10em);height:auto;display:block;margin:auto}
+@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
+  @media (prefers-reduced-transparency:no-preference) {
+    html[data-list-blur] #chatlist::before {
+      height:2.75em;margin-bottom:-2.75em;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+      background:color-mix(in srgb,var(--panel) 22%, transparent);
+    }
+    html[data-list-blur] .bar.conversation-header {
+      -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
+      background-color:color-mix(in srgb,var(--panel) 40%,transparent);
+    }
+  }
+}
+
+.wall-gallery {display:grid;grid-template-columns:repeat(auto-fit,minmax(6em,1fr));gap:.5em;max-height:58vh;max-height:58dvh;overflow:auto}
+.wall-gallery .btn {padding:0;min-width:0;display:grid;gap:.2em}
+.wall-gallery img {display:block;width:100%;aspect-ratio:9/14;object-fit:cover;border-radius:.9em}
+.wall-gallery span {text-overflow:ellipsis;overflow:hidden;white-space:nowrap;max-width:100%;font-size:.82em}
+[data-chat-theme] :is(.btn.primary,#send,.reaction.selected) {background-image:var(--chat-accent-fill,none)}

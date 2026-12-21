@@ -217,6 +217,7 @@ function storyViewer(groups, groupIndex, storyIndex = null) {
     if (group.own || group.username) items.push([t('Copy link'), () => attempt(() => api('story_link', {account, peer: group.peer, id: story.id}),
       (result) => current() && copy(result.link))]);
     if (group.own) {
+      items.push([t('Edit story'),()=>telegramTools('story_editor',0,null,{story_id:story.id})]);
       items.push([t('Viewers'), () => storyViewers(story)]);
       items.push([story.pinned ? t('Remove from profile') : t('Keep on profile'), () => attempt(
         () => api('story_pin', {account, id: story.id, pinned: !story.pinned}), (result) => {

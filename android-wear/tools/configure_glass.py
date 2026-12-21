@@ -14,7 +14,7 @@ NATIVE_APP = ('TGKeyboardBoundary.swift', 'TGListSurface.swift', 'TGProfileConte
               'TGConversation.swift', 'TGChatView.swift', 'TGModernChatView.swift', 'TGMedia.swift',
               'TGProfile.swift', 'TGModernProfile.swift', 'TGDownloads.swift', 'TGViewer.swift',
               'TGContacts.swift', 'TGShare.swift', 'TGAttach.swift', 'TGForum.swift', 'TGCompose.swift',
-              'TGFormattedDate.swift', 'TGListHeader.swift', 'TGStickerSettings.swift', 'TGStickerSuggestions.swift',
+              'TGFormattedDate.swift', 'TGListHeader.swift', 'TGSavedDialogs.swift', 'TGAccountTools.swift', 'TGDiscovery.swift', 'TGCloudPanel.swift', 'TGStickerSettings.swift', 'TGStickerSuggestions.swift',
               'TGMessageTools.swift', 'TGStickers.swift', 'TGRichText.swift', 'TGChatExtras.swift',
               'TGSecretExport.swift', 'TGWallpapers.swift', 'TGWallpaperViews.swift',
               'TGSettings.swift', 'TGSettingsViews.swift',
@@ -31,7 +31,9 @@ NATIVE_APP = ('TGKeyboardBoundary.swift', 'TGListSurface.swift', 'TGProfileConte
               'TGFolderEditor.swift', 'TGQRCode.swift', 'TGAlbum.swift', 'TGReactors.swift',
               'TGStickerEditor.swift', 'TGStickerMotion.swift', 'TGMessageMenu.swift', 'TGMiniApp.swift', 'TGAIWriter.swift',
               # 5.1.1: Telegram's search in the chat.
-              'TGChatSearch.swift')
+              'TGChatSearch.swift',
+              # 5.3.1: Telegram composer actions, effects and on-device invite codes.
+              'TGCloudExtras.swift')
 
 
 def configure_glass(xcode):

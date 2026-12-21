@@ -124,6 +124,18 @@ class EmbeddedSurface(tk.Frame):
         return None
 
 
+def _linked_media(self, message, tag, epoch):
+    self.history.insert('end', '\n' + (message.filename or tr('Archivo adjunto')), tag)
+    from .preferences import shows_preview
+    if message.media_kind in ('image', 'video', 'sticker') and shows_preview(self.app.preferences.values, message.media_kind):
+        self.history.insert('end', '\n', tag)
+        marker = f'media_{message.id}'
+        self.history.mark_set(marker, 'end-1c')
+        self.history.mark_gravity(marker, 'left')
+        self.history.insert('end', '◇', tag)
+        self.media_preview(message, marker, tag, epoch)
+
+
 class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
     thread = None
     thread_id = None
@@ -159,7 +171,8 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
     embedded = False
     _restore_view = None
 
-    def __init__(self, app, account, peer, *, thread=None, topic=None, host=None, retitled=None, cached=None):
+    def __init__(self, app, account, peer, *, thread=None, topic=None, host=None, retitled=None, cached=None,
+                 initial_message=None):
         self.app, self.account, self.peer = app, account, peer
         # 3.5: ``host`` embeds the conversation in a frame of the main window.
         self.embedded = host is not None
@@ -281,6 +294,10 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         self.bubble_view = BubbleView(body, self, bg=colors['bg'])
         from .reaction_navigation import ReactionNavigator
         self.reaction_nav = ReactionNavigator(self, body)
+        from .desktop_poll_votes import PollNavigator
+        self.poll_nav = PollNavigator(self, body)
+        from .desktop_mentions import MentionNavigator
+        self.mention_nav = MentionNavigator(self, body)
         scrollbar = ttk.Scrollbar(body, command=self.scroll_messages)
         scrollbar.pack(side='right', fill='y')
         self.scrollbar = scrollbar
@@ -342,6 +359,8 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
             self.reply_to = record.get('reply')
             self.reply_label.configure(text=f'↪ #{self.reply_to}' if self.reply_to else '')
             self._draft_edited = bool(record.get('pending'))
+            if self.topic_id and record.get('unsupported'):
+                self.show_draft_warning(True)
         self.editor.edit_modified(False)
         self.editor.bind('<<Modified>>', self.draft_changed, add='+')
         self.window.protocol('WM_DELETE_WINDOW', self.close)
@@ -369,7 +388,11 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         from .themes import apply_widget
         apply_widget(self.window)
         self.request_render()
-        if thread or topic or not self.messages:
+        if topic and initial_message:
+            # A jump needs just the page around the result, not the latest page too.
+            self.update_topic_state()
+            self.reveal_message(initial_message)
+        elif thread or topic or not self.messages:
             self.refresh()
 
     def valid(self):
@@ -389,6 +412,8 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
             self.scrollbar.set(*args)
         if hasattr(self, 'reaction_nav'):
             self.reaction_nav.schedule()
+        if hasattr(self, 'mention_nav'):
+            self.mention_nav.schedule()
 
     def scroll_messages(self, *args):
         target = self.bubble_view if getattr(self, '_canvas_chat_view', self.preferences.values.get('bubbles', True)) else self.history
@@ -540,6 +565,11 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
     def jump(self, ident):
         if getattr(self, '_canvas_chat_view', False) and hasattr(self, 'bubble_view') and self.bubble_view.winfo_exists():
             return self.bubble_view.jump(ident)
+        if hasattr(self, 'history') and self.history.winfo_exists():
+            ranges = self.history.tag_ranges(f'msg_{ident}')
+            if ranges:
+                self.history.see(ranges[0])
+                return True
         return False
 
     def jump_message(self, ident, peer=None):
@@ -584,6 +614,10 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
             from .attachments import photo_quality_for
             record['photo_quality']=photo_quality_for(self)
         previous = self.draft_store.get(self.draft_account, self.peer)
+        if self.topic_id and self.draft_account == f'topic:{self.account}:{self.topic_id}':
+            from .desktop_topic_drafts import persist
+            persist(self, previous, record, capture_only)
+            return
         if previous is None or draft_content(previous) != draft_content(record):
             self._draft_edited = True
         self.draft_store.put(self.draft_account, self.peer, record, pending=self._draft_edited)
@@ -627,11 +661,24 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
             self.status.set(error_message(error))
         self.call(self.backend.save_draft(self.peer, record['text'], record['formats'], record['custom'], record['reply']), done, failed)
 
+    def show_draft_warning(self, protected):
+        """A history refresh may clear status while this draft is still protected."""
+        label = getattr(self, '_draft_warning', None)
+        if not protected:
+            if label is not None:
+                label.pack_forget()
+            return
+        if label is None:
+            self._draft_warning = label = ttk.Label(self.window, wraplength=320,
+                text=tr('This draft contains content that can only be edited in Telegram.'))
+            label.bind('<Configure>', lambda event: label.configure(wraplength=max(120, event.width)))
+        label.pack(fill='x', padx=8, before=self.editor)
+
     def remote_draft(self, record):
         # Snapshot pending keystrokes before considering another client's draft.
-        if self.busy or self._draft_saving or self.composer_focused() or self._draft_edited or self.editor.edit_modified():
+        if self.busy or self._draft_saving or (not self.topic_id and self.composer_focused()) or self._draft_edited or self.editor.edit_modified():
             return
-        if record.get('unsupported'):
+        if record.get('unsupported') and not self.topic_id:
             return  # Never reduce a media/quoted draft to text in this editor.
         self._draft_applying = True
         try:
@@ -810,6 +857,10 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         flash_message(self, ident)
         if hasattr(self, 'reaction_nav'):
             self.reaction_nav.revealed(ident)
+        if hasattr(self, 'poll_nav'):
+            self.poll_nav.revealed(ident)
+        if hasattr(self, 'mention_nav'):
+            self.mention_nav.revealed(ident)
 
     def older_comments(self):
         if not (self.thread or self.topic_id) or self.loading or not self._thread_more or not self.valid():
@@ -920,6 +971,10 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         chat = next((chat for chat in getattr(self.app, 'chats', ()) if chat.id == self.peer), None)
         self.window.title(f'# {row.get("title") or self.topic_id} · {chat.name if chat else self.peer} · {APP_NAME}')
         self.update_topic_state()
+        if hasattr(self, 'poll_nav'):
+            self.poll_nav.sync()
+        if hasattr(self, 'mention_nav'):
+            self.mention_nav.sync()
 
     def render(self):
         if getattr(self, '_greeting_card', None) is not None:
@@ -930,6 +985,12 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
             return
         if hasattr(self, 'reaction_nav'):
             self.reaction_nav.sync()
+        if hasattr(self, 'poll_nav'):
+            self.poll_nav.sync()
+        if hasattr(self, 'mention_nav'):
+            self.mention_nav.sync()
+        from .desktop_cloud import sync_sender
+        sync_sender(self)
         from .appearance import app_palette
         from .interface_background import chat_backdrop
         from .visual_effects import text_effects_enabled
@@ -981,7 +1042,8 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
             self.history.mark_set(f'message_{message.id}', start)
             from .timestamps import message_time
             time_str = message_time(message, getattr(self, 'preferences', None) and self.preferences.values)
-            self.history.insert('end', f'{message.sender} · {time_str}' + (' ✓✓' if message.read else ' ✓' if message.outgoing else '') + '\n', (tag, 'sender'))
+            from .desktop_composition import author, open_quote
+            self.history.insert('end', f'{author(raw_msg)} · {time_str}' + (' ✓✓' if message.read else ' ✓' if message.outgoing else '') + '\n', (tag, 'sender'))
             if getattr(raw_msg, 'forward_from', ''):
                 # 5.1.1 (2): «Forwarded from X»; a click opens the original (forward_origin.py).
                 forward_tag = f'msg_forward_{message.id}'
@@ -992,13 +1054,23 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
                 label = tr('Forwarded from {name}').format(name=self.text_display(raw_msg.forward_from, True))
                 self.history.insert('end', label + '\n', (tag, forward_tag))
             if message.reply_to_id:
-                self.history.insert('end', f'↪ #{message.reply_to_id}\n', tag)
+                quote_tag = f'msg_quote_{message.id}'
+                value = getattr(raw_msg, 'quote_text', '') or f'#{message.reply_to_id}'
+                self.history.insert('end', f'↪ {value[:100]}\n', (tag,quote_tag))
+                bind_text_action(self.history, quote_tag, '<Button-1>', lambda _, row=raw_msg: open_quote(self,row))
             if tr_key and tr_label:
                 tr_tag = f'tr_{message.id}'
                 from .translated_view import toggle_original
                 self.history.insert('end', f'[{tr(tr_label)}]\n', (tag, tr_tag, 'translation_toggle'))
                 self.history.tag_configure('translation_toggle', foreground=colors['muted'], underline=True)
                 bind_text_action(self.history, tr_tag, '<Button-1>', lambda _, k=tr_key: toggle_original(self, k))
+            from .desktop_composition import media_first, text_preview
+            if getattr(message,'caption_above',False):
+                text_preview(self, raw_msg, tag)
+            first_media = media_first(message)
+            if first_media:
+                _linked_media(self, message, tag, epoch)
+                self.history.insert('end', '\n', tag)
             raw = message.raw_text if message.raw_text is not None else message.text
             if raw and raw != message.text and message.text.endswith(raw):
                 self.history.insert('end', self.app.text_display(message.text[:-len(raw)]), tag)
@@ -1017,16 +1089,10 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
                     self.history.tag_configure(link, underline=True)
                     bind_text_action(self.history,link,'<Button-1>',lambda _, target=url: self.app.open_link(target))
                 else: self.history.insert('end', self.app.text_display(text), tag)
-            if message.media:
-                self.history.insert('end', '\n' + (message.filename or tr('Archivo adjunto')), tag)
-                from .preferences import shows_preview
-                if message.media_kind in ('image', 'video', 'sticker') and shows_preview(self.app.preferences.values, message.media_kind):
-                    self.history.insert('end', '\n', tag)
-                    marker = f'media_{message.id}'
-                    self.history.mark_set(marker, 'end-1c')
-                    self.history.mark_gravity(marker, 'left')
-                    self.history.insert('end', '◇', tag)
-                    self.media_preview(message, marker, tag, epoch)
+            if not getattr(message,'caption_above',False):
+                text_preview(self, raw_msg, tag)
+            if message.media and not first_media:
+                _linked_media(self, message, tag, epoch)
             if message.reactions:
                 self.history.insert('end', '\n' + '  '.join(f'{value if isinstance(value,str) else "◇"} {count}' for value, count, _ in message.reactions), tag)
             self.history.insert('end', '\n\n', tag)
@@ -1097,6 +1163,8 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
             return
         if hasattr(self, 'reaction_nav'):
             self.reaction_nav.schedule()
+        if hasattr(self, 'mention_nav'):
+            self.mention_nav.schedule()
         latest = max(message.id for message in self.messages)
         if latest <= self.read_max:
             return
@@ -1169,6 +1237,8 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         paths = paths_in(self.attachment)
         from .attachments import update_quality_control
         update_quality_control(self,paths)
+        from .desktop_composition import update_caption
+        update_caption(self,paths)
         if paths:
             name = (tr('[Archivo] ') + paths[0].name) if len(paths) == 1 else (tr('Attachments') + f' ({len(paths)})')
             if hasattr(self, 'attachment_label'):
@@ -1223,9 +1293,13 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         from .attachments import photo_quality_for, video_options
         quality=photo_quality_for(self, paths) if paths else None
         video = video_options(self, paths) if paths and quality != "original" else {}
+        from .desktop_cloud import direct_sender, refresh_senders
+        from .desktop_composition import caption_options
+        video.update(caption_options(self, paths))
+        deliver = direct_sender(self.backend, self.peer)
         if self.topic_id and not self.app.demo:
             single = paths[0] if len(paths) == 1 else None
-            operation = self.backend.forum_send(
+            operation = deliver(self.backend.forum_send,
                 self.peer, self.topic_id, text, self.snapshot_formats(), self.editor.snapshot_custom(),
                 paths=tuple(paths), reply_to=self.reply_to,
                 as_photo=bool(single and single.suffix.lower() in ('.jpg', '.jpeg', '.png', '.webp')),**({'photo_quality':quality} if quality else {}), **video)
@@ -1234,11 +1308,11 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
             operation = self.backend.send_attachment(self.peer, path, caption=text) if path else self.backend.send(self.peer, text)
         else:
             if len(paths) > 1:
-                operation = self.backend.send_batch(self.peer, paths, text, self.snapshot_formats(), self.editor.snapshot_custom(), reply_to=reply_to,**({'photo_quality':quality} if quality else {}), **video)
+                operation = deliver(self.backend.send_batch, self.peer, paths, text, self.snapshot_formats(), self.editor.snapshot_custom(), reply_to=reply_to,**({'photo_quality':quality} if quality else {}), **video)
             else:
                 path = paths[0] if paths else None
                 as_photo = bool(path and path.suffix.lower() in ('.jpg', '.jpeg', '.png', '.webp'))
-                operation = self.backend.send_formatted(self.peer, text, self.snapshot_formats(), self.editor.snapshot_custom(), path=path,
+                operation = deliver(self.backend.send_formatted, self.peer, text, self.snapshot_formats(), self.editor.snapshot_custom(), path=path,
                     reply_to=reply_to, as_photo=as_photo,**({'photo_quality':quality} if quality else {}), **video)
         def release():
             self.busy = False
@@ -1247,12 +1321,15 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
             self.attach_button.state(['!disabled'])
         def done(message):
             release()
+            refresh_senders(self)
             self.editor.delete('1.0', 'end')
             self.attachment = None
             self.update_attachment()
             self.reply(None)
             self.status.set(tr('Enviado.'))
-            self.persist_draft()
+            from .desktop_topic_drafts import finish_send
+            if not self.topic_id or not finish_send(self, sent=True):
+                self.persist_draft()
             # Main and all linked views receive exactly the same account scope.
             items = message if isinstance(message, list) else [message]
             for item in items:
@@ -1260,6 +1337,9 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         def failed(error):
             from .auth import error_message
             release()
+            if self.topic_id:
+                from .desktop_topic_drafts import finish_send
+                finish_send(self, sent=False)
             self.status.set(error_message(error) + tr(' Borrador conservado; revisa el chat antes de reintentar.'))
         self.call(operation, done, failed, timeout=None if paths else 90)
 
@@ -1285,18 +1365,26 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
             return
         # 1.5.1: through popup_menu, so Settings › Menus applies here too.
         entries = [(tr('Reply'), lambda: self.reply(message))]
+        from .desktop_composition import blocked, message_entries
+        from .desktop_cloud import capabilities
+        if not self.app.demo:
+            entries.extend(message_entries(self, message, capabilities(self, self.peer)))
         def copy():
+            if not self.valid() or blocked(self, message):
+                return
             self.window.clipboard_clear()
             self.window.clipboard_append(message.raw_text if message.raw_text is not None else message.text)
-        if not message.protected: entries.append((tr('Copy text'), copy))
+        if not blocked(self, message): entries.append((tr('Copy text'), copy))
         from .advanced_features import feature_enabled
         if feature_enabled(self.app, 'chat_translation'):
             entries.append((tr('Translate chat'), self.translation_dialog))
             if (message.raw_text if message.raw_text is not None else message.text).strip():
                 entries.append((tr('Translation'), lambda: DesktopTools.message_actions(self, message)))
-        if message.media:
+        if message.media and not blocked(self, message):
             entries.append((tr('Guardar archivo como...'), lambda: self.save_media(message)))
         if not self.app.demo:
+            from .desktop_ringtones import message_option
+            message_option(self, message, self.peer, entries, self.valid)
             entries.append((tr('Reactions'), lambda: self.react(message)))
         from .app_dialogs import popup_menu
         self.context_menu = popup_menu(self.window, entries, event=event)
@@ -1357,7 +1445,10 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         # Final autosave belongs to the app worker rather than a disappearing
         # widget. All callbacks below use only the thread-safe draft store.
         record = self.draft_store.get(self.draft_account, self.peer) if self.draft_store else None
-        if not discard_draft and self.draft_store is not None and not getattr(self.app, 'closing', False):
+        if not discard_draft and self.topic_id and self.draft_store and not getattr(self.app, 'closing', False):
+            from .desktop_topic_drafts import save
+            save(self, record)
+        elif not discard_draft and self.draft_store is not None and not getattr(self.app, 'closing', False):
             backend, store, account, peer = self.backend, self.draft_store, self.draft_account, self.peer
             async def save_last():
                 from .drafts import draft_content
@@ -1526,8 +1617,9 @@ def sync_window_accounts(owner):
     for view in tuple(getattr(owner, '_app_windows', ())):
         if view.closed or view.closing:
             continue
+        from .desktop_topic_drafts import slot_account
         for account in tuple(view.draft_manager.store.records):
-            if account not in owner.service.entries and not account.startswith('linked:'):
+            if slot_account(account) not in owner.service.entries and not account.startswith('linked:'):
                 view.draft_manager.store.remove_account(account)
         for account in tuple(view.account_states):
             if account not in owner.service.entries:

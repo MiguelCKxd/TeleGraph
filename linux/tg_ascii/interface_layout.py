@@ -16,6 +16,34 @@ def caption(en, es):
     return es if language.startswith('es') else en
 
 
+# Tool labels retain the desktop wording in English and Spanish. Other
+# locales share Telegram's translated action names with the panel forms.
+_TOOL_KEYS = {
+    'Compose message': 'New message',
+    'Manage saved GIF': 'Saved GIFs',
+    'Forum view and pinned topics': 'Forum view',
+    'Access and moderation': 'Moderation',
+    'Desktop systems cannot prevent all screen captures.': 'Screenshots depend on your device.',
+    'Send with effect': 'Message effects',
+    'Ask bot…': 'Inline bot',
+    'Link preview…': 'Link preview',
+    'Quote fragment': 'Quote selection',
+    'Quote fragment…': 'Quote selection',
+    'Select part of the message.': 'Select text first.',
+    'Remove from my GIFs': 'Remove from GIFs',
+}
+
+
+def telegram_caption(en, es):
+    from .i18n import get_language, tr
+    if get_language() == 'en' or get_language().startswith('es'):
+        return caption(en, es)
+    if en in ('Finish the attachment first.', 'GIF change failed.'):
+        return tr('Could not complete the operation ({error}).').format(
+            error='GIF' if en == 'GIF change failed.' else tr('Attachment'))
+    return tr(_TOOL_KEYS.get(en, en))
+
+
 class LayoutRuntime:
     def __init__(self, app, store):
         self.app, self.store = app, store

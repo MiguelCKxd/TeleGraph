@@ -41,7 +41,8 @@
   },
   {
    "emitted_in": [
-    "tg_ascii_mobile/core.py"
+    "tg_ascii_mobile/core.py",
+    "tg_ascii_mobile/watch_cloud.py"
    ],
    "handled_by_web": true,
    "type": "chat_patch"
@@ -242,6 +243,20 @@
    ],
    "handled_by_web": false,
    "type": "reply_styles"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "ringtones"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "saved_changed"
   },
   {
    "emitted_in": [
@@ -715,6 +730,19 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_tools.AccountTools",
+   "name": "birthdays",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
    "name": "block",
    "parameters": [
@@ -761,6 +789,40 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_tools.AccountTools",
+   "name": "business_hours",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "timezone",
+     "required": true
+    },
+    {
+     "name": "hours",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_tools.AccountTools",
+   "name": "business_info",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.profile_content.ProfileContent",
    "name": "business_intro",
    "parameters": [
@@ -785,6 +847,33 @@
     }
    ],
    "summary": "Set the introduction for empty chats. An entirely empty selection restores the default.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_tools.AccountTools",
+   "name": "business_location",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "address",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "lat",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "lon",
+     "required": false
+    }
+   ],
+   "summary": "",
    "while_locked": false
   },
   {
@@ -2752,6 +2841,53 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_tools.AccountTools",
+   "name": "global_page",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "query",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "offset",
+     "required": false
+    },
+    {
+     "default": "all",
+     "name": "kind",
+     "required": false
+    },
+    {
+     "default": "all",
+     "name": "scope",
+     "required": false
+    },
+    {
+     "default": 0,
+     "name": "min_date",
+     "required": false
+    },
+    {
+     "default": 0,
+     "name": "max_date",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "archived",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
    "name": "global_privacy",
    "parameters": [
@@ -3364,6 +3500,48 @@
     }
    ],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_tools.AccountTools",
+   "name": "mentions",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": "next",
+     "name": "action",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "ids",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "window_peer",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "include_message",
+     "required": false
+    }
+   ],
+   "summary": "Navigate or acknowledge mentions in the visible chat or topic.",
    "while_locked": false
   },
   {
@@ -4370,6 +4548,49 @@
   {
    "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "poll_votes",
+   "parameters": [
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "default": "next",
+     "name": "action",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "ids",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "window_peer",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "include_message",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
    "name": "premium",
    "parameters": [],
    "summary": "",
@@ -5196,10 +5417,182 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.saved_messages.SavedMessages",
+   "name": "saved_dialogs",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "offset",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.saved_messages.SavedMessages",
+   "name": "saved_history",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "peer",
+     "required": false
+    },
+    {
+     "default": 0,
+     "name": "offset",
+     "required": false
+    },
+    {
+     "default": "",
+     "name": "query",
+     "required": false
+    },
+    {
+     "default": [],
+     "name": "tags",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
    "name": "saved_messages",
    "parameters": [],
    "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.saved_messages.SavedMessages",
+   "name": "saved_order",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peers",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.saved_messages.SavedMessages",
+   "name": "saved_pin",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    },
+    {
+     "name": "pinned",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.saved_messages.SavedMessages",
+   "name": "saved_tag",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "id",
+     "required": true
+    },
+    {
+     "name": "value",
+     "required": true
+    },
+    {
+     "name": "enabled",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.saved_messages.SavedMessages",
+   "name": "saved_tag_title",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "value",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "title",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.saved_messages.SavedMessages",
+   "name": "saved_tags",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "peer",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.saved_messages.SavedMessages",
+   "name": "saved_view",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "chats",
+     "required": false
+    }
+   ],
+   "summary": "Only the menu changes the next opening mode. Tapping the title is transient.",
    "while_locked": false
   },
   {
@@ -5509,6 +5902,11 @@
      "default": null,
      "name": "topic_id",
      "required": false
+    },
+    {
+     "default": false,
+     "name": "preserve_draft",
+     "required": false
     }
    ],
    "summary": "spans: text formatting [[start, end, style, argument]] (bold, italic, underline, strike, spoiler, code, pre, link, quote, collapsed_quote); emojis: custom emoji [[id, alt]].",
@@ -5718,6 +6116,11 @@
     {
      "default": null,
      "name": "captions",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "caption_above",
      "required": false
     }
    ],
@@ -7201,6 +7604,110 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_tools.AccountTools",
+   "name": "telegram_panel",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "page",
+     "required": true
+    },
+    {
+     "default": 0,
+     "name": "peer",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "topic_id",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "args",
+     "required": false
+    }
+   ],
+   "summary": "Account-bound Telegram tools. Actions are never replayed automatically.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_tools.AccountTools",
+   "name": "tone_change",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "action",
+     "required": true
+    },
+    {
+     "default": "",
+     "name": "tone",
+     "required": false
+    },
+    {
+     "default": 0,
+     "name": "peer",
+     "required": false
+    },
+    {
+     "default": 0,
+     "name": "message_id",
+     "required": false
+    },
+    {
+     "default": "",
+     "name": "filename",
+     "required": false
+    },
+    {
+     "default": "",
+     "name": "data",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_tools.AccountTools",
+   "name": "tone_library",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.account_tools.AccountTools",
+   "name": "tone_preview",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "tone",
+     "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.transcripts.MobileTranscripts",
    "name": "transcribe",
    "parameters": [
@@ -7641,6 +8148,11 @@
     {
      "default": null,
      "name": "photo_quality",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "caption_above",
      "required": false
     }
    ],

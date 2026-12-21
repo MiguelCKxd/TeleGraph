@@ -44,9 +44,11 @@ window.tgChatThemes = (() => {
     const custom = root.hasAttribute('data-accent-gradient');
     const accent = !custom && valid(palette?.accent) ? palette.accent : '';
     effect('--accent', accent);
+    const accents=colors(palette?.accent_colors);
+    effect('--chat-accent-fill',!custom && accents.length>1 ? 'linear-gradient(120deg,'+accents.join(',')+')' : '');
     effect('--strong', accent);
     const animated = palette?.animated && !state.settings?.reduce_animations;
-    for (const [direction, stops, accent] of [['in', colors([palette?.incoming]), palette?.accent],
+    for (const [direction, stops, accent] of [['in', colors(palette?.incoming_colors || [palette?.incoming]), palette?.accent],
                                             ['out', colors(palette?.outgoing), palette?.outbox]]) {
       const prefix = 'bubble-' + direction;
       // As on native, only a deliberate local gradient takes precedence over a Telegram palette.
@@ -84,7 +86,7 @@ window.tgChatThemes = (() => {
     function preview(palette, large = false) {
       const box = h('div', {class:'theme-sample' + (large ? ' large' : ''), 'aria-hidden':'true'});
       box.style.backgroundImage = background(palette);
-      for (const [stops, accent, label] of [[colors([palette?.incoming]),palette?.accent,t('Reply to your message')],
+      for (const [stops, accent, label] of [[colors(palette?.incoming_colors || [palette?.incoming]),palette?.accent,t('Reply to your message')],
                                            [colors(palette?.outgoing),palette?.outbox,t('Messages')]]) {
         const sample = h('span', {}, large ? label : '');
         if (stops.length) {
@@ -148,7 +150,7 @@ window.tgChatThemes = (() => {
     }
 
     async function patterns() {
-      if (!gallery) gallery = (await api('wallpaper_gallery', {account}, reads.signal)).filter(item => item.pattern);
+      if (!gallery) gallery = (await api('wallpaper_gallery', {account}, reads.signal)).filter(item => item.has_file || item.pattern);
       return gallery;
     }
     function edit(row) {
@@ -162,7 +164,9 @@ window.tgChatThemes = (() => {
         outgoing:initialOutgoing.length ? initialOutgoing : (dark ? ['#4057ad','#754abb'] : ['#95e19d','#a9e3ca']),
         colors:initialColors.length ? initialColors : (dark ? ['#18293e','#353150'] : ['#b6d59f','#e7e5b7']),
         rotation:source?.rotation || 0, intensity:source?.intensity ?? (dark ? -50 : 50),
-        pattern:source?.pattern || '', animated:!!source?.animated
+        pattern:source?.pattern || '', photo:source?.photo || '', animated:!!source?.animated,
+        incoming_colors:colors(source?.incoming_colors || [source?.incoming || (dark?'#182533':'#ffffff')]),
+        accent_colors:colors(source?.accent_colors || [source?.accent || (dark?'#78bdff':'#1884cb')])
       };
       const before = draft.colors.slice();
       const name = h('input', {type:'text', maxlength:128, required:true, value:row?.name || ''});
@@ -173,6 +177,26 @@ window.tgChatThemes = (() => {
       const [silhouetteRow, silhouettes] = check(t('Colored silhouettes'), draft.intensity < 0);
       const [animatedRow, animated] = check(t('Animated'), draft.animated);
       const patternRow = h('div', {class:'theme-pattern'});
+      const [motionRow,motion]=check(t('Motion'),!!source?.motion);
+      const [blurRow,blur]=check(t('Blur'),!!source?.blur);
+      const dim=h('input',{type:'range',min:0,max:100,value:draft.photo?Math.max(0,draft.intensity):0});
+      const photoRow=h('div',{class:'theme-pattern'});
+      const photoControls=()=>{
+        photoRow.replaceChildren(button(t('Image')+(draft.photo?' ✓':''),()=>run(patterns,list=>{
+          const photos=list.filter(x=>x.has_file&&!x.pattern);
+          const [choose]=choice(t('Image'),[['',t('Remove')],...photos.map(x=>[x.id,x.name])],draft.photo,el=>{
+            draft.photo=el.value;
+            if(draft.photo) draft.pattern='';
+            drawPattern();photoControls();sample();
+          });
+          photoRow.replaceChildren(choose);
+        })));
+        if(draft.photo)photoRow.append(blurRow,labelled(t('Dimming'),dim),button(t('Preview'),()=>{
+          run(async()=>{await patterns();if(active())return api('apply_chat_wallpaper',{account,target,source:'gallery',
+            catalog_id:draft.photo,preview:true,options:{blur:blur.checked,motion:motion.checked,dimming:Number(dim.value)}},reads.signal);
+          },result=>{if(result?.file)canvas.firstChild.style.backgroundImage='url("'+wallpaperUrl(result.file,true)+'")';});
+        }));
+      };
       const reduced = () => state.settings?.reduce_animations || matchMedia('(prefers-reduced-motion: reduce)').matches;
       const play = button(t('Play gradient'), () => {
         if (reduced() || draft.colors.length < 2) return;
@@ -188,6 +212,7 @@ window.tgChatThemes = (() => {
       const sample = () => {
         play.disabled = draft.colors.length < 2 || reduced() || !Element.prototype.animate;
         animated.disabled = draft.outgoing.length < 2;
+        draft.accent=draft.accent_colors[0];
         canvas.replaceChildren(preview(draft,true));
       };
       angle.oninput = () => { draft.rotation = Number(angle.value); sample(); };
@@ -204,7 +229,7 @@ window.tgChatThemes = (() => {
         function draw() {
           group.replaceChildren();
           values.forEach((value,i) => {
-            const tag = label + ' ' + (i+1);
+            const tag = key==='accent_colors' && i===0 ? t('Accent') : label + ' ' + (i+1);
             group.append(h('div', {}, color(tag, value, next => {values[i] = next;}),
               values.length > 1 && h('button', {class:'btn', 'aria-label':t('Remove') + ' · ' + tag,
                 onclick:() => {values.splice(i,1); draw();}}, '−')));
@@ -219,10 +244,11 @@ window.tgChatThemes = (() => {
       function drawPattern() {
         patternRow.replaceChildren(button(t('Pattern') + (draft.pattern ? ' ✓' : ''), () =>
           run(patterns, list => {
-            const options = [['',t('Remove')], ...list.map(p => [p.id,p.name])];
+            const options = [['',t('Remove')], ...list.filter(p=>p.pattern).map(p => [p.id,p.name])];
             if (draft.pattern && !list.some(p => p.id === draft.pattern)) options.push([draft.pattern, draft.pattern]);
             const [picker] = choice(t('Pattern'), options, draft.pattern, el => {
               draft.pattern = el.value;
+              if(draft.pattern) {draft.photo='';photoControls();}
               if (draft.pattern && !draft.intensity) {
                 strength.value = '50'; silhouettes.checked = dark; strength.oninput();
               }
@@ -249,23 +275,26 @@ window.tgChatThemes = (() => {
         if (!name.value.trim()) name.setCustomValidity(t('Theme name'));
         if (!name.reportValidity()) return;
         const keep = !!original && before.join() === draft.colors.join() && original.rotation === draft.rotation &&
-          original.intensity === draft.intensity && original.pattern === draft.pattern.split('-d')[0];
+          !!original.motion===motion.checked && !!original.blur===blur.checked && (original.photo||'')===draft.photo &&
+          original.intensity === (draft.photo?Number(dim.value):draft.intensity) && original.pattern === draft.pattern.split('-d')[0];
         const settings = {keep_background:keep, colors:draft.colors, rotation:draft.rotation,
-          intensity:draft.intensity, pattern:draft.pattern, outgoing:draft.outgoing,
+          intensity:draft.photo?Number(dim.value):draft.intensity, pattern:draft.pattern,photo:draft.photo, outgoing:draft.outgoing,
+          motion:motion.checked,blur:blur.checked,incoming_colors:draft.incoming_colors,accent_colors:draft.accent_colors,
           accent:draft.accent, outbox:draft.outbox, animated:animated.checked && draft.outgoing.length > 1,
           source_id:row && !row.creator ? row.id : ''};
         run(async () => {
-          if (!keep && draft.pattern) await patterns();
+          if (!keep && (draft.pattern || draft.photo)) await patterns();
           if (!active()) return;
           return api('save_chat_theme', {account,theme_id:row?.creator ? row.id : '',name:name.value.trim(),dark,settings});
         }, done);
       }
-      drawPattern();
+      drawPattern();photoControls();
       show(t(!row ? 'New theme' : row.creator ? 'Edit theme' : 'Edit a copy'), [
         h('div', {class:'muted'}, t(dark ? 'Dark' : 'Light')), labelled(t('Theme name'), name), canvas,
-        stops('colors', t('Background')), labelled(t('Rotation'), angle), play, patternRow,
-        h('div', {class:'theme-stops'}, labelled(t('Accent'),color(t('Accent'),draft.accent,c => {draft.accent=c;})),
+        stops('colors', t('Background')), labelled(t('Rotation'), angle), play, patternRow,photoRow,motionRow,
+        h('div', {class:'theme-stops'}, stops('accent_colors',t('Accent colors')+' · '+t('Only on this device')),
           labelled(t('Messages'),color(t('Messages'),draft.outbox,c => {draft.outbox=c;}))),
+        stops('incoming_colors',t('Incoming messages')+' · '+t('Only on this device')),
         stops('outgoing', t('Messages')), animatedRow, button(t('Save to Telegram'), save, 'primary')
       ], catalog);
     }

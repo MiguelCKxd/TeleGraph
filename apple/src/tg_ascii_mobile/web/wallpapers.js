@@ -86,8 +86,43 @@ function openWallpaperMenu(chat) {
     const records = await attempt(() => api('wallpaper_gallery', {account}));
     if (!records || !alive()) return;
     if (!records.length) return toast(t('No backgrounds available'));
-    sheet(t('Telegram backgrounds'), records.map(record => [record.name,
-      () => edit('gallery', {catalog_id: record.id}, record)]));
+    const grid=h('div',{class:'wall-gallery'}), search=h('input',{type:'search',placeholder:t('Buscar')});
+    const mode=h('select',{},['','light','dark'].map((v,i)=>h('option',{value:v},t(['All','Light','Dark'][i]))));
+    const type=h('select',{},['','pattern','photo','fill'].map((v,i)=>h('option',{value:v},t(['All','Pattern','Image','Color / gradient'][i]))));
+    const panel=cloudPanel(t('Telegram backgrounds'),h('div',{},search,h('div',{class:'actions'},mode,type),grid));
+    const usable=()=>alive() && currentSheetPanel===panel;
+    let pending=[],active=0;
+    async function run(){
+      while(active<3 && pending.length && usable()){
+        const img=pending.shift();
+        if(!img.isConnected) continue;
+        active++;
+        api('wallpaper_preview',{account,id:img.dataset.id}).then(file=>{
+          if(file && usable() && img.isConnected) img.src=wallpaperUrl(file,true);
+        }).catch(()=>{}).finally(()=>{active--;run();});
+      }
+    }
+    const observer=new IntersectionObserver(items=>{
+      for(const entry of items) if(entry.isIntersecting) {
+        observer.unobserve(entry.target);pending.push(entry.target);
+      }
+      run();
+    },{root:panel,rootMargin:'100px'});
+    function draw(){
+      if(!usable()) return;
+      observer.disconnect();pending=[];grid.replaceChildren();
+      for(const record of records){
+        if(mode.value && record.dark!==(mode.value==='dark') || type.value && type.value!==(record.pattern?'pattern':record.has_file?'photo':'fill') ||
+            !record.name.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())) continue;
+        const img=h('img',{alt:'',decoding:'async'});img.dataset.id=record.id;
+        img.style.background=record.colors?.length>1 ? 'linear-gradient('+record.colors.join(',')+')' : record.colors?.[0]||'';
+        grid.append(h('button',{class:'btn',title:record.name,onclick:()=>{if(usable())edit('gallery',{catalog_id:record.id},record);}},
+            img,h('span',{},record.name)));
+        observer.observe(img);
+      }
+    }
+    panel.onDismiss=()=>{observer.disconnect();pending=[];};
+    mode.onchange=type.onchange=search.oninput=draw;draw();
   };
   const reset = (sync) => attempt(() => api('apply_chat_wallpaper', {account, target, source: 'reset', sync}),
     look => updateWallpapers(look, revision));
@@ -141,6 +176,18 @@ function editWallpaper(chat, request, record) {
     intensity.dispatchEvent(new Event('change'));
   };
   intensity.oninput = () => { silhouettes.checked = Number(intensity.value) < 0; };
+  const photo=request.source==='image' || record.has_file && !record.pattern;
+  const dim=h('input',{type:'range',min:0,max:100,value:record.dimming??0});
+  const inks=(record.pattern_colors||[]).map(value=>h('input',{type:'color',value}));
+  const inkList=h('div',{class:'wallpaper-colors'});
+  function drawInk(){
+    inkList.replaceChildren(...inks,inks.length<4 ? button('+',()=>{
+      inks.push(h('input',{type:'color',value:['#a256bf','#9144ff','#007aff','#ffacaa'][inks.length]}));
+      drawInk();showPreview();
+    }):'',inks.length ? button('−',()=>{inks.pop();drawInk();showPreview();}):'');
+    silhouettes.disabled=!!inks.length;
+  }
+  drawInk();
   const [moveRow, motion] = check(t('Motion'), !!record.motion);
   const [blurRow, blur] = check(t('Blur'), !!record.blur);
   const sync = h('select', {}, h('option', {value:''}, t('Only on this device')),
@@ -150,7 +197,8 @@ function editWallpaper(chat, request, record) {
   if (record.sync && [...sync.options].some(option => option.value === record.sync)) sync.value = record.sync;
   const options = () => ({motion: motion.checked, blur: blur.checked,
     ...(editableColors ? {colors:colors.map(node=>node.value),rotation:Number(angle.value)} : {}),
-    ...(record.pattern ? {intensity:Number(intensity.value)} : {})});
+    ...(photo?{dimming:Number(dim.value)}:{}),
+    ...(record.pattern ? {intensity:Number(intensity.value),pattern_colors:inks.map(x=>x.value)} : {})});
   const preview = h('img', {class:'wallpaper-preview', alt:t('Preview'), hidden:true});
   let busy = false, panel;
   let serial = 0;
@@ -164,7 +212,8 @@ function editWallpaper(chat, request, record) {
   formSheet(t('Preview and edit'), [preview,
     editableColors ? colorList : null, editableColors ? labelled(t('Rotation'),angle) : null,
     record.pattern ? silhouetteRow : null, record.pattern ? labelled(t('Intensity'),intensity) : null,
-    moveRow, !(request.source === 'fill' || record.pattern) ? blurRow : null,
+    record.pattern ? labelled(t('Pattern colors')+' · '+t('Only on this device'),inkList) : null,
+    moveRow, photo ? blurRow : null, photo ? labelled(t('Dimming'),dim) : null,
     labelled(t('Apply to'),sync), button(t('Preview'),showPreview)].filter(Boolean), t('Apply'), async () => {
       if (busy || revision !== state.accountRevision) return false;
       busy = true;
@@ -175,7 +224,9 @@ function editWallpaper(chat, request, record) {
       } catch (error) { toast(error.message,'error'); busy = false; return false; }
     });
   panel = currentSheetPanel;
+  if(photo) dim.onchange=blur.onchange=showPreview;
   if (record.pattern) {
+    inkList.onchange=showPreview;
     intensity.onchange = showPreview;
     colorList.onchange = showPreview;
     angle.onchange = showPreview;

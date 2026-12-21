@@ -2,7 +2,8 @@ import SwiftUI
 
 struct TGCardAppearance: Hashable, Sendable {
     static let sections = [("info", "Informacion"), ("photos", "Photos"), ("files", "Files"), ("audio", "Audio"),
-                           ("voice", "Voice messages"), ("links", "Links"), ("gifs", "GIF"), ("polls", "Encuestas"),
+                           ("voice", "Voice messages"), ("links", "Links"), ("gifs", "GIF"), ("saved", "Saved"),
+                           ("polls", "Encuestas"),
                            ("posts", "Publicaciones"), ("gifts", "Regalos"), ("profile_music", "Música del perfil"),
                            ("similar", "Canales similares"), ("settings", "Ajustes")]
     static let actions = [("message", "Abrir chat"), ("call", "Call"), ("video_call", "Video call"),
@@ -20,8 +21,13 @@ struct TGCardAppearance: Hashable, Sendable {
     var centered: Bool { text("alignment") == "center" }
     var round: Bool { values["contact_round_avatar"]?.bool != false }
     func order(_ group: String) -> [String] {
-        values["contact_" + group + "_order"]?.array?.compactMap(\.string)
-        ?? (group == "section" ? Self.sections : Self.actions).map(\.0)
+        var order = values["contact_" + group + "_order"]?.array?.compactMap(\.string)
+            ?? (group == "section" ? Self.sections : Self.actions).map(\.0)
+        // Older local snapshots have an explicit order without the new tab.
+        if group == "section", !order.contains("saved") {
+            order.insert("saved", at: order.firstIndex(of: "gifs").map { $0 + 1 } ?? order.endIndex)
+        }
+        return order
     }
     func hidden(_ group: String) -> [String] { values["contact_hidden_" + group + "s"]?.array?.compactMap(\.string) ?? [] }
     func visible(_ group: String) -> [String] { order(group).filter { !hidden(group).contains($0) } }

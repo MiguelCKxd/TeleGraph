@@ -140,6 +140,8 @@ class DesktopTools:
 
     def setup_format_controls(self):
         self.format_controls = DraftFormats(self, self.editor, self.apply_format, self.format_dialog)
+        from .desktop_cloud import install_composer
+        install_composer(self)
         from .sticker_picker import bind_sticker_suggestions
         bind_sticker_suggestions(self)
 
@@ -147,7 +149,8 @@ class DesktopTools:
         from .advanced_features import feature_enabled
         from .chat_capabilities import chat_capabilities
         capabilities = chat_capabilities(self)
-        actions = []
+        from .desktop_cloud import entries
+        actions = entries(self, composer=True)
         if capabilities.allows('send'):
             if self.preferences.values.get('format_position') != 'menu':
                 actions.append((tr('Format'), self.format_dialog))
@@ -194,7 +197,7 @@ class DesktopTools:
         self.format_tags[tag] = (style, argument)
         options = {'underline': style in ('underline', 'link', 'date'), 'overstrike': style == 'strike'}
         if style in ('bold', 'italic'): options['font'] = (*FONT, style)
-        if style in ('code', 'pre'): options['font'] = tkfont.nametofont('TkFixedFont')
+        if style in ('code', 'pre'): options['font'] = tkfont.nametofont('TkFixedFont', root=self.editor)
         if style == 'spoiler': options['underline'] = True
         if style in ('quote','collapsed_quote'):options.update(lmargin1=18,lmargin2=18)
         self.editor.tag_configure(tag, **options)
@@ -216,7 +219,7 @@ class DesktopTools:
         for index, (start, end) in enumerate(zip(boundaries, boundaries[1:])):
             styles = {style for a, b, style, _ in spans if a <= start and b >= end}
             if not styles: continue
-            family = tkfont.nametofont('TkFixedFont').actual('family') if styles & {'code', 'pre'} else FONT[0]
+            family = tkfont.nametofont('TkFixedFont', root=self.editor).actual('family') if styles & {'code', 'pre'} else FONT[0]
             font = tkfont.Font(root=self.root, family=family, size=FONT[1],
                                weight='bold' if 'bold' in styles else 'normal',
                                slant='italic' if 'italic' in styles else 'roman')
@@ -474,11 +477,12 @@ class DesktopTools:
             media_lease.attach(window)
             media_lease.on_expire=window.destroy
         ttk.Label(frame, text=path.name, wraplength=460).pack(anchor='w', pady=8)
-        status = tk.StringVar(value=tr('Recording...') if recording else tr('Ready'))
+        status = tk.StringVar(master=window, value=tr('Recording...') if recording else tr('Ready'))
         ttk.Label(frame, textvariable=status, wraplength=460).pack(anchor='w', pady=8)
         if recording: ttk.Label(frame, text=tr('Maximum recording: 10 minutes. Stop, preview, then send.'), wraplength=460).pack(anchor='w')
         job = [AudioJob().record(path) if recording else None]
         poll_timer=[None]
+        acknowledged = False
         duration, sent = [0], [False]
         if job[0]: self.audio_jobs.append(job[0])
         def alive(): return window.winfo_exists() and not self.closed
@@ -494,10 +498,14 @@ class DesktopTools:
             status.set(tr('Playing...'))
             poll(False)
         def poll(is_record):
+            nonlocal acknowledged
             if poll_timer[0] is not None:
                 window.after_cancel(poll_timer[0]);poll_timer[0]=None
             if not alive(): return
             active = job[0]
+            if (not acknowledged and not is_record and media_lease is not None and
+                    active and active.seconds > 0 and not active.error and hasattr(self, 'mention_nav')):
+                acknowledged = self.mention_nav.played(media_lease)
             if active and not active.done.is_set():
                 status.set((tr('Recording...') if is_record else tr('Playing...')) + f' {active.seconds:.1f}s')
                 poll_timer[0]=window.after(150, lambda: poll(is_record))
@@ -521,7 +529,9 @@ class DesktopTools:
             if voice and (not path.exists() or duration[0] <= 0): return
             send.configure(state='disabled')
             reply_to = getattr(self, 'reply_drafts', {}).get((account, peer))
+            from .desktop_cloud import direct_sender, refresh_senders
             def done(message):
+                refresh_senders(self)
                 self.clear_sent_reply(account, peer, reply_to)
                 sent[0] = True
                 if alive(): window.destroy()
@@ -530,7 +540,8 @@ class DesktopTools:
             def failed(exc):
                 if alive(): send.configure(state='normal')
                 self.show_error(exc)
-            operation = backend.send_audio(peer, path, voice, duration[0], reply_to=reply_to) if not self.demo else backend.send_attachment(peer, path)
+            operation = (direct_sender(backend, peer)(backend.send_audio, peer, path, voice, duration[0], reply_to=reply_to)
+                         if not self.demo else backend.send_attachment(peer, path))
             self.call(operation, done, tr('Enviando...'), failed,timeout=None)
         ttk.Button(frame, text=tr('Stop'), command=stop).pack(fill='x', pady=4)
         ttk.Button(frame, text=tr('Play'), command=play).pack(fill='x', pady=4)
@@ -540,6 +551,12 @@ class DesktopTools:
             if media_lease is not None and not media_lease.export_blocked and not media_lease.restricted and not self.demo:
                 from .peer_tools import music_document
                 source = media_lease.message
+                from .desktop_ringtones import message_option
+                actions = []
+                message_option(self, source, media_lease.peer, actions, lambda: media_lease.active()
+                               and not media_lease.restricted and not media_lease.export_blocked)
+                for label, callback in actions:
+                    ttk.Button(frame, text=label, command=callback).pack(fill='x', pady=4)
                 song = music_document(source, getattr(source, 'chat', None))
                 if song is not None:
                     def add_song():
@@ -558,6 +575,9 @@ class DesktopTools:
             if event.widget == window:
                 if poll_timer[0] is not None:window.after_cancel(poll_timer[0]);poll_timer[0]=None
                 stop()
+                # poll() is recursive. A worker may later collect its closure.
+                from .image_tools import release_variables
+                release_variables([status])
         window.bind('<Destroy>', destroyed,add='+')
         if recording: poll(True)
         return window

@@ -186,6 +186,8 @@ private struct TGDownButton: View {
     /// 5.1: messages that came in below while reading history, on the button as Telegram's.
     var count = 0
     var reaction = false
+    var poll = false
+    var mention = false
     let action: () -> Void
     @Environment(\.tgTheme) private var theme
 
@@ -215,7 +217,7 @@ private struct TGDownButton: View {
                     if busy {
                         ProgressView().tint(theme.controlStrong)
                     } else {
-                        Image(systemName: reaction ? "heart" : "chevron.down").font(.system(size: 16, weight: .semibold))
+                        Image(systemName: mention ? "at" : poll ? "chart.bar.fill" : reaction ? "heart" : "chevron.down").font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(theme.controlStrong)
                     }
                 }
@@ -228,7 +230,7 @@ private struct TGDownButton: View {
             .padding(12)
             .accessibilityLabel(label)
         } else {
-            TGButton(reaction ? "♡" : "v", label: label, action: action)
+            TGButton(mention ? "@" : poll ? "▥" : reaction ? "♡" : "v", label: label, action: action)
                 .opacity(busy ? 0 : 1)
                 .overlay { if busy { TGSpinner(color: theme.muted, size: 0.85) } }
                 .background(theme.bar)
@@ -258,7 +260,10 @@ private struct TGDownButton: View {
         }
     }
 
-    func submit(_ action: TGConversation.ReactionRead, to conversation: TGConversation) {
+    func submit(_ action: TGConversation.ReactionRead, to conversation: TGConversation,
+                send: @escaping @MainActor (TGConversation, TGConversation.ReactionRead, Set<Int64>) async -> Void = {
+                    await $0.readReactions($1, ids: $2)
+                }) {
         guard !busy else { return }
         let ids = exposed.subtracting(attempted)
         if action == .seen {
@@ -272,7 +277,7 @@ private struct TGDownButton: View {
         token = key
         busy = true
         request = Task { [weak self, weak conversation] in
-            await conversation?.readReactions(action, ids: ids)
+            if let conversation { await send(conversation, action, ids) }
             guard let self, self.token == key else { return }
             self.request = nil
             self.busy = false
@@ -353,6 +358,27 @@ private struct TGReactionNavigation: View {
     @ObservedObject var chats: TGChatList
     @ObservedObject var viewport: TGReactionViewport
     let settled: Bool
+    var votes = false
+    var mentions = false
+
+    private struct PollOffer: Equatable {
+        let session: Int
+        let peer: Int64?
+        let topic: Int64?
+    }
+    private var context: PollOffer {
+        PollOffer(session: conversation.store.revision, peer: conversation.peer, topic: conversation.threadRoot)
+    }
+    @State private var offer: PollOffer?
+
+    private func submit(_ action: TGConversation.ReactionRead) {
+        let origin = context
+        viewport.submit(action, to: conversation) { [votes, mentions] model, operation, ids in
+            await model.readReactions(operation, ids: ids, votes: votes, mentions: mentions) {
+                if phase == .active, context == origin { offer = origin }
+            }
+        }
+    }
     @State private var phase: ScenePhase = .inactive
     @Environment(\.tgTheme) private var theme
 
@@ -366,24 +392,25 @@ private struct TGReactionNavigation: View {
 
     var body: some View {
         let store = conversation.store
-        let count = conversation.unreadReactionCount
+        let count = mentions ? conversation.unreadMentionCount : votes ? conversation.unreadPollCount : conversation.unreadReactionCount
         let enabled = count > 0 && !conversation.loading && !conversation.finding && phase == .active
         let ready = enabled && settled && !viewport.busy
         let batch = Batch(account: conversation.account, peer: conversation.peer, topic: conversation.topic?.id,
                           revision: conversation.focusRevision, ids: ready ? viewport.exposed : [])
         ZStack {
             if count > 0 && !conversation.finding {
-                TGDownButton(label: store.t("Next reaction"), busy: viewport.busy, count: count, reaction: true) {
-                    if enabled { viewport.submit(.next, to: conversation) }
+                TGDownButton(label: store.t(mentions ? "Next mention" : votes ? "Next poll" : "Next reaction"), busy: viewport.busy, count: count, reaction: !votes, poll: votes, mention: mentions) {
+                    if enabled { submit(.next) }
                 }
-                .accessibilityHint(store.t("Unread reactions"))
+                .accessibilityIdentifier(mentions ? "mentions.next" : votes ? "poll.next" : "reactions.next")
+                .accessibilityHint(store.t(mentions ? "Mentions" : votes ? "Unread poll votes" : "Unread reactions"))
                 .contextMenu {
                     Button {
-                        viewport.submit(.all, to: conversation)
-                    } label: { Label(store.t("Mark all reactions as read"), systemImage: "checkmark.circle") }
+                        if mentions { offer = context } else { submit(.all) }
+                    } label: { Label(store.t(mentions ? "Mark all mentions as read" : votes ? "Mark all poll votes as read" : "Mark all reactions as read"), systemImage: "checkmark.circle") }
                 }
-                .accessibilityAction(named: store.t("Mark all reactions as read")) {
-                    if enabled { viewport.submit(.all, to: conversation) }
+                .accessibilityAction(named: store.t(mentions ? "Mark all mentions as read" : votes ? "Mark all poll votes as read" : "Mark all reactions as read")) {
+                    if enabled { if mentions { offer = context } else { submit(.all) } }
                 }
                 .disabled(!enabled || viewport.busy)
                 .transition(.scale.combined(with: .opacity))
@@ -391,20 +418,32 @@ private struct TGReactionNavigation: View {
         }
         .animation(theme.reduceMotion ? nil : theme.spring, value: count > 0)
         .task(id: batch) {
-            guard !batch.ids.isEmpty else { return }
+            // Poll jumps never clear votes implicitly. Only the explicit action
+            // in the menu acts on the entire chat or topic.
+            guard !votes, !batch.ids.isEmpty else { return }
             do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
             guard !Task.isCancelled, batch.ids == viewport.exposed,
                   conversation.focusRevision == batch.revision else { return }
-            viewport.submit(.seen, to: conversation)
+            submit(.seen)
+        }
+        .alert(store.t(mentions ? "Mark all mentions as read" : "Mark all poll votes as read"), isPresented: Binding(
+            get: { (votes || mentions) && count > 0 && offer == context },
+            set: { if !$0 { offer = nil } }
+        ), presenting: offer) { origin in
+            Button(store.t(mentions ? "Mark all mentions as read" : "Mark all poll votes as read")) {
+                if enabled, context == origin { submit(.all) }
+            }
+            .accessibilityIdentifier(mentions ? "mentions.all" : "poll.all")
+            Button(store.t("Cancelar"), role: .cancel) {}
         }
         .tgOnScenePhase(initial: true) { next in
             phase = next
-            if phase != .active { viewport.stop() }
+            if phase != .active { offer = nil; viewport.stop() }
         }
-        .onChange(of: conversation.peer) { viewport.stop() }
-        .onChange(of: conversation.account) { viewport.stop() }
-        .onChange(of: conversation.threadRoot) { viewport.stop() }
-        .onDisappear { viewport.stop() }
+        .onChange(of: context) { offer = nil; viewport.stop() }
+        .onChange(of: conversation.account) { offer = nil; viewport.stop() }
+        .onChange(of: count) { if count == 0 { offer = nil } }
+        .onDisappear { offer = nil; viewport.stop() }
     }
 }
 
@@ -453,6 +492,9 @@ struct TGConversationList<Row: View>: View {
     @State private var motion = TGHistoryMotion()
     @State private var visible = TGVisibleRows()
     @State private var reactionViewport = TGReactionViewport()
+    @State private var mentionViewport = TGReactionViewport()
+    @State private var pollViewport = TGReactionViewport()
+    @State private var compactNavigation = false
     @State private var topDay: String?
     @State private var showsDay = false
 
@@ -652,6 +694,16 @@ struct TGConversationList<Row: View>: View {
                             let line = lines.line(item)
                             row(line)
                                 .background {
+                                    if case .message(let message) = line {
+                                        if message.canSeeMention {
+                                            TGReactionMarker(id: message.id)
+                                                .environment(\.tgReactionViewport, mentionViewport)
+                                        }
+                                        ForEach(message.albumItems.filter { $0.id != message.id && $0.canSeeMention }) { child in
+                                            TGReactionMarker(id: child.id)
+                                                .environment(\.tgReactionViewport, mentionViewport)
+                                        }
+                                    }
                                     // Some old pages lack reaction chips, even when
                                     // Telegram identifies a message as the next target.
                                     if case .message(let message) = line,
@@ -679,6 +731,7 @@ struct TGConversationList<Row: View>: View {
                 .background { if #unavailable(iOS 18.0) { TGScrollProbe(box: probe) } }
             }
             .environment(\.tgReactionViewport, reactionViewport)
+            .onGeometryChange(for: Bool.self) { $0.size.height < 274 } action: { compactNavigation = $0 }
             .id(rebuilt)
             .modifier(TGBottomAnchor(follow: sizeAnchor, legacy: legacyAnchor))
             .onAppear {
@@ -722,7 +775,12 @@ struct TGConversationList<Row: View>: View {
             }
             .overlay(alignment: .bottomTrailing) {
                 // Only the button springs: animating the whole list on the jump moved every message with it.
-                VStack(spacing: 0) {
+                let stack = compactNavigation ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+                stack {
+                    TGReactionNavigation(conversation: conversation, chats: conversation.store.chats,
+                        viewport: mentionViewport, settled: settled && !moving && !gliding && !going && !fetchingLatest, mentions: true)
+                    TGReactionNavigation(conversation: conversation, chats: conversation.store.chats,
+                        viewport: pollViewport, settled: settled && !moving && !gliding && !going && !fetchingLatest, votes: true)
                     TGReactionNavigation(conversation: conversation, chats: conversation.store.chats,
                         viewport: reactionViewport, settled: settled && !moving && !gliding && !going && !fetchingLatest)
                     if (far || conversation.detached), !conversation.rowsEmpty {
@@ -1188,7 +1246,10 @@ struct TGChatScreen: View {
     @StateObject private var messageMenu = TGMessageMenuHost()
     /// Phase 3j: «Clear history», «Leave» or «Delete chat», asked before it happens.
     @State private var ending: TGEnding?
+    @State private var cloud: TGCloudEntry?
     @State private var profile = false
+    @State private var saved = TGSavedMode()
+    private var isSaved: Bool { topic == nil && comments == nil && whole.isSelf }
     @State private var viewer: TGViewerRequest?
     @State private var stickerPhoto: TGStickerRequest?
     /// Phase 3c: the selection's «Actions», the pinned messages' list and the question before deleting several.
@@ -1257,11 +1318,29 @@ struct TGChatScreen: View {
             .sheet(isPresented: $chatMenu, onDismiss: run) {
                 TGScrollableChatMenu(title: heading) {
                     // 5.1.1: Telegram's search in the chat itself, or the sheet with «Búsqueda clásica en el chat».
+                    if isSaved {
+                        ForEach([false, true], id: \.self) { value in
+                            TGSheetItem((saved.preferred == value ? "✓ " : "") + store.t(value ? "View as Chats" : "View as Messages")) {
+                                choose { saved.display(value, store: store, remember: true) }
+                            }
+                            .disabled(saved.saving)
+                            .accessibilityIdentifier(value ? "saved.asChats" : "saved.asMessages")
+                        }
+                        TGSheetItem(store.t("Search by tags")) { choose { saved.search() } }
+                    }
                     TGSheetItem(store.t("Buscar en el chat")) {
                         let classic = theme.presentation.classicChatSearch
-                        choose { conversation.findInChat(classic: classic) }
+                        choose {
+                            if isSaved { saved.display(false, store: store) }
+                            conversation.findInChat(classic: classic)
+                        }
                     }
                     TGSheetItem(store.t("Profile")) { choose { profile = true } }
+                    if comments == nil {
+                        ForEach(TGCloudEntry.tools(for: chat)) { item in
+                            TGSheetItem(store.panelText(item.title)) { choose { cloud = item } }
+                        }
+                    }
                     if !conversation.pinned.isEmpty {
                         TGSheetItem(store.t("Pinned messages")) { choose { pinnedList = true } }
                     }
@@ -1463,21 +1542,39 @@ struct TGChatScreen: View {
                     .transition(.opacity)
               } else {
                 TGSymbolButton("<", label: store.t("Volver")) { dismiss() }
-                Button { profile = true } label: {
-                    TGBarTitle(text: heading, sub: status, subColor: typing && topic == nil ? theme.strong : nil,
-                               label: topic == nil && comments == nil ? TGInlineLabel(store: store, text: heading, emoji: chat.nameEmoji, status: chat.emojiStatus) : nil,
-                               titleColor: topic == nil && comments == nil && !chat.isSelf ? chat.peerStyle.nameColor(dark: theme.dark, enabled: theme.presentation.peerColors) : nil) {
-                        if let topic {
-                            TGTopicIcon(store: store, topic: (mine ? conversation.topic : nil) ?? topic, size: theme.emLength(2.1), square: true)
-                        } else {
-                            TGChatAvatar(store: store, chat: whole, size: theme.emLength(2.1))
-                                .tgZoomSource(whole.id, in: hero, !theme.reduceMotion)
-                        }
+                if isSaved {
+                    Button { profile = true } label: {
+                        TGChatAvatar(store: store, chat: whole, size: theme.emLength(2.1))
+                            .tgZoomSource(whole.id, in: hero, !theme.reduceMotion)
+                            .contentShape(Rectangle())
                     }
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(store.t("Profile"))
+                    .accessibilityIdentifier("saved.avatar")
+                    Button { saved.display(!saved.chats, store: store) } label: {
+                        TGBarTitle(heading).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(store.t(saved.chats ? "View as Messages" : "View as Chats"))
+                    .accessibilityIdentifier("saved.title")
+                    .disabled(!mine)
+                } else {
+                    Button { profile = true } label: {
+                        TGBarTitle(text: heading, sub: status, subColor: typing && topic == nil ? theme.strong : nil,
+                                   label: topic == nil && comments == nil ? TGInlineLabel(store: store, text: heading, emoji: chat.nameEmoji, status: chat.emojiStatus) : nil,
+                                   titleColor: topic == nil && comments == nil && !chat.isSelf ? chat.peerStyle.nameColor(dark: theme.dark, enabled: theme.presentation.peerColors) : nil) {
+                            if let topic {
+                                TGTopicIcon(store: store, topic: (mine ? conversation.topic : nil) ?? topic, size: theme.emLength(2.1), square: true)
+                            } else {
+                                TGChatAvatar(store: store, chat: whole, size: theme.emLength(2.1))
+                                    .tgZoomSource(whole.id, in: hero, !theme.reduceMotion)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(store.t("Profile"))
                 }
-                .buttonStyle(.plain)
-                .accessibilityHint(store.t("Profile"))
                 Spacer(minLength: 0)
                 if wideWindows, comments == nil {
                     TGSymbolButton("⧉", label: store.t("Open chat in new window")) { Task { await store.windows.open(whole) } }
@@ -1491,63 +1588,68 @@ struct TGChatScreen: View {
               }
             }
             .animation(theme.reduceMotion ? nil : .easeInOut(duration: 0.18), value: searching)
-            if mine, conversation.preview { TGPreviewStrip(store: store, conversation: conversation, modern: false) }
-            if mine, !searching, let latest = conversation.pinned.first { pinnedBar(latest) }
-            // 5.1 (C3-13): only the bar springs. The whole screen in one spring moved every message and re-wrapped
-            // it inside the animation while the list held its bottom, so the chat slid (Moderno dropped it in 5.0.1).
             VStack(spacing: 0) {
-                if mine, let chosen = conversation.selection {
-                    selectionBar(chosen).transition(.move(edge: .top).combined(with: .opacity))
+                if mine, conversation.preview { TGPreviewStrip(store: store, conversation: conversation, modern: false) }
+                if mine, !searching, let latest = conversation.pinned.first { pinnedBar(latest) }
+                // 5.1 (C3-13): only the bar springs. The whole screen in one spring moved every message and re-wrapped
+                // it inside the animation while the list held its bottom, so the chat slid (Moderno dropped it in 5.0.1).
+                VStack(spacing: 0) {
+                    if mine, let chosen = conversation.selection {
+                        selectionBar(chosen).transition(.move(edge: .top).combined(with: .opacity))
+                    }
                 }
-            }
-            .animation(theme.reduceMotion ? nil : theme.spring, value: conversation.selection == nil)
-            Group {
+                .animation(theme.reduceMotion ? nil : theme.spring, value: conversation.selection == nil)
+                Group {
+                    if !mine {
+                        // 5.1: another chat's messages are still in the conversation: an empty list with the loading row
+                        // where the list draws it, instead of a spinner over the whole screen.
+                        TGOpeningList(store: store)
+                    } else if conversation.rowsEmpty && !conversation.loading {
+                        TGGreeting(store: store, chat: whole, conversation: conversation)
+                    } else {
+                        let look = TGRowLook(store)
+                        TGConversationList(conversation: conversation, menuHost: messageMenu, spacing: theme.emLength(0.45),
+                                           padding: EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8)) { line in
+                            row(line, look: look)
+                        }
+                    }
+                }
+                .frame(maxHeight: .infinity)
+                // 5.1.1: the search's results as a list, over the chat.
+                .overlay { if searching { TGChatFinderResults(store: store, finder: conversation.finder, modern: false) } }
                 if !mine {
-                    // 5.1: another chat's messages are still in the conversation: an empty list with the loading row
-                    // where the list draws it, instead of a spinner over the whole screen.
-                    TGOpeningList(store: store)
-                } else if conversation.rowsEmpty && !conversation.loading {
-                    TGGreeting(store: store, chat: whole, conversation: conversation)
+                    TGComposerShell(store: store, modern: false)
                 } else {
-                    let look = TGRowLook(store)
-                    TGConversationList(conversation: conversation, menuHost: messageMenu, spacing: theme.emLength(0.45),
-                                       padding: EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8)) { line in
-                        row(line, look: look)
+                    if searching {
+                        // 5.1.1: while searching, the search's bar stands for the composer (Telegram's).
+                        TGChatFinderBar(store: store, finder: conversation.finder, modern: false)
+                    } else if conversation.canJoin, conversation.topic == nil {
+                        TGJoinBar(store: store, conversation: conversation, modern: false)
+                    } else if let reason = conversation.sendBlocked {
+                        TGReadOnlyBar(store: store, chats: store.chats, chat: chat, reason: reason, modern: false)
+                    } else if conversation.canWrite {
+                        TGChatComposer(store: store, chat: chat, conversation: conversation, menu: messageMenu, hold: $keyboardHold)
+                            .modifier(TGCornerRoom())
+                    } else {
+                        // forums.js: a closed topic, or one that is gone, cannot be written to.
+                        Text(store.t(conversation.topicGone ? "This topic is no longer available." : "No puedes enviar mensajes a este tema"))
+                            .font(theme.ems(0.9)).foregroundStyle(theme.muted)
+                            .frame(maxWidth: .infinity)
+                            .padding(theme.emLength(0.8))
+                            .background(theme.bar)
+                            .tgSeparator(theme, style: "solid", color: theme.line)
                     }
                 }
             }
-            .frame(maxHeight: .infinity)
-            // 5.1.1: the search's results as a list, over the chat.
-            .overlay { if searching { TGChatFinderResults(store: store, finder: conversation.finder, modern: false) } }
-            if !mine {
-                TGComposerShell(store: store, modern: false)
-            } else {
-                if searching {
-                    // 5.1.1: while searching, the search's bar stands for the composer (Telegram's).
-                    TGChatFinderBar(store: store, finder: conversation.finder, modern: false)
-                } else if conversation.canJoin, conversation.topic == nil {
-                    TGJoinBar(store: store, conversation: conversation, modern: false)
-                } else if let reason = conversation.sendBlocked {
-                    TGReadOnlyBar(store: store, chats: store.chats, chat: chat, reason: reason, modern: false)
-                } else if conversation.canWrite {
-                    TGChatComposer(store: store, chat: chat, conversation: conversation, menu: messageMenu, hold: $keyboardHold)
-                        .modifier(TGCornerRoom())
-                } else {
-                    // forums.js: a closed topic, or one that is gone, cannot be written to.
-                    Text(store.t(conversation.topicGone ? "This topic is no longer available." : "No puedes enviar mensajes a este tema"))
-                        .font(theme.ems(0.9)).foregroundStyle(theme.muted)
-                        .frame(maxWidth: .infinity)
-                        .padding(theme.emLength(0.8))
-                        .background(theme.bar)
-                        .tgSeparator(theme, style: "solid", color: theme.line)
-                }
-            }
+            .modifier(TGSavedShelf(store: store, mode: saved, peer: isSaved && mine ? whole.id : nil,
+                                   modern: false, focusRevision: conversation.focusRevision))
         }
         .tgKeyboardHeld($keyboardHold)
         // Phase 3l: the chat's own background (or the interface's picture).
         .background { ZStack { theme.background; TGChatBackdropView(store: store, wallpapers: store.wallpapers, peer: chat.id) }.ignoresSafeArea() }
         .toolbar(.hidden, for: .navigationBar)
         .onChange(of: seed.id) { _, peer in watch.follow(peer) }
+        .tgCloud(store, $cloud, peer: seed.id, topic: topic?.id)
         .tgConversation(conversation, peer: seed.id, topic: topic, comments: comments, channel: whole.name,
                         covered: profile || viewer != nil || stickerPhoto != nil)
         .navigationDestination(isPresented: $profile) {
@@ -1836,6 +1938,22 @@ struct TGChatMessageView: View, Equatable {
             && !(message.kind == "sticker" && message.body.isEmpty && message.replyTo == nil && message.forwarded == nil)
         // 4.3: an album's text and reactions are those of one of its messages (TGMessage.albumCarrier).
         let shown = message.albumCarrier
+        let above = (message.captionAbove || shown.captionAbove) && message.poll == nil && big == nil
+        let words = Group {
+                // Phase 3i: its formatting, links and quotes.
+                // Phase 3l: or its translation, while the chat is translated.
+                TGMessageBody(store: store, conversation: store.conversation, message: shown, translation: translation,
+                              original: showsOriginal, font: theme.messageFont, ink: ink ?? theme.text,
+                              linkColor: theme.chatLink(out: message.out, fallback: ink ?? theme.strong), quiet: ink?.opacity(0.75) ?? theme.muted, modern: false, quoteStyle: author,
+                              look: look)
+                    .textSelection(.disabled)
+        }
+        let preview = Group {
+            if let page = message.webpage {
+                TGLinkPreviewCard(store: store, chat: chat, message: message, page: page, author: author,
+                                  modern: false, fallback: ink ?? theme.strong, ink: ink ?? theme.text)
+            }
+        }
         let reactions = message.albumReactor.reactions
         let photoInset = boxed && message.kind != "sticker" ? 2 - theme.emLength(0.45) : 0
         // 5.1: a channel post's signature and views before the time, as in Telegram.
@@ -1846,7 +1964,7 @@ struct TGChatMessageView: View, Equatable {
                       theme.bubbles ? message.clock(store) : nil].compactMap { $0 }
         // 5.1: the time and ticks at the end of the last line when it has room, as Telegram does (a line of their own
         // made every short message twice as tall).
-        let inline = boxed && big == nil && !said.isEmpty && message.endsInWords(translated: translation != nil)
+        let inline = !(above && message.webpage == nil) && message.effectID == nil && boxed && big == nil && !said.isEmpty && message.endsInWords(translated: translation != nil)
             // A message written the other way round ends its last line on the other side.
             && (message.albumCarrier.body.tgWritingDirection ?? .leftToRight) == (store.rtl ? .rightToLeft : .leftToRight)
         let room = TGTrailingRoom(words: "\u{2003}\u{2002}" + said.joined(separator: " ") + (message.out ? " ✓✓" : "") + "\u{2002}",
@@ -1868,6 +1986,9 @@ struct TGChatMessageView: View, Equatable {
             // 5.1 (C3-19): with «Burbujas», the name only on others' messages in groups, once per run (as Telegram):
             // a private chat or one's own bubbles said who wrote them on every message.
             let named = !theme.bubbles || (runStart && !message.out && chat.kind == "group")
+            if named, let tag = message.memberTag, chat.kind == "group" {
+                Text(verbatim: tag).font(theme.ems(0.76, bold: true)).foregroundStyle(ink ?? theme.muted).lineLimit(1)
+            }
             if named || message.viaBot != nil || !theme.bubbles {
             HStack(spacing: theme.emLength(0.6)) {
                 if named {
@@ -1876,7 +1997,7 @@ struct TGChatMessageView: View, Equatable {
                 }
                 // 5.1: sent with an inline bot («via @gif»), as Telegram says it.
                 if let bot = message.viaBot {
-                    Text(verbatim: "via @" + bot).font(theme.ems(0.82)).foregroundStyle(ink ?? theme.muted).lineLimit(1)
+                    TGInlineBotLabel(store: store, chat: chat, bot: bot).font(theme.ems(0.82)).foregroundStyle(ink ?? theme.muted).lineLimit(1)
                 }
                 // With «Burbujas» the time goes to the footer (app.css: .bubbles .header-clock).
                 if !theme.bubbles { Text(message.clock(store)).font(theme.ems(0.82)).foregroundStyle(ink ?? theme.muted) }
@@ -1889,6 +2010,10 @@ struct TGChatMessageView: View, Equatable {
             if message.replyTo != nil {
                 TGReplyPreview(store: store, chat: chat, original: replied, reply: message,
                                modern: false, fallback: ink ?? theme.strong, quiet: ink ?? theme.muted, jump: jump)
+            }
+            if above {
+                if message.webpage != nil { preview }
+                else if !shown.body.isEmpty { words }
             }
             if message.round {
                 TGNoteBubble(store: store, peer: chat.id, message: message)
@@ -1927,19 +2052,11 @@ struct TGChatMessageView: View, Equatable {
                           quiet: ink?.opacity(0.75), look: look)
             } else if let big {
                 TGBigEmoji(store: store, marks: big, out: message.out)
-            } else if !shown.body.isEmpty {
-                // Phase 3i: its formatting, links and quotes.
-                // Phase 3l: or its translation, while the chat is translated.
-                TGMessageBody(store: store, conversation: store.conversation, message: shown, translation: translation,
-                              original: showsOriginal, font: theme.messageFont, ink: ink ?? theme.text,
-                              linkColor: theme.chatLink(out: message.out, fallback: ink ?? theme.strong), quiet: ink?.opacity(0.75) ?? theme.muted, modern: false, quoteStyle: author,
-                              look: look)
-                    .textSelection(.disabled)
+            } else if !shown.body.isEmpty && (!above || message.webpage != nil) {
+                words
             }
-            if let page = message.webpage {
-                TGLinkPreviewCard(store: store, chat: chat, message: message, page: page, author: author,
-                                  modern: false, fallback: ink ?? theme.strong, ink: ink ?? theme.text)
-            }
+            if !above { preview }
+            if message.effectID != nil { TGEffectReplay(store: store, peer: chat.id, message: message) }
             // Phase 3j: a bot's buttons, and a channel post's comments.
             if !message.keyboard.isEmpty { TGBotKeyboard(store: store, message: message, modern: false, ink: ink) }
             if message.kind == "article" { TGArticleButton(store: store, message: message, modern: false, ink: ink) }
@@ -1947,7 +2064,16 @@ struct TGChatMessageView: View, Equatable {
                 TGConferenceButton(store: store, peer: chat.id, message: message, modern: false, ink: ink)
             }
             if message.comments != nil { TGCommentsButton(store: store, chat: chat, message: message, modern: false, ink: ink) }
-            if !reactions.isEmpty {
+            if chat.isSelf, !message.albumReactor.savedTags.isEmpty {
+                Button {
+                    store.conversation.tool = .savedTags(message.albumReactor, chat.id)
+                } label: {
+                    TGSavedChips(store: store, values: message.albumReactor.savedTags,
+                                 titles: store.conversation.savedBook.titles, modern: false)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(store.t("Edit tags"))
+            } else if !reactions.isEmpty {
                 TGReactionsRow(store: store, reactions: reactions, react: react, look: look) { value in
                     store.conversation.showReactors(message.albumReactor, value: value)
                 }
@@ -2121,7 +2247,7 @@ struct TGPendingView: View {
         return VStack(alignment: .trailing, spacing: theme.emLength(0.15)) {
             VStack(alignment: .leading, spacing: theme.emLength(0.15)) {
                 HStack(spacing: theme.emLength(0.6)) {
-                    Text(store.t("Tú")).font(theme.ems(0.82, bold: true))
+                    Text(pending.senderName.isEmpty ? store.t("Tú") : pending.senderName).font(theme.ems(0.82, bold: true))
                         .foregroundStyle(author?.nameColor(dark: theme.dark, enabled: theme.presentation.peerColors) ?? ink ?? theme.strong).tgReadableLines()
                     if !theme.bubbles, let time { Text(time).font(theme.ems(0.82)).foregroundStyle(ink ?? theme.muted) }
                 }
@@ -2916,6 +3042,10 @@ struct TGChatComposer: View {
             TGComposerPreview(store: store, conversation: conversation, modern: false)
             TGStickerSuggestions(store: store, conversation: conversation, focused: focused,
                                  text: text, choice: choice, caret: $caret)
+            if conversation.editing == nil, conversation.discussion == nil, !conversation.preview {
+                TGCloudDraftBar(store: store, chat: chat, conversation: conversation, text: text)
+                TGCloudComposer(store: store, chat: chat, text: text)
+            }
             if chat.kind == "bot", conversation.editing == nil { TGMiniAppMenu(store: store, chat: chat) }
             if let target {
                 HStack {

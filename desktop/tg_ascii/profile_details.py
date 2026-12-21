@@ -49,6 +49,7 @@ def profile_fields(entity, full):
         join_request=bool(getattr(entity,'join_request',False)),hidden_prehistory=bool(getattr(full,'hidden_prehistory',False)),
         member=member,creator=owner,can_edit_info=bool(can_info),can_ban=can('ban_users'),can_invite=can('invite_users'),
         can_view_members=not person and (isinstance(entity,t.Chat) or bool(getattr(full,'can_view_participants',False))),
+        can_view_stats=channel and bool(getattr(full,'can_view_stats',False) and getattr(full,'stats_dc',None)),
         can_manage_reactions=can('change_info'),can_change_username=channel and owner and bool(getattr(full,'can_set_username',False)),
         can_set_ttl=(person and not entity.bot and not getattr(entity,'is_self',False)) or can('delete_messages'),
         is_channel=channel,
@@ -96,6 +97,8 @@ class ProfileDetails:
         allowed={'show_previews','mute_until','sound','stories_muted','stories_hide_sender','stories_sound','silent'}
         if set(changes)-allowed:raise ValueError('Unsupported notification setting')
         result = await self.client(f.account.UpdateNotifySettingsRequest(t.InputNotifyPeer(await self.client.get_input_entity(peer)),t.InputPeerNotifySettings(**changes)))
+        if result is False:
+            raise ValueError('Telegram did not save the notification settings.')
         self.invalidate_notification_policy()
         return result
 

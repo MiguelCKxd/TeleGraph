@@ -10,6 +10,21 @@ from .sticker_picker import StickerGrid
 from .resources import cache_entries
 
 
+def open_calendar(app, peer, widget, rows):
+    """Anchor a shared-media calendar at the first visible photo or video."""
+    from .desktop_cloud import show
+    initial = {}
+    if rows and widget is not None:
+        if isinstance(widget, SharedPhotoGrid):
+            index = int(widget.canvas.canvasy(0) // widget.cell) * getattr(widget, 'columns', 1)
+        else:
+            index = widget.nearest(0)
+        date = getattr(rows[max(0, min(len(rows)-1, index))], 'date', None)
+        if hasattr(date, 'astimezone'):
+            initial['month'] = date.astimezone().strftime('%Y-%m')
+    return show(app, 'calendar', peer, initial=initial)
+
+
 class SharedPhotoGrid(StickerGrid):
     """Only visible photos own Tk images or queue thumbnail downloads."""
     def __init__(self,parent,app,account,backend,peer,activate):
@@ -103,6 +118,13 @@ class MediaPages:
         self.pending.pop(kind);return True
 
 
+def tab_strip_width(notebook):
+    """Use a selector when translations, font scaling or additional tabs no longer fit."""
+    from tkinter import font
+    face = font.Font(root=notebook, font=ttk.Style(notebook).lookup('TNotebook.Tab', 'font') or 'TkDefaultFont')
+    return max(620, sum(face.measure(notebook.tab(item, 'text')) + 32 for item in notebook.tabs()))
+
+
 class SharedMediaBrowser:
     def __init__(self,app,media,peer):
         self.app=app;self.peer=peer;self.account=app.ui_account;self.backend=app.service.backend
@@ -113,18 +135,28 @@ class SharedMediaBrowser:
         if feature_enabled(app,'polls'):entries.append(('polls','Encuestas'))
         chat=next((c for c in getattr(app,'chats',()) if c.id==peer),None)
         if chat is not None and chat.kind=='channel':entries.append(('similar','Canales similares'))
+        from .secret_chats import is_secret_peer
+        from .desktop_saved import identity
         if not media:entries=[('all','Messages')]
+        elif not getattr(app, 'demo', False) and not is_secret_peer(peer) and peer != identity(app):
+            entries.append(('saved', 'Saved'))
         self.kinds=[kind for kind,_ in entries];names=[name for _,name in entries]
         self.pages=MediaPages(self.kinds);self.widgets={};self._requests={}
-        controls=FlowFrame(outer);controls.pack(side='bottom',fill='x',pady=5)
-        self.status=tk.StringVar();ttk.Label(outer,textvariable=self.status,wraplength=580).pack(side='bottom',fill='x')
+        self.footer=ttk.Frame(outer);self.footer.pack(side='bottom',fill='x')
+        controls=FlowFrame(self.footer);controls.pack(side='bottom',fill='x',pady=5)
+        self.status=tk.StringVar();ttk.Label(self.footer,textvariable=self.status,wraplength=580).pack(side='bottom',fill='x')
         self.query=app.field(outer,'Search in chat',emoji=True)
+        self.recent=None
         self.selector=Choice(outer,values=[tr(v) for v in names]);self.selector.current(0)
         self.tabs=ttk.Notebook(outer);self.tabs.pack(fill='both',expand=True)
         ttk.Style(outer).layout('Hidden.TNotebook.Tab',[])
         self.compact=None
         for kind,label in zip(self.kinds,names):
             page=ttk.Frame(self.tabs);self.tabs.add(page,text=tr(label))
+            if kind == 'saved':
+                self.saved_page = page
+                self.saved = None
+                continue
             if kind in ('media','photos','videos'):
                 self.widgets[kind]=SharedPhotoGrid(page,app,self.account,self.backend,self.peer,
                     lambda message,kind=kind:self.open_gallery(message,kind))
@@ -135,14 +167,24 @@ class SharedMediaBrowser:
                 listing.bind('<Double-Button-1>',lambda _:self.open());listing.bind('<Return>',lambda _:self.open());self.widgets[kind]=listing
         for label,callback in [('Search',self.fetch),('More',lambda:self.fetch(True)),('Open',self.open),('Go to message',lambda:self.open(True))]:
             ttk.Button(controls,text=tr(label),command=callback).pack(side='left')
+        if media and not getattr(app, 'demo', True) and not is_secret_peer(peer):
+            from .desktop_cloud import title
+            def calendar():
+                if self.valid():
+                    kind = self.kind()
+                    if kind == 'saved' and self.saved:
+                        self.saved.calendar()
+                    else:
+                        open_calendar(app, peer, self.widgets.get(kind), self.pages.rows.get(kind))
+            ttk.Button(controls, text=title('calendar'), command=calendar).pack(side='left')
+        self.min_tab_width = tab_strip_width(self.tabs)
         self.selector.bind('<<ComboboxSelected>>',lambda _:self.tabs.select(self.selector.current()))
         self.tabs.bind('<<NotebookTabChanged>>',self.changed);self.tabs.bind('<Configure>',self.resize)
         self.query.entry.bind('<Return>',lambda _:self.fetch());self.window.after_idle(self.changed)
-        from .secret_chats import is_secret_peer
         self.search_scope = None if is_secret_peer(peer) else f'messages:{peer}'
         from .recent_search_ui import RecentStrip
         if self.search_scope:
-            RecentStrip(app,outer,self.query,self.search_scope,pick=lambda _:self.fetch(),before=self.tabs)
+            self.recent=RecentStrip(app,outer,self.query,self.search_scope,pick=lambda _:self.fetch(),before=self.tabs)
         self.window.bind('<Destroy>',self.close,add='+')
     def open_gallery(self,message,kind):
         if self.valid() and not self.app.busy:
@@ -155,7 +197,7 @@ class SharedMediaBrowser:
     def valid(self):return self.window.winfo_exists() and self.account==self.app.ui_account and self.backend is self.app.service.backend
     def kind(self):return self.kinds[self.tabs.index(self.tabs.select())]
     def resize(self,event):
-        compact=event.width<620
+        compact=event.width<self.min_tab_width
         if compact==self.compact:return
         self.compact=compact;self.tabs.configure(style='Hidden.TNotebook' if compact else 'TNotebook')
         if compact:self.selector.pack(fill='x',before=self.tabs,pady=4)
@@ -163,12 +205,29 @@ class SharedMediaBrowser:
     def changed(self,event=None):
         if not self.valid() or not self.tabs.select():return
         kind=self.kind();self.selector.current(self.kinds.index(kind))
+        if kind == 'saved':
+            if self.footer.winfo_manager():
+                if self.recent:
+                    self.recent.hide()
+                self.search_parts = [(part, part.pack_info()) for part in (self.query.label, self.query.entry.master)]
+                for part, _ in self.search_parts:
+                    part.pack_forget()
+                self.footer.pack_forget()
+            if self.saved is None:
+                from .desktop_saved import SavedBrowser
+                self.saved = SavedBrowser(self.app, self.saved_page, peer=self.peer, window=self.window)
+            return
+        if not self.footer.winfo_manager():
+            before = self.selector if self.compact else self.tabs
+            self.footer.pack(side='bottom', fill='x', before=before)
+            for part, options in self.search_parts:
+                part.pack(before=before, **options)
         if self.pages.queries.get(kind)!=self.query.get() and kind not in self.pages.pending:self.fetch()
         else:self.status.set(tr('Loading...') if kind in self.pages.pending else str(len(self.pages.rows[kind])))
     def fetch(self,more=False):
         if not self.valid():return
         kind=self.kind()
-        if not profile_feature_enabled(self.app,kind):return
+        if kind == 'saved' or not profile_feature_enabled(self.app,kind):return
         query=self.query.get();request=self.pages.begin(kind,query,more)
         if not more and query.strip() and self.search_scope:
             from .recent_search_ui import remember
@@ -203,7 +262,7 @@ class SharedMediaBrowser:
     def open(self,jump=False):
         if not self.valid() or self.app.busy:return
         kind=self.kind()
-        if not profile_feature_enabled(self.app,kind) or kind in ('media','photos','videos'):return
+        if not profile_feature_enabled(self.app,kind) or kind in ('media','photos','videos','saved'):return
         selected=self.widgets[kind].curselection()
         if not selected:return
         message=self.pages.rows[kind][selected[0]]

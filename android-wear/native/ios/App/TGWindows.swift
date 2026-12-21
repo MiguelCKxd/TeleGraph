@@ -35,6 +35,7 @@ private struct TGWindowDraft: Equatable {
     var reply: Int64?
     var files: [TGAttachment] = []
     var quality = "sd"
+    var captionAbove = false
     var formats: [TGDraftFormat] = []
     var custom: [TGDraftEmoji] = []
 
@@ -71,6 +72,8 @@ final class TGWindowChat: ObservableObject, Identifiable {
     @Published private(set) var sending = false
     @Published private(set) var failure: String?
     @Published private var draft = TGWindowDraft()
+    @Published private(set) var unsupportedDraft = false
+    private var protectionRevision = 0
     private var saved = TGWindowDraft()
     private var echoes: [TGWindowDraft] = []
     private var writer: Task<Bool, Never>?
@@ -89,6 +92,10 @@ final class TGWindowChat: ObservableObject, Identifiable {
     var reply: Int64? { draft.reply }
     var files: [TGAttachment] { draft.files }
     var quality: String { draft.quality }
+    var captionAbove: Bool {
+        get { draft.captionAbove }
+        set { if canWrite { draft.captionAbove = newValue } }
+    }
     var canSend: Bool { canWrite && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty) }
     private var peer: JSONValue { .number(Double(id)) }
     private var owner: JSONValue { .string(account) }
@@ -126,6 +133,7 @@ final class TGWindowChat: ObservableObject, Identifiable {
         guard context else { return }
         generation += 1
         let request = generation, messagesAtStart = messageVersion, draftAtStart = draftVersion
+        let protectionAtStart = protectionRevision
         loading = !ready
         failure = nil
         do {
@@ -150,11 +158,12 @@ final class TGWindowChat: ObservableObject, Identifiable {
                 if let topic { await choose(topic, refreshing: true) } else { await allTopics() }
                 return
             }
-            adopt(result, messagesAtStart: messagesAtStart, draftAtStart: draftAtStart)
+            adopt(result, messagesAtStart: messagesAtStart, draftAtStart: draftAtStart, protectionAtStart: protectionAtStart)
         } catch { if context, generation == request { fail(error) } }
     }
 
-    private func adopt(_ result: JSONValue, messagesAtStart: Int, draftAtStart: Int) {
+    private func adopt(_ result: JSONValue, messagesAtStart: Int, draftAtStart: Int, protectionAtStart: Int) {
+        if protectionRevision == protectionAtStart { updateDraftProtection(result["draft"]) }
         let rows = TGMessage.list(result["messages"])
         if messageVersion == messagesAtStart { messages = rows }
         if draftVersion == draftAtStart, draft == saved, let record = result["draft"], record.object != nil {
@@ -186,6 +195,7 @@ final class TGWindowChat: ObservableObject, Identifiable {
             topics = existing + rows.filter { !ids.contains($0.id) }
             moreTopics = result["next_cursor"].flatMap { $0 == .null ? nil : $0 }
             topic = nil; ready = false; messages = []; draft = TGWindowDraft(); saved = draft; echoes = []
+            updateDraftProtection(nil)
             loading = false
         } catch { if context, generation == request { fail(error) } }
     }
@@ -196,16 +206,51 @@ final class TGWindowChat: ObservableObject, Identifiable {
         generation += 1
         let request = generation
         let messagesAtStart = messageVersion, draftAtStart = draftVersion
+        let protectionAtStart = protectionRevision
         // 5.1: only a topic being opened shows the spinner, not a refresh of the one on screen (see allTopics).
         if !refreshing { loading = true }
         failure = nil
         do {
             let page = try await api.forumOpen(peer: peer, topicId: .number(Double(next.id)), account: owner, windowPeer: peer)
             guard context, generation == request else { return }
-            if topic?.id != next.id { draft = TGWindowDraft(); saved = draft; messages = []; echoes = [] }
+            let switched = topic?.id != next.id
+            if switched { draft = TGWindowDraft(); saved = draft; messages = []; echoes = [] }
             topic = TGForumTopic(page["topic"]) ?? next
-            adopt(page, messagesAtStart: messagesAtStart, draftAtStart: draftAtStart)
+            adopt(page, messagesAtStart: switched ? messageVersion : messagesAtStart, draftAtStart: switched ? draftVersion : draftAtStart,
+                  protectionAtStart: switched ? protectionRevision : protectionAtStart)
         } catch { if context, generation == request { fail(error) } }
+    }
+
+    /// Read a single confirmed target within this window's registration.
+    /// Never replace the primary conversation's history with its context.
+    var mentionCount: Int { topic?.mentions ?? chat.mentions }
+
+    func readMention(_ action: String, exposed: Int64? = nil) async -> TGMessage? {
+        guard context, !loading, !closing, topics == nil || topic != nil else { return nil }
+        let query = generation
+        do {
+            let result = try await api.mentions(account: owner, peer: peer, action: .string(action),
+                                                ids: exposed.map { .array([.number(Double($0))]) },
+                                                topicId: root, windowPeer: peer, includeMessage: .bool(action == "next"))
+            guard context, generation == query, !Task.isCancelled,
+                  let count = result["count"]?.int, count >= 0 else { return nil }
+            if topic != nil { topic?.mentions = Int(count) }
+            else { chat.mentions = Int(count) }
+            guard action == "next", count > 0 else { return nil }
+            guard let item = TGMessage(result["message"]), item.id == result["id"]?.int else {
+                failure = store.t("Sin resultados.")
+                return nil
+            }
+            return item
+        } catch {
+            if context, generation == query, !Task.isCancelled { failure = store.failureText(error) }
+            return nil
+        }
+    }
+
+    func patch(_ data: JSONValue) {
+        guard context, let next = TGChat(data), next.id == id else { return }
+        chat = next
     }
 
     func edit(_ value: String) {
@@ -281,6 +326,7 @@ final class TGWindowChat: ObservableObject, Identifiable {
         let value = draft
         do {
             let result: JSONValue
+            let above = value.captionAbove && value.quality != "original" && !value.files.isEmpty && value.files.allSatisfy(\.captionMedia)
             if let topic {
                 guard topic.canSend else { return }
                 let destination = JSONValue.number(Double(topic.id))
@@ -290,12 +336,12 @@ final class TGWindowChat: ObservableObject, Identifiable {
                 } else {
                     result = try await api.sendFiles(peer: peer, keys: value.keys, caption: .string(value.text), replyTo: value.replyValue,
                                                     account: owner, threadRoot: destination, spans: value.spans, custom: value.emoji,
-                                                    topicId: destination, photoQuality: .string(value.quality))
+                                                    topicId: destination, photoQuality: .string(value.quality), captionAbove: above ? true : nil)
                 }
             } else {
                 result = try await api.windowSend(peer: peer, account: owner, text: .string(value.text), keys: value.keys,
                                                  replyTo: value.replyValue, spans: value.spans, custom: value.emoji,
-                                                 photoQuality: .string(value.quality))
+                                                 photoQuality: .string(value.quality), captionAbove: above ? true : nil)
             }
             guard context else { return }
             if result["forum"]?.bool == true {
@@ -309,12 +355,21 @@ final class TGWindowChat: ObservableObject, Identifiable {
         } catch { if context { failure = store.failureText(error) } }
     }
 
+    private func updateDraftProtection(_ record: JSONValue?) {
+        let localOnly = record?["unsupported"]?.bool == true
+        if unsupportedDraft != localOnly { unsupportedDraft = localOnly }
+    }
+
     func receive(_ event: TGEvent) {
         guard context, event.account == nil || event.account == account, event.data["peer"]?.int == id else { return }
         let data = event.data
         switch event.type {
         case "draft":
-            guard data["thread_root"]?.int == topic?.id, let record = data["record"], record.object != nil else { return }
+            guard data["thread_root"]?.int == topic?.id, data["account"]?.string == nil || data["account"]?.string == account,
+                  let record = data["record"], record.object != nil else { return }
+            protectionRevision &+= 1
+            updateDraftProtection(record)
+            guard record["text"]?.string != nil else { return }
             let value = TGWindowDraft(record)
             if let i = echoes.firstIndex(of: value) { echoes.remove(at: i); return }
             draftVersion += 1
@@ -549,6 +604,11 @@ final class TGWindows: ObservableObject {
         if event.type == "appearance", event.account == nil || event.account == store.account {
             if let value = event.data["layout"]?.string { layout = value }
             if let value = event.data["side_width"]?.double { sideWidth = value }
+        }
+        if event.type == "chat_patch" || event.type == "chat" {
+            guard event.account == nil || event.account == store.account, let peer = event.data["id"]?.int else { return }
+            items.first(where: { $0.id == peer })?.patch(event.data)
+            return
         }
         guard let peer = event.data["peer"]?.int else { return }
         items.first(where: { $0.id == peer })?.receive(event)

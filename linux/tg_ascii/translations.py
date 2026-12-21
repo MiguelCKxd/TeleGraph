@@ -620,3 +620,12 @@ install_compose_controls(CATALOGUES)
 
 from .translations_v53 import install as install_parity_controls
 install_parity_controls(CATALOGUES)
+
+from .translations_v531 import install as install_saved_controls
+install_saved_controls(CATALOGUES)
+
+from .translations_cloud_531 import install as install_cloud_controls
+install_cloud_controls(CATALOGUES)
+
+from .translations_tools_531 import install as install_telegram_tools
+install_telegram_tools(CATALOGUES)

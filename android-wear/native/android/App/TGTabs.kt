@@ -677,3 +677,38 @@ val LocalTGHero = staticCompositionLocalOf<TGHero?> { null }
 /** The row or photo a contact card may grow from. */
 fun Modifier.tgHeroSource(hero: TGHero?, id: Long): Modifier =
     if (hero == null) this else onGloballyPositioned { hero.place(id, it.boundsInRoot()) }
+
+/** A single feathered sampling layer for the entire header. Sample only its height plus a
+ * blur margin, leaving the underlying pinned/ordinary transition at the exact scroll offset. */
+@Composable
+internal fun Modifier.tgHeaderBlur(backdrop: TGGlassBackdrop?, ground: Color): Modifier {
+    val supported = backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val opacity = if (supported) 0.62f else 0.96f
+    val shade = Brush.verticalGradient(0f to ground.copy(alpha = opacity), 0.74f to ground.copy(alpha = opacity * 0.94f),
+        1f to ground.copy(alpha = 0f))
+    if (!supported) return background(shade)
+    val sample = rememberGraphicsLayer()
+    val mask = rememberGraphicsLayer()
+    var at by remember { mutableStateOf(Offset.Zero) }
+    return onGloballyPositioned { at = it.positionInRoot() }.drawBehind {
+        if (size.width < 1f || size.height < 1f || backdrop.frame == 0) {
+            drawRect(shade)
+            return@drawBehind
+        }
+        val blur = 15.dp.toPx()
+        val margin = (blur * 2f).toInt()
+        sample.renderEffect = BlurEffect(blur, blur, TileMode.Clamp)
+        sample.record(androidx.compose.ui.unit.IntSize(size.width.toInt(), size.height.toInt() + 2 * margin)) {
+            drawRect(ground)
+            translate(backdrop.origin.x - at.x, backdrop.origin.y - at.y + margin) { drawLayer(backdrop.layer) }
+        }
+        mask.compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
+        mask.record {
+            translate(0f, -margin.toFloat()) { drawLayer(sample) }
+            drawRect(shade)
+            drawRect(Brush.verticalGradient(0f to Color.Black, 0.78f to Color.Black, 1f to Color.Transparent),
+                blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+        }
+        drawLayer(mask)
+    }
+}

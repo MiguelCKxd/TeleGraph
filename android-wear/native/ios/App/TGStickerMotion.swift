@@ -51,7 +51,9 @@ enum TGStickerMotion {
         // sticker panel, a video and the viewer open), and nothing kept once the system runs short.
         cache.totalCostLimit = Int(min(128 * 1024 * 1024, ProcessInfo.processInfo.physicalMemory / 32))
         NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
-                                               object: nil, queue: .main) { _ in cache.removeAllObjects() }
+                                               object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { TGStickerMotion.cache.removeAllObjects() }
+        }
         return cache
     }()
     private static let still: NSCache<NSURL, NSNumber> = {
@@ -165,8 +167,9 @@ enum TGStickerMotion {
                     }
                 }
             } onCancel: {
-                Task { @MainActor in
-                    page?.evaluateJavaScript("window.cancelSticker?.('\(id)')", completionHandler: nil)
+                Task { @MainActor [weak decoder] in
+                    guard let decoder, decoder === page else { return }
+                    _ = try? await decoder.evaluateJavaScript("window.cancelSticker?.('\(id)')")
                 }
             }
             guard !Task.isCancelled, let text = result, !text.isEmpty else { return nil }

@@ -196,7 +196,7 @@ def capabilities_for(chat=None, *, entity=None, full=None, premium=False, self_i
     if readable:
         actions.update(('read', 'delete_history'))
         if kind in ('self', 'user', 'bot', 'group'): actions.add('clear_history')
-        if not (_true(entity, 'noforwards') or _true(full, 'noforwards_my_enabled') or _true(full, 'noforwards_peer_enabled')):
+        if not (_true(chat, 'protected') or _true(entity, 'noforwards') or _true(full, 'noforwards_my_enabled') or _true(full, 'noforwards_peer_enabled')):
             actions.add('forward')
         if premium and not _true(full, 'translations_disabled'): actions.add('translate')
         if not isinstance(getattr(full, 'available_reactions', None), t.ChatReactionsNone) and not banned('send_reactions'):
@@ -265,6 +265,11 @@ def chat_capabilities(app, peer=None, *, chat=None):
             id=peer,
             kind='secret' if is_secret_peer(peer) else ('self' if peer == self_id else 'unknown'),
         )
+    protection = getattr(backend,'_protected_peers',None)
+    if isinstance(protection,dict) and protection.get(peer):
+        from copy import copy
+        chat = copy(chat)
+        chat.protected = True
     return capabilities_for(chat, entity=entity, full=full, premium=account_premium(app),
                             self_id=self_id, config=getattr(backend, '_capability_config', None))
 

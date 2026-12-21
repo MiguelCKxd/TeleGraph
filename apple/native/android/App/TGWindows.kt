@@ -14,6 +14,19 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** A cloud draft belongs to a single account and thread. A malformed thread must not clear the main draft. */
+internal fun JSONObject.draftFor(owner: String?, thread: Long?): JSONObject? {
+    if (owner == null || (!isNull("account") && optString("account") != owner)) return null
+    val root = if (isNull("thread_root")) null else when (val raw = opt("thread_root")) {
+        is Int -> raw.toLong()
+        is Long -> raw
+        else -> return null
+    }
+    if (root != thread) return null
+    // A clear is an ordinary record with empty text. Ignore malformed or missing records.
+    return optJSONObject("record")?.takeIf { it.opt("text") is String }
+}
+
 data class TGWindowDraft(val text: String = "", val reply: Long? = null, val files: List<TGAttachment> = emptyList(),
                          val quality: String? = null, val formats: List<TGDraftFormat> = emptyList(),
                          val emojis: List<TGDraftEmoji> = emptyList()) {
@@ -46,10 +59,14 @@ data class TGWindow(val chat: TGChat, val account: String, val token: Long, val 
     val system: Boolean = false, val docked: Boolean = false, val minimized: Boolean = false,
     val opened: Boolean = false, val error: String? = null, val messages: List<TGMessage> = emptyList(),
     val draft: TGWindowDraft = TGWindowDraft(), val dirty: Boolean = false, val sending: Boolean = false,
+    val captionAbove: Boolean = false,
+    val draftUnsupported: Boolean = false,
     val topic: TGForumTopic? = null, val topics: List<TGForumTopic> = emptyList(), val next: Any? = null,
     val language: String? = null, val translations: Map<Long, TGTranslation> = emptyMap(),
     val busy: Boolean = false) {
     val peer get() = chat.id
+    val movableCaption get() = chat.kind != "secret" && draft.files.isNotEmpty() && draft.quality != "original" &&
+        draft.text.isNotBlank() && draft.files.all { it.isPhoto || it.name.substringAfterLast('.', "").lowercase() in listOf("mp4", "mov", "m4v") }
     val forum get() = chat.forum
 
     fun withTranslation(data: JSONObject): TGWindow {
@@ -95,7 +112,10 @@ class TGWindows(private val store: TGStore) {
     private val writing = Mutex()
     private val savingLayout = Mutex()
     private val draftJobs = mutableMapOf<Long, Job>()
-    private val echoes = mutableMapOf<Long, MutableList<TGWindowDraft>>()
+    private val echoes = mutableMapOf<Long, MutableList<Pair<Long?, TGWindowDraft>>>()
+    private val openingLists = mutableMapOf<Long, TGTopicChanges>()
+    private class OpeningDraft(val topic: Long, var latest: JSONObject? = null)
+    private val openingDrafts = mutableMapOf<Long, OpeningDraft>()
     private var layoutChange = 0L
     private val sending = mutableMapOf<Long, CompletableDeferred<Unit>>()
     private val closing = mutableMapOf<Long, CompletableDeferred<Boolean>>()
@@ -160,6 +180,8 @@ class TGWindows(private val store: TGStore) {
         draftJobs.values.forEach { it.cancel() }
         draftJobs.clear()
         echoes.clear()
+        openingLists.clear()
+        openingDrafts.clear()
         opening.clear()
         restored = false
         layoutChange++
@@ -262,7 +284,8 @@ class TGWindows(private val store: TGStore) {
                 val draft = TGWindowDraft.from(result.optJSONObject("draft"))
                 update(item.peer) { now -> now.copy(chat = chat, opened = true, busy = false,
                     messages = if (now.messages === item.messages && (rows.isNotEmpty() || now.messages.isEmpty())) rows else now.messages,
-                    draft = if (item.dirty || now.dirty || now.sending || now.draft != item.draft) now.draft else draft).let {
+                    draft = if (item.dirty || now.dirty || now.sending || now.draft != item.draft) now.draft else draft,
+                    draftUnsupported = false).let {
                     if (now.language == item.language) it.withTranslation(result) else it
                 } }
             }
@@ -306,20 +329,27 @@ class TGWindows(private val store: TGStore) {
         update(peer) { it.copy(busy = true, error = null) }
         try {
             if (item.dirty && !flush(item)) return
+            val changes = TGTopicChanges()
+            openingLists[item.token] = changes
             val data = client(item).api.forumTopics(peer, cursor = if (more) item.next else Unset,
                 account = item.account, openView = !more, windowPeer = peer) as JSONObject
             if (!alive(item)) return
-            val rows = TGForumTopic.list(data.opt("topics"))
-            update(peer) { it.copy(topics = ((if (more) item.topics else emptyList()) + rows).distinctBy { topic -> topic.id },
+            val rows = changes.rows(data.opt("topics"))
+            update(peer) { it.copy(topics = ((if (more) it.topics else emptyList()) + rows).distinctBy { topic -> topic.id },
                 next = data.opt("next_cursor").takeUnless { cursor -> cursor == JSONObject.NULL }, opened = true,
-                topic = null, messages = emptyList(), draft = TGWindowDraft(), dirty = false) }
+                topic = null, messages = emptyList(), draft = TGWindowDraft(), dirty = false, draftUnsupported = false) }
         } catch (error: Exception) { val text = problem(error); if (alive(item)) update(peer) { it.copy(error = text) } }
-        finally { if (alive(item)) update(peer) { it.copy(busy = false) } }
+        finally {
+            openingLists.remove(item.token)
+            if (alive(item)) update(peer) { it.copy(busy = false) }
+        }
     }
 
     suspend fun topic(peer: Long, topic: TGForumTopic) {
         val item = window(peer) ?: return
         if (stopping || item.token in closing || !alive(item) || item.busy || item.sending) return
+        val opening = OpeningDraft(topic.id)
+        openingDrafts[item.token] = opening
         update(peer) { it.copy(busy = true, error = null) }
         try {
             val data = client(item).api.forumOpen(peer, topic.id, account = item.account, windowPeer = peer) as JSONObject
@@ -327,13 +357,18 @@ class TGWindows(private val store: TGStore) {
             val same = item.topic?.id == topic.id
             update(peer) { now ->
                 val keepDraft = same && (item.dirty || now.dirty || now.draft != item.draft)
+                val record = opening.latest ?: data.optJSONObject("draft")
                 now.copy(topic = TGForumTopic.from(data.opt("topic")) ?: topic, opened = true,
                     messages = if (same && now.messages !== item.messages) now.messages else TGMessage.list(data.opt("messages")),
-                    draft = if (keepDraft) now.draft else TGWindowDraft.from(data.optJSONObject("draft")),
+                    draft = if (keepDraft) now.draft else TGWindowDraft.from(record),
+                    draftUnsupported = record?.optBoolean("unsupported") == true,
                     dirty = keepDraft && now.dirty)
             }
         } catch (error: Exception) { val text = problem(error); if (alive(item)) update(peer) { it.copy(error = text) } }
-        finally { if (alive(item)) update(peer) { it.copy(busy = false) } }
+        finally {
+            openingDrafts.remove(item.token)
+            if (alive(item)) update(peer) { it.copy(busy = false) }
+        }
     }
 
     private fun editing(peer: Long, change: (TGWindowDraft) -> TGWindowDraft) {
@@ -347,6 +382,10 @@ class TGWindows(private val store: TGStore) {
     }
     fun edit(peer: Long, text: String) { if (text.length <= 4096) editing(peer) { it.edit(text) } }
     fun reply(peer: Long, message: Long?) = editing(peer) { it.copy(reply = message) }
+
+    fun toggleCaption(peer: Long) = update(peer) {
+        if (it.movableCaption && !it.sending) it.copy(captionAbove = !it.captionAbove) else it
+    }
 
     fun quality(peer: Long, quality: String) {
         if (TGAttachment.QUALITIES.any { it.first == quality }) editing(peer) { it.copy(quality = quality) }
@@ -364,7 +403,8 @@ class TGWindows(private val store: TGStore) {
         if (!live.dirty) return@withLock true
         val sent = live.draft
         val pending = echoes.getOrPut(item.peer) { mutableListOf() }
-        pending.add(sent)
+        val echo = live.topic?.id to sent
+        pending.add(echo)
         if (pending.size > 32) pending.removeAt(0)
         try {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { write(live) }
@@ -372,7 +412,7 @@ class TGWindows(private val store: TGStore) {
             alive(live)
         } catch (error: Exception) {
             val text = problem(error)
-            pending.remove(sent)
+            pending.remove(echo)
             if (alive(live)) store.showToast(text)
             false
         }
@@ -400,6 +440,7 @@ class TGWindows(private val store: TGStore) {
                 else -> { args["caption"] = d.text; args["keys"] = JSONArray(d.files.map { it.key }); "send_files" }
             }
             item.topic?.let { args["thread_root"] = it.id; args["topic_id"] = it.id }
+            if (item.captionAbove && item.movableCaption) args["caption_above"] = true
             if (d.quality != null && (d.files.isNotEmpty() || method == "window_send")) args["photo_quality"] = d.quality
             val result = client(item).callOnce(method, args)
             if (!alive(item)) return
@@ -408,7 +449,7 @@ class TGWindows(private val store: TGStore) {
                 load(item.copy(chat = item.chat.copy(forum = true)), read = true)
                 return
             }
-            update(peer) { it.copy(draft = TGWindowDraft(), dirty = false) }
+            update(peer) { it.copy(draft = TGWindowDraft(), dirty = false, captionAbove = false) }
         } catch (error: Exception) { val text = problem(error); if (alive(item)) store.showToast(text) }
         finally {
             if (alive(item)) update(peer) { it.copy(sending = false) }
@@ -561,9 +602,24 @@ class TGWindows(private val store: TGStore) {
                 if (item.draft.reply in gone) reply(peer, null)
             }
             "read" -> update(peer) { it.copy(messages = it.messages.map { m -> if (m.out && m.id <= data.optLong("max_id")) m.copy(read = true) else m }) }
-            "draft" -> if ((data.opt("thread_root") as? Number)?.toLong() == topic) {
-                val record = TGWindowDraft.from(data.optJSONObject("record"))
-                if (echoes[peer]?.remove(record) != true && !item.sending && !item.dirty) update(peer) { it.copy(draft = record) }
+            "draft" -> {
+                val root = (data.opt("thread_root") as? Number)?.toLong()
+                val record = data.draftFor(item.account, root) ?: return
+                if (item.forum) {
+                    if (root == null) return
+                    openingLists[item.token]?.draft(root, record)
+                    openingDrafts[item.token]?.takeIf { it.topic == root }?.latest = record
+                    if (topic == null) update(peer) { current ->
+                        current.copy(topics = current.topics.map { if (it.id == root) it.withDraft(record) else it })
+                    }
+                }
+                if (root != topic) return
+                val incoming = TGWindowDraft.from(record)
+                val echoed = echoes[peer]?.remove(root to incoming) == true
+                update(peer) { now ->
+                    now.copy(draft = if (echoed || now.sending || now.dirty) now.draft else incoming,
+                        draftUnsupported = record.optBoolean("unsupported"))
+                }
             }
             "chat" -> TGChat.from(data)?.let { chat ->
                 update(peer) { it.copy(chat = chat) }

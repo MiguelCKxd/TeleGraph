@@ -155,6 +155,20 @@ class AsyncWorker:
             if not self.loop.is_closed():self.loop.call_soon_threadsafe(self.loop.stop)
 
 
+def _classic_media(self, message, previews):
+    tag = f'media_{message.id}'
+    self.history.tag_configure(tag, foreground=GREEN, underline=True)
+    bind_text_action(self.history,tag, '<Button-1>', lambda event, item=message: self.view_message_media(item))
+    self.history.insert('end', (tr('Play') if message.media_kind == 'audio' else tr('[Ver / guardar archivo]')) + '\n', tag)
+    from .preferences import shows_preview
+    if hasattr(self, 'preview_cache') and shows_preview(self.preferences.values, message.media_kind) and message.media_kind != 'audio':
+        mark = f'preview_{message.id}'
+        self.history.mark_set(mark, 'end-1c')
+        self.history.mark_gravity(mark, 'left')
+        self.history.insert('end', '\n')
+        previews.append((message, mark, self.preview_generation))
+
+
 class Desktop(DesktopFeatures):
     def __init__(self, root, demo=False, configure=False, service=None, linked_owner=None, window_slot=None, chat_target=None):
         self._linked_owner = linked_owner
@@ -973,6 +987,10 @@ class Desktop(DesktopFeatures):
         self._chat_by_id={chat.id:chat for chat in self.chats}
         if hasattr(self, 'reaction_nav'):
             self.reaction_nav.sync()
+        if hasattr(self, 'poll_nav'):
+            self.poll_nav.sync()
+        if hasattr(self, 'mention_nav'):
+            self.mention_nav.sync()
         archive_view = bool(getattr(self, 'archive_view', False))
         folder = None if archive_view else self.selected_folder()
         compiled=compile_folder(folder)
@@ -1001,7 +1019,17 @@ class Desktop(DesktopFeatures):
             badge = f' [{chat.unread}]' if chat.unread else ''
             if getattr(chat, 'unread_reactions', 0):
                 badge += f' ♡{chat.unread_reactions}'
-            if self.drafts.get(chat.id, ('', None))[0]:
+            if getattr(chat, 'mentions', 0):
+                badge += f' @{chat.mentions}'
+            if getattr(chat, 'unread_poll_votes', 0):
+                badge += f' ☑{chat.unread_poll_votes}'
+            draft = self.drafts.get(chat.id)
+            has_draft = bool(draft and any(draft)) or bool(getattr(self, 'reply_drafts', {}).get((self.ui_account, chat.id)))
+            if draft and not has_draft:
+                # Only a stored blank draft can be media that the editor cannot display.
+                store = getattr(getattr(self, 'draft_manager', None), 'store', None)
+                has_draft = bool(store and (store.get(self.ui_account, chat.id) or {}).get('unsupported'))
+            if has_draft:
                 from .interface_layout import caption
                 badge += caption(' [Draft]', ' [Borrador]')
             from .chat_activity import mark as activity_mark
@@ -1173,7 +1201,9 @@ class Desktop(DesktopFeatures):
             if hasattr(self, 'preview_cache'):
                 from .read_visibility import schedule as schedule_read
                 schedule_read(self, 300)
-            self.editor.focus_set()
+            from .desktop_saved import active_browser
+            if not active_browser(self):
+                self.editor.focus_set()
         def failed(exc):
             if (self.active != chat_id or self.ui_account != account
                     or getattr(self, '_history_request_token', None) is not request_token):
@@ -1222,7 +1252,9 @@ class Desktop(DesktopFeatures):
             self.update_attachment()
             self.update_chat_capabilities()
             chat = next((c for c in self.chats if c.id == self.active), None)
-            self.title.set(self.text_display(chat.name, True) if chat else tr('Elige un chat'))
+            from .desktop_saved import in_saved
+            self.title.set(tr('Saved Messages') if in_saved(self) else
+                           self.text_display(chat.name, True) if chat else tr('Elige un chat'))
             if hasattr(self.editor, 'edit_modified'):
                 self.editor.edit_modified(False)
             if hasattr(self.editor, 'edit_reset'):
@@ -1334,7 +1366,7 @@ class Desktop(DesktopFeatures):
                         types.MessageEntityMentionName,types.MessageEntityHashtag,types.MessageEntityCashtag)
         for message in self.messages:
             # 5.1.1 (2): a forwarded message has its «Forwarded from» line, drawn by render_messages.
-            if message.media or message.reply_to_id or message.reply_markup or getattr(message,'forward_from',''):return False
+            if message.media or getattr(message,'webpage',None) or message.reply_to_id or message.reply_markup or getattr(message,'forward_from',''):return False
             if any(not isinstance(entity,plain_entities) for entity in message.entities):return False
             content,key,_=presentation(self,message)
             if key or any(isinstance(entity,types.MessageEntityCustomEmoji)
@@ -1350,7 +1382,8 @@ class Desktop(DesktopFeatures):
         # The day divider drawn before a message is part of its node: if the
         # previous message changes day (or "Today" becomes "Yesterday") that
         # node is redrawn, every other retained node stays untouched.
-        signatures=[(message_signature(message),header) for message,header in zip(self.messages,headers)]
+        from .desktop_saved import tag_titles, insert_tags
+        signatures=[(message_signature(message),header,tag_titles(self,message)) for message,header in zip(self.messages,headers)]
         ids=[message.id for message in self.messages]
         if state is None or state['context']!=context:
             clear_text_actions(self.history);clear_buttons(self);self.clear_inline_buttons()
@@ -1389,12 +1422,14 @@ class Desktop(DesktopFeatures):
             mark=f'message_{message.id}'
             self.history.mark_set(mark,start);self.history.mark_gravity(mark,'left')
             if signature[1]:self.insert_day_divider(signature[1])
-            self.history.insert('end',f'[{message_time(message,self.preferences.values)}] ','sender',self.text_display(message.sender,True),
+            from .desktop_composition import author
+            self.history.insert('end',f'[{message_time(message,self.preferences.values)}] ','sender',self.text_display(author(message),True),
                 ('sender',f'sender_profile_{message.id}'),
                 (' ✓✓' if message.read else ' ✓' if message.outgoing else '')+'\n','sender')
             before=getattr(self,'_link_counter',0)
             body_start=self.history.index('end-1c')
             self.insert_message_content(message)
+            insert_tags(self, message)
             align_message(self.history,body_start,'end-1c',getattr(message,'text',''))
             self.history.insert('end','\n')
             self.history.tag_add(f'msg_{message.id}',start,'end-1c')
@@ -1421,9 +1456,15 @@ class Desktop(DesktopFeatures):
             from .desktop_greeting import sync_greeting
             sync_greeting(self)
         from .desktop_forums import sync_pane
+        from .desktop_saved import sync_browser, insert_tags
         sync_pane(self)
+        sync_browser(self)
         if hasattr(self, 'reaction_nav'):
             self.reaction_nav.sync()
+        if hasattr(self, 'poll_nav'):
+            self.poll_nav.sync()
+        if hasattr(self, 'mention_nav'):
+            self.mention_nav.sync()
         from .rtl_ui import align_message
         spacing=self.preferences.values.get('message_line_spacing',0)
         # Setting a line option re-measures the whole Text: only when it changes.
@@ -1485,14 +1526,16 @@ class Desktop(DesktopFeatures):
             self.history.mark_gravity(f'message_{message.id}','left')
             if day_header:self.insert_day_divider(day_header)
             if message.reply_to_id:
-                quote=by_id.get(message.reply_to_id) or getattr(self,'reply_cache',{}).get((self.ui_account,self.active,message.reply_to_id))
+                from .desktop_composition import open_quote, original
+                quote=original(self,message,by_id)
                 tag=f'quote_{message.id}'
                 self.history.tag_configure(tag,foreground=MUTED,underline=True)
-                bind_text_action(self.history,tag,'<Button-1>',lambda e,mid=message.reply_to_id:self.jump_message(mid))
+                bind_text_action(self.history,tag,'<Button-1>',lambda e,row=message:open_quote(self,row))
                 self.history.insert('end','↪ ',tag)
                 from .rich_preview import preview_runs
                 text=(quote.raw_text if quote.raw_text is not None else quote.text) if quote else '#'+str(message.reply_to_id)
-                for index,(value,doc) in enumerate(preview_runs(text,getattr(quote,'entities',()),90)):
+                fragment = getattr(message, 'quote_text', '')
+                for index,(value,doc) in enumerate(preview_runs(fragment or text,() if fragment else getattr(quote,'entities',()),90)):
                     if doc:
                         mark=f'preview_quote_{message.id}_{index}'
                         self.history.mark_set(mark,'end-1c'); self.history.mark_gravity(mark,'left')
@@ -1502,7 +1545,8 @@ class Desktop(DesktopFeatures):
                 self.history.insert('end','\n')
             marker=('☑ ' if self.message_selected(message.id) else '☐ ') if getattr(self,'selection_kind',None)=='messages' else ''
             self.history.insert('end', marker+f'[{message_time(message,self.preferences.values)}] ', 'sender')
-            self.history.insert('end', self.text_display(message.sender, True), ('sender',f'sender_profile_{message.id}'))
+            from .desktop_composition import author
+            self.history.insert('end', self.text_display(author(message), True), ('sender',f'sender_profile_{message.id}'))
             self.history.insert('end', (' ✓✓' if message.read else ' ✓' if message.outgoing else '') + (' ↪ #' + str(message.reply_to_id) if message.reply_to_id else '') + '\n', 'sender')
             if getattr(message,'forward_from',''):
                 # 5.1.1 (2): «Forwarded from X»; a click opens the original chat at the message (forward_origin.py).
@@ -1511,6 +1555,12 @@ class Desktop(DesktopFeatures):
                 from . import forward_origin
                 bind_text_action(self.history,tag,'<Button-1>',lambda e,item=message:forward_origin.open_origin(self,item))
                 self.history.insert('end',tr('Forwarded from {name}').format(name=self.text_display(message.forward_from,True))+'\n',tag)
+            from .desktop_composition import media_first, text_preview
+            if getattr(message,'caption_above',False):
+                text_preview(self, message)
+            first_media = media_first(message)
+            if first_media:
+                _classic_media(self, message, previews)
             body, translation_key, translation_label = presentation(self, message)
             body=animated_content(self,body) if hasattr(self,'preferences') else body
             body_start = self.history.index('end-1c')
@@ -1518,18 +1568,11 @@ class Desktop(DesktopFeatures):
             else: self.history.insert('end', self.text_display(body.text) + '\n', 'outgoing' if message.outgoing else '')
             align_message(self.history, body_start, 'end-1c', getattr(body, 'text', ''))
             insert_button(self, translation_key, translation_label)
-            if message.media:
-                tag = f'media_{message.id}'
-                self.history.tag_configure(tag, foreground=GREEN, underline=True)
-                bind_text_action(self.history,tag, '<Button-1>', lambda event, item=message: self.view_message_media(item))
-                self.history.insert('end', (tr('Play') if message.media_kind == 'audio' else tr('[Ver / guardar archivo]')) + '\n', tag)
-                from .preferences import shows_preview
-                if hasattr(self, 'preview_cache') and shows_preview(self.preferences.values, message.media_kind) and message.media_kind != 'audio':
-                    mark = f'preview_{message.id}'
-                    self.history.mark_set(mark, 'end-1c')
-                    self.history.mark_gravity(mark, 'left')
-                    self.history.insert('end', '\n')
-                    previews.append((message, mark, self.preview_generation))
+            if not getattr(message,'caption_above',False):
+                text_preview(self, message)
+            if message.media and not first_media:
+                _classic_media(self, message, previews)
+            insert_tags(self, message)
             if hasattr(self, 'insert_bot_buttons'): self.insert_bot_buttons(message)
             self.history.insert('end', '\n')
             self.history.tag_add(f'msg_{message.id}',message_start,'end-1c')
@@ -1586,6 +1629,8 @@ class Desktop(DesktopFeatures):
         paths=paths_in(self.attachment)
         from .attachments import update_quality_control
         update_quality_control(self,paths)
+        from .desktop_composition import update_caption
+        update_caption(self,paths)
         self.attachment_text.set((tr('[Archivo] ')+single_line(paths[0].name)) if len(paths)==1 else tr('Attachments')+f' ({len(paths)})' if paths else '')
         if self.attachment:
             if hasattr(self, 'attachment_bar'): self.attachment_bar.pack(fill='x', before=self.editor, pady=2)
@@ -1631,10 +1676,14 @@ class Desktop(DesktopFeatures):
         video = video_options(self, paths) if paths and quality != "original" else {}
         from .attachments import attachments_allowed
         if paths and not attachments_allowed(self,paths):return
+        from .desktop_composition import caption_options
+        video.update(caption_options(self, paths))
         if getattr(self, 'outbox', None) is not None:
             # 1.4.1: accept instantly; the queue delivers when Telegram answers.
             self.queue_send(account, chat_id, text, paths, format_spans, custom_spans, silent, schedule)
             return
+        from .desktop_cloud import direct_sender, refresh_senders
+        deliver = direct_sender(self.service.backend, chat_id)
         if path:
             self.progress_value = -1
             self.progress['value'] = 0
@@ -1644,17 +1693,18 @@ class Desktop(DesktopFeatures):
                 if value != self.progress_value:
                     self.progress_value = value
                     self.worker.events.put((self.upload_progress, value))
-            operation = self.service.backend.send_batch(chat_id,paths,text,format_spans,custom_spans,progress,reply_to=getattr(self,'reply_drafts',{}).get((self.ui_account,chat_id)),silent=silent,schedule=schedule,photo_quality=quality,**video) if len(paths)>1 else self.service.backend.send_custom(chat_id, text, custom_spans, path, progress) if custom_spans else self.service.backend.send_attachment(chat_id, path, progress, caption=text)
+            operation = deliver(self.service.backend.send_batch, chat_id,paths,text,format_spans,custom_spans,progress,reply_to=getattr(self,'reply_drafts',{}).get((self.ui_account,chat_id)),silent=silent,schedule=schedule,photo_quality=quality,**video) if len(paths)>1 else deliver(self.service.backend.send_custom, chat_id, text, custom_spans, path, progress) if custom_spans else deliver(self.service.backend.send_attachment, chat_id, path, progress, caption=text)
         else:
-            operation = self.service.backend.send_custom(chat_id, text, custom_spans) if custom_spans else self.service.backend.send(chat_id, text)
+            operation = deliver(self.service.backend.send_custom, chat_id, text, custom_spans) if custom_spans else deliver(self.service.backend.send, chat_id, text)
         reply_to = getattr(self, 'reply_drafts', {}).get((getattr(self, 'ui_account', None), chat_id))
         photo = len(paths)==1 and paths[0].suffix.lower() in ('.jpg','.jpeg','.png','.webp')
         if len(paths)<=1 and (format_spans or reply_to or photo or video or silent or schedule) and not self.demo:
             operation.close()
-            operation = self.service.backend.send_formatted(chat_id, text, format_spans, custom_spans, path, progress if path else None, reply_to=reply_to, as_photo=bool(photo), silent=silent, schedule=schedule,photo_quality=quality,**video)
+            operation = deliver(self.service.backend.send_formatted, chat_id, text, format_spans, custom_spans, path, progress if path else None, reply_to=reply_to, as_photo=bool(photo), silent=silent, schedule=schedule,photo_quality=quality,**video)
         def done(message):
             if getattr(self,'ui_account',None)!=account:
                 self.progress.pack_forget();return
+            refresh_senders(self)
             self.stop_typing()
             getattr(self, 'reply_drafts', {}).pop((self.ui_account, chat_id), None)
             if hasattr(self, 'update_reply'): self.update_reply()
@@ -1688,16 +1738,20 @@ class Desktop(DesktopFeatures):
         from .outbox import Pending
         from .attachments import photo_quality_for, video_options
         reply_to = getattr(self, 'reply_drafts', {}).get((account, chat_id))
+        from .desktop_composition import caption_options
         item = Pending(account=account, peer=chat_id, text=text, paths=[str(value) for value in paths],
                        format_spans=[list(span) for span in format_spans],
                        custom_spans=[list(span) for span in custom_spans], reply_to=reply_to,
                        silent=bool(silent), schedule=schedule.isoformat() if schedule is not None else None,
-                       photo_quality=photo_quality_for(self, paths) if paths else None, **video_options(self, paths))
+                       photo_quality=photo_quality_for(self, paths) if paths else None, **video_options(self, paths), **caption_options(self, paths))
         try:
             self.outbox.add(item, require_persistence=True)
         except (OSError, TypeError, ValueError) as exc:
             self.status.set(error_message(exc))
             return  # Keep the composer and its draft when disk persistence failed.
+        if getattr(item, 'sender_id', None):
+            from .desktop_cloud import refresh_senders
+            refresh_senders(self)
         # Same composer reset a successful send performed before 1.4.1.
         self.stop_typing()
         getattr(self, 'reply_drafts', {}).pop((account, chat_id), None)
@@ -1748,7 +1802,8 @@ class Desktop(DesktopFeatures):
                 mark = CLOCK + (f' {item.progress}%' if item.paths and item.progress >= 0 else '')
             else:
                 mark = CLOCK + ' ' + tr('Pending')
-            label = ttk.Label(row, text=f'{tr("Tu")} · {when} {mark}\n{self.text_display(item.preview(), False)}',
+            sender = getattr(item, 'sender_name', '') or tr('Tu')
+            label = ttk.Label(row, text=f'{sender} · {when} {mark}\n{self.text_display(item.preview(), False)}',
                               style='Muted.TLabel' if item.state != 'failed' else 'TLabel', justify='left')
             label.pack(side='left', fill='x', expand=True)
             def wrap(event, label=label):

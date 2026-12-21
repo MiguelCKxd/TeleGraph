@@ -49,6 +49,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
@@ -250,6 +251,8 @@ internal fun TGComposeField(
     lines: Int = 1, keyboard: KeyboardType = KeyboardType.Text, capitalize: Boolean = true,
     /** Phase 3o: hides what is typed (the app lock's password). */
     secure: Boolean = false,
+    /** Over a surface matching the field background, show the editable area even before focus. */
+    outlined: Boolean = false,
 ) {
     val theme = LocalTGTheme.current
     val placeholder = prompt ?: if (modern) label else ""
@@ -272,7 +275,9 @@ internal fun TGComposeField(
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
             decorationBox = { inner ->
                 Box(
-                    if (modern) Modifier.fillMaxWidth().clip(theme.modernFieldShape).background(theme.background).padding(14.dp)
+                    if (modern) Modifier.fillMaxWidth().clip(theme.modernFieldShape).background(theme.background)
+                        .then(if (outlined) Modifier.border(1.dp, if (focused) theme.controlStrong else theme.line,
+                            theme.modernFieldShape) else Modifier).padding(14.dp)
                     else Modifier.fillMaxWidth().clip(theme.buttonShape).background(theme.fill(theme.panel))
                         .border(1.dp, if (focused) theme.text else theme.line, theme.buttonShape)
                         .padding(horizontal = theme.emDp(0.6f), vertical = theme.emDp(0.55f)),
@@ -322,18 +327,19 @@ internal fun TGComposeToggle(label: String, checked: Boolean, onChange: (Boolean
 
 /** A button of a form or a poll: TeleGraph's in «Clásico», a quiet capsule in «Moderno». */
 @Composable
-private fun TGComposeButton(title: String, modern: Boolean, onClick: () -> Unit, primary: Boolean = false, danger: Boolean = false,
-                            enabled: Boolean = true, ink: Color? = null) {
+internal fun TGComposeButton(title: String, modern: Boolean, onClick: () -> Unit, primary: Boolean = false, danger: Boolean = false,
+                             enabled: Boolean = true, ink: Color? = null, modifier: Modifier = Modifier, label: String = title) {
     val theme = LocalTGTheme.current
     if (modern) {
         val color = ink ?: theme.controlStrong
         Text(title, style = theme.style(TGTextStyle.SUBHEADLINE, bold = primary, color = if (danger) theme.danger else color),
-            modifier = Modifier.alpha(if (enabled) 1f else 0.45f).clip(CircleShape)
+            modifier = modifier.then(if (label == title) Modifier else Modifier.semantics { contentDescription = label })
+                .alpha(if (enabled) 1f else 0.45f).clip(CircleShape)
                 .background(color.copy(alpha = if (primary) 0.18f else 0.08f))
                 .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
                 .padding(horizontal = 12.dp, vertical = 7.dp))
     } else {
-        TGButton(title, onClick, primary = primary, danger = danger, enabled = enabled)
+        TGButton(title, onClick, modifier, primary = primary, danger = danger, enabled = enabled, label = label)
     }
 }
 
@@ -591,7 +597,7 @@ private fun TGContactCardSheet(store: TGStore, modern: Boolean, onGone: () -> Un
 // ---- holding «Enviar»
 
 /** What holding «Enviar» leads to: its choices, the time for later and the chat's messages for later. */
-enum class TGSendSheet { OPTIONS, SCHEDULE, AI, ONLINE }
+enum class TGSendSheet { OPTIONS, SCHEDULE, AI, ONLINE, PREVIEW, EFFECTS, BOT, ABOVE, BELOW }
 
 /**
  * app.js sendOptions: «Send without sound» ([TGSendSheet.OPTIONS]) and «Schedule message» when there is
@@ -602,12 +608,22 @@ internal fun TGConversationState.sendChoices(chat: TGChat): List<TGSendSheet> {
     val sending = canSubmit && editing == null
     // 4.3: «Send when online» (Telegram's): a person offline whose last seen shows, not in a topic or a thread.
     val online = sending && chat.kind == "user" && chat.sendWhenOnline && topic == null && threadRoot == null
+    val panel = sending && !secret && !draftUnsupported && discussion == null && !preview && attachments.isEmpty()
     return listOfNotNull(TGSendSheet.AI.takeIf { !secret }, TGSendSheet.OPTIONS.takeIf { sending },
-        TGSendSheet.SCHEDULE.takeIf { sending && !secret }, TGSendSheet.ONLINE.takeIf { online })
+        TGSendSheet.SCHEDULE.takeIf { sending && !secret }, TGSendSheet.ONLINE.takeIf { online },
+        TGSendSheet.PREVIEW.takeIf { panel && (composerText.contains('.') || composerFormats.any { it.style == "link" }) },
+        TGSendSheet.EFFECTS.takeIf { panel && chat.kind == "user" && !chat.isSelf },
+        TGSendSheet.BOT.takeIf { panel && tgInlineQuery(composerText) },
+        (if (captionAbove) TGSendSheet.BELOW else TGSendSheet.ABOVE).takeIf { sending && !secret && movableCaption })
 }
 
 /** The label and icon of a choice of holding «Enviar». */
 internal fun TGSendSheet.label(store: TGStore): String = store.t(when (this) {
+    TGSendSheet.PREVIEW -> "Link preview"
+    TGSendSheet.EFFECTS -> "Message effects"
+    TGSendSheet.BOT -> "Search with bot"
+    TGSendSheet.ABOVE -> "Caption above"
+    TGSendSheet.BELOW -> "Caption below"
     TGSendSheet.OPTIONS -> "Send without sound"
     TGSendSheet.SCHEDULE -> if (store.conversation.state.value.peer?.let { store.chats.state.value.chat(it)?.isSelf } == true)
         "Create a reminder" else "Schedule message"
@@ -616,6 +632,10 @@ internal fun TGSendSheet.label(store: TGStore): String = store.t(when (this) {
 })
 
 internal val TGSendSheet.icon get() = when (this) {
+    TGSendSheet.PREVIEW -> TGModernIcons.OpenFile
+    TGSendSheet.EFFECTS -> TGModernIcons.Smiley
+    TGSendSheet.BOT -> Icons.Filled.Search
+    TGSendSheet.ABOVE, TGSendSheet.BELOW -> Icons.Filled.Edit
     TGSendSheet.OPTIONS -> TGModernIcons.Muted
     TGSendSheet.SCHEDULE -> TGModernIcons.Clock
     TGSendSheet.AI -> Icons.Filled.Edit
@@ -625,6 +645,8 @@ internal val TGSendSheet.icon get() = when (this) {
 /** 4.3: what a choice that sends at once does: without sound, or to wait for the other person to come online.
  *  False for a choice that raises a sheet of its own. */
 internal fun TGSendSheet.sendsAtOnce(store: TGStore, scope: kotlinx.coroutines.CoroutineScope): Boolean = when (this) {
+    TGSendSheet.PREVIEW, TGSendSheet.EFFECTS, TGSendSheet.BOT -> true.also { store.composePanel(name.lowercase()) }
+    TGSendSheet.ABOVE, TGSendSheet.BELOW -> true.also { store.conversation.toggleCaption() }
     TGSendSheet.OPTIONS -> true.also { scope.launch { store.conversation.submit(silent = true) } }
     TGSendSheet.ONLINE -> true.also { scope.launch { store.conversation.submit(schedule = SCHEDULE_WHEN_ONLINE) } }
     else -> false
@@ -658,7 +680,8 @@ internal fun TGSendSheets(store: TGStore, chat: TGChat, conversation: TGConversa
             true
         }, onGone = { set(null) })
         TGSendSheet.AI -> TGComposeAISheet(store, chat, modern) { set(null) }
-        TGSendSheet.ONLINE, null -> {}
+        TGSendSheet.ONLINE, TGSendSheet.PREVIEW, TGSendSheet.EFFECTS, TGSendSheet.BOT, TGSendSheet.ABOVE,
+        TGSendSheet.BELOW, null -> {}
     }
 }
 
@@ -949,7 +972,8 @@ internal fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Uni
     }
     val format = remember(shell.language) { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, TGJoined.locale(shell.language)) }
     val whenSent: (TGMessage) -> String = { message ->
-        if (message.whenOnline) store.t("Send when online") else message.scheduled?.let { format.format(Date(it * 1000)) }.orEmpty()
+        val date = if (message.whenOnline) store.t("Send when online") else message.scheduled?.let { format.format(Date(it * 1000)) }.orEmpty()
+        if (saved || message.sender.isBlank()) date else date + " · " + message.sender
     }
     // 5.1: the messages on their way: a second tap on «Send now» or «Delete» asked again and showed an error.
     var acting by remember { mutableStateOf(emptySet<Long>()) }
@@ -1040,7 +1064,8 @@ internal fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Uni
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(TGModernIcons.Clock, null, tint = theme.secondary, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(whenSent(message), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
+                                    Text(whenSent(message), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary),
+                                        maxLines = 3, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             IconButton({ reschedule(message) }) {

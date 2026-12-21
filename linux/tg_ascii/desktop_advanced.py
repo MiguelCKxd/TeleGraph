@@ -815,7 +815,9 @@ class DesktopAdvancedMixin:
             value = url.get().strip(); parsed = urlsplit(value)
             if parsed.scheme != 'https' or parsed.hostname not in ('telegra.ph', 'www.telegra.ph') or len(parsed.path) < 2:
                 dialog.status.set(tr('Enter an https://telegra.ph/ article link.')); return
-            dialog.mutate(lambda: dialog.backend.send(dialog.peer, value), close=True, capability='send_text')
+            from .desktop_cloud import direct_sender
+            dialog.mutate(lambda: direct_sender(dialog.backend, dialog.peer)(dialog.backend.send, dialog.peer, value),
+                          close=True, capability='send_text')
         dialog.button(dialog.body, 'Share Telegraph article', share)
 
     def article_dialog(self, message, peer=None):

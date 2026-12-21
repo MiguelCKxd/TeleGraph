@@ -128,6 +128,15 @@ public struct TGPresentation: Equatable, Sendable {
 @available(iOS 17.0, *)
 struct TGLocalGradient: Equatable, Sendable {
     let start: Color, end: Color, ink: Color
+    let stops: [Color]
+
+    init?(colors: [String], ink: Color) {
+        guard let first = colors.first, let last = colors.last else { return nil }
+        start = Color(hex: first)
+        end = Color(hex: last)
+        self.ink = ink
+        stops = colors.map { Color(hex: $0) }
+    }
 
     init?(_ value: JSONValue?) {
         func color(_ key: String) -> Color? {
@@ -136,13 +145,14 @@ struct TGLocalGradient: Equatable, Sendable {
             return Color(hex: hex)
         }
         guard let start = color("start"), let end = color("end"), let ink = color("ink") else { return nil }
+        stops = [start, end]
         self.start = start
         self.end = end
         self.ink = ink
     }
 
     var style: LinearGradient {
-        LinearGradient(colors: [start, end], startPoint: .topLeading, endPoint: .bottomTrailing)
+        LinearGradient(colors: stops, startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 }
 
@@ -245,14 +255,20 @@ public struct TGTheme: Equatable, Sendable {
         var copy = self
         if accentPaint == nil {
             copy.strong = Color(hex: palette.accent)
+            if palette.accentColors.count > 1 {
+                copy.accentPaint = TGLocalGradient(colors: palette.accentColors, ink: Self.gradientInk(palette.accentColors))
+            }
             copy.presentation.controlColor = copy.strong
         }
         copy.outgoingInk = Self.gradientInk(palette.outgoing)
-        copy.incomingLink = legible(palette.accent, on: [palette.incoming])
+        if incomingPaint == nil, !palette.incomingColors.isEmpty {
+            copy.incomingPaint = TGLocalGradient(colors: palette.incomingColors, ink: Self.gradientInk(palette.incomingColors))
+        }
+        copy.incomingLink = legible(palette.accent, on: palette.incomingColors.isEmpty ? [palette.incoming] : palette.incomingColors)
         copy.outgoingLink = legible(palette.outbox, on: palette.outgoing)
         copy.bubbleInHex = palette.incoming
         copy.bubbleOutHex = palette.outgoing.first ?? palette.outbox
-        copy.bubbleIn = incomingPaint?.start ?? Color(hex: copy.bubbleInHex)
+        copy.bubbleIn = copy.incomingPaint?.start ?? Color(hex: copy.bubbleInHex)
         copy.bubbleOut = outgoingPaint?.start ?? Color(hex: copy.bubbleOutHex)
         copy.outgoingGradient = palette.outgoing.map { Color(hex: $0) }
         copy.animateGradient = palette.animated && !reduceMotion

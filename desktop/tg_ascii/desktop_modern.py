@@ -288,6 +288,10 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         self.down_button=ttk.Button(self.history_canvas,text='↓',width=3,command=self.latest_messages)
         from .reaction_navigation import ReactionNavigator
         self.reaction_nav = ReactionNavigator(self, self.history_canvas)
+        from .desktop_poll_votes import PollNavigator
+        self.poll_nav = PollNavigator(self, self.history_canvas)
+        from .desktop_mentions import MentionNavigator
+        self.mention_nav = MentionNavigator(self, self.history_canvas)
         self.header_details=ttk.Frame(conversation); self.header_details.pack(fill='x',before=self.history_canvas,pady=(0,4))
         self.header_avatar=ttk.Label(self.header_details); self.header_avatar.pack(side='left',padx=(0,8))
         self.chat_title_label.pack_forget()
@@ -295,7 +299,17 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         name_row=ttk.Frame(names); name_row.pack(anchor='w')
         self.header_name=ttk.Label(name_row,textvariable=self.title,width=22,anchor='w',cursor='hand2')
         self.header_name.pack(side='left')
-        self.header_name.bind('<ButtonRelease-1>',lambda _:self.show_contact_profile())
+        from .desktop_saved import in_saved, title_clicked
+        def header_action(event):
+            if event.widget is self.header_name:
+                title_clicked(self)
+            elif in_saved(self):
+                self.show_contact_profile()
+            return 'break'
+        self.header_name.configure(takefocus=True)
+        for binding in ('<ButtonRelease-1>', '<Return>', '<space>'):
+            self.header_name.bind(binding, header_action)
+            self.header_avatar.bind(binding, header_action)
         self.header_status_emoji=ttk.Label(name_row); self.header_status_emoji.pack(side='left',padx=6)
         self.activity=tk.StringVar(); ttk.Label(names,textvariable=self.activity,style='Muted.TLabel').pack(anchor='w')
         self.pinned_button=ttk.Button(self.header_details,text='⋯',width=3,command=self.chat_tools_menu)
@@ -319,13 +333,20 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         from .desktop_chat_search import install as install_chat_search
         install_chat_search(self, conversation, self.header_details)
         if sidebar is not None:
+            from .desktop_discovery import install_filters
+            install_filters(self)
             self.search.trace_add('write',lambda *_:self.schedule_global_search())
             self.global_results=ttk.Treeview(sidebar,show='tree',height=5,selectmode='browse')
             self.global_results.bind('<Double-Button-1>',lambda _:self.open_search_result())
             self.global_results.bind('<Return>',lambda _:self.open_search_result())
             self.search_records={}
             self.search_offset=None
-            self.search_more=ttk.Button(sidebar,text=tr('More'),command=lambda:self.run_global_search(True))
+            self.search_more=ttk.Button(sidebar,text=tr('More'),
+                                        command=lambda:self.run_global_search(self.search_offset is not None))
+            if not self.demo:
+                from .desktop_cloud import title, show
+                self._public_posts = ttk.Button(sidebar, text=title('posts'),
+                    command=lambda: show(self, 'posts', prefill=self.search.get().strip()))
         self.editor.bind('<KeyRelease>',self.typing_changed,add='+')
         self.editor.bind('<<Paste>>',lambda _:self.root.after_idle(self.typing_changed),add='+')
         self.setup_interactions()
@@ -348,6 +369,10 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             else: self.down_button.place_forget()
         if hasattr(self, 'reaction_nav') and self.reaction_nav.count:
             self.reaction_nav.sync()
+        if hasattr(self, 'poll_nav') and self.poll_nav.count:
+            self.poll_nav.sync()
+        if hasattr(self, 'mention_nav') and self.mention_nav.count:
+            self.mention_nav.sync()
         if float(first)<.01 and getattr(self,'_allow_history_load',False): self.load_older()
         if hasattr(self,'preview_cache'):
             from .read_visibility import schedule
@@ -370,7 +395,7 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
     def retry_older_later(self,delay=0.6):
         _retry_older_later(self,delay)
     def load_older(self):
-        if self.demo or not self.messages: return
+        if self.demo or not self.messages or getattr(self, '_saved_browser', None) is not None: return
         if self.busy: _retry_older_later(self); return
         account,peer,backend=self.ui_account,self.active,self.service.backend
         # While a chat opens on its saved messages, its fresh history replaces
@@ -442,7 +467,11 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         account,peer,backend=self.ui_account,self.active,self.service.backend
         widget=self.header_avatar
         avatar_token=widget._avatar_request=object()
-        self.activity.set(''); widget.configure(image=''); widget.image=None
+        from .desktop_saved import in_saved
+        saved = in_saved(self)
+        self.activity.set(''); widget.image=None
+        widget.configure(image='', text='★' if saved else '', takefocus=saved,
+                         cursor='hand2' if saved else '')
         self.header_status_emoji.configure(image=''); self.header_status_emoji.image=None
         self.header_status_emoji._emoji_request=object()
         self.bot_row.pack_forget()
@@ -457,7 +486,9 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
                 if enabled:self.bot_buttons[label].pack(side='left',padx=2)
             if info['commands'] or info['mini']:self.bot_row.pack(fill='x',before=self.editor,pady=2)
             self.bot_row.arrange()
-            if info['emoji']: self.label_emoji(self.header_status_emoji,info['emoji'],account,backend)
+            if info['emoji']:
+                self.header_status_emoji._status_badge = True
+                self.label_emoji(self.header_status_emoji,info['emoji'],account,backend)
         self.worker.submit(backend.chat_header(peer),loaded,lambda _:None)
         def avatar_current():
             return ((account,peer)==(self.ui_account,self.active) and backend is self.service.backend
@@ -521,29 +552,39 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             attribute=emoji_attribute(docs[0])
             colors=getattr(self,'_emoji_text_color',None)
             if colors is None:colors=self._emoji_text_color=OrderedDict()
-            colors[(account,document)]=bool(getattr(attribute,'text_color',False))
+            colors[(account,document)]=(bool(getattr(attribute,'text_color',False)),
+                getattr(getattr(attribute, 'stickerset', None), 'id', None) in (773947703670341676, 2964141614563343))
             colors.move_to_end((account,document))
             while len(colors)>512:colors.popitem(last=False)
             from .animation import emoji_file
             if not hasattr(self,'_emoji_slots'):self._emoji_slots=asyncio.Semaphore(__import__('tg_ascii.resources',fromlist=['x']).network_slots(EMOJI_CONCURRENCY))
             async with self._emoji_slots:return await emoji_file(self,docs[0],account,backend)
         self.fetch_art((account,'emoji',document,animated_emoji_enabled(self.preferences.values)),fetch,callback,valid=valid)
-    def label_emoji(self,widget,document,account,backend):
+    def label_emoji(self,widget,document,account,backend,*,open_pack_on_click=True):
         token=widget._emoji_request=object()
         def current():return widget.winfo_exists() and account==self.ui_account and widget._emoji_request is token and (backend is None or backend is self.service.backend)
         def open_pack(_=None):
             if current() and not getattr(self,'busy',False):self.show_document_pack(document)
             return 'break'
         widget.configure(cursor='hand2',takefocus=True)
-        for event in ('<ButtonRelease-1>','<Return>','<space>'):widget.bind(event,open_pack)
+        if open_pack_on_click:
+            for event in ('<ButtonRelease-1>','<Return>','<space>'):widget.bind(event,open_pack)
         def done(path):
             if path and current():
                 def painted(photo):widget.image=photo;widget.configure(image=photo or '')
-                self.request_photo(path,(20,20),painted,owner=widget,tint=self.emoji_tint(document,account),valid=current)
+                tint = self.status_tint(document, account) if vars(widget).get('_status_badge') else self.emoji_tint(document,account)
+                self.request_photo(path,(20,20),painted,owner=widget,tint=tint,valid=current)
         self.emoji_art(document,account,backend,done,valid=current)
 
+    def status_tint(self, document, account):
+        from .appearance import app_palette
+        flags = getattr(self, '_emoji_text_color', {}).get((account, document))
+        if (any(flags) if isinstance(flags, tuple) else flags):
+            return app_palette(self.preferences.values)['strong']
+
     def emoji_tint(self,document,account,color=None):
-        if not getattr(self,'_emoji_text_color',{}).get((account,document)):return None
+        flags = getattr(self, '_emoji_text_color', {}).get((account, document))
+        if not (flags[0] if isinstance(flags, tuple) else flags):return None
         from .appearance import app_palette
         color=color or app_palette(self.preferences.values)['text']
         if not color.startswith('#'):
@@ -701,31 +742,48 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             return
         # 3.5: a forum message opens in its topic, in this window.
         from .desktop_forums import forum_jump
-        if peer==self.active and forum_jump(self,peer,ident,self.messages): return
+        # From the all-messages view, a poll button refers to the entire forum.
+        # Keep that scope visible when offering to mark the remaining votes.
+        scoped_jump = peer == self.active and any(getattr(getattr(self, name, None), 'target', None) == ident
+                                                  for name in ('poll_nav', 'mention_nav'))
+        if not scoped_jump and peer==self.active and forum_jump(self,peer,ident,self.messages): return
+        if peer == self.active:
+            from .desktop_saved import leave_browser
+            leave_browser(self)
         if peer==self.active and self.jump_loaded(ident):
+            if hasattr(self, 'poll_nav'):
+                self.poll_nav.revealed(ident)
+            if hasattr(self, 'mention_nav'):
+                self.mention_nav.revealed(ident)
             from .transitions import flash_message
             self.root.after_idle(lambda:flash_message(self,ident))
             return
         if self.busy or self.demo: return
         account,backend=self.ui_account,self.service.backend
-        navigator = getattr(self, 'reaction_nav', None)
-        reaction_jump = navigator is not None and navigator.target == ident
+        navigator = next((nav for nav in (getattr(self, 'poll_nav', None), getattr(self, 'reaction_nav', None),
+                                          getattr(self, 'mention_nav', None))
+                          if nav is not None and nav.target == ident), None)
+        reaction_jump = navigator is not None
         async def fetch():
             entity=await backend.client.get_entity(peer)
             from telethon.utils import get_display_name
             return await backend.message_context(peer,ident),get_display_name(entity),entity
         def loaded(data):
-            if account!=self.ui_account: return
+            if account!=self.ui_account or backend is not self.service.backend: return
             if reaction_jump and (peer != self.active or navigator.target != ident or backend is not self.service.backend): return
             if self.active is not None:
                 self.save_custom_draft(); self.drafts[self.active]=(self.editor.get('1.0','end-1c'),self.attachment)
             from .backend import Chat
-            if not any(c.id==peer for c in self.chats): self.chats.append(Chat(peer,data[1],entity=data[2]))
+            if not any(c.id==peer for c in self.chats):
+                self.chats.append(Chat(peer,data[1],entity=data[2],forum=bool(getattr(data[2], 'forum', False))))
             self.active=peer; self.messages=data[0]; self._jumped=True
             # A chat still opening must not replace this context when it arrives.
             self._history_request_token=object(); self._history_loading=None
             self._history_key,self._history_changes=None,[]
-            self.restore_draft(); self.render_messages(False)
+            self.restore_draft()
+            from .desktop_saved import sync_browser
+            sync_browser(self, reveal=True)
+            self.render_messages(False)
             def reveal():
                 if self.active==peer and self.jump_loaded(ident):
                     from .transitions import flash_message
@@ -734,7 +792,8 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             self.root.after(120,reveal)
             self.compact_conversation=True; self.adapt_chat_layout()
             from .desktop_forums import forum_jump
-            forum_jump(self,peer,ident,data[0])
+            if not scoped_jump:
+                forum_jump(self,peer,ident,data[0])
         self.call(fetch(),loaded,tr('Loading...'))
 
     def chat_tools_menu(self):
@@ -744,6 +803,10 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
                  (tr('Open chat in new window'), self.open_chat_in_new_window),
                  # 1.5.2, in-chat exclusive: back to "choose a chat".
                  (tr('Close chat'), lambda: self.close_active_chat())]
+        from .desktop_saved import menu_entries
+        entries+=menu_entries(self)
+        from .desktop_cloud import entries as telegram_tools
+        entries+=telegram_tools(self)
         entries+=in_chat_entries(self,self.active)
         # In-chat exclusive (1.4): start message selection directly.
         entries.append((tr('Select messages'),lambda:select_messages(self)))
@@ -760,6 +823,11 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         notebook = getattr(self, 'notebook', None)
         if notebook is not None and notebook.winfo_exists() and notebook.select() != str(self.chat_page):
             notebook.select(self.chat_page); return True
+        from .desktop_saved import active_browser
+        saved = active_browser(self)
+        if saved:
+            saved.back()
+            return True
         if getattr(self, 'selection_kind', None):
             self.clear_selection(); return True
         if self.active is not None and not getattr(self, '_chat_only', False):
@@ -909,14 +977,20 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         self.call(backend.resolve_chat('me'),lambda chat:self.open_resolved(chat) if account==self.ui_account else None,tr('Loading...'))
 
     def copy_message_text(self,message):
+        from .desktop_composition import blocked
+        if blocked(self, message):
+            self.status.set(tr('Protected content'))
+            return
         text=message.raw_text if message.raw_text is not None else message.text
         self.root.clipboard_clear(); self.root.clipboard_append(text)
 
     def save_message_to_self(self,message,backend,account,peer):
         if self.busy or account!=self.ui_account: return
         from .chat_capabilities import chat_capabilities
-        if not chat_capabilities(self,peer).allows_message('forward',message):return
+        from .desktop_composition import blocked
+        if not chat_capabilities(self,peer).allows_message('forward',message) or blocked(self,message,peer):return
         if not messagebox.askyesno(tr('Saved Messages'),tr('Save to Saved Messages')+'?',parent=self.root): return
+        if account != self.ui_account or backend is not self.service.backend or blocked(self,message,peer):return
         self.call(backend.forward_message(peer,message.id,'me'),lambda _:self.status.set(tr('Saved Messages')),tr('Saving...'))
 
     def quick_react(self,message):
@@ -932,13 +1006,14 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             if (account,peer)!=(self.ui_account,self.active): return
             self.messages=[updated if m.id==updated.id else m for m in self.messages]; self.render_messages(False)
         self.call(backend.react(peer,message.id,value),done,tr('Saving...'))
-    def reaction_picker(self,message=None):
+    def reaction_picker(self,message=None,*,choose_tag=None,tag_parent=None):
         if self.busy or self.demo: return
         if message is not None and self.active is None: return
         from .app_dialogs import popover
         from .messaging_features import reaction_allowed
         account,peer,backend=self.ui_account,self.active,self.service.backend
-        window,frame=popover(self.root,tr('Reactions'),anchor=self.pinned_button,size=(370,420))
+        window,frame=popover(tag_parent or self.root,tr('Choose emoji' if choose_tag else 'Reactions'),
+                             anchor=None if choose_tag else self.pinned_button,size=(370,420))
         self.popups.append(window)
         status=tk.StringVar(value=tr('Loading...'))
         ttk.Label(frame,textvariable=status,wraplength=330).pack(fill='x')
@@ -947,10 +1022,13 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         grid=scrollable(frame)
         state={'policy':None,'packs':[],'docs':[],'page':0,'epoch':0}
         def current():
-            return window.winfo_exists() and (account,peer)==(self.ui_account,self.active)
+            return (window.winfo_exists() and (account,peer)==(self.ui_account,self.active)
+                    and backend is self.service.backend)
         def select(value):
             if self.busy or not current(): return
-            if message is None:
+            if choose_tag:
+                choose_tag(value)
+            elif message is None:
                 self.preferences.save({'quick_reaction':value})
                 # Also Telegram's default reaction, as in the mobile app.
                 self.worker.submit(backend.set_default_reaction(value),lambda _:None,lambda _:None)
@@ -963,7 +1041,7 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             for index,value in enumerate(values[page*48:(page+1)*48]):
                 button=ttk.Button(grid,text='◇',width=4,command=lambda v=value:select(v))
                 button.grid(row=index//6,column=index%6,padx=1,pady=2)
-                self.label_emoji(button,value,account,backend)
+                self.label_emoji(button,value,account,backend,open_pack_on_click=not choose_tag)
             row=ttk.Frame(grid); row.grid(row=9,column=0,columnspan=6,sticky='ew')
             if page: ttk.Button(row,text='‹',width=3,command=lambda:show_docs(values,page-1)).pack(side='left')
             if (page+1)*48<len(values): ttk.Button(row,text='›',width=3,command=lambda:show_docs(values,page+1)).pack(side='right')
@@ -999,7 +1077,9 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             self.worker.submit(backend.sticker_documents(state['packs'][index-1]),docs_loaded,
                                lambda _:status.set(tr('Search failed.')) if current() else None)
         packs.bind('<<ComboboxSelected>>',choose_pack)
-        self.worker.submit(backend.reaction_choices(peer,message.id if message else None),loaded,
+        from .desktop_saved import identity
+        target = identity(self) if choose_tag else peer
+        self.worker.submit(backend.reaction_choices(target,message.id if message else None),loaded,
                            lambda exc:(window.destroy(),self.show_error(exc)) if current() else None)
 
     def pin_message_dialog(self,message):
@@ -1190,6 +1270,10 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         from .chat_capabilities import account_premium
         account,backend=self.ui_account,self.service.backend
         window,outer=self.dialog('Privacy','610x650'); frame=scrollable(outer)
+        from .desktop_cloud import direct_button
+        for page in ('privacy', 'ttl', 'friends'):
+            direct_button(frame, self, page, valid=lambda: window.winfo_exists() and
+                          (self.ui_account, self.service.backend) == (account, backend)).pack(fill='x', pady=4)
         def edit(label):
             if label == 'Voice messages' and not account_premium(self):return
             def loaded(snapshot):
@@ -1328,7 +1412,9 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
                 def painted(photo):
                     if alive():picture.image=photo;picture.configure(image=photo or '')
                 self.request_photo(avatar_path,(40,40),painted,owner=picture,valid=alive)
-            if info and info.get('emoji'):self.label_emoji(emoji,info['emoji'],account,backend)
+            if info and info.get('emoji'):
+                emoji._status_badge = True
+                self.label_emoji(emoji,info['emoji'],account,backend)
             history=tk.Text(frame,wrap='word',height=20); history.pack(fill='both',expand=True)
             bar=ttk.Scrollbar(frame,command=history.yview); bar.pack(side='right',fill='y'); history.configure(yscrollcommand=bar.set)
             for message in messages: history.insert('end',f'{message.sender} · {message_time(message,self.preferences.values)}\n{message.text}\n\n')
@@ -1351,12 +1437,21 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         self.cancel_global_search()
         self.search_offset=None
         if hasattr(self,'search_more'): self.search_more.pack_forget()
+        if hasattr(self, 'global_results'):
+            self.global_results.pack_forget()
+            self.search_records = {}
+            if hasattr(self, '_public_posts') and self._public_posts.winfo_exists():
+                if self.search.get().strip():
+                    self._public_posts.pack(fill='x', before=self.chat_list.master, pady=3)
+                else:
+                    self._public_posts.pack_forget()
         self._search_timer=self.root.after(500,self.run_global_search)
     def run_global_search(self,more=False):
         query=self.search.get().strip()
         if not hasattr(self,'global_results'):
             self.cancel_global_search();return
-        if len(query)<2 or self.demo:
+        filters = dict(getattr(self, 'search_filters', {}))
+        if (len(query)<2 and filters.get('kind', 'all') == 'all') or self.demo:
             self.cancel_global_search()
             self.global_results.pack_forget(); self.search_more.pack_forget(); self.search_offset=None; return
         account,backend=self.ui_account,self.service.backend
@@ -1367,9 +1462,13 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         self.cancel_global_search()
         token=self._search_token
         offset=self.search_offset if more else None
+        if not more:
+            self.search_offset = None
+        self.search_more.pack_forget()
         async def fetch():
             async def results():
-                if more:return [],await backend.global_messages(query,offset)
+                if more or filters:
+                    return [], await backend.global_messages(query, offset, **filters)
                 # Independent RPCs run together. A failed public-chat lookup must
                 # not hide successful message matches (and vice versa).
                 public,messages=await asyncio.gather(backend.search_public(query),backend.global_messages(query,offset),return_exceptions=True)
@@ -1380,6 +1479,7 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             return (token is self._search_token and account==self.ui_account
                     and backend is self.service.backend and widget is self.global_results
                     and not getattr(self,'closed',False) and not getattr(self,'closing',False)
+                    and filters == getattr(self, 'search_filters', {})
                     and widget.winfo_exists() and query==self.search.get().strip())
         def loaded(result):
             if not current(): return
@@ -1393,15 +1493,29 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             for index,(peer,name,message) in enumerate(messages):
                 key=f'm{peer}:{message.id}'
                 if key in self.search_records: continue
-                self.search_records[key]=('message',(peer,message.id))
+                topic = getattr(message, 'topic_id', None)
+                self.search_records[key]=('topic',(peer,message.id,topic)) if topic else ('message',(peer,message.id))
                 widget.insert('','end',iid=key,text=name+' · '+(message.raw_text or message.text).replace('\n',' ')[:90])
+            if not self.search_records and filters and not cursor:
+                widget.insert('', 'end', iid='empty', text=tr('No results'))
             widget.pack(fill='both',expand=True,pady=5)
-            if cursor: self.search_more.pack(fill='x')
+            if self.status.get() == tr('Search failed.'):
+                self.status.set('')
+            if cursor:
+                self.search_more.configure(text=tr('More'))
+                self.search_more.pack(fill='x')
             else: self.search_more.pack_forget()
         def failed(exc):
             if current():
+                from telethon import errors
                 self._search_job=None
+                if more and isinstance(exc, (ValueError, errors.NextOffsetInvalidError,
+                                             errors.OffsetInvalidError, errors.OffsetPeerIdInvalidError)):
+                    # The next explicit retry replaces the old page, preserving filters.
+                    self.search_offset = None
                 self.status.set(tr('Search failed.'))
+                self.search_more.configure(text=tr('Retry'))
+                self.search_more.pack(fill='x')
         self._search_job=self.worker.submit(fetch(),loaded,failed)
     def open_search_result(self):
         selected=self.global_results.selection()
@@ -1409,6 +1523,10 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         value=self.search_records.get(selected[0])
         if not value: return
         kind,data=value
+        if kind=='topic':
+            from .desktop_forums import reveal_in_context
+            reveal_in_context(self,*data)
+            return
         if kind=='message': self.jump_message(data[1],data[0]); return
         if not any(c.id==data.id for c in self.chats): self.chats.append(data)
         self.search.set(''); self.render_chats(); self.chat_list.selection_set(str(data.id)); self.choose_chat()
@@ -1531,7 +1649,8 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
                 self.remember_avatar((account,peer,'status-composite'),photo)
                 cache[(account,peer)]=(status[0],id(avatar))
                 self.show_avatar(widget,peer,photo)
-            self.request_photo(path,(20,20),painted,owner=widget,valid=current,enabled=False)
+            tint = DesktopModern.status_tint(self, status[0], account)
+            self.request_photo(path,(20,20),painted,owner=widget,valid=current,enabled=False,tint=tint)
         self.emoji_art(chat.emoji_status_id,account,backend,loaded)
 
     def message_browser(self,media=False,peer=None):
@@ -1550,7 +1669,7 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
                 if account==self.ui_account and getattr(self,'_canvas_chat_view',self.preferences.values['bubbles']): self.bubble_view.render(self.messages,False)
             self.worker.submit(backend.message_palettes(),loaded,lambda _,done=loaded:done({}))
         present={m.id for m in self.messages}
-        missing={m.reply_to_id for m in self.messages if m.reply_to_id and m.reply_to_id not in present and (account,peer,m.reply_to_id) not in self.reply_cache and (account,peer,m.reply_to_id) not in self.reply_pending}
+        missing={m.reply_to_id for m in self.messages if m.reply_to_id and getattr(m, 'quote_peer', None) in (None, 0, peer) and m.reply_to_id not in present and (account,peer,m.reply_to_id) not in self.reply_cache and (account,peer,m.reply_to_id) not in self.reply_pending}
         if missing:
             keys={(account,peer,ident) for ident in missing}; self.reply_pending.update(keys)
             def loaded(replies):

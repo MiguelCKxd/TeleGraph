@@ -62,6 +62,8 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
         if getattr(self, '_linked_owner', None) is None and hasattr(self, 'notify_seen'): self.notify_message(account, peer, message)
         if account == self.ui_account and self.stage == 'ready':
             self.incoming((peer, message))
+            from .desktop_saved import changed
+            changed(self, account, 'message', (peer, message))
         else:
             self.account_unread[account] = self.account_unread.get(account, 0) + (not message.outgoing)
             state = self.account_states.get(account)
@@ -264,11 +266,14 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
         self.folder_picker.pack(fill='x', before=sidebar.winfo_children()[0], pady=(0, 4))
         self.update_folder_picker()
         from .app_dialogs import popup_menu
+        from .desktop_cloud import show, title
         more=ttk.Button(sidebar,text=tr('More')+' ▾')
         more.configure(command=lambda:popup_menu(self.root,[
             # 1.5.5: archived chats have their own list (Telegram's Archive).
             (tr('Todos los chats'),self.show_main_chats) if getattr(self,'archive_view',False) else (tr('Archived chats'),self.show_archived_chats),
             (tr('Contactos'),self.open_contacts),
+            *([(title('posts'), lambda: show(self, 'posts', prefill=self.search.get().strip())),
+               (title('home'), lambda: show(self, 'home'))] if not self.demo else []),
             (tr('Downloads'),lambda:__import__('tg_ascii.desktop_downloads',fromlist=['center']).center(self).show()),
             (tr('Nuevo chat'),self.new_chat),(tr('Nuevo chat secreto'),self.new_secret_chat),(tr('New channel'),self.new_channel),(tr('Nuevo grupo'),self.new_supergroup),(tr('Carpetas'),self.folder_dialog),
             (tr('Saved Messages'),self.saved_messages)],anchor=more))
@@ -332,8 +337,9 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
         return window, frame
 
     def field(self, frame, label, value='', emoji=False):
-        ttk.Label(frame, text=tr(label)).pack(anchor='w', pady=(8, 3))
         variable = tk.StringVar(value=value)
+        variable.label = ttk.Label(frame, text=tr(label))
+        variable.label.pack(anchor='w', pady=(8, 3))
         if emoji:
             from .native_emoji import search_entry
             search_entry(frame,self,variable)
@@ -383,7 +389,10 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
     def open_contacts(self):
         if self.busy:
             return
+        account, backend = self.ui_account, self.service.backend
         def loaded(contacts):
+            if (account, backend) != (self.ui_account, self.service.backend):
+                return
             window, frame = self.dialog('Contactos', '560x660')
             # 1.4.0.1: search box. Filters by name, @username or phone; the
             # selection of hidden contacts is kept while the query changes.
@@ -393,6 +402,8 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
             ttk.Label(search_row, text=tr('Search contacts')).pack(side='left', padx=(0, 6))
             search_entry = ttk.Entry(search_row, textvariable=query); search_entry.pack(side='left', fill='x', expand=True)
             from .advanced_features import feature_enabled
+            from .desktop_discovery import install_birthdays
+            install_birthdays(self, window, search_row)
             if feature_enabled(self, 'contact_list_details') and not self.demo:
                 # 1.4 (Complex features, off by default): photo, activity and
                 # Premium emoji status for every contact.
@@ -536,6 +547,9 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
             def valid():
                 return current() and window.winfo_exists()
             if not self.demo:
+                from .desktop_business import business_dialog
+                ttk.Button(body, text=tr('Telegram Business'), command=lambda: business_dialog(self)
+                           if valid() else None).pack(fill='x', pady=4)
                 from .profile_tabs import choose_profile_music
                 ttk.Button(body, text=tr('Add music'), command=lambda: choose_profile_music(
                     self, account, backend, valid)).pack(fill='x', pady=4)
@@ -658,6 +672,11 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
         ttk.Label(frame, text=filename or tr('Archivo adjunto'), wraplength=510).pack(anchor='w', pady=12)
         ttk.Label(frame, text=caption[:500], wraplength=510).pack(anchor='w')
         if size: ttk.Label(frame, text=f'{size:,} bytes', style='Muted.TLabel').pack(anchor='w', pady=8)
+        from .desktop_composition import gif
+        if message and gif(message) and not blocked and not self.demo and hasattr(message, 'media_kind'):
+            from .desktop_cloud import show, title
+            ttk.Button(frame, text=title('gif'), command=lambda: show(self, 'gif', peer,
+                       initial={'message_id': message.id}) if valid() else None).pack(fill='x', pady=4)
         def preview():
             if not valid() or 'preview' in requests.jobs:return
             thumbnail = thumbnail_preview(media,kind)

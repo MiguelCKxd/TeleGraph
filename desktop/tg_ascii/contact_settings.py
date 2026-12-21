@@ -18,6 +18,7 @@ from .interface_layout import caption
 
 LABELS = {
     'call': ('Call', 'Llamar'), 'video_call': ('Video call', 'Videollamada'),
+    'saved': ('Saved', 'Guardados'),
     'gifs': ('GIFs', 'GIF'), 'polls': ('Polls', 'Encuestas'), 'posts': ('Posts', 'Publicaciones'),
     'gifts': ('Gifts', 'Regalos'), 'profile_music': ('Profile music', 'Música del perfil'),
     'similar': ('Similar channels', 'Canales similares'), 'membership': ('Join / leave', 'Unirse / salir'),

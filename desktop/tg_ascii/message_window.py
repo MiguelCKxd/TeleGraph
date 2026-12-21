@@ -30,6 +30,10 @@ def message_text(message):
 
 
 def open_message_window(app, message, peer, offset=0):
+    from .desktop_composition import blocked
+    if blocked(app, message, peer):
+        app.status.set(tr('Protected content'))
+        return
     from .timestamps import message_time
     sender = getattr(message, 'sender', '') or ''
     when = message_time(message, app.preferences.values) if getattr(message, 'date', None) is not None else getattr(message, 'time', '')
@@ -39,6 +43,7 @@ def open_message_window(app, message, peer, offset=0):
         window.geometry(f'+{x}+{y}')
     except tk.TclError:
         pass
+    window._message_scope = getattr(app, 'ui_account', None), peer
     header = ttk.Frame(frame)
     header.pack(fill='x', pady=(0, 6))
     ttk.Label(header, text=app.text_display(sender, True) if sender else tr('Message'), style='Title.TLabel').pack(side='left')
@@ -47,7 +52,8 @@ def open_message_window(app, message, peer, offset=0):
     body.pack(fill='both', expand=True)
     text = tk.Text(body, wrap='word', width=56, height=12, relief='flat', padx=10, pady=8, undo=False)
     bar = ttk.Scrollbar(body, orient='vertical', command=text.yview)
-    text.configure(yscrollcommand=bar.set)
+    text.configure(yscrollcommand=bar.set, exportselection=False)
+    text.bind('<<Copy>>', lambda _: 'break' if blocked(app, message, peer) else None)
     bar.pack(side='right', fill='y')
     text.pack(side='left', fill='both', expand=True)
     content = message_text(message)
@@ -71,6 +77,8 @@ def open_message_window(app, message, peer, offset=0):
     text.bind(f'<{modifier}-a>', lambda _: (text.tag_add('sel', '1.0', 'end-1c'), 'break')[1])
 
     def copy_all():
+        if blocked(app, message, peer):
+            return
         app.root.clipboard_clear()
         app.root.clipboard_append(text.get('1.0', 'end-1c'))
         app.status.set(tr('Copied.'))

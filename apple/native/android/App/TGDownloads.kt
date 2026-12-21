@@ -224,6 +224,7 @@ class TGDownloads(private val store: TGStore, private val scope: CoroutineScope)
      * meanwhile, as the web does; the viewer shows the progress itself.
      */
     suspend fun start(peer: Long, message: TGMessage, action: String = "file", panel: Boolean = true) {
+        if (message.protected || store.chats.state.value.chat(peer)?.protected == true) return
         follow()
         if (!context()) return
         val account = owner ?: return

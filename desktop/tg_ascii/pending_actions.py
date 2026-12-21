@@ -20,7 +20,8 @@ How it works:
   twice. Repeated changes to the same thing keep only the last one (marking a
   chat read ten times sends one request).
 * Telegram refusals are not retried: the action is dropped and the user is
-  told which one could not be applied.
+  told which one could not be applied. An unavailable sender is held until
+  the user explicitly retries or cancels that item.
 * The queue is saved to ``<data>/pending-actions/<account>.json`` (0600) so it
   survives a restart; values that cannot be stored stay in memory only.
 """
@@ -122,6 +123,7 @@ class Record:
     error: str = ''
     key: int = field(default_factory=lambda: next(_sequence))
     persist: bool = True
+    sender_id: int | None = None
     callbacks: list = field(default_factory=list, repr=False)
 
     def reserve_ids(self):
@@ -146,6 +148,8 @@ class Record:
 
 
 def transport_failure(error):
+    if isinstance(error, PermissionError):
+        return False  # Permission revocation cannot be repaired by reconnecting.
     if isinstance(error, (ConnectionError, OSError, TimeoutError, asyncio.TimeoutError)):
         return True
     return type(error).__name__ == 'TransportReset'
@@ -187,29 +191,47 @@ def _patch_forward_ids():
     cls._tg_pending_ids = True
 
 
+def _destination(name, args, kwargs):
+    if name in ('forward_message', 'forward_selected_messages'):
+        return args[2] if len(args) > 2 else kwargs.get('destination')
+    return args[0] if args else kwargs.get('peer')
+
+
 def _wrap(name, original):
     @functools.wraps(original)
     async def deferred(self, *args, **kwargs):
         queue = getattr(self, 'pending_actions', None)
         if queue is None or _REPLAYING.get():
             return await original(self, *args, **kwargs)
+        from . import send_as
+        target = _destination(name, args, kwargs)
+        author = send_as.selection(self, target)[0] if name in CREATES_MESSAGES else None
+        def defer(ids=None):
+            record = queue.add(name, args, kwargs, ids, **({} if author is None else dict(sender_id=author)))
+            if author is not None:
+                send_as.consume(self, target, author)
+            return Queued(record)
         if queue.offline():
-            return Queued(queue.add(name, args, kwargs))
+            return defer()
         random_ids = []
         try:
             if name in CREATES_MESSAGES:
-                from .outbox import with_random_ids
-                return await with_random_ids(random_ids, original(self, *args, **kwargs))
+                result = await send_as.deliver(self, target, author,
+                    original(self, *args, **kwargs), random_ids, valid=lambda: (
+                        getattr(getattr(queue, 'service', None), 'backend', self) is self))
+                if author is not None:
+                    send_as.consume(self, target, author)
+                return result
             return await original(self, *args, **kwargs)
         except asyncio.CancelledError:
             task = asyncio.current_task()
             if task is not None and task.cancelling():
                 raise  # Cancelled by the caller (timeout, window closed): not ours to resend.
-            return Queued(queue.add(name, args, kwargs, random_ids))  # Connection reset mid-request.
+            return defer(random_ids)  # Connection reset mid-request.
         except Exception as error:
             if not transport_failure(error):
                 raise
-            return Queued(queue.add(name, args, kwargs, random_ids))
+            return defer(random_ids)
     deferred._tg_pending = name
     return deferred
 
@@ -237,9 +259,10 @@ class PendingActions:
             connected = False
         return not connected or recovery.state != 'online'
 
-    def add(self, method, args, kwargs, random_ids=None):
+    def add(self, method, args, kwargs, random_ids=None, *, sender_id=None):
         previous = list(self.records)
         record = Record(method, list(args), dict(kwargs), list(random_ids or []))
+        record.sender_id = sender_id
         record.reserve_ids()
         scope = record.scope()
         if scope is not None:
@@ -294,7 +317,9 @@ class PendingActions:
                 self.records.append(Record(raw['method'], list(decode(raw.get('args') or [])),
                                            dict(decode(raw.get('kwargs') or {})),
                                            [int(value) for value in raw.get('random_ids') or []],
-                                           float(raw.get('created') or time.time())))
+                                           float(raw.get('created') or time.time()), sender_id=raw.get('sender_id')))
+                if raw.get('sender_blocked') and self.records[-1].sender_id is not None:
+                    self.records[-1].error = 'sender'
             except Exception:
                 continue
 
@@ -305,7 +330,8 @@ class PendingActions:
                 continue
             try:
                 records.append({'method': record.method, 'args': encode(record.args), 'kwargs': encode(record.kwargs),
-                                'random_ids': record.random_ids, 'created': record.created})
+                                'random_ids': record.random_ids, 'created': record.created, 'sender_id': record.sender_id,
+                                'sender_blocked': record.error == 'sender'})
             except Unsupported:
                 continue
         try:
@@ -331,10 +357,11 @@ class PendingActions:
             return
         async with self.lock:
             from telethon import errors
-            from .outbox import with_random_ids
             backend = getattr(self.service, 'backend', None)
-            while self.records and backend is not None and not self.offline():
-                record = self.records[0]
+            while self.records and backend is not None and not self.offline() and self.service.backend is backend:
+                record = next((r for r in self.records if r.error != 'sender'), None)
+                if record is None:
+                    break
                 method = getattr(type(backend), record.method, None)
                 original = getattr(method, '__wrapped__', method)
                 if original is None:
@@ -347,7 +374,10 @@ class PendingActions:
                         self.save(require_persistence=True)
                     operation = original(backend, *record.args, **record.kwargs)
                     if record.method in CREATES_MESSAGES:
-                        operation = with_random_ids(record.random_ids, operation)
+                        from .send_as import deliver
+                        target = _destination(record.method, record.args, record.kwargs)
+                        operation = deliver(backend, target, record.sender_id, operation, record.random_ids,
+                                            valid=lambda: record in self.records and self.service.backend is backend)
                     result = await asyncio.wait_for(operation, 60)
                 except asyncio.CancelledError:
                     task = asyncio.current_task()
@@ -365,9 +395,16 @@ class PendingActions:
                     from .auth import error_message
                     if record not in self.records:
                         continue  # Cancelled/replaced while this RPC was running.
-                    self.records.remove(record)
+                    if self.service.backend is not backend:
+                        break
+                    if record.sender_id is not None and (isinstance(error, PermissionError) or
+                            type(error).__name__ in ('SendAsPeerInvalidError', 'ChatAdminRequiredError')):
+                        record.error = 'sender'
+                    else:
+                        self.records.remove(record)
                     self.save()
                     self._answer(record, error, failed=True)
+                    record.callbacks.clear()
                     self.notify(failed=(record.method, error_message(error)))
                     continue
                 finally:
@@ -539,6 +576,9 @@ async def _send_now(app, queue):
             await recovery.ensure()
     except Exception:
         pass
+    for record in queue.records:
+        if record.error == 'sender':
+            record.error = ''
     await queue.flush()
 
 

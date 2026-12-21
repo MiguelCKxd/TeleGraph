@@ -112,7 +112,7 @@ const server = http.createServer((req, res) => {
       const tick = () => new Promise(resolve => setTimeout(resolve, 0));
       for (const changeAccount of [false, true]) {
         let finish;
-        window.fetch = async url => url === '/api/search_global'
+        window.fetch = async url => url === '/api/global_page'
           ? new Promise(resolve => {finish = resolve;}) : original(url);
         state.account = 'a'; state.view = state.list = 'chats'; state.search = 'shared'; state.global = null;
         state.chats = []; render(); drawChatList();
@@ -125,7 +125,7 @@ const server = http.createServer((req, res) => {
         finish({ok: true, json: async () => ({ok: true, result: {chats: [{id: 999, name: 'Original account result'}], messages: []}})});
         await tick();
         output[changeAccount ? 'otherAccount' : 'redrawn'] = {
-          cached: !!state.global.data,
+          cached: !!state.global.loaded,
           visible: document.getElementById('global').textContent.includes('Original account result')};
       }
       window.fetch = original; state.search = ''; state.global = null; render();

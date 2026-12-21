@@ -169,6 +169,8 @@ class TelegramActions:
         until = mute_deadline((-1 if duration is None else duration) if muted else 0)
         result = await self.client(functions.account.UpdateNotifySettingsRequest(
             types.InputNotifyPeer(entity), types.InputPeerNotifySettings(mute_until=until)))
+        if result is False:
+            raise ValueError('Telegram did not save the notification settings.')
         self.invalidate_notification_policy()
         return result
 
@@ -245,7 +247,10 @@ class TelegramActions:
         from .secret_chats import is_secret_peer
         if is_secret_peer(peer) or is_secret_peer(destination):
             raise ValueError(tr('Los mensajes de chats secretos no se pueden reenviar.'))
-        await self.checked_message(peer, ident)
+        source = await self.checked_message(peer, ident)
+        if (getattr(source,'noforwards',False) or getattr(self,'_protected_peers',{}).get(peer)
+                or getattr(getattr(source,'_chat',None),'noforwards',False)):
+            raise PermissionError('Protected content.')
         return await self.client.forward_messages(destination, [ident], from_peer=peer)
 
     async def selected_message_policy(self,peer,identifiers):

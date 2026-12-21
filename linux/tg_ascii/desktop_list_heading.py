@@ -86,14 +86,17 @@ class ListHeading:
         if not self.row.winfo_exists():
             return
         title, document, until, backend = heading_info(self.app)
-        key = self.app.ui_account, title, document, until, id(backend)
+        from .appearance import app_palette
+        accent = app_palette(self.app.preferences.values)['strong']
+        key = self.app.ui_account, title, document, until, id(backend), accent
         if self.key == key:
             return
         self.key = key
         self.cancel()
         self.title, self.document = title, document
         self.badge._emoji_request = object()
-        self.badge.configure(image='', text='★' if document else '')
+        self.badge.configure(image='', text='★' if document else '', foreground=accent)
+        self.badge._status_badge = True
         self.badge.image = None
         if document:
             self.app.label_emoji(self.badge, document, self.app.ui_account, backend)

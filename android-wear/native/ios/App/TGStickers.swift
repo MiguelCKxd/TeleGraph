@@ -748,6 +748,8 @@ struct TGStickerSheet: View {
     @State private var text = ""
     /// 5.1: the sticker or emoji held: shown large, moving, with what can be done with it (as Telegram).
     @State private var previewing: TGStickerDoc?
+    @State private var savedGIF: TGCloudEntry?
+    @State private var selectedGIF = ""
     @State private var pinned = false
     private let keyboard: (() -> Void)?
     private let searchFocus: Binding<Bool>?
@@ -1259,11 +1261,18 @@ struct TGStickerSheet: View {
             if let doc = previewing {
                 TGHeldStickerPreview(store: store, doc: doc, custom: picker.custom, modern: modern, pinned: $pinned,
                                      close: { previewing = nil }, use: { use(doc) },
-                                     pack: doc.standard || choosing || picker.gifs ? nil : { pack(doc) })
+                                     pack: doc.standard || choosing || picker.gifs ? nil : { pack(doc) },
+                                     gif: !picker.gifs || choosing || doc.docID == nil ? nil : {
+                                         selectedGIF = doc.docID ?? ""
+                                         savedGIF = .gif
+                                     })
                     .frame(height: docked && !pinned ? tgWindowHeight() : nil)
             }
         }
         .animation(theme.reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82), value: previewing)
+        .tgCloud(store, $savedGIF, peer: conversation.peer ?? 0, args: ["document_id": .string(selectedGIF)], completed: { value in
+            if value["done"]?.bool == true, picker.gifs, text.isEmpty { refresh() }
+        })
         .task { await picker.start() }
         .task(id: photo) { await loadPhoto() }
         .onDisappear { picker.stop() }
@@ -1404,6 +1413,7 @@ private struct TGHeldStickerPreview: View {
     let close: () -> Void
     let use: () -> Void
     var pack: (() -> Void)?
+    var gif: (() -> Void)?
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
@@ -1425,6 +1435,10 @@ private struct TGHeldStickerPreview: View {
                     HStack(spacing: 12) {
                         Button(store.t(custom ? "Add" : "Enviar")) { close(); use() }
                             .buttonStyle(.borderedProminent).tint(modern ? theme.controlStrong : theme.strong)
+                        if let gif {
+                            Button(store.panelText("Saved GIFs")) { close(); gif() }
+                                .buttonStyle(.bordered)
+                        }
                         if let pack {
                             Button(store.t("View pack")) { close(); pack() }
                                 .buttonStyle(.bordered).tint(modern ? theme.controlStrong : theme.text)

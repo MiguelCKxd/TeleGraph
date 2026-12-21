@@ -398,8 +398,19 @@ fun TGModernChooserView(store: TGStore, state: TGState) {
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     var ask by rememberSaveable { mutableStateOf(state.askAccountAtStartup) }
+    val compact = compactAccountChooser()
+    val startupOption: @Composable () -> Unit = {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(store.t("Choose account at startup when several are saved"), style = theme.style(TGTextStyle.FOOTNOTE),
+                modifier = Modifier.weight(1f))
+            Switch(ask, { ask = it }, enabled = !state.busy, colors = SwitchDefaults.colors(
+                checkedTrackColor = theme.strong, checkedThumbColor = theme.background,
+                uncheckedTrackColor = theme.panel, uncheckedThumbColor = theme.muted, uncheckedBorderColor = theme.muted))
+        }
+    }
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        TGModernWordmark(Modifier.padding(top = 40.dp))
+        if (!compact) TGModernWordmark(Modifier.padding(top = 40.dp))
         Text(store.t("Choose account"), style = theme.style(TGTextStyle.TITLE3, bold = true), modifier = Modifier.tgHeading())
         LazyColumn(
             Modifier
@@ -432,15 +443,9 @@ fun TGModernChooserView(store: TGStore, state: TGState) {
                     if (!last) HorizontalDivider(Modifier.padding(start = 76.dp, end = 18.dp), color = theme.muted.copy(alpha = 0.25f))
                 }
             }
+            if (compact) item { startupOption() }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(store.t("Choose account at startup when several are saved"), style = theme.style(TGTextStyle.FOOTNOTE),
-                modifier = Modifier.weight(1f))
-            Switch(ask, { ask = it }, enabled = !state.busy, colors = SwitchDefaults.colors(
-                checkedTrackColor = theme.strong, checkedThumbColor = theme.background,
-                uncheckedTrackColor = theme.panel, uncheckedThumbColor = theme.muted, uncheckedBorderColor = theme.muted))
-        }
+        if (!compact) startupOption()
     }
 }
 

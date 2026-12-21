@@ -64,6 +64,27 @@ class DesktopProfile:
         if summary:
             button(info,'Abrir chat',open_chat)
             button(info,'Shared media',lambda:self.message_browser(True,peer))
+        from .desktop_cloud import direct_button, manages
+        from .advanced_features import feature_enabled
+        if (not profile.get('is_secret') and (profile['kind'] == 'user' or profile.get('is_channel'))
+                and feature_enabled(self, 'stories')):
+            direct_button(info, self, 'albums', peer, valid=available).pack(fill='x', pady=3)
+        if not profile.get('is_secret') and not profile.get('is_self'):
+            pages = []
+            if profile.get('kind') == 'group':
+                pages.append('tags')
+            if profile.get('forum'):
+                pages.append('forum_view')
+            if profile.get('kind') == 'user' and not profile.get('is_bot') or manages(self, peer):
+                pages.extend(('protect', 'ttl'))
+            if manages(self, peer):
+                pages.append('moderation')
+                if profile.get('is_channel'):
+                    pages.append('story_editor')
+            if profile.get('can_invite') or manages(self, peer):
+                pages.append('invites')
+            for page in pages:
+                direct_button(info, self, page, peer, valid=available).pack(fill='x', pady=3)
         if profile.get('can_view_members'):
             button(info,'Members',lambda:self.profile_people(peer,backend,account))
             button(info,'Administrators',lambda:self.profile_people(peer,backend,account,admins=True))
@@ -75,6 +96,10 @@ class DesktopProfile:
         if profile.get('can_view_members') or profile.get('can_ban') or profile.get('creator'):
             from .desktop_community import manage_members
             button(body,'Manage members',lambda:manage_members(self,peer))
+        if profile.get('can_invite') or profile.get('is_channel') and manages(self, peer):
+            direct_button(body, self, 'admin', peer, valid=available).pack(fill='x', pady=3)
+        if profile.get('can_view_stats'):
+            direct_button(body, self, 'stats', peer, valid=available).pack(fill='x', pady=3)
         if profile['kind']=='channel' and profile.get('can_edit_info'):
             from .desktop_community import discussion_settings
             button(body,'Linked discussion / channel',lambda:discussion_settings(self,peer))
@@ -171,6 +196,14 @@ class DesktopProfile:
         listing.bind('<Double-Button-1>',lambda _:selected());listing.bind('<Return>',lambda _:selected())
         controls=ttk.Frame(frame);controls.pack(fill='x')
         if not common and not admins:ttk.Button(controls,text=tr('Search'),command=lambda:fetch(True)).pack(side='left')
+        if not common and not admins:
+            from .desktop_cloud import title as tool_name, show
+            def badge():
+                if valid() and listing.selection():
+                    user = int(listing.selection()[0])
+                    if user > 0:
+                        show(self, 'tags', peer, initial={'user_id': user})
+            ttk.Button(controls,text=tool_name('tags'),command=badge).pack(side='left')
         next_button=ttk.Button(controls,text=tr('More'),command=fetch);next_button.pack(side='left')
         ttk.Button(controls,text=tr('Informacion'),command=selected).pack(side='right');fetch()
 
@@ -209,6 +242,12 @@ class DesktopProfile:
                 values[key]=(value,choice)
             ttk.Label(frame,text=tr('Sound')).pack(anchor='w')
             sound=Choice(frame,values=[tr('Keep current setting'),tr('Default'),tr('Off')]);sound.current(0);sound.pack(fill='x')
+            if not self.demo:
+                from .desktop_ringtones import library
+                def tones():
+                    if account == self.ui_account and backend is self.service.backend:
+                        library(self, peer, lambda *_: sound.current(0) if window.winfo_exists() else None)
+                ttk.Button(frame, text=tr('Notification sounds'), command=tones).pack(fill='x', pady=5)
             def save():
                 if self.busy or account!=self.ui_account or backend is not self.service.backend:return
                 changes={}

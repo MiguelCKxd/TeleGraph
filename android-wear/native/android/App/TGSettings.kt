@@ -1267,6 +1267,7 @@ data class TGNotifyChat(val id: Long, val name: String, val kind: String = "", v
 sealed class TGNotifySheet {
     /** «Telegram settings (synchronized)»: private chats, groups, channels, exceptions, reactions and reset. */
     data object Menu : TGNotifySheet()
+    data object Sounds : TGNotifySheet()
 
     data class Exceptions(val chats: List<TGNotifyChat>) : TGNotifySheet()
 
@@ -1293,15 +1294,23 @@ class TGNotifications(private val store: TGStore) {
     private val api get() = store.client.api
     private val t: (String) -> String = store::t
     private var busy = false
+    private var opening = 0L
 
     private fun current(account: String?) = store.state.value.let { it.account == account && !it.locked }
 
-    fun dismiss() = mutable.update { it.copy(sheet = null) }
-    private fun show(sheet: TGNotifySheet, account: String?) = mutable.update { State(sheet, account) }
+    fun dismiss() {
+        opening++
+        mutable.update { it.copy(sheet = null) }
+    }
+
+    private fun show(sheet: TGNotifySheet, account: String?) {
+        opening++
+        mutable.update { State(sheet, account) }
+    }
 
     /** The account the sheet belongs to went: it goes too. */
     fun follow() {
-        if (!current(mutable.value.account)) dismiss()
+        if (mutable.value.sheet != null && !current(mutable.value.account)) dismiss()
     }
 
     private suspend fun <T> call(account: String?, work: suspend () -> T): T? {
@@ -1318,40 +1327,67 @@ class TGNotifications(private val store: TGStore) {
         }
     }
 
-    private suspend fun ringtones(): List<TGRingtone> {
-        val items = runCatching { api.ringtones() as? JSONArray }.getOrNull() ?: return emptyList()
+    private suspend fun ringtones(bound: TGApi): List<TGRingtone> {
+        val items = try {
+            bound.ringtones() as? JSONArray
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            null
+        } ?: return emptyList()
         return (0 until items.length()).mapNotNull { index ->
             items.optJSONObject(index)?.let { TGRingtone(it.optString("id"), it.optString("title")) }
         }
     }
 
+    /** A slow preferences or sounds response cannot reopen a dismissed sheet or replace a newer one. */
+    private suspend fun <T : Any> open(fetch: suspend (TGApi) -> T?, withSounds: Boolean = true,
+                                       sheet: (T, List<TGRingtone>) -> TGNotifySheet) {
+        val shell = store.state.value
+        val owner = shell.account ?: return
+        val ticket = ++opening
+        fun active() = ticket == opening && current(owner) && store.state.value.revision == shell.revision
+        val bound = store.client.forAccount(owner).api
+        val data = call(owner) { fetch(bound) } ?: return
+        if (!active()) return
+        val sounds = if (withSounds) ringtones(bound) else emptyList()
+        if (active()) show(sheet(data, sounds), owner)
+    }
+
     /** «Telegram settings (synchronized)». */
     fun telegram() = show(TGNotifySheet.Menu, store.state.value.account)
 
+    fun sounds() = show(TGNotifySheet.Sounds, store.state.value.account)
+
+    suspend fun saveSound(owner: String?, peer: Long, message: Long) {
+        if (owner == null || busy || !current(owner)) return
+        busy = true
+        try {
+            if (call(owner) { store.client.forAccount(owner).api.toneChange(owner, "save", peer = peer, messageId = message) } == true)
+                store.showToast(t("Sound saved."))
+        } finally { busy = false }
+    }
+
     /** Private chats, groups or channels. */
     suspend fun kind(target: String, title: String) {
-        val account = store.state.value.account
-        val all = call(account) { api.notifyPreferences() as? JSONObject } ?: return
-        val sounds = ringtones()
-        if (current(account)) show(TGNotifySheet.Form(title, target, TGNotifySettings.from(all.opt(target)), sounds), account)
+        open({ it.notifyPreferences() as? JSONObject }) { all, sounds ->
+            TGNotifySheet.Form(title, target, TGNotifySettings.from(all.opt(target)), sounds)
+        }
     }
 
     /** «Notifications» of one chat (chatNotifications). */
     suspend fun chat(peer: Long, name: String) {
-        val account = store.state.value.account
-        val settings = call(account) { api.notifyPreferences(peer = peer) } ?: return
-        val sounds = ringtones()
-        if (current(account)) show(TGNotifySheet.Form(name, peer, TGNotifySettings.from(settings), sounds), account)
+        open({ it.notifyPreferences(peer = peer) }) { settings, sounds ->
+            TGNotifySheet.Form(name, peer, TGNotifySettings.from(settings), sounds)
+        }
     }
 
     /** «Exceptions»: the chats with their own settings, «Add exception» and «Delete all exceptions» (4.3, punto 21). */
     suspend fun exceptions() {
-        val account = store.state.value.account
-        val items = call(account) { api.notifyExceptions() as? JSONArray } ?: return
-        val chats = (0 until items.length()).mapNotNull { index ->
-            items.optJSONObject(index)?.let { TGNotifyChat(it.optLong("id"), it.optString("name"), it.optString("kind"), it.optBoolean("muted")) }
+        open({ it.notifyExceptions() as? JSONArray }, withSounds = false) { items, _ ->
+            TGNotifySheet.Exceptions((0 until items.length()).mapNotNull { index ->
+                items.optJSONObject(index)?.let { TGNotifyChat(it.optLong("id"), it.optString("name"), it.optString("kind"), it.optBoolean("muted")) }
+            })
         }
-        if (current(account)) show(TGNotifySheet.Exceptions(chats), account)
     }
 
     /** «Add exception»: a chat without its own settings yet; its form saves them on Telegram's server. */
@@ -1384,11 +1420,9 @@ class TGNotifications(private val store: TGStore) {
 
     /** «Reactions» and «Contact joined Telegram». */
     suspend fun reactions() {
-        val account = store.state.value.account
-        val data = call(account) { api.notifyReactionsAndContacts() as? JSONObject } ?: return
-        val sounds = ringtones()
-        if (current(account)) show(TGNotifySheet.Reactions(TGReactionNotify.from(data.opt("reactions")),
-            data.optBoolean("contacts_joining"), sounds), account)
+        open({ it.notifyReactionsAndContacts() as? JSONObject }) { data, sounds ->
+            TGNotifySheet.Reactions(TGReactionNotify.from(data.opt("reactions")), data.optBoolean("contacts_joining"), sounds)
+        }
     }
 
     /** «Reset all notifications», after its question. */
@@ -1435,8 +1469,8 @@ class TGNotifications(private val store: TGStore) {
      */
     suspend fun save(form: TGNotifySheet.Form, flags: Map<String, Boolean>, sound: String, storiesSound: String, mute: String,
                      date: Long? = null, now: Long = System.currentTimeMillis() / 1000): Boolean {
-        if (busy) return false
-        val account = mutable.value.account
+        if (busy || mutable.value.sheet !== form) return false
+        val account = mutable.value.account ?: return false
         val before = mapOf("show_previews" to form.current.showPreviews, "silent" to form.current.silent,
             "stories_muted" to form.current.storiesMuted, "stories_hide_sender" to form.current.storiesHideSender)
         val changes = JSONObject()
@@ -1462,7 +1496,9 @@ class TGNotifications(private val store: TGStore) {
         if (changes.length() == 0) return true
         busy = true
         try {
-            call(account) { api.saveNotifyPreferences(target = form.target, changes = changes, account = account) } ?: return false
+            call(account) { store.client.forAccount(account).api.saveNotifyPreferences(
+                target = form.target, changes = changes, account = account) } ?: return false
+            if (mutable.value.sheet !== form) return false
             store.play(TGHaptic.SUCCESS)
             if (form.target is Long && changes.has("mute_until")) store.chats.refresh()
             return true
@@ -1474,8 +1510,9 @@ class TGNotifications(private val store: TGStore) {
     /** «Guardar» of «Reactions»: the reactions that changed, then «Contact joined Telegram» if it changed. */
     suspend fun saveReactions(form: TGNotifySheet.Reactions, scopes: Map<String, String>, preview: Boolean, sound: String,
                               contacts: Boolean): Boolean {
-        if (busy) return false
-        val account = mutable.value.account
+        if (busy || mutable.value.sheet !== form) return false
+        val account = mutable.value.account ?: return false
+        val bound = store.client.forAccount(account).api
         val before = mapOf("messages" to form.current.messages, "stories" to form.current.stories, "poll_votes" to form.current.pollVotes)
         val changes = JSONObject()
         scopes.forEach { (key, value) -> if (before[key] != null && before[key] != value) changes.put(key, value) }
@@ -1483,8 +1520,10 @@ class TGNotifications(private val store: TGStore) {
         if (sound.isNotEmpty()) changes.put("sound", sound)
         busy = true
         try {
-            if (changes.length() > 0 && call(account) { api.saveNotifyReactions(changes = changes, account = account) } == null) return false
-            if (contacts != form.contacts && call(account) { api.saveNotifyContacts(enabled = contacts, account = account) } == null) return false
+            if (changes.length() > 0 && call(account) { bound.saveNotifyReactions(changes = changes, account = account) } == null) return false
+            if (mutable.value.sheet !== form) return false
+            if (contacts != form.contacts && call(account) { bound.saveNotifyContacts(enabled = contacts, account = account) } == null) return false
+            if (mutable.value.sheet !== form) return false
             store.play(TGHaptic.SUCCESS)
             return true
         } finally {

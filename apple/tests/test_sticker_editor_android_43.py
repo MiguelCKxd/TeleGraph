@@ -26,7 +26,7 @@ class TGStore(val client: TGClient) {
     val state = kotlinx.coroutines.flow.MutableStateFlow(Shell())
     fun t(key: String) = key
 }
-class TGChat(val id: Long, val kind: String = "user")
+class TGChat(val id: Long, val kind: String = "user", val protected: Boolean = false)
 data class TGMessage(val id: Long, val kind: String = "image", val protected: Boolean = false,
                      val service: Boolean = false, val albumItems: List<TGMessage> = emptyList()) {
     val visualAlbum get() = albumItems.size > 1
@@ -49,6 +49,7 @@ fun main() {
     val second = TGMessage(101)
     val group = first.copy(albumItems = listOf(first, second, TGMessage(102, "video"), TGMessage(103, protected = true)))
     check(chat.stickerSource(first, null, context)?.photo == first)
+    check(!TGChat(15, protected = true).forwards(listOf(first)))
     check(chat.stickerSource(group, 101, context) == TGMessageTool.CreateSticker(15, "A", second))
     for (id in listOf(102L, 103L, 104L, null)) check(chat.stickerSource(group, id, context) == null)
     check(TGChat(15, "secret").stickerSource(first, null, context) == null)

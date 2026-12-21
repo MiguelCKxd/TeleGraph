@@ -83,6 +83,7 @@ struct TGStoriesScreen: View {
                     TGSymbolButton("↻", label: store.t("Actualizar")) { Task { await stories.refresh() } }
                 }
                 TGFlow(spacing: theme.emLength(0.4)) {
+                    TGCloudLink(store: store, entry: .stories, compact: true)
                     if stories.uploading { TGSpinner(color: theme.strong) }
                     TGButton(store.t("Publish story"), primary: true) { stories.picking = true }.disabled(stories.uploading)
                     TGButton(store.t(stories.hidden ? "Stories" : "Hidden stories")) { Task { await stories.refresh(hidden: !stories.hidden) } }
@@ -169,6 +170,7 @@ struct TGStoriesScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let groups = stories.groups {
                 List {
+                    TGCloudLink(store: store, entry: .stories).listRowBackground(theme.panel)
                     if groups.isEmpty {
                         Text(store.t(stories.hidden ? "No hidden stories." : "No active stories."))
                             .font(theme.font(.body)).foregroundStyle(theme.secondary).listRowBackground(theme.panel)
@@ -361,6 +363,10 @@ private struct TGStorySheetView: View {
                     (store.t(group.hidden ? "Show stories" : "Hide stories"), false, { then { stories.toggleHidden(peer) } }),
                 ])
             }
+        case .editStory(let id):
+            TGCloudPanel(store: store, entry: .story_editor, peer: 0, topic: nil,
+                         args: ["story_id": .number(Double(id))],
+                         completed: { _ in Task { await stories.refresh() } }) { _ in }
         case .storyMenu:
             if let group = stories.currentGroup, let story = stories.currentStory {
                 // 5.1: «Open chat» from this menu opens it (it only closed the viewer).
@@ -554,6 +560,7 @@ struct TGStoryAction {
     if !story.noforwards { actions.append(TGStoryAction(title: store.t("Share")) { stories.share() }) }
     if stories.canCopyLink(group) { actions.append(TGStoryAction(title: store.t("Copy link")) { Task { await stories.copyLink() } }) }
     if group.own {
+        actions.append(TGStoryAction(title: store.panelText("Edit story")) { stories.sheet = .editStory(story.id) })
         actions.append(TGStoryAction(title: store.t("Viewers")) { Task { await stories.showSeers() } })
         actions.append(TGStoryAction(title: store.t(story.pinned ? "Remove from profile" : "Keep on profile")) {
             Task { await stories.togglePinned() }
@@ -1240,11 +1247,15 @@ private struct TGStoryMedia: View {
         TGAudioRoute.claim(.moviePlayback)
         claimed = true
         let player = AVPlayer(url: url)
-        watcher = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { time in
-            guard let duration = player.currentItem?.duration.seconds, duration.isFinite, duration > 0 else { return }
-            progress(min(1, time.seconds / duration))
-        }
         self.player = player
+        watcher = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak player] time in
+            // Ignore a queued tick from a story that has already been replaced.
+            MainActor.assumeIsolated {
+                guard let player, self.player === player, time.seconds.isFinite,
+                      let duration = player.currentItem?.duration.seconds, duration.isFinite, duration > 0 else { return }
+                progress(max(0, min(1, time.seconds / duration)))
+            }
+        }
         if !stopped { player.play() }
     }
 

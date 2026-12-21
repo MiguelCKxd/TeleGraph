@@ -23,6 +23,21 @@ class AppleTVSharingTests(IsolatedAsyncioTestCase):
                                      ('temporary', False, 10), ('first', False, None)]:
             yield NS(raw_text=text, noforwards=protected, media=None, ttl_period=ttl)
 
+    async def test_sender_and_profile_protection_are_checked_per_shared_row(self):
+        async def history(entity, limit):
+            for flag in (dict(protected=True), dict(sender=NS(noforwards=True)),
+                         dict(chat=NS(protected=True)), dict(expires_at=13)):
+                yield NS(raw_text='blocked', media=None, **flag)
+            yield NS(raw_text='blocked', media=NS(ttl_seconds=3))
+            yield NS(raw_text='ok', media=None)
+        self.client.iter_messages = history
+        self.assertTrue(await share_chat(self.core, 12, 'a'))
+        self.assertEqual(json.loads(self.link.share_connection_.call_args.args[0])['messages'], ['ok'])
+        self.core.chats[0].protected = True
+        with self.assertRaises(ValueError):
+            await share_chat(self.core, 12, 'a')
+        self.link.share_connection_.assert_called_once()
+
     async def test_only_selected_chat_and_nonexpiring_shareable_text(self):
         self.assertTrue(await share_chat(self.core, 12, 'a'))
         payload, connection = self.link.share_connection_.call_args.args

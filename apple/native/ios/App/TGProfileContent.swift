@@ -85,6 +85,10 @@ struct TGProfileHighlights: View {
         if profile.isSelf && profile.premium {
             Button(model.store.t("Business introduction"), systemImage: "hand.wave") { model.editor = .introduction }
                 .frame(minHeight: 44)
+            Button(model.store.t("Business hours"), systemImage: "clock") { model.editor = .businessHours }
+                .frame(minHeight: 44).accessibilityIdentifier("business.hours")
+            Button(model.store.t("Business location"), systemImage: "mappin.and.ellipse") { model.editor = .businessLocation }
+                .frame(minHeight: 44).accessibilityIdentifier("business.location")
         }
     }
 }

@@ -37,7 +37,7 @@ class Wear52Tests(TestCase):
 
     def test_open_response_does_not_replace_a_fresh_history(self):
         app = SimpleNamespace(navigation=0, active_account='mock', screen='chats', loop=Mock(),
-                              run=Mock(), show_chat=Mock())
+                              core=SimpleNamespace(account='mock', locked=False), run=Mock(), show_chat=Mock())
         TgAsciiWatch.open_chat(app, {'id': 5, 'name': 'Alice', 'kind': 'user'})
         app.messages = [{'id': 123, 'text': 'New message'}]
         app.history_loaded = True

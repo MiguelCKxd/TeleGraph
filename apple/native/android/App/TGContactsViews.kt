@@ -150,6 +150,8 @@ internal fun TGContactsScreen(store: TGStore, chats: TGChatsState, open: (TGRout
     val account by store.rememberShell { it.account }
     val revision by store.rememberShell { it.revision }
     LaunchedEffect(account, revision) { model.load() }
+    var refreshBirthdays by remember(account, revision) { mutableIntStateOf(0) }
+    val birthdays = rememberContactBirthdays(store, account, revision, refreshBirthdays)
     val chatOf: (TGContact) -> TGChat = { chats.chat(it.id) ?: it.chat }
 
     Box(Modifier.fillMaxSize()) {
@@ -194,7 +196,7 @@ internal fun TGContactsScreen(store: TGStore, chats: TGChatsState, open: (TGRout
             PullToRefreshBox(
                 isRefreshing = refreshing,
                 // 5.1: a failed or cancelled refresh left the pull spinner turning for good; it always stops now.
-                onRefresh = { scope.launch { refreshing = true; try { model.load() } finally { refreshing = false } } },
+                onRefresh = { scope.launch { refreshing = true; refreshBirthdays++; try { model.load() } finally { refreshing = false } } },
                 modifier = Modifier.fillMaxSize(),
                 state = pull,
                 indicator = {
@@ -204,6 +206,8 @@ internal fun TGContactsScreen(store: TGStore, chats: TGChatsState, open: (TGRout
             ) {
                 val rows = contacts.visible
                 LazyColumn(Modifier.fillMaxSize()) {
+                    if (contacts.query.isBlank() && contacts.selection == null) tgBirthdays(store, birthdays, chats,
+                        modern = false, profile = { open(TGRoute.Profile(it)) }, chat = { open(TGRoute.Chat(it)) })
                     if (rows.isEmpty()) item("empty") {
                         Box(Modifier.fillMaxWidth().height(120.dp)) {
                             TGEmpty(contacts.failed ?: store.t(if (contacts.items == null) "Cargando..." else "Sin resultados."),
@@ -321,6 +325,8 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
     val account by store.rememberShell { it.account }
     val revision by store.rememberShell { it.revision }
     LaunchedEffect(account, revision) { model.load() }
+    var refreshBirthdays by remember(account, revision) { mutableIntStateOf(0) }
+    val birthdays = rememberContactBirthdays(store, account, revision, refreshBirthdays)
     val chatOf: (TGContact) -> TGChat = { chats.chat(it.id) ?: it.chat }
 
     TGModernMaterial {
@@ -378,7 +384,7 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                     }
                 }
                 // 5.1: a failed or cancelled refresh left the pull spinner turning for good; it always stops now.
-                PullToRefreshBox(refreshing, { scope.launch { refreshing = true; try { model.load() } finally { refreshing = false } } },
+                PullToRefreshBox(refreshing, { scope.launch { refreshing = true; refreshBirthdays++; try { model.load() } finally { refreshing = false } } },
                     Modifier.fillMaxSize()) {
                     val rows = contacts.visible
                     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = when {
@@ -386,6 +392,8 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                         chooserHeight > 0 -> with(LocalDensity.current) { chooserHeight.toDp() } + 16.dp
                         else -> 150.dp
                     })) {
+                        if (contacts.query.isBlank() && contacts.selection == null) tgBirthdays(store, birthdays, chats,
+                            modern = true, profile = { open(TGModernRoute.Profile(it)) }, chat = { open(TGModernRoute.Chat(it)) })
                         if (rows.isEmpty()) item("empty") {
                             Row(Modifier.fillMaxWidth().height(120.dp), horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically) {

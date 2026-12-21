@@ -174,6 +174,8 @@ data class TGMessage(
     val round: Boolean = false,
     val protected: Boolean = false,
     val reactions: List<TGReaction> = emptyList(),
+    val savedTags: List<String> = emptyList(),
+    val legacyReactions: Boolean = false,
     /** Phase 3f: the poll it carries, and when a message for later goes (seconds since 1970). */
     val poll: TGPoll? = null,
     val scheduled: Long? = null,
@@ -206,6 +208,19 @@ data class TGMessage(
     val stickerEffect: Boolean = false,
     val mediaUnread: Boolean = false,
     val unseenReaction: Boolean = false,
+    val unreadPollVotes: Boolean = false,
+    val memberTag: String = "",
+    val gif: Boolean = false,
+    val viaUsername: String = "",
+    val effectId: String = "",
+    val effectEmoji: String = "",
+    val previewSize: String = "auto",
+    val captionAbove: Boolean = false,
+    val replyQuote: String = "",
+    val quotePeer: Long? = null,
+    val expiresAt: Long? = null,
+    val quoteOffset: Int? = null,
+    val unseenMention: Boolean = false,
 ) {
     /** Use the peer itself only for the corresponding sender, never an unrelated group member. */
     fun authorStyle(chat: TGChat): TGPeerStyle = when {
@@ -214,6 +229,9 @@ data class TGMessage(
         senderId == chat.id || (!out && senderId == null && chat.kind != "group") -> chat.peerStyle
         else -> TGPeerStyle()
     }
+
+    val attribution: String get() = listOf(memberTag, viaUsername.takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty())
+        .filter(String::isNotBlank).joinToString(" · ")
 
     /** What a bubble says: the text, or the caption and a label for the media. */
     val body: String get() = if (visual) caption.orEmpty() else text
@@ -256,7 +274,7 @@ data class TGMessage(
                 ?: TGDraftEmoji.placed(item.optJSONArray("custom_emojis"), body)
             return TGMessage(
                 id = item.optLong("id"),
-                sender = text("sender"),
+                sender = if (item.has("scheduled")) text("sender_name").ifBlank { text("sender") } else text("sender"),
                 senderId = long("sender_id"),
                 color = color,
                 peerStyle = TGPeerStyle.from(item.optJSONObject("peer_style")).let { if (it.isEmpty) TGPeerStyle(color = color) else it },
@@ -282,6 +300,17 @@ data class TGMessage(
                 date = if (item.isNull("date") || !item.has("date")) null else item.optDouble("date").toLong(),
                 out = item.optBoolean("out"),
                 read = item.optBoolean("read", true),
+                memberTag = text("member_tag"),
+                gif = item.optBoolean("gif") || text("kind") == "gif",
+                viaUsername = text("via_username").ifEmpty { text("via_bot") }.removePrefix("@"),
+                effectId = text("effect_id"),
+                effectEmoji = text("effect_emoji"),
+                previewSize = text("preview_size").takeIf { it == "small" || it == "large" } ?: "auto",
+                captionAbove = item.optBoolean("caption_above"),
+                replyQuote = text("quote_text").ifEmpty { text("reply_quote") },
+                quotePeer = long("quote_peer")?.takeUnless { it == 0L },
+                expiresAt = long("expires_at")?.takeIf { it > 0 },
+                quoteOffset = long("quote_offset")?.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt(),
                 replyTo = long("reply_to"),
                 topicId = long("topic_id"),
                 service = item.optBoolean("service"),
@@ -290,6 +319,10 @@ data class TGMessage(
                 editedAt = if (item.isNull("edited_at") || !item.has("edited_at")) null else item.optDouble("edited_at").toLong(),
                 round = item.optBoolean("round"),
                 protected = item.optBoolean("protected"),
+                savedTags = item.optJSONArray("saved_tags")?.let { values ->
+                    (0 until values.length()).mapNotNull { values.opt(it) as? String }.distinct()
+                }.orEmpty(),
+                legacyReactions = item.optBoolean("legacy_reactions"),
                 reactions = (0 until reactions.length()).mapNotNull { index ->
                     val entry = reactions.optJSONArray(index) ?: return@mapNotNull null
                     TGReaction(entry.optString(0), entry.optInt(1), entry.optBoolean(2))
@@ -308,6 +341,8 @@ data class TGMessage(
                 stickerEffect = item.optBoolean("sticker_effect"),
                 mediaUnread = item.optBoolean("media_unread"),
                 unseenReaction = item.optBoolean("unseen_reaction"),
+                unreadPollVotes = item.optBoolean("unread_poll_votes"),
+                unseenMention = item.optBoolean("unseen_mention"),
                 threadRoot = long("thread_root"),
                 comments = if (item.isNull("comments") || !item.has("comments")) null else item.optInt("comments"),
                 keyboard = TGBotKey.rows(item.opt("keyboard")),
@@ -348,6 +383,9 @@ data class TGBotAnswer(val notice: String?, val alert: Boolean, val copy: String
  *  ([source], named [channel]) and its [post]; [root] is the post's copy in the group, null until the core answers. */
 data class TGDiscussion(val source: Long, val post: Long, val channel: String, val root: Long? = null)
 
+/** A mention of an unplayed voice or round note must never produce a listening receipt. */
+internal val TGMessage.mentionCanBeSeen: Boolean get() = !out && !(mediaUnread && (voice || round))
+
 /** A message on its way (the core's outbox): shown under the conversation until it arrives. */
 data class TGPending(
     val key: String, val text: String, val state: String, val error: String, val replyTo: Long?,
@@ -358,6 +396,8 @@ data class TGPending(
     /** Phase 3g: its whole text (`text` is cut), and when it was written (seconds since 1970). */
     val full: String = text,
     val created: Long? = null,
+    val senderId: Long? = null,
+    val senderName: String = "",
 ) {
     val failed: Boolean get() = state == "failed"
 
@@ -376,7 +416,8 @@ data class TGPending(
                     item.optBoolean("files"),
                     if (item.isNull("thread_root") || !item.has("thread_root")) null else item.optLong("thread_root"),
                     if (item.isNull("full") || !item.has("full")) item.optString("text") else item.optString("full"),
-                    if (item.isNull("created") || !item.has("created")) null else item.optDouble("created").toLong())
+                    if (item.isNull("created") || !item.has("created")) null else item.optDouble("created").toLong(),
+                    item.optLong("sender_id").takeIf { it != 0L }, item.opt("sender_name") as? String ?: "")
             }.filter { it.threadRoot == thread }
         }
     }
@@ -387,12 +428,13 @@ data class TGReportReason(val text: String, val option: String)
 
 /** Phase 3g: a sheet raised over the chat by a message's menu or by the outbox (TGMessageTools.kt shows it). */
 sealed class TGMessageTool {
-    data class SelectText(val text: String) : TGMessageTool()
+    data class SelectText(val text: String, val quote: TGMessage? = null) : TGMessageTool()
     data class Languages(val message: TGMessage) : TGMessageTool()
     data class Result(val title: String, val text: String) : TGMessageTool()
     data class ReportReasons(val id: Long, val title: String, val reasons: List<TGReportReason>) : TGMessageTool()
     data class ReportComment(val id: Long, val option: String, val optional: Boolean) : TGMessageTool()
     /** Every reaction the chat allows, and (phase 3h) the custom emoji ones used lately. */
+    data class SavedTags(val peer: Long, val message: TGMessage) : TGMessageTool()
     data class Reactions(val id: Long, val values: List<String>, val custom: List<String> = emptyList()) : TGMessageTool()
     data class EditPending(val pending: TGPending) : TGMessageTool()
     /** 4.3 (point 10): who reacted to a message, starting on one of its reactions. */
@@ -531,6 +573,7 @@ data class TGConversationState(
     val sendBlocked: String? = null,
     /** The draft as the core keeps it: the composer starts from it. */
     val draft: String = "",
+    val draftUnsupported: Boolean = false,
     val draftReply: Long? = null,
     /** The message the next one answers, and the one being edited. */
     val replyTo: Long? = null,
@@ -575,6 +618,7 @@ data class TGConversationState(
     /** 4.3: the own text of photos of an album that are not the first, by attachment key (the photo editor). */
     val photoCaptions: Map<String, String> = emptyMap(),
     val uploading: Int = 0,
+    val captionAbove: Boolean = false,
     val photoQuality: String = "sd",
     /** Phase 3f: the article being read whole, over the chat. */
     val reading: TGMessage? = null,
@@ -622,6 +666,9 @@ data class TGConversationState(
 
     /** The composer has something to send: text or files, and none of them still on its way. */
     fun hasContent(text: String): Boolean = text.isNotBlank() || hasCaption || (composesAttachments && attachments.isNotEmpty())
+    val movableCaption: Boolean get() = editing == null && attachments.isNotEmpty() && photoQuality != "original" &&
+        (composerText.isNotBlank() || photoCaptions.values.any { it.isNotBlank() }) &&
+        attachments.all { it.isPhoto || it.name.substringAfterLast('.', "").lowercase() in listOf("mp4", "mov", "m4v") }
     val canSubmit: Boolean get() = !savingEdit && uploading == 0 && hasContent(composerText)
 
     fun visibleEmoji(text: String): List<TGDraftEmoji> = TGDraftEmoji.follow(composerEmoji, composerText, text)
@@ -637,7 +684,7 @@ data class TGConversationState(
 
 /** «Reenviar» and «Save to Saved Messages»: not from a secret chat, nor what its author protected. */
 fun TGChat.forwards(messages: List<TGMessage>): Boolean =
-    kind != "secret" && messages.isNotEmpty() && messages.none { it.protected || it.service }
+    kind != "secret" && !protected && messages.isNotEmpty() && messages.none { it.protected || it.service }
 
 /** The pressed photo, never a different member of the album or a protected message. */
 internal fun TGChat.stickerSource(message: TGMessage, picture: Long?, conversation: TGConversationState?): TGMessageTool.CreateSticker? {
@@ -812,20 +859,40 @@ class TGConversation(
         }
     }
 
+    internal fun applyMentionRead(peer: Long, owner: String, topic: Long?, remaining: Int, all: Boolean, ids: List<Long>) {
+        val before = mutable.value
+        if (!current(peer, owner) || before.topic?.id != topic || before.preview || before.discussion != null ||
+            store.state.value.locked || remaining < 0) return
+        mutable.update { old ->
+            if (old.account != owner || old.peer != peer || old.topic?.id != topic) old
+            else old.copy(topic = old.topic?.copy(mentions = remaining),
+                messages = if (!all && ids.isEmpty()) old.messages else old.messages.map {
+                    if (it.unseenMention && (all || it.id in ids)) it.copy(unseenMention = false) else it
+                })
+        }
+        if (topic != null) store.forums.mentionCount(peer, topic, remaining)
+        else store.chats.mentionCount(peer, remaining)
+    }
+
     internal fun applyReactionRead(peer: Long, owner: String, topic: Long?, remaining: Int,
-                                   all: Boolean, ids: List<Long>) {
+                                   all: Boolean, ids: List<Long>, polls: Boolean = false) {
         if (!current(peer, owner) || mutable.value.topic?.id != topic || store.state.value.locked) return
         val read = ids.toSet()
         mutable.update { state ->
             if (state.account != owner || state.peer != peer || state.topic?.id != topic) state
-            else state.copy(topic = state.topic?.copy(reactions = remaining),
+            else state.copy(topic = if (polls) state.topic?.copy(pollVotes = remaining) else state.topic?.copy(reactions = remaining),
                 messages = if (!all && read.isEmpty()) state.messages else state.messages.map {
-                    if (it.unseenReaction && (all || it.id in read)) it.copy(unseenReaction = false) else it
+                    when {
+                        !all && it.id !in read -> it
+                        polls && it.unreadPollVotes -> it.copy(unreadPollVotes = false)
+                        !polls && it.unseenReaction -> it.copy(unseenReaction = false)
+                        else -> it
+                    }
                 })
         }
-        if (topic != null) store.forums.reactionCount(peer, topic, remaining)
+        if (topic != null) store.forums.reactionCount(peer, topic, remaining, polls)
         // The core emits the absolute forum total, so a topic must never decrement it a second time.
-        else store.chats.reactionCount(peer, remaining)
+        else store.chats.reactionCount(peer, remaining, polls)
     }
 
     private fun current(peer: Long, account: String?) =
@@ -912,9 +979,11 @@ class TGConversation(
     /** Opening may finish after a draft or outbox event, or after the user started typing. */
     private fun TGConversationState.openingData(answer: JSONObject, root: Long?): TGConversationState {
         val loaded = if (receivedOutbox) this else copy(pending = TGPending.list(answer.opt("outbox"), root))
-        if (receivedDraft || draftJob != null || typed != null || composerRevision != 0 || composerText.isNotEmpty() ||
-            editing != null || replyTo != null || uploading != 0 || attachments.isNotEmpty()) return loaded
+        if (receivedDraft) return loaded
         val draft = answer.optJSONObject("draft")
+        val opened = loaded.copy(draftUnsupported = draft?.optBoolean("unsupported") == true)
+        if (draftJob != null || typed != null || composerRevision != 0 || composerText.isNotEmpty() ||
+            editing != null || replyTo != null || uploading != 0 || attachments.isNotEmpty()) return opened
         val text = draft?.optString("text").orEmpty()
         val reply = draft?.takeIf { it.has("reply") && !it.isNull("reply") }?.optLong("reply")
         val (files, quality) = filesOf(draft)
@@ -922,7 +991,7 @@ class TGConversation(
         val formats = TGDraftFormat.list(draft?.opt("formats"), text)
         draftFiles = files.map { it.key }
         draftQuality = quality
-        return loaded.copy(draft = text, draftReply = reply, replyTo = reply, composerText = text, composerEmoji = emoji,
+        return opened.copy(draft = text, draftReply = reply, replyTo = reply, composerText = text, composerEmoji = emoji,
             draftEmoji = emoji, composerFormats = formats, draftFormats = formats, composerRevision = composerRevision + 1,
             attachments = files, photoQuality = quality)
     }
@@ -1303,6 +1372,37 @@ class TGConversation(
     }
 
     // ---- the composer
+
+    /** Commit pending keystrokes only when the menu is requested. Both layouts then observe
+     * the same composer text, without copying the conversation on every edit. */
+    internal fun prepareSendOptions(chat: TGChat): Boolean {
+        val old = mutable.value
+        val shell = store.state.value
+        if (old.peer != chat.id || old.account != shell.account || shell.locked || shell.stage != TGStage.READY) return false
+        settle()
+        return true
+    }
+
+    internal fun toggleCaption() {
+        settle()
+        mutable.update { if (it.movableCaption) it.copy(captionAbove = !it.captionAbove) else it }
+    }
+
+    /** Only clear the very draft that opened this panel. Typing, switching sessions, receiving a
+     * synchronized draft or changing a reply while the request is in flight must win. */
+    internal fun panelSent(input: TGComposeInput, peer: Long, topic: Long?, reply: Long?) {
+        if (!composeCurrent(input)) return
+        settle()
+        val old = mutable.value
+        if (old.peer != peer || old.topic?.id != topic || old.replyTo != reply || old.attachments.isNotEmpty() ||
+            old.uploading != 0 || old.editing != null || old.composerText != input.text ||
+            old.composerEmoji != input.emoji || old.composerFormats != input.formats || old.draftUnsupported) return
+        draftJob?.cancel()
+        supersedeDraft(old)
+        mutable.update { it.copy(composerText = "", replyTo = null, composerRevision = it.composerRevision + 1,
+            composerFormats = emptyList(), composerEmoji = emptyList()) }
+        draftJob = scope.launch { saveDraft() }
+    }
 
     internal fun composeInput(chat: TGChat): TGComposeInput? {
         settle()
@@ -1778,7 +1878,7 @@ class TGConversation(
         mutable.update {
             it.copy(composerText = "", composerRevision = it.composerRevision + 1, replyTo = null,
                 draft = "", draftReply = null, composerEmoji = emptyList(), draftEmoji = emptyList(),
-                composerFormats = emptyList(), draftFormats = emptyList(), attachments = emptyList(), photoCaptions = emptyMap())
+                composerFormats = emptyList(), draftFormats = emptyList(), attachments = emptyList(), photoCaptions = emptyMap(), captionAbove = false)
         }
         // 5.1: the local server moved while the message was on its way: the core may have sent it, and the reconnection
         // refreshes the page (reconnected). The text no longer comes back into the composer, where sending it again
@@ -1799,7 +1899,7 @@ class TGConversation(
                     else api.sendFiles(peer = peer, keys = JSONArray(files.map { it.key }), caption = text,
                         replyTo = old.replyTo ?: JSONObject.NULL, silent = quiet, schedule = later, account = old.account,
                         threadRoot = thread, spans = formats, custom = custom, topicId = topic, photoQuality = old.photoQuality,
-                        captions = captions)
+                        captions = captions, captionAbove = if (old.captionAbove && old.movableCaption) true else Unset)
                 } catch (error: TGClientError.ServerChanged) {
                     ambiguous = true
                     null
@@ -1818,7 +1918,7 @@ class TGConversation(
         if (!done && current(peer, old.account)) {
             // Back into the composer, so nothing typed or attached is lost.
             mutable.update { it.copy(composerText = text, composerRevision = it.composerRevision + 1,
-                replyTo = old.replyTo, attachments = files, photoCaptions = old.photoCaptions,
+                replyTo = old.replyTo, attachments = files, photoCaptions = old.photoCaptions, captionAbove = old.captionAbove,
                 composerEmoji = emoji, composerFormats = formatting) }
         }
         if (ambiguous) return false
@@ -1847,18 +1947,27 @@ class TGConversation(
         }
     }
 
+    /** Apply the confirmed set to a visible chronological row, including a member of an album. */
+    internal fun savedTagsChanged(owner: String, peer: Long, id: Long, values: List<String>) {
+        if (!current(peer, owner)) return
+        val message = mutable.value.message(id) ?: return
+        replace(message.copy(savedTags = values, reactions = values.map { TGReaction(it, 1, true) }))
+    }
+
     /** Toggles [value] on a message: shown at once, the core's `edit` confirms it. */
     suspend fun react(id: Long, value: String): Boolean {
         val old = mutable.value
         val peer = old.peer ?: return false
         val message = old.message(id) ?: return false
         val mine = message.reactions.firstOrNull { it.chosen && it.value == value }
-        var list = message.reactions.map { if (it.chosen && (mine == null || it.value == value)) it.copy(count = it.count - 1, chosen = false) else it }
+        val tags = message.savedTags.isNotEmpty() && !message.legacyReactions
+        var list = message.reactions.map { if (it.chosen && ((!tags && mine == null) || it.value == value)) it.copy(count = it.count - 1, chosen = false) else it }
         if (mine?.value != value) {
             list = if (list.any { it.value == value }) list.map { if (it.value == value) it.copy(count = it.count + 1, chosen = true) else it }
             else list + TGReaction(value, 1, true)
         }
-        val optimistic = message.copy(reactions = list.filter { it.count > 0 })
+        val optimistic = message.copy(reactions = list.filter { it.count > 0 },
+            savedTags = if (tags) list.filter { it.chosen }.map { it.value } else message.savedTags)
         replace(optimistic)
         val done = run(peer, old.account) { api.react(peer = peer, id = id, value = value) }
         // 5.1: a reaction Telegram refused stayed on screen as if it had gone. It goes back to what it was, unless
@@ -3004,17 +3113,17 @@ class TGConversation(
                 adoptOutbox(TGPending.list(data, state.threadRoot))
             }
             "draft" -> if (mine) {
-                // Each topic keeps its own draft (app.js: peer + '/' + thread_root).
-                val root = if (data!!.isNull("thread_root") || !data.has("thread_root")) null else data.optLong("thread_root")
-                if (root != state.threadRoot) return true
-                val record = data!!.optJSONObject("record") ?: return true
+                val record = data!!.draftFor(state.account, state.threadRoot) ?: return true
+                settle()
                 receivedDraft = true
+                // Protection can change without any text change, including during local edits.
+                val unsupported = record.optBoolean("unsupported")
+                if (unsupported != state.draftUnsupported) mutable.update { it.copy(draftUnsupported = unsupported) }
                 val (files, quality) = filesOf(record)
                 val incoming = TGWindowDraft.from(record).copy(quality = quality.takeIf { files.isNotEmpty() })
                 if (synchronized(echoes) { echoes.remove(incoming) }) return true
                 val baselineFiles = draftFiles
                 val baselineQuality = draftQuality
-                settle()
                 mutable.update { old ->
                     val clean = old.editing == null && old.uploading == 0 && old.composerText == old.draft &&
                         old.replyTo == old.draftReply && old.composerEmoji == old.draftEmoji && old.composerFormats == old.draftFormats &&
@@ -3023,7 +3132,8 @@ class TGConversation(
                         draftFormats = incoming.formats)
                     if (clean) saved.copy(attachments = files, photoQuality = quality, composerText = incoming.text,
                         composerEmoji = incoming.emojis, composerFormats = incoming.formats, replyTo = incoming.reply,
-                        composerRevision = old.composerRevision + if (old.composerText != incoming.text) 1 else 0)
+                        composerRevision = old.composerRevision + if (old.composerText != incoming.text ||
+                            old.composerEmoji != incoming.emojis || old.composerFormats != incoming.formats) 1 else 0)
                     else saved
                 }
                 draftFiles = files.map { it.key }

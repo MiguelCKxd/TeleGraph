@@ -119,7 +119,9 @@ private fun TGMessageToolSheet(store: TGStore, tool: TGMessageTool, modern: Bool
     var written by remember { mutableStateOf((tool as? TGMessageTool.EditPending)?.pending?.let { it.full.ifEmpty { it.text } }
         ?: if (tool is TGMessageTool.FormatLink) "https://" else "") }
     when (tool) {
-        is TGMessageTool.SelectText -> TGToolReading(store, sheet, modern, store.t("Select text"), tool.text, store.t("Copy text"), gone, close)
+        is TGMessageTool.SavedTags -> TGSavedTagEditor(store, tool.peer, tool.message, modern, gone)
+        is TGMessageTool.SelectText -> TGToolReading(store, sheet, modern, store.t(if (tool.quote == null) "Select text" else "Quote selection"), tool.text, store.t("Copy text"), gone, close,
+            tool.quote?.let { message -> { start, end -> then { store.composePanel("quote", message, start, end) } } })
         is TGMessageTool.Result -> TGToolReading(store, sheet, modern, tool.title, tool.text, store.t("Copy"), gone, close)
         is TGMessageTool.Languages -> TGToolChoices(store, sheet, modern, store.t("Translation"),
             store.conversation.translationLanguages.map { (code, name) -> name to go { store.conversation.translate(tool.message, code) } },
@@ -185,7 +187,7 @@ internal fun TGToolModernSheet(
 @Composable
 private fun TGToolReading(
     store: TGStore, sheet: androidx.compose.material3.SheetState, modern: Boolean, title: String, text: String,
-    copyLabel: String, gone: () -> Unit, close: () -> Unit,
+    copyLabel: String, gone: () -> Unit, close: () -> Unit, quote: ((Int, Int) -> Unit)? = null,
 ) {
     val theme = LocalTGTheme.current
     val clipboard = LocalClipboardManager.current
@@ -197,6 +199,13 @@ private fun TGToolReading(
         close()
     }
     val reading: @Composable () -> Unit = {
+        if (quote != null) {
+            val selection = field.selection
+            val start = if (selection.collapsed) 0 else selection.min
+            val end = if (selection.collapsed) text.length else selection.max
+            TGComposeButton(store.t("Quote"), modern, { quote(start, end) },
+                enabled = tgQuoteRange(text, start, end) != null, modifier = Modifier.fillMaxWidth())
+        }
         // Read-only, so its words can be chosen (and «Copy» knows which) but not changed.
         BasicTextField(field, { field = it.copy(text = text) }, readOnly = true,
             textStyle = if (modern) theme.style(TGTextStyle.BODY) else theme.small(1f, theme.text),

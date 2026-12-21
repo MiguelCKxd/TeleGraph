@@ -470,7 +470,7 @@ struct TGViewer: View {
     private var bar: some View {
         let sub = [item?.time ?? "", entries.count > 1 ? "\((index ?? 0) + 1) / \(entries.count)" : ""]
             .filter { !$0.isEmpty }.joined(separator: " · ")
-        let canExport = item.map { !$0.protected } ?? false
+        let canExport = item.map { !$0.protected && store.chats.chat(request.peer)?.protected != true } ?? false
         // 5.1: no larger than the largest standard text size, as the app's bars (with the accessibility sizes it ran
         // off the screen); the theme is read inside, where the size is already limited.
         return TGStandardSize { theme in
@@ -491,6 +491,10 @@ struct TGViewer: View {
                         .disabled((index ?? 0) == 0 && (request.more == nil || exhausted))
                     control(modern ? "chevron.right" : "›", store.t("Next page"), look: theme) { go(1) }
                         .disabled((index ?? 0) >= entries.count - 1)
+                }
+                if canExport, let item, item.isGIF, store.chats.chat(request.peer)?.kind != "secret" {
+                    TGCloudLink(store: store, entry: .gif, peer: request.peer, compact: true,
+                                arguments: ["message_id": .number(Double(item.id))])
                 }
                 if let item, canEdit(item) {
                     control(modern ? "pencil" : "✎", store.t("Editar"), look: theme) {

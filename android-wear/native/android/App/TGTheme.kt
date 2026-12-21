@@ -283,8 +283,8 @@ data class TGTheme(
     val accentInk: Color get() = accentPaint?.ink ?: background
 
     /** Store the brush with the theme. Scrolling and recomposition do not allocate stops. */
-    data class LocalGradient(val start: Color, val end: Color, val ink: Color) {
-        val brush = Brush.linearGradient(listOf(start, end))
+    data class LocalGradient(val start: Color, val end: Color, val ink: Color, val stops: List<Color> = listOf(start, end)) {
+        val brush = Brush.linearGradient(if (stops.size >= 2) stops else listOf(start, end))
     }
 
     fun bubblePaint(out: Boolean): LocalGradient? = if (out) outgoingPaint else incomingPaint

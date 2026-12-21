@@ -63,7 +63,8 @@ class AudioJob:
     def play(self, path):
         def playback():
             sd, sf = libraries()
-            with sf.SoundFile(str(path)) as source:
+            from io import BytesIO
+            with sf.SoundFile(BytesIO(path) if isinstance(path, bytes) else str(path)) as source:
                 if source.channels > 2 or source.samplerate > 192000:
                     raise ValueError(tr('Unsupported audio format. Save the file to open it externally.'))
                 self.duration = source.frames / source.samplerate

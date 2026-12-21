@@ -41,7 +41,19 @@ data class TGForumTopic(
     val canPin: Boolean = false,
     val canDelete: Boolean = false,
     val reactions: Int = 0,
+    val pollVotes: Int = 0,
+    val draft: String = "",
+    val hasDraft: Boolean = draft.isNotBlank(),
+    val mentions: Int = 0,
 ) {
+    /** Replies, attachments and unsupported cloud drafts can have no text. */
+    fun withDraft(record: JSONObject): TGForumTopic {
+        val text = (record.opt("text") as? String).orEmpty().trim()
+        val present = record.optBoolean("has_draft") || record.optBoolean("unsupported") || text.isNotEmpty() ||
+            !record.isNull("reply") || (record.optJSONArray("files")?.length() ?: 0) > 0
+        return copy(draft = text, hasDraft = present)
+    }
+
     /** «Tema cerrado · Oculto», by the catalogue's keys; empty for an ordinary topic. */
     val statusKeys: List<String> get() = listOfNotNull(if (closed) "Tema cerrado" else null, if (hidden) "Oculto" else null)
 
@@ -58,6 +70,10 @@ data class TGForumTopic(
                 pinned = flag("pinned"),
                 unread = item.optInt("unread_count"),
                 reactions = item.optInt("reactions"),
+                pollVotes = item.optInt("poll_votes").coerceAtLeast(0),
+                mentions = item.optInt("mentions").coerceAtLeast(0),
+                draft = item.opt("draft") as? String ?: "",
+                hasDraft = flag("has_draft") || (item.opt("draft") as? String)?.isNotBlank() == true,
                 iconColor = if (item.isNull("icon_color") || !item.has("icon_color")) null else item.optInt("icon_color"),
                 iconEmoji = if (item.isNull("icon_emoji_id") || !item.has("icon_emoji_id")) null
                     else item.optString("icon_emoji_id").takeIf { it.isNotEmpty() },

@@ -316,6 +316,13 @@ class TGStories(private val store: TGStore) {
 
     // ---- the viewer
 
+    /** A validated album or archive item can be outside today's feed. Keep the regular list untouched. */
+    internal fun openStory(chat: TGChat, story: TGStory, own: Boolean) {
+        if (!current()) return
+        val group = TGStoryGroup(chat.id, chat.name, own, chat.kind, "", false, story.id, false, listOf(story))
+        mutable.value = State(groups = listOf(group), viewing = true)
+    }
+
     /** Opens the viewer at someone's first story not seen yet. */
     fun open(peer: Long) {
         val groups = mutable.value.groups ?: return

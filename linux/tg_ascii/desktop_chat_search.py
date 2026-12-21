@@ -23,6 +23,10 @@ def open_search(app):
     """«Search in chat»: the bar, or the window of earlier versions with «Classic chat search»."""
     if getattr(app, 'active', None) is None:
         return
+    from .desktop_saved import in_saved, show_browser
+    if in_saved(app):
+        show_browser(app, search=True)
+        return
     if classic(app):
         app.message_browser(False)
         return

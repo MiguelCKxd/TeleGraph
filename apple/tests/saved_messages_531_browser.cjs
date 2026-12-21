@@ -1,0 +1,114 @@
+// Synthetic Saved Messages. No Telegram credentials, outgoing requests or real chats.
+const assert = require('node:assert/strict');
+const verify = require('./style_53_fixture.cjs');
+const me = 17, chat = {id:me, name:'Saved Messages', kind:'user', self:true};
+const note = {id:30, text:'My note', out:true, time:'15:41', saved_tags:['⭐'], reactions:[['⭐',1,true]]};
+const origin = {id:14, name:'Ana', kind:'user'};
+let preference = false, pins = [14,15], title = 'Read';
+verify((name,args)=>{
+  switch(name) {
+    case 'open': return {chat:args.peer === me ? chat : origin,messages:[note],draft:{text:'A draft',custom:[],files:[],formats:[]},outbox:{items:[]}};
+    case 'profile': return args.peer===me ? {...chat,is_self:true} : origin;
+    case 'saved_view': if (args.chats!=null) preference=args.chats; return preference;
+    case 'saved_dialogs': return {me,premium:true,next:args.offset ? '' : 'page2',dialogs:args.offset ?
+      [{id:2666000,anonymous:true,name:'must not appear',preview:'Hidden'}] :
+      [...pins,...[14,15].filter(id=>!pins.includes(id)),me].map(id=>({id,pinned:pins.includes(id),
+        self:id===me,name:id===14?'Ana':'Long name '.repeat(24),preview:'Preview '.repeat(70)}))};
+    case 'saved_pin': pins = args.pinned ? [args.peer,...pins] : pins.filter(id=>id!==args.peer); return true;
+    case 'saved_order': pins=args.peers;return true;
+    case 'saved_history': return {me,premium:true,next:0,messages:args.query==='empty'?[]:[note]};
+    case 'saved_tags': return {premium:true,tags:[{value:'⭐',title,count:1}],defaults:['⭐','📚']};
+    case 'saved_tag_title': title=args.title;return true;
+    case 'saved_tag': note.saved_tags = args.enabled ? [...note.saved_tags,args.value] : note.saved_tags.filter(v=>v!==args.value);
+      return {saved_tags:note.saved_tags};
+  }
+},async ({page,calls,last,tap,btn,panel,controls})=>{
+  const wait = selector=>page.locator(selector).first().waitFor();
+  const open = ()=>page.evaluate(()=>openChat(17));
+  await open();
+  const toggle = page.locator('.saved-switch');
+  const list = page.locator('#saved-browser');
+  await toggle.click();
+  await wait('.saved-row');
+  assert.equal(await page.locator('#field').isVisible(),false);
+  assert.equal(calls.some(c=>c.name==='saved_view' && c.args.chats!=null),false);
+  await list.getByText('Load more').click();
+  await list.getByText('Hidden Author').waitFor();
+  assert.equal(await list.getByText('must not appear').count(),0);
+  for (const width of [320,1024,280]) {
+    await page.setViewportSize({width,height:640});
+    await wait('.saved-row');
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.ok(await list.evaluate(node=>[node,...node.querySelectorAll('.saved-row,.saved-tools')].every(x=>x.scrollWidth<=x.clientWidth+1)));
+  }
+  await page.locator('.saved-row .btn').first().click();
+  await tap('Move down');
+  await page.waitForFunction(()=>document.querySelector('.saved-open')?.innerText.includes('Long name'));
+  assert.deepEqual(last('saved_order').peers,[15,14]);
+  await page.locator('.saved-row .btn').first().click();
+  await tap('Unpin chat');
+  await page.waitForFunction(()=>document.querySelector('.saved-open')?.innerText.includes('Ana'));
+  assert.deepEqual(pins,[14]);
+  await list.getByText('Ana',{exact:true}).click();
+  await wait('.saved-label');
+  assert.equal(last('saved_history').peer,14);
+  await page.evaluate(()=>{state.settings.font_size=28; applySettings(); document.documentElement.dir='rtl';});
+  assert.ok(await list.locator('.saved-rows').evaluate(node=>node.clientHeight>=120));
+  assert.ok(await toggle.evaluate(node=>node.clientWidth>=44));
+  await page.evaluate(()=>{state.settings.font_size=12; applySettings(); document.documentElement.dir='ltr';});
+  await list.getByRole('button',{name:'All saved chats'}).click();
+  await list.getByText('Ana',{exact:true}).click();
+  await wait('.saved-label');
+  await list.locator('.saved-chip').first().click();
+  await wait('.saved-label');
+  assert.deepEqual(last('saved_history').tags,['⭐']);
+  await list.locator('.saved-row .btn').first().click();
+  await panel.locator('.saved-chip').last().click();
+  await panel.locator('.saved-chip[aria-pressed=true]').nth(1).waitFor();
+  assert.equal(last('saved_tag').value,'📚');
+  await panel.locator('.saved-edit').first().click();
+  await panel.locator('input').fill('Study');
+  await tap('Done');
+  await list.getByText('Study',{exact:true}).first().waitFor();
+  await list.locator('input').fill('empty');
+  await list.getByText('No results').waitFor();
+  await list.locator('input').fill('');
+  await list.getByText('My note').click();
+  await wait('#field');
+  assert.equal(await page.inputValue('#field'),'A draft');
+  await toggle.click();
+  await wait('.saved-row');
+  await page.locator('.conversation-header [aria-label="More options"]').click();
+  await panel.getByText('✓ View as Messages',{exact:true}).waitFor();
+  await tap('View as Chats');
+  await wait('.saved-row');
+  await toggle.click();
+  await open();
+  await wait('.saved-row');
+  assert.equal(preference,true);
+  await page.locator('.saved-avatar').click();
+  await wait('.profile-section');
+  assert.equal(await page.locator('.profile-section option[value=saved]').count(),0);
+  await page.evaluate(()=>openProfile(state.chats.find(row=>row.id===14)));
+  await page.locator('.profile-section').selectOption('saved');
+  await wait('.saved-label');
+  assert.equal(last('saved_history').peer,14);
+  await page.locator('.saved-open').first().click();
+  await wait('#field');
+  assert.equal(await page.evaluate(()=>state.open.peer),me);
+  assert.equal(await list.isVisible(),false);
+  controls.fail='saved_dialogs';
+  await toggle.click();
+  await list.getByText('Retry').waitFor();
+  controls.fail=null;
+  await list.getByText('Retry').click();
+  await wait('.saved-row');
+  controls.delay='saved_history';
+  await list.getByText('Ana',{exact:true}).click();
+  await page.waitForTimeout(120);
+  assert.ok(controls.resume);
+  await page.evaluate(()=>{state.accountRevision++;state.account='b';});
+  controls.resume();
+  await page.waitForTimeout(200);
+  assert.equal(await list.locator('.saved-row').count(),0);
+});

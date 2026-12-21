@@ -459,13 +459,27 @@ async def _handle(body):
         from .pin_order import move_pinned
         await move_pinned(client, int(body['peer']), int(body['direction']))
         return {'ok': True}
-    if op in ('chats', 'linked_discussion'):
+    if op in ('chats', 'linked_discussion', 'topic_draft', 'poll_votes', 'mentions', 'telegram_panel'):
         uid = getattr(client, '_self_id', None)
         if not uid:
             uid = getattr(await client.get_me(), 'id', None)
         if not uid or client is not _client:
             raise PermissionError('The active account changed.')
         owner = f'watch:{uid}'
+    if op in ('topic_draft', 'poll_votes', 'mentions', 'telegram_panel'):
+        from .watch_cloud import request
+
+        def valid():
+            if (client is not _client or body.get('account') != owner
+                    or getattr(client, '_self_id', uid) not in (None, uid)):
+                raise PermissionError('The active account changed.')
+
+        valid()
+        await _load_restrictions(client)
+        result = await request(client, body, valid, lambda item: _restricted(item, getattr(item, 'chat', None)) is not None)
+        if op == 'topic_draft' and hasattr(client, '_tgwatch_forums') and ('text' in result or result.get('protected')):
+            client._tgwatch_forums.note_draft(body['peer'], body['topic_id'], bool(result.get('text') or result.get('protected')))
+        return result
     if op == 'chats':
         await _load_restrictions(client)
         dialogs = await client.get_dialogs(limit=40, folder=0)
@@ -490,7 +504,9 @@ async def _handle(body):
                           'unread_mark': bool(getattr(raw, 'unread_mark', False)),
                           'mentions': getattr(raw, 'unread_mentions_count', 0) or 0,
                           'reactions': getattr(raw, 'unread_reactions_count', 0) or 0,
-                          'preview': _chat_preview(dialog), 'kind': kind,
+                          'poll_votes': getattr(raw, 'unread_poll_votes_count', 0) or 0,
+                          'preview': _chat_preview(dialog), 'kind': kind, 'is_self': dialog.id == uid,
+                          'can_send_as': bool(dialog.is_channel),
                           'account': owner, 'forum': bool(getattr(dialog.entity, 'forum', False)), 'has_link': bool(getattr(dialog.entity, 'has_link', False))})
         return sorted(items, key=lambda chat: not chat.get('pinned', False))
     if op == 'linked_discussion':

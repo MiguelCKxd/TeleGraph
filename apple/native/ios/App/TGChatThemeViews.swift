@@ -264,13 +264,15 @@ struct TGChatThemeViews: View {
 }
 
 private struct TGThemeDraft: Hashable {
-    let id, sourceID, incoming: String
+    let id, sourceID: String
     let dark: Bool
     var name: String
     private let original: TGChatPalette?
     private let initialColors: [String]
-    var colors, outgoing: [String]
-    var accent, outbox, pattern: String
+    var colors, outgoing, incoming, accent: [String]
+    private let baselineIncoming: String
+    var outbox, pattern, photo: String
+    var motion, blur: Bool
     var intensity, rotation: Int
     var animated: Bool
 
@@ -281,12 +283,18 @@ private struct TGThemeDraft: Hashable {
         id = copy ? "" : choice?.id ?? ""
         sourceID = copy ? choice?.id ?? "" : ""
         name = choice?.name ?? ""
-        incoming = original?.incoming ?? (dark ? "#182533" : "#ffffff")
+        baselineIncoming = dark ? "#182533" : "#ffffff"
+        incoming = palette?.incomingColors ?? []
+        if incoming.isEmpty { incoming = [palette?.incoming ?? baselineIncoming] }
         let background = palette?.colors ?? []
         colors = background.isEmpty ? (dark ? ["#18293e", "#353150"] : ["#b6d59f", "#e7e5b7"]) : background
         initialColors = colors
         outgoing = palette?.outgoing ?? (dark ? ["#4057ad", "#754abb"] : ["#95e19d", "#a9e3ca"])
-        accent = palette?.accent ?? (dark ? "#78bdff" : "#1884cb")
+        accent = palette?.accentColors ?? []
+        if accent.isEmpty { accent = [palette?.accent ?? (dark ? "#78bdff" : "#1884cb")] }
+        photo = palette?.photo ?? ""
+        motion = palette?.motion ?? false
+        blur = palette?.blur ?? false
         outbox = palette?.outbox ?? (dark ? "#dfedff" : "#166141")
         pattern = palette?.pattern ?? ""
         intensity = palette?.intensity ?? (dark ? -50 : 50)
@@ -296,14 +304,20 @@ private struct TGThemeDraft: Hashable {
 
     var sameBackground: Bool {
         initialColors == colors && original?.rotation == rotation && original?.intensity == intensity
-            && original?.pattern == pattern.components(separatedBy: "-d")[0]
+            && original?.motion == motion && original?.blur == blur
+            && (original?.photo == photo || (!photo.isEmpty && original?.photo == photo.components(separatedBy: "-d")[0]))
+            && (original?.pattern == pattern || (!pattern.isEmpty && original?.pattern == pattern.components(separatedBy: "-d")[0]))
     }
 
     var settings: JSONValue {
         return .object(["keep_background": .bool(sameBackground), "colors": .array(colors.map(JSONValue.string)),
                  "source_id": .string(sourceID),
                  "outgoing": .array(outgoing.map(JSONValue.string)),
-                 "accent": .string(accent), "outbox": .string(outbox), "pattern": .string(pattern),
+                 "accent": .string(accent[0]),
+                 "accent_colors": .array(accent.count == 1 ? [] : accent.map(JSONValue.string)),
+                 "incoming_colors": .array(incoming == [baselineIncoming] ? [] : incoming.map(JSONValue.string)),
+                 "photo": .string(photo), "blur": .bool(!photo.isEmpty && blur), "motion": .bool(motion),
+                 "outbox": .string(outbox), "pattern": .string(pattern),
                  "rotation": .number(Double(rotation)), "intensity": .number(Double(intensity)),
                  "animated": .bool(animated && outgoing.count > 1)])
     }
@@ -354,6 +368,8 @@ private struct TGCloudThemeEditor: View {
     @State private var tab = 0
     @State private var index = 0
     @State private var page = 0
+    @State private var received = false
+    @State private var photoGallery = false
     @State private var patterns: [TGGalleryWallpaper] = []
     @State private var preview: String?
     @State private var showPatterns = false
@@ -365,35 +381,48 @@ private struct TGCloudThemeEditor: View {
     private var swatches: [String] {
         switch tab {
         case 0: draft.colors
-        case 1: [page == 0 ? draft.accent : draft.outbox]
-        default: draft.outgoing
+        case 1: page == 0 ? draft.accent : [draft.outbox]
+        default: received ? draft.incoming : draft.outgoing
         }
     }
+
+    private func update(_ values: [String]) {
+        guard (1...4).contains(values.count) else { return }
+        switch tab {
+        case 0: draft.colors = values
+        case 1: if page == 0 { draft.accent = values } else { draft.outbox = values[0] }
+        default: if received { draft.incoming = values } else { draft.outgoing = values }
+        }
+    }
+
     private var position: Int { min(index, swatches.count - 1) }
     private var currentColor: Binding<String> {
         Binding(get: { swatches[position] }, set: { value in
-            switch tab {
-            case 0: draft.colors[position] = value
-            case 1: if page == 0 { draft.accent = value } else { draft.outbox = value }
-            default: draft.outgoing[position] = value
-            }
+            var values = swatches
+            values[position] = value
+            update(values)
         })
     }
 
-    private var previewKey: String { draft.pattern + "/" + String(patterns.count) }
+    private var previewKey: String {
+        [draft.pattern, draft.photo, String(patterns.count), draft.photo.isEmpty ? "" : "\(draft.blur)-\(draft.intensity)"].joined(separator: "/")
+    }
 
     private func refreshPattern() async {
-        guard !draft.pattern.isEmpty, !patterns.isEmpty, let owner = store.account else {
+        guard (!draft.pattern.isEmpty || !draft.photo.isEmpty), !patterns.isEmpty, let owner = store.account else {
             preview = nil
             return
         }
         do {
             // Avoid rendering intermediate masks when moving quickly between tiles.
-            try await Task.sleep(for: .milliseconds(90))
-            preview = nil
-            let mask: JSONValue = .object(["colors": .array([.string("#ffffff")]), "intensity": .number(100)])
+            let photo = !draft.photo.isEmpty
+            try await Task.sleep(for: .milliseconds(photo ? 300 : 90))
+            if !photo { preview = nil }
+            let mask: JSONValue = photo
+                ? .object(["blur": .bool(draft.blur), "dimming": .number(Double(draft.intensity))])
+                : .object(["colors": .array([.string("#ffffff")]), "intensity": .number(100)])
             let answer = try await store.client.applyChatWallpaper(account: .string(owner), target: .string("all"),
-                source: .string("gallery"), options: mask, catalogId: .string(draft.pattern), preview: .bool(true))
+                source: .string("gallery"), options: mask, catalogId: .string(photo ? draft.photo : draft.pattern), preview: .bool(true))
             guard !Task.isCancelled, store.account == owner, let file = answer["file"]?.string else { return }
             preview = file
         } catch { if !Task.isCancelled { problem = store.failureText(error) } }
@@ -418,7 +447,9 @@ private struct TGCloudThemeEditor: View {
     }
 
     @ViewBuilder private var backdrop: some View {
-        if let preview, !draft.pattern.isEmpty {
+        if let preview, !draft.photo.isEmpty {
+            TGWallpaperPicture(url: store.wallpaperURL(preview, preview: true), vector: false, motion: false)
+        } else if let preview, !draft.pattern.isEmpty {
             let values = draft.colors.compactMap { UInt32($0.dropFirst(), radix: 16) }
             let intensity = Double(abs(draft.intensity)) / 100
             let mask = TGWallpaperPicture(url: store.wallpaperURL(preview, preview: true), vector: preview.hasSuffix(".svg"), motion: false)
@@ -448,11 +479,13 @@ private struct TGCloudThemeEditor: View {
             VStack(spacing: 7) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("TeleGraph").bold().foregroundStyle(Color(hex: draft.accent))
+                        Text("TeleGraph").bold().foregroundStyle(LinearGradient(colors: draft.accent.map { Color(hex: $0) },
+                            startPoint: .topLeading, endPoint: .bottomTrailing))
                         Text(store.t("Preview"))
-                    }.foregroundStyle(TGTheme.gradientInk([draft.incoming]))
+                    }.foregroundStyle(TGTheme.gradientInk(draft.incoming))
                         .padding(.horizontal, 13).padding(.vertical, 7)
-                        .background(Color(hex: draft.incoming), in: bubble)
+                        .background(LinearGradient(colors: draft.incoming.map { Color(hex: $0) }, startPoint: .topLeading,
+                                                   endPoint: .bottomTrailing), in: bubble)
                     Spacer()
                 }
                 HStack {
@@ -479,7 +512,9 @@ private struct TGCloudThemeEditor: View {
                 Button {
                     if position == i && swatches.count > 1 {
                         index = max(0, i - 1)
-                        if tab == 0 { draft.colors.remove(at: i) } else { draft.outgoing.remove(at: i) }
+                        var values = swatches
+                        values.remove(at: i)
+                        update(values)
                     } else { index = i }
                 } label: {
                     Circle().fill(Color(hex: swatches[i])).frame(width: 31, height: 31)
@@ -495,7 +530,7 @@ private struct TGCloudThemeEditor: View {
                 Button {
                     let next = ["#41a7e8", "#9658d7", "#f79a78", "#83caa2"][swatches.count]
                     index = swatches.count
-                    if tab == 0 { draft.colors.append(next) } else { draft.outgoing.append(next) }
+                    update(swatches + [next])
                 } label: { Label(store.t("Add"), systemImage: "plus.circle.fill").labelStyle(.iconOnly).font(.title) }
             }
         }
@@ -505,24 +540,26 @@ private struct TGCloudThemeEditor: View {
         VStack {
             HStack {
                 Button {
-                    if draft.pattern.isEmpty, let first = patterns.first {
-                        draft.pattern = first.id
-                        showPatterns = true
-                    } else if showPatterns {
-                        draft.pattern = ""
-                        showPatterns = false
-                    } else { showPatterns = true }
+                    showPatterns = !showPatterns || photoGallery
+                    photoGallery = false
                 } label: {
                     Label(store.t("Pattern"), systemImage: draft.pattern.isEmpty ? "circle" : "checkmark.circle.fill")
                 }
-                if patterns.isEmpty { Text(store.t("No backgrounds available")).font(.caption) }
-                Spacer()
                 Button {
-                    withAnimation(.easeInOut(duration: 1.8)) { turn += 360 }
-                } label: { Label(store.t("Play gradient"), systemImage: "play.circle.fill").labelStyle(.iconOnly).font(.title2) }
-                .disabled(draft.colors.count < 2 || reduced || theme.reduceMotion)
+                    showPatterns = !showPatterns || !photoGallery
+                    photoGallery = true
+                } label: {
+                    Label(store.t("Image"), systemImage: draft.photo.isEmpty ? "photo" : "checkmark.circle.fill")
+                }
+                Spacer()
+                if draft.photo.isEmpty {
+                    Button {
+                        withAnimation(.easeInOut(duration: 1.8)) { turn += 360 }
+                    } label: { Label(store.t("Play gradient"), systemImage: "play.circle.fill").labelStyle(.iconOnly).font(.title2) }
+                    .disabled(draft.colors.count < 2 || reduced || theme.reduceMotion)
+                }
             }
-            if draft.colors.count >= 2 && (draft.colors.count == 2 || !draft.pattern.isEmpty) {
+            if draft.photo.isEmpty && draft.colors.count == 2 {
                 HStack {
                     Text(store.t("Rotation")).font(.subheadline)
                     Slider(value: Binding(get: { Double(draft.rotation) }, set: { draft.rotation = Int($0) }), in: 0...315, step: 45)
@@ -530,30 +567,51 @@ private struct TGCloudThemeEditor: View {
                 }
             }
             if showPatterns {
+                let items = patterns.filter { $0.pattern != photoGallery }
+                if items.isEmpty { Text(store.t("No backgrounds available")).font(.caption) }
                 ScrollView(.horizontal) {
-                    HStack {
-                        Button { draft.pattern = "" } label: { Image(systemName: "nosign").frame(width: 60, height: 60) }
+                    LazyHStack {
+                        Button {
+                            draft.pattern = ""
+                            draft.photo = ""
+                            preview = nil
+                        } label: { Image(systemName: "nosign").frame(width: 60, height: 60) }
                             .accessibilityLabel(store.t("Remove"))
-                        ForEach(patterns) { pattern in
+                        ForEach(items) { record in
                             Button {
-                                draft.pattern = pattern.id
-                                if draft.intensity == 0 { draft.intensity = draft.dark ? -50 : 50 }
+                                preview = nil
+                                draft.pattern = record.pattern ? record.id : ""
+                                draft.photo = record.pattern ? "" : record.id
+                                draft.blur = record.blur
+                                draft.motion = record.motion
+                                draft.intensity = record.pattern ? min(100, max(-100, record.intensity ?? (draft.dark ? -50 : 50))) : record.dimming
                             } label: {
-                                TGGalleryTile(wallpapers: wallpapers, record: pattern, modern: modern)
+                                TGGalleryTile(wallpapers: wallpapers, record: record, modern: modern)
                                     .frame(width: 60, height: 65).clipped()
-                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(pattern.id == draft.pattern ? theme.strong : .clear, lineWidth: 3))
-                            }.buttonStyle(.plain).accessibilityLabel(pattern.name)
+                                    .overlay(RoundedRectangle(cornerRadius: 8)
+                                        .stroke(record.id == draft.pattern || record.id == draft.photo ? theme.strong : .clear, lineWidth: 3))
+                            }.buttonStyle(.plain).accessibilityLabel(record.name)
                         }
                     }
-                }
+                }.frame(height: 74)
+            }
+            TGComposeToggle(label: store.t("Motion"), isOn: $draft.motion, modern: modern)
+            if !draft.pattern.isEmpty || !draft.photo.isEmpty {
                 if !draft.pattern.isEmpty {
                     TGComposeToggle(label: store.t("Colored silhouettes"), isOn: Binding(get: { draft.intensity < 0 }, set: { on in
                         draft.intensity = (on ? -1 : 1) * (draft.intensity == 0 ? 50 : abs(draft.intensity))
                     }), modern: modern)
-                    Slider(value: Binding(get: { Double(draft.intensity) }, set: { draft.intensity = Int($0) }), in: -100...100, step: 1) {
-                        Text(store.t("Intensity"))
-                    }
+                } else {
+                    TGComposeToggle(label: store.t("Blur"), isOn: $draft.blur, modern: modern)
                 }
+                let label = draft.photo.isEmpty ? store.t("Intensity") : store.panelText("Dim image")
+                HStack {
+                    Text(label)
+                    Spacer()
+                    Text("\(draft.intensity)%").monospacedDigit()
+                }
+                Slider(value: Binding(get: { Double(draft.intensity) }, set: { draft.intensity = Int($0) }),
+                       in: (draft.photo.isEmpty ? -100.0 : 0.0)...100, step: 1) { Text(label) }
             }
         }
     }
@@ -564,15 +622,32 @@ private struct TGCloudThemeEditor: View {
                 .padding(11).background(theme.panel, in: RoundedRectangle(cornerRadius: 10))
                 .accessibilityLabel(store.t("Theme name"))
             if tab == 0 { patternControls }
-            if tab == 2 { Toggle(store.t("Animated"), isOn: $draft.animated).disabled(draft.outgoing.count < 2) }
+            if tab == 2 {
+                Picker(store.t("Messages"), selection: $received) {
+                    Text(store.panelText("Outgoing messages")).tag(false)
+                    Text(store.panelText("Incoming messages")).tag(true)
+                }.pickerStyle(.segmented).onChange(of: received) { _, _ in index = 0 }
+                if received {
+                    Text(store.panelText("Only on this device")).font(.footnote).foregroundStyle(theme.secondary)
+                } else {
+                    Toggle(store.t("Animated"), isOn: $draft.animated).disabled(draft.outgoing.count < 2)
+                }
+            }
             if tab == 1 {
                 TabView(selection: $page) {
                     Text(store.t("Accent")).tag(0).offset(y: -14)
                     Text(store.t("Messages")).tag(1).offset(y: -14)
                 }.tabViewStyle(.page).indexViewStyle(.page(backgroundDisplayMode: .always)).frame(height: 68)
-            } else { colorRow }
-            TGThemeColorField(store: store, hex: currentColor, valid: $hexValid)
-                .id("\(tab)-\(position)-\(page)-\(swatches.count)")
+                .onChange(of: page) { _, _ in index = 0 }
+                if page == 0 {
+                    Text(store.panelText("Additional colors on this device")).font(.footnote).foregroundStyle(theme.secondary)
+                }
+            }
+            if tab != 0 || draft.photo.isEmpty {
+                if tab != 1 || page == 0 { colorRow }
+                TGThemeColorField(store: store, hex: currentColor, valid: $hexValid)
+                    .id("\(tab)-\(position)-\(page)-\(received)-\(swatches.count)")
+            }
             if let problem { Text(problem).foregroundStyle(theme.danger) }
         }.padding(.horizontal, 16).padding(.vertical, 10)
     }
@@ -603,7 +678,7 @@ private struct TGCloudThemeEditor: View {
                 Spacer()
                 if saving { ProgressView() }
                 Button(store.t("Save to Telegram"), action: apply).bold()
-                    .disabled(!hexValid || (!draft.sameBackground && !draft.pattern.isEmpty && patterns.isEmpty)
+                    .disabled((!hexValid && (tab != 0 || draft.photo.isEmpty)) || (!draft.sameBackground && (!draft.pattern.isEmpty || !draft.photo.isEmpty) && patterns.isEmpty)
                         || draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.name.count > 128)
             }.frame(minHeight: 50).padding(.horizontal, 20).background(theme.panel)
         }
@@ -616,7 +691,11 @@ private struct TGCloudThemeEditor: View {
         .task {
             do {
                 patterns = try await wallpapers.themePatterns()
-                if let original = patterns.first(where: { $0.id == draft.pattern || $0.id.hasPrefix(draft.pattern + "-") }) {
+                if !draft.photo.isEmpty, let original = patterns.first(where: { $0.id == draft.photo || $0.id.hasPrefix(draft.photo + "-") }) {
+                    draft.photo = original.id
+                    photoGallery = true
+                }
+                if !draft.pattern.isEmpty, let original = patterns.first(where: { $0.id == draft.pattern || $0.id.hasPrefix(draft.pattern + "-") }) {
                     draft.pattern = original.id
                 }
             } catch { problem = store.failureText(error) }
@@ -626,7 +705,7 @@ private struct TGCloudThemeEditor: View {
 }
 
 @available(iOS 17.0, *)
-private struct TGThemeColorField: View {
+struct TGThemeColorField: View {
     let store: TGStore
     @Binding var hex: String
     @Binding var valid: Bool

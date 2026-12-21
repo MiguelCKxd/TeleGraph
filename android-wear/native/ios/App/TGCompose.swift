@@ -481,7 +481,7 @@ struct TGContactCardSheet: View {
 
 /// What holding «Enviar» leads to: its choices, the time for later and the chat's messages for later.
 enum TGSendSheet: String, Identifiable {
-    case options, schedule, ai
+    case options, schedule, ai, effects, preview, bot
     var id: String { rawValue }
 }
 
@@ -537,6 +537,8 @@ struct TGSendSheets: ViewModifier {
         }) { which in
             switch which {
             case .options: options
+            case .preview, .effects, .bot:
+                TGPanelDraft(store: store, chat: chat, conversation: conversation, mode: which.rawValue)
             case .schedule:
                 if chat.isSelf && conversation.attachments.isEmpty {
                     TGReminderSheet(store: store, initial: nil, close: { sheet = nil }) { date, period, silent in
@@ -571,6 +573,9 @@ struct TGSendSheets: ViewModifier {
     private var options: some View {
         let choices = conversation.sendChoices(chat)
         return TGSheet(title: store.t("Enviar")) {
+            ForEach(TGCloudInput.options(chat, conversation)) { option in
+                TGSheetItem(store.panelText(option.label)) { next = option; sheet = nil }
+            }
             if choices.contains(.ai) {
                 TGSheetItem(store.t("Telegram AI")) {
                     next = .ai
@@ -863,6 +868,10 @@ struct TGScheduledSheet: View {
             .string(from: Date(timeIntervalSince1970: seconds))
     }
 
+    private func scheduledBy(_ message: TGMessage) -> String {
+        [when(message), message.sender].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
     private func line(_ message: TGMessage) -> String {
         let text = (message.visual ? message.caption ?? "" : message.text).split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return String((text.isEmpty ? message.kind ?? "" : text).prefix(70))
@@ -987,7 +996,7 @@ struct TGScheduledSheet: View {
     }
 
     private var classicBody: some View {
-        TGSheet(title: chosen.map(when) ?? store.t("Scheduled messages")) {
+        TGSheet(title: chosen.map(scheduledBy) ?? store.t("Scheduled messages")) {
             if let message = chosen {
                 TGInlineLabel(store: store, text: line(message), emoji: message.emoji).font(theme.ems(0.9)).foregroundStyle(theme.muted).padding(.horizontal, theme.emLength(0.4))
                     .padding(.bottom, theme.emLength(0.4))
@@ -1001,7 +1010,7 @@ struct TGScheduledSheet: View {
                     VStack(spacing: 0) {
                         if items == nil { TGSpinner().padding(theme.emLength(0.6)) }
                         ForEach(items ?? []) { message in
-                            TGSheetItem(when(message) + " · " + line(message)) { chosen = message }
+                            TGSheetItem(scheduledBy(message) + " · " + line(message)) { chosen = message }
                         }
                     }
                 }
@@ -1020,7 +1029,7 @@ struct TGScheduledSheet: View {
                     Button { edit(message) } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             TGInlineLabel(store: store, text: line(message), emoji: message.emoji).font(theme.font(.body)).foregroundStyle(theme.text).lineLimit(2)
-                            Label(when(message), systemImage: "clock").font(theme.font(.footnote)).foregroundStyle(theme.secondary)
+                            Label(scheduledBy(message), systemImage: "clock").font(theme.font(.footnote)).foregroundStyle(theme.secondary)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())

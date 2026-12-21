@@ -174,7 +174,7 @@ sealed interface TGRoute {
     data object Archive : TGRoute
     /** A profile; [fromChat] when that chat's own screen opened it (no «Abrir chat» then). */
     data class Profile(val chat: TGChat, val fromChat: Boolean = false) : TGRoute
-    data class Shared(val chat: TGChat, val kind: String) : TGRoute
+    data class Shared(val chat: TGChat, val kind: String, val tabs: List<Pair<String, String>>) : TGRoute
     /** Phase 3m: the members of a group or channel, with what the account may do there. */
     data class Members(val chat: TGChat, val info: TGCommunityInfo) : TGRoute
     data object Contacts : TGRoute
@@ -291,7 +291,7 @@ fun TGHome(store: TGStore, state: TGState) {
     // 4.0.1: back on another tab's base goes to the chats, as Telegram.
     BackHandler(enabled = layers.isEmpty() && !searching && shownTab != TGTab.Chats) { tab = TGTab.Chats }
     BackHandler(enabled = searching && layers.isEmpty()) {
-        store.chats.search("")
+        store.chats.clearSearch()
         focus.clearFocus()
     }
     // The system's back gesture drags the top screen with the finger (Android 14+ shows it live).
@@ -319,7 +319,7 @@ fun TGHome(store: TGStore, state: TGState) {
                 is TGRoute.Profile -> TGProfileScreen(store, chats, route.chat, open, close, route.fromChat)
                 is TGRoute.Shared -> CompositionLocalProvider(
                     LocalTGGalleryNavigation provides { target -> open(target.classicRoute) },
-                ) { TGSharedScreen(store, route.chat, route.kind, close) }
+                ) { TGSharedScreen(store, route.chat, route.kind, route.tabs, close) }
                 is TGRoute.Members -> TGMembersScreen(store, chats, route.chat, route.info, open, close)
                 TGRoute.Archive -> TGChatListScreen(store, state, chats, archive = true, open = open, close = close,
                     compose = { composing = true }, onSearching = {})
@@ -452,6 +452,9 @@ fun TGHome(store: TGStore, state: TGState) {
     TGExportHost(store, modern = false)
     TGWallpaperHost(store, modern = false)
     TGNotificationsHost(store, modern = false)
+    TGTelegramPanelHost(store, modern = false) { chat, topic, profile ->
+        open(when { profile -> TGRoute.Profile(chat); topic != null -> TGRoute.Topic(chat, topic); else -> TGRoute.Chat(chat) })
+    }
     TGCallSheets(store, modern = false) { open(TGRoute.Profile(it)) }
     val secrets by store.secrets.state.collectAsState()
     LaunchedEffect(secrets.endings) {
@@ -529,8 +532,17 @@ private fun TGChatListScreen(
     val section = if (archive) "archived" else "chats"
     val query = if (archive) chats.archiveQuery else chats.query
     val changeQuery: (String) -> Unit = if (archive) store.chats::searchArchive else store.chats::search
+    val searchFocus = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     fun openResult(route: TGRoute) {
-        if (route is TGRoute.Chat) store.chats.rememberSearch(query, section)
+        if (route is TGRoute.Chat) {
+            store.chats.rememberSearch(query, section)
+            // Measure a result in the chat's own viewport, without the search keyboard covering the message.
+            if (focused) {
+                searchFocus.clearFocus()
+                keyboard?.hide()
+            }
+        }
         open(route)
     }
     // Phase 3j: «Clear history», «Leave» or «Delete chat» asked for in a chat's sheet.
@@ -549,7 +561,7 @@ private fun TGChatListScreen(
         }
         DisposableEffect(Unit) { onDispose { store.chats.closeArchive() } }
     }
-    val searching = !archive && (focused || chats.query.isNotBlank())
+    val searching = !archive && (focused || chats.query.isNotBlank() || chats.filters.active)
     LaunchedEffect(searching) { onSearching(searching) }
     // 5.1: one scroll position per folder (and one for the search), kept here: cancelling a search rebuilt the
     // folder's rows from the top.
@@ -584,7 +596,8 @@ private fun TGChatListScreen(
                     TGBarTitle(if (archive) store.t("Archivados") else state.listHeading(store, theme),
                         labelStore = store, status = if (archive) null else state.listHeadingStatus(theme), listHeader = true)
                     if (!archive) {
-                        TGConnectionStatus(store, state.connection) { scope.launch { store.chats.reconnect() } }
+                        val compactStatus = LocalTGWindowWidth.current in 1..359 && LocalDensity.current.fontScale >= 1.5f
+                        TGConnectionStatus(store, state.connection, compact = compactStatus) { scope.launch { store.chats.reconnect() } }
                         if (controls != null && !selection.active) TGHeaderButtons(store, controls, leading = false)
                         if (selection.editing) {
                             TGSymbolButton("✓", store.t("Listo"), { selection.editing = false })
@@ -607,11 +620,12 @@ private fun TGChatListScreen(
             }
             chats.account?.let { account ->
                 TGSelectionBar(store, selection, { chats.rows(archive) }, account, modern = false)
-                if (focused && query.isEmpty()) TGRecentChatSearch(store, account, section, modern = false, search = changeQuery) { openResult(TGRoute.Chat(it)) }
+                if (searching && !archive) TGGlobalFilterBar(store, chats, modern = false)
+                if (focused && query.isEmpty() && (archive || !chats.filters.active)) TGRecentChatSearch(store, account, section, modern = false, search = changeQuery) { openResult(TGRoute.Chat(it)) }
             }
             val ids = listOf<Long?>(null) + chats.folders.map { it.id }
             // Folders can arrive after the initial list. Keep the same «All» page and its rows.
-            if (!archive && chats.query.isBlank()) {
+            if (!archive && chats.query.isBlank() && !chats.filters.active) {
                 val pager = rememberPagerState(initialPage = ids.indexOf(chats.folder).coerceAtLeast(0)) { ids.size }
                 if (chats.folders.isNotEmpty()) {
                     TGSyncFolderPager(store, chats.folder, ids, pager)
@@ -870,7 +884,7 @@ private fun TGChatRows(
     var pressed by remember { mutableStateOf<Long?>(null) }
     var offset by remember { mutableFloatStateOf(0f) }
     var rowPx by remember { mutableFloatStateOf(1f) }
-    val searching = chats.query.isNotBlank()
+    val searching = chats.query.isNotBlank() || chats.filters.active
     val pinned = rows.indexOfFirst { !it.pinned }.let { if (it < 0) rows.size else it }
     val from = dragging?.let { peer -> rows.indexOfFirst { it.id == peer } } ?: -1
     val steps = if (from < 0) 0 else (offset / rowPx).roundToInt().coerceIn(-from, max(0, pinned - 1 - from))
@@ -879,12 +893,15 @@ private fun TGChatRows(
     val latestPinned by rememberUpdatedState(pinned)
     // The list keeps its place by key: when the first rows change order (a pin carried down, a new
     // message on top) it would follow the old first row down. At the top, the top stays in view.
-    val atTop by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 } }
+    val atTop by remember(list) { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 } }
     // 5.1.1 (2): the archive row counts as the first row, so showing it again from the menu at the top brings it
     // into view instead of opening above the first chat.
     val archiveItem = !archive && chats.folder == null && chats.archiveSummary.shown && theme.presentation.archiveRow && !searching &&
         !selection.active
-    val first = remember { TGFirstRow() }
+    val first = remember(list) { TGFirstRow() }
+    // The archive summary may arrive a frame after the chats. Place rows at their new
+    // positions together instead of springing through the newly inserted archive row.
+    val insertingArchive = archiveItem && first.id != Long.MIN_VALUE
     val firstId = if (archiveItem) Long.MIN_VALUE else shown.firstOrNull()?.id
     if (firstId != first.id) {
         if (atTop && first.id != null) list.requestScrollToItem(0)
@@ -910,10 +927,11 @@ private fun TGChatRows(
             // 5.1: a search with no chat of the list said «No hay chats.» over Telegram's own results; it says nothing
             // when those follow, and «Sin resultados.» for a single letter.
             val query = if (archive) chats.archiveQuery else chats.query
-            if (rows.isEmpty() && (archive || query.trim().length < 2)) item("empty") {
+            if (rows.isEmpty() && (archive || !chats.filters.accepts(query))) item("empty") {
                 val loading = if (archive) chats.archived == null else !chats.loaded && state.connection != "offline"
                 Box(Modifier.fillMaxWidth().height(120.dp)) {
-                    TGEmpty(store.t(if (loading) "Cargando..." else if (query.isNotBlank()) "Sin resultados." else "No hay chats."), busy = loading)
+                    TGEmpty(store.t(if (loading) "Cargando..." else if (!archive && chats.filters.active)
+                        "Enter two characters or select a media type." else if (query.isNotBlank()) "Sin resultados." else "No hay chats."), busy = loading)
                 }
             }
             // 5.1: the archive with news, as a row over «Todos los chats» (as in Telegram), while nothing is searched
@@ -941,7 +959,7 @@ private fun TGChatRows(
                 val latestChat by rememberUpdatedState(chat)
                 Box(
                     (if (carried) Modifier.zIndex(1f) else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null,
-                        placementSpec = theme.spring()))
+                        placementSpec = if (insertingArchive) null else theme.spring()))
                 ) {
                     TGSwipeRow(store, chat, enabled = dragging == null && !selection.active, menu = menu, folders = { selection.foldersFor = listOf(it.id) }, profile = { open(TGRoute.Profile(it)) }) { perform ->
                         TGChatRowView(
@@ -1039,10 +1057,11 @@ private fun TGChatRows(
             if (!archive && !searching) tgFolderUnjoined(store, chats, unjoined, modern = false,
                 join = { peer -> scope.launch { unjoined.join(peer, store) } },
                 open = { peer -> open(TGRoute.Chat(peer.chat)) })
-            if (!archive && chats.query.trim().length >= 2) {
+            if (!archive && chats.filters.accepts(chats.query)) {
                 item("global-title") { TGSectionTitle(store.t("Search in Telegram")) }
                 val found = chats.global
                 when {
+                    chats.searchError != null && found == null -> item("global-failed") { TGGlobalNext(store, chats, modern = false) }
                     found == null -> item("global-wait") {
                         Box(Modifier.fillMaxWidth().height(64.dp)) { TGEmpty("", busy = true) }
                     }
@@ -1054,13 +1073,17 @@ private fun TGChatRows(
                             TGChatRowView(store, chat, typing = false, compact = true,
                                 modifier = Modifier.clickable { if (selection.active) selection.toggle(chat.id) else open(TGRoute.Chat(chat)) })
                         }
-                        items(found.messages.size, key = { "m-$it" }, contentType = { "found" }) { index ->
-                            val item = found.messages[index]
+                        items(found.messages, key = { "m-${it.peer}-${it.id}" }, contentType = { "found" }) { item ->
                             val chat = TGChat(id = item.peer, name = item.name, preview = item.text, date = item.date, previewEmoji = item.emoji)
-                            TGChatRowView(store, chat, typing = false, modifier = Modifier.clickable { if (selection.active) selection.toggle(chat.id) else open(TGRoute.Chat(chat)) })
+                            TGChatRowView(store, chat, typing = false, modifier = Modifier.clickable {
+                                if (selection.active) selection.toggle(chat.id)
+                                else tgOpenGlobalMessage(store, chats, item) { open(it.classicRoute) }
+                            })
                         }
                     }
                 }
+                if (found != null && (found.next.isNotBlank() || chats.searchError != null))
+                    item("global-cursor/${found.next}") { TGGlobalNext(store, chats, modern = false) }
             }
             item("room") { Spacer(Modifier.height(96.dp)) }  // the floating button never hides the last row
         }
@@ -1249,6 +1272,13 @@ fun TGChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier: Modif
                 }
                 if (showMainApp) TGMainAppShortcut(store, chat, modern = false)
                 // 5.1: unread reactions and @-mentions before the counter, as in Telegram.
+                if (look.listBadges && chat.pollVotes > 0) {
+                    Text("✓" + chat.pollVotes.coerceAtMost(999), style = theme.small(0.85f, theme.background, bold = true),
+                        modifier = Modifier.padding(start = theme.emDp(0.4f)).background(theme.badge)
+                            .padding(horizontal = theme.emDp(0.3f)).clearAndSetSemantics {
+                                contentDescription = store.t("Unread poll votes") + " · " + chat.pollVotes
+                            })
+                }
                 if (look.listBadges && chat.reactions > 0) {
                     Text("♥", style = theme.small(0.85f, theme.background, bold = true), modifier = Modifier
                         .padding(start = theme.emDp(0.5f))

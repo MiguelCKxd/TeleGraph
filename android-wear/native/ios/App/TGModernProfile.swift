@@ -16,6 +16,7 @@ struct TGModernProfileScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var section = "info"
     @State private var shared: String?
+    @State private var savedJump: TGProfileMessageJump?
     @State private var muting = false
     @State private var leaving = false
     @State private var blocking = false
@@ -60,6 +61,23 @@ struct TGModernProfileScreen: View {
                     Section {
                         Button { Task { await store.notifications.chat(chat.id, name: name) } } label: {
                             Label(store.t("Notifications"), systemImage: "bell")
+                        }
+                    }.listRowBackground(theme.panel)
+                }
+                if !profile.secret {
+                    Section {
+                        TGCloudLink(store: store, entry: .calendar, peer: chat.id, fromChat: fromChat)
+                        ForEach(TGCloudEntry.tools(for: chat).filter { [.tags, .protect, .invites, .moderation].contains($0) }) { entry in
+                            TGCloudLink(store: store, entry: entry, peer: chat.id, fromChat: fromChat)
+                        }
+                        if !profile.bot, profile.kind != "group" || chat.canSendAs {
+                            TGCloudLink(store: store, entry: .albums, peer: chat.id, fromChat: fromChat)
+                        }
+                        if chat.canAdmin || profile.manage?.manages == true {
+                            TGCloudLink(store: store, entry: .admin, peer: chat.id, fromChat: fromChat)
+                        }
+                        if profile.canViewStats {
+                            TGCloudLink(store: store, entry: .stats, peer: chat.id, fromChat: fromChat)
                         }
                     }.listRowBackground(theme.panel)
                 }
@@ -118,7 +136,18 @@ struct TGModernProfileScreen: View {
         }
         .onChange(of: contacts.revision) { Task { await model.load() } }
         .navigationDestination(item: $shared) { kind in
-            TGModernSharedScreen(store: store, peer: chat.id, name: name, kind: kind)
+            TGModernSharedScreen(store: store, peer: chat.id, name: name, kind: kind,
+                           sections: model.profile.map { model.visibleSections($0) } ?? []) { peer, id, topic in
+                let destination = chat.id == peer ? chat : (store.chats.chat(peer)
+                    ?? TGChat(id: peer, name: store.t("Saved Messages"), isSelf: true))
+                savedJump = TGProfileMessageJump(chat: destination, message: id, topic: topic, revision: store.revision)
+                shared = nil
+            }
+            .onDisappear {
+                guard let jump = savedJump else { return }
+                savedJump = nil
+                jump.open(store: store, fromChat: fromChat ? chat.id : nil, dismiss: dismiss, navigate: navigate)
+            }
         }
         .navigationDestination(item: $membersOf) { info in TGModernMembersScreen(store: store, chats: chats, chat: chat, info: info) }
         .tgCommunitySheets(store, community, modern: true) { place in
@@ -259,7 +288,10 @@ struct TGModernProfileScreen: View {
 
     /// Round actions as Telegram's profile: mute, join, copy the link.
     private func actions(_ profile: TGProfile) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 84))], spacing: 8) {
+        // Account for both the app font scale and Dynamic Type. A narrow
+        // profile can drop a column instead of abbreviating the action.
+        let minimumWidth = min(210, max(122, theme.em * 7.75))
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: minimumWidth))], spacing: 8) {
             ForEach(profile.card.visible("action"), id: \.self) { key in
                 switch key {
                 case "message" where !fromChat && !chat.isSelf:
@@ -311,9 +343,16 @@ struct TGModernProfileScreen: View {
         } label: {
             VStack(spacing: 5) {
                 Image(systemName: symbol).font(.title3)
-                Text(title).font(theme.font(.caption)).lineLimit(1).minimumScaleFactor(0.8)
+                    .frame(minHeight: theme.em * 1.65)
+                Text(title).font(theme.font(.caption))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: theme.em * 1.95)
+                    .padding(.horizontal, 4)
             }
             .foregroundStyle(theme.controlStrong)
+            .padding(.vertical, 6)
             .frame(maxWidth: .infinity, minHeight: 58)
             .background(theme.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -465,10 +504,13 @@ struct TGModernSharedScreen: View {
     @Namespace private var underline
     @State private var viewer: TGViewerRequest?
 
-    init(store: TGStore, peer: Int64, name: String, kind: String) {
+    let openMessage: (Int64, Int64, Int64?) -> Void
+
+    init(store: TGStore, peer: Int64, name: String, kind: String, sections: [String], openMessage: @escaping (Int64, Int64, Int64?) -> Void) {
+        self.openMessage = openMessage
         self.store = store
         self.name = name
-        _model = StateObject(wrappedValue: TGSharedModel(store: store, peer: peer, kind: kind))
+        _model = StateObject(wrappedValue: TGSharedModel(store: store, peer: peer, kind: kind, sections: sections))
     }
 
     var body: some View {
@@ -486,6 +528,13 @@ struct TGModernSharedScreen: View {
         }
         .background(theme.background.ignoresSafeArea())
         .navigationTitle(store.t("Shared media"))
+        .toolbar {
+            if model.visual, let chat = store.chats.chat(model.peer), chat.kind != "secret" {
+                ToolbarItem(placement: .topBarTrailing) {
+                    TGCloudLink(store: store, entry: .calendar, peer: model.peer, compact: true, jump: openMessage)
+                }
+            }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .tgBarBackground(theme)
         .task { if model.items == nil { await model.select(model.kind) } }
@@ -499,7 +548,7 @@ struct TGModernSharedScreen: View {
         return ScrollViewReader { proxy in
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 18) {
-                ForEach(TGSharedModel.kinds, id: \.0) { kind, label in
+                ForEach(model.choices, id: \.0) { kind, label in
                     let on = kind == model.kind || (kind == "photos" && model.visual)
                     Button {
                         guard !on else { return }
@@ -534,7 +583,10 @@ struct TGModernSharedScreen: View {
     }
 
     @ViewBuilder private var content: some View {
-        if let items = model.items {
+        if model.kind == "saved" {
+            TGSavedHistory(store: store, peer: model.peer, modern: true) { openMessage($0, $1, nil) }
+                .id("\(model.peer)/\(store.revision)")
+        } else if let items = model.items {
             if items.isEmpty {
                 ContentUnavailableView(store.t("Sin resultados."), systemImage: TGModernProfileScreen.symbol(model.kind))
                     .foregroundStyle(theme.secondary)

@@ -44,7 +44,36 @@ sealed interface TGTopicPrompt {
 /** One choice of a topic's menu: its text (already translated), whether it destroys, and what it does. */
 data class TGTopicChoice(val text: String, val icon: String, val danger: Boolean, val action: () -> Unit)
 
+/** Only events newer than a given page request overlay that page. No drafts survive a later refresh. */
+internal class TGTopicChanges {
+    private val drafts = mutableMapOf<Long, TGForumTopic>()
+    private val votes = mutableMapOf<Long, Int>()
+    private val reactions = mutableMapOf<Long, Int>()
+    private val mentions = mutableMapOf<Long, Int>()
+
+    fun draft(id: Long, record: JSONObject) { drafts[id] = TGForumTopic(id, "").withDraft(record) }
+    fun count(id: Long, value: Int, polls: Boolean) { (if (polls) votes else reactions)[id] = value }
+    fun mentions(id: Long, value: Int) { mentions[id] = value }
+
+    fun apply(row: TGForumTopic): TGForumTopic {
+        val draft = drafts[row.id]
+        if (draft == null && row.id !in votes && row.id !in reactions && row.id !in mentions) return row
+        return row.copy(draft = draft?.draft ?: row.draft, hasDraft = draft?.hasDraft ?: row.hasDraft,
+            mentions = mentions[row.id] ?: row.mentions,
+            pollVotes = votes[row.id] ?: row.pollVotes, reactions = reactions[row.id] ?: row.reactions)
+    }
+
+    fun rows(value: Any?) = TGForumTopic.list(value).map(::apply)
+}
+
 class TGForums(private val store: TGStore, private val scope: CoroutineScope) {
+    private val reads = mutableSetOf<TGTopicChanges>()
+
+    private suspend fun <T> read(work: suspend () -> T): Pair<T, TGTopicChanges> {
+        val events = TGTopicChanges()
+        reads.add(events)
+        return try { work() to events } finally { reads.remove(events) }
+    }
     private val mutable = MutableStateFlow(TGForumsState())
     val state: StateFlow<TGForumsState> = mutable.asStateFlow()
     private val api get() = store.client.api
@@ -68,12 +97,36 @@ class TGForums(private val store: TGStore, private val scope: CoroutineScope) {
 
     private fun next(page: JSONObject?): Any? = page?.opt("next_cursor")?.takeIf { it != JSONObject.NULL }
 
-    internal fun reactionCount(peer: Long, topic: Long, count: Int) {
-        mutable.update { old ->
-            if (old.peer != peer) old else old.copy(topics = old.topics?.map {
-                if (it.id == topic) it.copy(reactions = count) else it
+    internal fun receiveDraft(event: TGEvent) {
+        val data = event.data as? JSONObject ?: return
+        val owner = account ?: return
+        val topic = (data.opt("thread_root") as? Number)?.toLong() ?: return
+        val peer = data.optLong("peer")
+        if ((event.account != null && event.account != owner) || !current(peer, revision)) return
+        val record = data.draftFor(owner, topic) ?: return
+        reads.forEach { it.draft(topic, record) }
+        mutable.update { state ->
+            if (state.peer != peer || owner != account) state else state.copy(topics = state.topics?.map {
+                if (it.id == topic) it.withDraft(record) else it
             })
         }
+    }
+
+    internal fun reactionCount(peer: Long, topic: Long, count: Int, polls: Boolean = false) {
+        if (mutable.value.peer == peer) reads.forEach { it.count(topic, count, polls) }
+        mutable.update { old ->
+            if (old.peer != peer) old else old.copy(topics = old.topics?.map {
+                if (it.id != topic) it else if (polls) it.copy(pollVotes = count) else it.copy(reactions = count)
+            })
+        }
+    }
+
+    internal fun mentionCount(peer: Long, topic: Long, count: Int) {
+        if (!current(peer, revision)) return
+        reads.forEach { it.mentions(topic, count) }
+        mutable.update { old -> old.copy(topics = old.topics?.map {
+            if (it.id == topic) it.copy(mentions = count) else it
+        }) }
     }
 
     fun remember(peer: Long) = mutable.update { it.copy(known = it.known + peer) }
@@ -90,6 +143,7 @@ class TGForums(private val store: TGStore, private val scope: CoroutineScope) {
     }
 
     private fun clear() {
+        reads.clear()
         cursor = null
         paged = false
         asking = ""
@@ -119,13 +173,15 @@ class TGForums(private val store: TGStore, private val scope: CoroutineScope) {
         asking = query
         mutable.update { it.copy(busy = true) }
         try {
-            val page = api.forumTopics(peer = peer, query = query.trim(), account = account ?: Unset,
-                openView = if (opening) true else Unset) as? JSONObject
+            val (page, events) = read {
+                api.forumTopics(peer = peer, query = query.trim(), account = account ?: Unset,
+                    openView = if (opening) true else Unset) as? JSONObject
+            }
             if (!current(peer, token)) return
             cursor = next(page)
             paged = false
             mutable.update {
-                it.copy(topics = TGForumTopic.list(page?.optJSONArray("topics")), more = cursor != null,
+                it.copy(topics = events.rows(page?.optJSONArray("topics")), more = cursor != null,
                     canCreate = page?.optBoolean("can_create") ?: false, query = query, failed = null, busy = false)
             }
         } catch (error: Exception) {
@@ -149,13 +205,15 @@ class TGForums(private val store: TGStore, private val scope: CoroutineScope) {
         val token = revision
         mutable.update { it.copy(busy = true) }
         try {
-            val page = api.forumTopics(peer = peer, query = now.query.trim(), cursor = from, account = account ?: Unset) as? JSONObject
+            val (page, events) = read {
+                api.forumTopics(peer = peer, query = now.query.trim(), cursor = from, account = account ?: Unset) as? JSONObject
+            }
             if (!current(peer, token)) return
             cursor = next(page)
             paged = true
             mutable.update { old ->
                 val seen = old.topics.orEmpty().map { it.id }.toSet()
-                old.copy(topics = old.topics.orEmpty() + TGForumTopic.list(page?.optJSONArray("topics")).filter { it.id !in seen },
+                old.copy(topics = old.topics.orEmpty() + events.rows(page?.optJSONArray("topics")).filter { it.id !in seen },
                     more = cursor != null, busy = false)
             }
         } catch (error: Exception) {
@@ -179,14 +237,14 @@ class TGForums(private val store: TGStore, private val scope: CoroutineScope) {
         refreshes += 1
         val mine = refreshes
         val query = asking
-        val page = try {
-            api.forumTopics(peer = peer, query = query.trim(), account = account ?: Unset) as? JSONObject
+        val (page, events) = try {
+            read { api.forumTopics(peer = peer, query = query.trim(), account = account ?: Unset) as? JSONObject }
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             null
         } ?: return
-        if (!current(peer, token) || mine != refreshes) return
-        val fresh = TGForumTopic.list(page.optJSONArray("topics"))
+        if (page == null || !current(peer, token) || mine != refreshes) return
+        val fresh = events.rows(page.optJSONArray("topics"))
         val ids = fresh.map { it.id }.toSet()
         val following = next(page)
         val older = if (paged && following != null) mutable.value.topics.orEmpty().filter { it.id !in ids } else emptyList()
@@ -214,14 +272,14 @@ class TGForums(private val store: TGStore, private val scope: CoroutineScope) {
     private suspend fun recheck(peer: Long, id: Long) {
         if (mutable.value.peer != peer || mutable.value.topics?.any { it.id == id } != true) return
         val token = revision
-        val info = try {
-            api.forumTopicInfo(peer = peer, topicId = id, account = account ?: Unset)
+        val (info, events) = try {
+            read { api.forumTopicInfo(peer = peer, topicId = id, account = account ?: Unset) }
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             return
         }
         if (!current(peer, token)) return
-        val fresh = TGForumTopic.from(info)
+        val fresh = TGForumTopic.from(info)?.let(events::apply)
         if (fresh == null && info != null && info != JSONObject.NULL) return
         mutable.update { old ->
             old.copy(topics = old.topics?.let { rows -> if (fresh == null) rows.filter { it.id != id } else rows.map { if (it.id == id) fresh else it } })
