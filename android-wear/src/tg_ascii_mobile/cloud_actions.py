@@ -27,6 +27,35 @@ async def show_panel(core,account,page,peer,topic_id,args):
         if getattr(core,'in_background',False):
             raise PermissionError('Inactive')
     check()
+    if page == 'account_emoji':
+        doc_id = (args or {}).get('id') if isinstance(args,dict) else None
+        if not isinstance(doc_id,str) or not doc_id.isdecimal() or len(doc_id)>20 or not any(
+                entry.get('emoji_status') == doc_id for entry in core.account_list()):
+            return {'emoji':''}
+        documents = await asyncio.wait_for(backend.custom_emoji_documents([int(doc_id)]),10)
+        check()
+        for doc in documents:
+            if str(doc.id) == doc_id:
+                core.remember_documents([doc])
+                for attribute in getattr(doc,'attributes',()) or ():
+                    if type(attribute).__name__=='DocumentAttributeCustomEmoji':
+                        return {'emoji':(attribute.alt or '')[:32]}
+        return {'emoji':''}
+    if page in ('chat_preview', 'chat_preview_pin'):
+        pin_only = page == 'chat_preview_pin'
+        header, before = False, 0
+        if topic_id is not None or (args is not None and not isinstance(args, dict)):
+            raise ValueError('Invalid context.')
+        if args:
+            if not pin_only and set(args) == {'header'} and args['header'] is True:
+                header = True
+            elif (not pin_only and set(args) == {'before'} and type(args['before']) is int
+                  and 0 < args['before'] <= 2**31 - 1):
+                before = args['before']
+            else:
+                raise ValueError('Invalid context.')
+        return await chat_preview(core, account, backend, peer, check, restricted,
+                                  header=header, pin_only=pin_only, before=before)
     result=await panel(backend,page,peer,topic_id,args,validate=check,restricted=restricted,story_row=story_row,
                        documents=getattr(core,'sticker_store',{}))
     check()
@@ -121,4 +150,159 @@ async def mentions(core,account,peer,action,ids,topic_id,window_peer,include_mes
             counts[scope]=result['count']
             remember_topic_count(backend,scope,'mentions',result['count'])
             core._mention_count(peer,max(0,now+delta))
-        return result
+    return result
+
+
+def _cached_preview(local, latest, before, limit):
+    """Only reuse an unbroken range. A jump or an incoming message can leave holes in history."""
+    if not local or (not before and (not latest or local[-1].id != latest)):
+        return []
+    cursor = before or latest + 1
+    page = []
+    for msg in reversed(local):
+        if msg.id >= cursor:
+            continue
+        if msg.id != cursor - 1 or msg.id <= 0:
+            # Private chats also have naturally sparse IDs. Ask for the authoritative
+            # page if a local window could skip messages.
+            return []
+        page.append(msg)
+        cursor = msg.id
+        if len(page) == limit or cursor == 1:
+            break
+    return page[::-1]
+
+
+async def chat_preview(core, account, backend, peer, check, restricted, *, header=False, pin_only=False, before=0):
+    """Peek at a dialog without entering a chat, changing drafts, read cursors or view counts."""
+    from tg_ascii.secret_chats import is_secret_peer
+    from .media_lifetime import transient, expiry_date
+
+    def available():
+        chat = next((row for row in core.chats if row.id == peer), None)
+        if (type(peer) is not int or not peer or chat is None or is_secret_peer(peer)
+                or getattr(chat, 'protected', False) or getattr(chat.entity, 'noforwards', False)
+                or restricted(None, chat.entity, peer)):
+            return None
+        return chat
+
+    def hidden(message):
+        return (transient(message, chat) or expiry_date(message) or restricted(message, chat.entity, peer)
+                or getattr(getattr(message, 'media', None), 'spoiler', False))
+
+    paged = header or bool(before)
+    refused = {'messages': [], 'next_before': 0, 'unavailable': True} if paged else {'messages': []}
+    chat = available()
+    if chat is None:
+        return refused
+    if before == 1:
+        return {'messages': [], 'next_before': 0}
+    limit = 12
+    latest = (core.previews.get(peer) or {}).get('id')
+    local = core.histories.get(peer) or []
+    pinned_ids = set()
+    next_before = 0
+    items = []
+    if paged:
+        items = _cached_preview(local, latest, before, limit)
+    elif not pin_only and local and latest and local[-1].id == latest:
+        items = local[-limit:]
+    if items:
+        if paged and items[0].id > 1:
+            next_before = items[0].id
+    else:
+        # Only simultaneous holds share a request. Keeping stale previews after
+        # deletion, revocation or account changes would violate the read boundary.
+        jobs = core.__dict__.setdefault('_peek_jobs', {})
+        key = (account, id(backend), peer, pin_only, before)
+        task = jobs.get(key)
+        if task is None:
+            async def fetch():
+                check()
+                if pin_only:
+                    from telethon.types import InputMessagesFilterPinned
+                    return await asyncio.wait_for(backend.client.get_messages(
+                        peer, limit=1, filter=InputMessagesFilterPinned()), 6)
+                options = {'offset_id': before} if before else {}
+                return await asyncio.wait_for(backend.client.get_messages(peer, limit=limit, **options), 10)
+            task = asyncio.create_task(fetch())
+            jobs[key] = task
+            def finished(done):
+                if jobs.get(key) is done:
+                    jobs.pop(key, None)
+                if not done.cancelled():
+                    done.exception()
+            task.add_done_callback(finished)
+
+        async def convert():
+            nonlocal chat, next_before
+            raw = await asyncio.shield(task)
+            check()
+            # Re-evaluate the current row, including a change to protected content.
+            chat = available()
+            if chat is None:
+                return []
+            if paged:
+                # The cursor follows the oldest *examined* message, including
+                # filtered rows. Never repeat a page or cross the exclusive offset.
+                by_id = {m.id: m for m in raw if m and 0 < m.id < (before or 2**31)}
+                ids = sorted(by_id)
+                complete = not before and getattr(raw, 'total', None) == len(raw)
+                if ids and ids[0] > 1 and len(raw) >= limit and not complete:
+                    next_before = ids[0]
+                rows = (by_id[i] for i in ids)
+            else:
+                rows = reversed(raw)
+            result = []
+            for m in rows:
+                if not m or hidden(m):
+                    continue
+                if header and getattr(m, 'pinned', False):
+                    pinned_ids.add(m.id)
+                result.append(backend.message(m))
+            return result
+
+        # Fold edits and deletions received during a read without opening the
+        # conversation, adding to its history or moving the actual read cursor.
+        items = await core.history_page(peer, convert()) if paged else await convert()
+        if chat is None:
+            return refused
+    check()
+    messages, pins = [], []
+    for msg in items:
+        if hidden(msg):
+            continue
+        row = core.message_json(msg)
+        if not row:
+            continue
+        # No interactive keyboards, inline bots, remote link embeds or deferred playback.
+        for key in ('keyboard','reply_keyboard','webpage','buttons','edit_text','edit_formats','edit_custom'):
+            row.pop(key, None)
+        if row.get('visual'):
+            core._remember_list_media(peer,msg)
+        if pin_only or msg.id in pinned_ids:
+            from .core import preview_details
+            # The pinned caption is a plain label. Never reveal a spoiler or
+            # leave an actionable URL in its accessibility representation.
+            pins = [dict(row, preview_text=core.text(preview_details(msg)['text']))]
+        messages.append(row)
+    if pin_only:
+        return {'pinned': pins}
+    if before:
+        return {'messages': messages, 'next_before': next_before}
+    if not header:
+        return {'messages': messages}
+    from tg_ascii.i18n import get_language, tr
+    count = getattr(chat.entity, 'participants_count', None)
+    if chat.kind in ('channel', 'group') and type(count) is int and count > 0:
+        label = tr('Subscribers' if chat.kind == 'channel' else 'Members')
+        language = get_language().split('-')[0]
+        if language in ('es', 'ca', 'it', 'pt', 'de'):
+            amount = format(count, ',').replace(',', '.')
+        else:
+            amount = format(count, ',')
+        status = f'{amount} {label.lower() if language in ("es", "ca", "en") else label}'
+    else:
+        status = core.header_fallback(peer)['status']
+    return {'messages': messages, 'status': status, 'pinned': pins, 'next_before': next_before,
+            'check_pin': bool(messages and not pins and core.backend is not None)}

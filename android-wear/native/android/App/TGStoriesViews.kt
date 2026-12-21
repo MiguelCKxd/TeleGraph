@@ -160,7 +160,7 @@ internal fun TGStoriesScreen(store: TGStore, modern: Boolean, openChat: (TGChat)
 
 /** A photo in a ring: the accent colour while there is something new, a faint line once all were seen. */
 @Composable
-private fun TGStoryRing(unread: Boolean, modern: Boolean, content: @Composable () -> Unit) {
+internal fun TGStoryRing(unread: Boolean, modern: Boolean, content: @Composable () -> Unit) {
     val theme = LocalTGTheme.current
     val ring = when {
         unread && modern -> Modifier.border(2.5.dp, Brush.sweepGradient(listOf(theme.controlStrong,
@@ -168,7 +168,7 @@ private fun TGStoryRing(unread: Boolean, modern: Boolean, content: @Composable (
         unread -> Modifier.border(2.dp, theme.strong, CircleShape)
         else -> Modifier.border(1.dp, if (modern) theme.muted.copy(alpha = 0.5f) else theme.line, CircleShape)
     }
-    Box(ring.padding(3.dp)) { content() }
+    Box(ring.padding(3.dp).clip(CircleShape)) { content() }
 }
 
 // ---- Clásico

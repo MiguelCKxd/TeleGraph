@@ -30,6 +30,7 @@ data class TGAccount(
     val current: Boolean,
     val failure: String,
     val emojiStatus: TGEmojiStatus? = null,
+    val premium: Boolean = false,
 ) {
     val title: String get() = alias.ifEmpty { label.ifEmpty { "…" } }
 
@@ -44,6 +45,7 @@ data class TGAccount(
                 current = item.optBoolean("current"),
                 failure = item.optString("failure"),
                 emojiStatus = TGEmojiStatus.from(item),
+                premium = item.opt("premium") == true,
             )
         }
     }
@@ -130,6 +132,15 @@ data class TGState(
     internal val resourceKey: Any? = null,
 )
 
+/** Public text search follows the owner of this window, including live Premium changes. */
+internal val TGState.publicPostsOwner: String?
+    get() = account?.takeIf { key ->
+        key.isNotBlank() && stage == TGStage.READY && !locked && !verifying &&
+            accounts.firstOrNull { it.key == key }?.premium == true
+    }
+
+internal fun tgPublicPostPage(page: String) = page == "posts" || page == "post_results" || page == "post_paid"
+
 private val tgToolSpanish = mapOf(
     "Pattern colors" to "Colores de las siluetas", "Dimming" to "Oscurecimiento",
     "Quote selection" to "Citar selección", "Quote" to "Citar", "Link preview" to "Vista previa del enlace", "Message effects" to "Efectos de mensaje",
@@ -164,6 +175,7 @@ class TGStore(
         val shell = state.value
         val account = shell.account ?: return
         if (shell.locked || shell.stage != TGStage.READY || panel.value != null) return
+        if (tgPublicPostPage(page) && shell.publicPostsOwner != account) return
         panel.value = TGPanelRequest(account, shell.revision, page, peer, topic, args, input, reply)
     }
 
@@ -1380,7 +1392,7 @@ class TGStore(
             "Add to profile", "No messages yet", "Send a message or tap the sticker", "Music",
             "monthly users", "Open in Telegram", "Showing saved news", "Shuffle",
             "Repeat", "Packs", "View {count} packs",
-            "Chat header gradient", "App name", "Account name", "Custom text", "Show my emoji status in the chat list header",
+            "Chat header gradient", "App name", "Account name", "Custom text", "Show my emoji status in the chat list header", "Stories in the chat list header",
             "Top gradient", "Gray background for pinned chats", "Telegram blur", "Show peer colors",
             "Bottom bar style", "Search bubble", "Show tab labels", "Tab color",
             "Tab order", "Third-party verification", "Colored silhouettes",

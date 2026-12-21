@@ -83,6 +83,8 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
         self.account_picker.configure(values=labels)
         if self.ui_account in self.account_keys:
             self.account_picker.current(self.account_keys.index(self.ui_account))
+        if hasattr(self.account_picker, 'prepare_statuses'):
+            self.account_picker.prepare_statuses()
 
     def account_label(self, key):
         return account_label(self, key)
@@ -127,6 +129,8 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
                 popup.destroy()
         self.popups = []
         self._switching_account = True
+        from .desktop_cloud import refresh_posts_access
+        refresh_posts_access(self)
         def switched(stage):
             self._switching_account = False
             self.ui_account = self.service.current
@@ -147,6 +151,7 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
         def failed(exc):
             self._switching_account = False
             self.service.current = old
+            refresh_posts_access(self)
             self.show_error(exc)
             self.update_account_picker()
         operation = self.service.add() if key is None else self.service.select(key)
@@ -249,7 +254,8 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
         self.logo_label = ttk.Label(bar)
         self.logo_label.pack(side='left', padx=(0, 12))
         self.refresh_logo()
-        self.account_picker = Choice(bar, state='readonly', width=22)
+        from .desktop_account_picker import AccountPicker
+        self.account_picker = AccountPicker(bar, self)
         self.account_picker.pack(side='left')
         self.account_picker.bind('<<ComboboxSelected>>', self.account_selected)
         self.update_account_picker()
@@ -266,14 +272,15 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
         self.folder_picker.pack(fill='x', before=sidebar.winfo_children()[0], pady=(0, 4))
         self.update_folder_picker()
         from .app_dialogs import popup_menu
-        from .desktop_cloud import show, title
+        from .desktop_cloud import posts_available, show, title
         more=ttk.Button(sidebar,text=tr('More')+' ▾')
         more.configure(command=lambda:popup_menu(self.root,[
             # 1.5.5: archived chats have their own list (Telegram's Archive).
             (tr('Todos los chats'),self.show_main_chats) if getattr(self,'archive_view',False) else (tr('Archived chats'),self.show_archived_chats),
             (tr('Contactos'),self.open_contacts),
-            *([(title('posts'), lambda: show(self, 'posts', prefill=self.search.get().strip())),
-               (title('home'), lambda: show(self, 'home'))] if not self.demo else []),
+            *([(title('posts'), lambda: show(self, 'posts', prefill=self.search.get().strip()))]
+              if posts_available(self) else []),
+            *([(title('home'), lambda: show(self, 'home'))] if not self.demo else []),
             (tr('Downloads'),lambda:__import__('tg_ascii.desktop_downloads',fromlist=['center']).center(self).show()),
             (tr('Nuevo chat'),self.new_chat),(tr('Nuevo chat secreto'),self.new_secret_chat),(tr('New channel'),self.new_channel),(tr('Nuevo grupo'),self.new_supergroup),(tr('Carpetas'),self.folder_dialog),
             (tr('Saved Messages'),self.saved_messages)],anchor=more))
@@ -281,6 +288,9 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
         self.drop_available = enable_drop(self.root, [self.editor, self.history], self.dropped_files)
         self.setup_actions(sidebar, conversation)
         self.build_story_tab()
+        from .advanced_features import feature_enabled
+        from .desktop_story_shelf import StoryShelf
+        self.story_shelf = StoryShelf(self, sidebar) if feature_enabled(self, 'stories') else None
         self.build_call_history_tab()
         self.build_settings_tab()
 
@@ -656,7 +666,8 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
             self.media_dialog(media, message.filename, message.media_kind, message.text, message.size,message=message,peer=peer)
         self.call(fetch(), ready, tr('Cargando...'))
 
-    def media_dialog(self, media, filename='', kind='file', caption='', size=0, story=None,*,message=None,peer=None):
+    def media_dialog(self, media, filename='', kind='file', caption='', size=0, story=None,*,message=None,peer=None,
+                     story_item=None, viewed=None):
         backend,account = self.service.backend,self.ui_account
         window, frame = self.dialog('Visor de archivos', '560x340')
         from .contact_profile import ProfileRequests
@@ -665,6 +676,12 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
         from .desktop_media_lifetime import ViewerMedia,export_blocked
         peer=self.active if peer is None else peer
         source=message if message is not None else media
+        if story_item is not None:
+            # A story and a chat message may share their positive Telegram ID.
+            from types import SimpleNamespace
+            expires = getattr(story_item, 'expire_date', None)
+            source = SimpleNamespace(id=-story_item.id, media=media, noforwards=bool(story_item.noforwards),
+                                     expires_at=expires.timestamp() if expires else None)
         blocked=export_blocked(source,self,peer) or export_blocked(media,self,peer)
         current_lease=[None];viewer_window=[None]
         window.bind('<Destroy>',lambda event:requests.close() if event.widget is window else None,add='+')
@@ -679,7 +696,7 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
                        initial={'message_id': message.id}) if valid() else None).pack(fill='x', pady=4)
         def preview():
             if not valid() or 'preview' in requests.jobs:return
-            thumbnail = thumbnail_preview(media,kind)
+            thumbnail = thumbnail_preview(media,kind) and (story_item is None or size > 64*1024*1024)
             if size > 64 * 1024 * 1024 and not thumbnail:
                 self.show_error(ValueError(tr('Archivo demasiado grande para la vista previa. Guardalo primero.')))
                 return
@@ -694,7 +711,7 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
             def loaded(path):
                 if not valid():return
                 lease.check()
-                if not lease.restricted and not thumbnail and kind in ('image','photo') and __import__('tg_ascii.menu_style',fromlist=['x']).uses_system('image_viewer'):
+                if story_item is None and not lease.restricted and not thumbnail and kind in ('image','photo') and __import__('tg_ascii.menu_style',fromlist=['x']).uses_system('image_viewer'):
                     from .native_open import open_with_system
                     lease.retain_copy()
                     open_with_system(path,filename,on_error=lambda error:self.worker.events.put((self.show_error,error)),
@@ -708,7 +725,11 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
                     if window.winfo_exists(): window.grab_release()
                     self.popups.append(viewer)
                     if story is not None:
-                        self.call(backend.view_story(story), lambda _: None, tr('Historia abierta.'))
+                        def displayed():
+                            if valid() and lease.active() and not thumbnail:
+                                self.call(backend.view_story(story), lambda _: viewed() if viewed else None,
+                                          tr('Historia abierta.'))
+                        viewer._first_frame = displayed
                 except (ImportError, OSError, ValueError) as exc:
                     self.show_error(exc)
             requests.submit('preview',lease.download(media,thumbnail=thumbnail),loaded,self.show_error,timeout=None)
@@ -725,6 +746,8 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
         if preview_available(media,kind,filename):
             ttk.Button(frame, text=tr('Ver imagen / vista previa'), command=preview).pack(fill='x', pady=12)
         ttk.Button(frame, text=tr('Guardar archivo como...'), command=save,state='disabled' if blocked else 'normal').pack(fill='x', pady=6)
+        if story_item is not None:
+            preview()
 
     def build_story_tab(self):
         from .advanced_features import feature_enabled

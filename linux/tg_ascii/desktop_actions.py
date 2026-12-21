@@ -679,7 +679,10 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
             (tr('Preview chat — unread'),lambda:self.preview_chat(peer)),
             (tr('Mark as read'),lambda:mark_chat_read(self,peer))]
         tools=in_chat_entries(self,peer,include_pin=False)
-        popup_menu(self.root,[*exclusive,None,*list_entries(self,peer,chat),None,*tools])
+        from .desktop_list_preview import ChatPeek
+        preview = ChatPeek(self, chat)
+        prefix = [(preview, lambda: None, False), None] if preview.lines else []
+        popup_menu(self.root,[*prefix,*exclusive,None,*list_entries(self,peer,chat),None,*tools])
 
     def open_sender_profile(self,message,scope):
         if scope!=(self.ui_account,self.active) or self.busy or getattr(self,'selection_kind',None):return
@@ -792,10 +795,10 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
         query.entry.bind('<Return>', lambda _: find(), add='+')
         RecentStrip(self, frame, query, 'global', pick=lambda _: find(), suggestions=suggestions, before=listing)
         ttk.Button(frame, text=tr('Search Telegram'), command=find).pack(fill='x', pady=4)
-        from .desktop_cloud import show, title
-        ttk.Button(frame, text=title('posts'), command=lambda: valid() and
-                   show(self, 'posts', prefill=query.get().strip())).pack(fill='x', pady=4)
-        ttk.Button(frame, text=tr('Abrir chat'), command=open_chat).pack(fill='x', pady=4)
+        from .desktop_cloud import posts_dialog_button
+        open_button = ttk.Button(frame, text=tr('Abrir chat'), command=open_chat)
+        open_button.pack(fill='x', pady=4)
+        posts_dialog_button(self, window, open_button, query, 4)
         def join():
             if valid() and not self.busy and listing.curselection():
                 chat=results[listing.curselection()[0]]

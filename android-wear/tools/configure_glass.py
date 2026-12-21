@@ -33,7 +33,7 @@ NATIVE_APP = ('TGKeyboardBoundary.swift', 'TGListSurface.swift', 'TGProfileConte
               # 5.1.1: Telegram's search in the chat.
               'TGChatSearch.swift',
               # 5.3.1: Telegram composer actions, effects and on-device invite codes.
-              'TGCloudExtras.swift')
+              'TGCloudExtras.swift', 'TGListStories.swift', 'TGChatPreview.swift')
 
 
 def configure_glass(xcode):

@@ -27,6 +27,8 @@ private struct TGScrollEdges: Equatable {
 /// then use the first pause to insert the page while there's still space above the reader.
 @MainActor private final class TGHistoryMotion {
     var anchor: (first: Int64, earliest: Int64, visible: Int64, point: UnitPoint)?
+    var session: UUID?
+    var tracking = false
     var scrolling = false
     var animating = false
     var needsPageNow = false
@@ -39,6 +41,71 @@ private struct TGScrollEdges: Equatable {
             if !scrolling || (!animating && needsPageNow) { return }
         }
     }
+}
+
+/// Capture the *old* geometry before UIKit rotates the scene. The scroll view
+/// can also be recreated by split navigation, so keep the last idle point too.
+@available(iOS 17.0, *)
+private struct TGHistoryTransition: UIViewControllerRepresentable {
+    let capture: () -> Void
+    let probe: TGScrollProbeBox
+
+    final class Observer: UIViewController {
+        var capture: (() -> Void)?
+        weak var probe: TGScrollProbeBox?
+        private weak var history: UIScrollView?
+        private var page: UIView?
+
+        // Keep only an ephemeral system view of the existing viewport. UIKit
+        // rotates that page while SwiftUI lays out the new widths behind it.
+        override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+            defer { super.viewWillTransition(to: size, with: coordinator) }
+            guard let window = viewIfLoaded?.window else { return }
+            finish()
+            capture?()
+            guard coordinator.isAnimated, !UIAccessibility.isReduceMotionEnabled,
+                  let list = probe?.scroll, list.window === window,
+                  !list.isTracking, !list.isDecelerating, list.alpha == 1, !list.isHidden,
+                  !list.bounds.isEmpty, let page = list.snapshotView(afterScreenUpdates: false) else { return }
+            self.page = page
+            history = list
+            page.isUserInteractionEnabled = false
+            page.accessibilityElementsHidden = true
+            page.frame = list.convert(list.bounds, to: view)
+            page.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin]
+            view.clipsToBounds = true
+            view.addSubview(page)
+            UIView.performWithoutAnimation { list.alpha = 0 }
+            let accepted = coordinator.animate(alongsideTransition: nil) { [weak self, weak page] _ in
+                guard let self, self.page === page else { return }
+                self.finish()
+            }
+            if !accepted { finish() }
+        }
+
+        func finish() {
+            if let history { UIView.performWithoutAnimation { history.alpha = 1 } }
+            page?.removeFromSuperview()
+            page = nil
+            history = nil
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            finish()
+            super.viewWillDisappear(animated)
+        }
+    }
+    func makeUIViewController(context: Context) -> Observer {
+        let observer = Observer()
+        observer.view.isUserInteractionEnabled = false
+        observer.view.backgroundColor = .clear
+        return observer
+    }
+    func updateUIViewController(_ observer: Observer, context: Context) {
+        observer.capture = capture
+        observer.probe = probe
+    }
+    static func dismantleUIViewController(_ observer: Observer, coordinator: ()) { observer.finish(); observer.capture = nil }
 }
 
 /// 5.1: what decides whether the earlier page is wanted; the fetch runs again whenever any of it changes, so it
@@ -74,6 +141,7 @@ private struct TGScrollTracking: ViewModifier {
                     edges(next)
                 }
                 .onScrollPhaseChange { _, phase in
+                    motion.tracking = phase == .tracking
                     motion.animating = phase == .animating
                     motion.scrolling = phase != .idle
                     if phase == .interacting { moving(true) }
@@ -125,6 +193,7 @@ private struct TGBottomAnchor: ViewModifier {
     func attach(_ list: UIScrollView) {
         guard scroll !== list else { return }
         scroll = list
+        if #available(iOS 18.0, *) { return }
         watch = list.observe(\.contentOffset, options: []) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.check() }
         }
@@ -159,8 +228,8 @@ private struct TGScrollProbe: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             var parent = superview
-            while let view = parent, box?.scroll == nil {
-                if let list = view as? UIScrollView { box?.attach(list) }
+            while let view = parent {
+                if let list = view as? UIScrollView { box?.attach(list); break }
                 parent = view.superview
             }
         }
@@ -497,6 +566,51 @@ struct TGConversationList<Row: View>: View {
     @State private var compactNavigation = false
     @State private var topDay: String?
     @State private var showsDay = false
+    @State private var historyWidth: CGFloat = 0
+
+    private func rememberPosition() {
+        guard !TGMac.running, motion.session == conversation.readingSession, settled, !going,
+              !fetchingLatest, historyWidth > 0 else { return }
+        if atBottom, !conversation.detached {
+            conversation.readingPoint = .init(id: nil, fraction: 1, screen: 1, width: historyWidth, focus: conversation.focusRevision)
+        } else if let point = menuHost.readingPoint(width: historyWidth, focus: conversation.focusRevision) {
+            conversation.readingPoint = point
+        } else {
+            // Selection mode disables the message menus and their bubble geometry.
+            let ids = visible.ids.sorted()
+            conversation.readingPoint = ids.isEmpty ? nil : .init(id: ids[ids.count / 2], fraction: 0.5,
+                screen: 0.5, width: historyWidth, focus: conversation.focusRevision)
+        }
+    }
+
+    private func restorePosition(_ proxy: ScrollViewProxy) async {
+        guard historyWidth > 0, let point = conversation.readingPoint,
+              point.width != historyWidth, !going, !moving, !gliding else { return }
+        // Refine after the first layout and again as the transition settles.
+        // Width changes cancel this task. A drag, jump or chat change invalidates the point.
+        for delay in [0, 32, 90, 230] {
+            if delay > 0 {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+            }
+            guard !Task.isCancelled, conversation.readingPoint == point,
+                  motion.session == conversation.readingSession, !motion.tracking, probe.scroll?.isTracking != true,
+                  conversation.focusRevision == point.focus,
+                  !going, !moving, !gliding, !fetchingLatest else { return }
+            if let id = point.id {
+                guard conversation.message(id) != nil else { return }
+                // A new split column can discard the first request while its initial
+                // bottom anchor is applied. Retry only while the target is off screen.
+                if !menuHost.alignReadingPoint(point), delay == 0 || !visible.ids.contains(id) {
+                    proxy.scrollTo(conversation.rows.rowID(id), anchor: .center)
+                }
+            } else if !conversation.detached, delay == 0 || !atBottom {
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
+            interacted = true
+            settled = true
+        }
+        rememberPosition()
+    }
 
     /// 5.1: a chat with unread messages opens at the first of them, under «Unread messages», as Telegram and
     /// WhatsApp do (it opened at the newest, and the reader had to look for where they stopped).
@@ -539,6 +653,7 @@ struct TGConversationList<Row: View>: View {
 
     /// 5.1: down to the newest message: at once when it is loaded, after fetching it after going to an old one.
     private func down(_ proxy: ScrollViewProxy) {
+        conversation.readingPoint = nil
         // 5.1: back first to where the reader went to a reply's original from.
         while let back = conversation.returnTo.popLast() {
             if conversation.message(back) != nil {
@@ -728,16 +843,28 @@ struct TGConversationList<Row: View>: View {
                         .onDisappear { if #unavailable(iOS 18.0) { atBottom = false; if probe.scroll == nil { far = true } else { probe.check() } } }
                 }
                 .padding(padding)
-                .background { if #unavailable(iOS 18.0) { TGScrollProbe(box: probe) } }
+                .background { if !TGMac.running { TGScrollProbe(box: probe) } else if #unavailable(iOS 18.0) { TGScrollProbe(box: probe) } }
             }
             .environment(\.tgReactionViewport, reactionViewport)
             .onGeometryChange(for: Bool.self) { $0.size.height < 274 } action: { compactNavigation = $0 }
             .id(rebuilt)
+            .background {
+                if !TGMac.running { TGHistoryTransition(capture: rememberPosition, probe: probe).allowsHitTesting(false) }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
+                if !TGMac.running, width > 0 { historyWidth = width }
+            }
+            .onAppear { motion.session = conversation.readingSession }
+            .onDisappear { motion.session = nil }
+            .task(id: historyWidth) { await restorePosition(proxy) }
             .modifier(TGBottomAnchor(follow: sizeAnchor, legacy: legacyAnchor))
             .onAppear {
                 guard #unavailable(iOS 18.0) else { return }
                 probe.report = { moving, away in
+                    let stopped = gliding && !moving
                     gliding = moving
+                    if moving, motion.session == conversation.readingSession { conversation.readingPoint = nil }
+                    if stopped { rememberPosition() }
                     if !atBottom { far = away }
                 }
             }
@@ -799,9 +926,12 @@ struct TGConversationList<Row: View>: View {
             }, moving: { active in
                 moving = active
                 if active {
+                    if motion.session == conversation.readingSession { conversation.readingPoint = nil }
                     interacted = true
                     settled = true
                     going = false
+                } else {
+                    rememberPosition()
                 }
             }))
             .task {
@@ -886,7 +1016,7 @@ struct TGConversationList<Row: View>: View {
                 let replacing = previous?.isPending == true && conversation.pending.isEmpty
                 // 5.1: only what was sent from here pulls the reader down (TGConversation.justSent).
                 let mine = conversation.justSent && (!conversation.pending.isEmpty || conversation.messages.last?.out == true)
-                if mine && !replacing { conversation.justSent = false }
+                if mine && !replacing { conversation.justSent = false; conversation.readingPoint = nil }
                 guard atBottom || (mine && !replacing) else { return }
                 let animate = settled && !replacing && !theme.reduceMotion
                 withAnimation(animate ? .easeOut(duration: 0.2) : nil) { proxy.scrollTo("bottom", anchor: .bottom) }
@@ -899,7 +1029,10 @@ struct TGConversationList<Row: View>: View {
                 if atBottom, !moving, !going { proxy.scrollTo("bottom", anchor: .bottom) }
             }
             .task(id: conversation.focusRevision) {
-                if conversation.focusRevision != 0 { await jump(proxy) }
+                // Recreating a stack must not replay a search result the reader has since scrolled past.
+                if conversation.focusRevision != 0, conversation.readingPoint?.focus != conversation.focusRevision {
+                    await jump(proxy)
+                }
             }
         }
     }

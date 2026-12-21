@@ -58,12 +58,13 @@ def filters_dialog(app):
     body = scrollable(outer)
     previous = app.search_filters
     query = app.field(body, 'Search', app.search.get(), emoji=False)
-    from .desktop_cloud import show, title
-    ttk.Button(body, text=title('posts'), command=lambda: account_current(app, account, backend)
-               and show(app, 'posts', prefill=query.get().strip())).pack(fill='x', pady=(4, 0))
 
     def options(title, values, field):
-        ttk.Label(body, text=tr(title)).pack(fill='x', pady=(8, 2))
+        heading = ttk.Label(body, text=tr(title))
+        heading.pack(fill='x', pady=(8, 2))
+        if field == 'kind':
+            from .desktop_cloud import posts_dialog_button
+            posts_dialog_button(app, window, heading, query, (4, 0))
         box = Choice(body, values=[tr(label) for label in values.values()])
         box.current(list(values).index(previous.get(field, 'all')))
         box.pack(fill='x')

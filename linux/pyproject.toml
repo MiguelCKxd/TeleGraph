@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tg-ascii"
-version = "5.3.1"
+version = "5.3.2"
 description = "Lightweight green-on-black Telegram desktop client"
 requires-python = ">=3.11"
 dependencies = ["Telethon @ https://codeberg.org/Lonami/Telethon/archive/2b1417ea62601bd91a1d3f0929dcd2c672d59d03.tar.gz#sha256=d4df9b8ec83da534d78c52d1f920f610f5b2129d4418212f6bfdc3d6bdf3bb26", "Pillow==13.0.0", "tkinterdnd2==0.6.4", "sounddevice==0.5.6", "soundfile==0.14.0", "pystray==0.19.5", "qrcode==8.2", "pyphen==0.18.1", "pyobjc-framework-WebKit>=10; sys_platform == 'darwin'", "pyobjc-framework-UserNotifications>=10; sys_platform == 'darwin'", "pyobjc-framework-LocalAuthentication>=10; sys_platform == 'darwin'", "winrt-Windows.UI.Notifications>=2,<4; sys_platform == 'win32'", "winrt-Windows.Data.Xml.Dom>=2,<4; sys_platform == 'win32'", "winrt-Windows.Foundation>=2,<4; sys_platform == 'win32'", "winrt-Windows.Foundation.Collections>=2,<4; sys_platform == 'win32'"]

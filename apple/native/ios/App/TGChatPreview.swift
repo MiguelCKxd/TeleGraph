@@ -1,0 +1,634 @@
+// 5.3.2 · The context menu owns its own copy of the tail, never the active TGConversation.
+import SwiftUI
+
+@available(iOS 17.0, *)
+struct TGChatPreviewLine: View {
+    let store: TGStore
+    let chat: TGChat
+    let prefix: Text
+    var glyphSize: CGFloat?
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        let side = max(12, min(30, (glyphSize ?? theme.em) * 1.14))
+        HStack(spacing: 3) {
+            if chat.previewThumb, let id = chat.previewID, !store.locked,
+               let owner = store.account {
+                let url = store.client.bound(to: owner).resource("/media",
+                            ["peer": String(chat.id), "id": String(id), "thumb": "1", "v": chat.previewRevision])
+                TGCachedImage(url: url, side: 52) { Color.clear }
+                    .frame(width: side, height: side)
+                    .clipShape(RoundedRectangle(cornerRadius: chat.previewKind == "round" ? side/2 : 3))
+                    .overlay {
+                        if chat.previewKind == "video" || chat.previewKind == "animation" {
+                            Image(systemName: "play.fill").font(.system(size: side * 0.46))
+                                .foregroundStyle(.white).shadow(radius: 1)
+                        }
+                    }
+                    .accessibilityHidden(true)
+            }
+            TGInlineLabel(store: store, text: chat.preview, emoji: chat.previewEmoji,
+                          prefix: prefix, glyphSize: glyphSize, formats: chat.previewFormats)
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGReadOnlyChatPeek: View {
+    @ObservedObject var store: TGStore
+    @ObservedObject private var wallpapers: TGWallpapers
+    @State private var loadingFirst = true
+    @State private var partialIDs: Set<Int64> = []
+    @State private var loadNotice: String?
+
+    init(store: TGStore, chat: TGChat, classic: Bool = false, viewport: CGSize? = nil) {
+        self.store = store
+        self.wallpapers = store.wallpapers
+        self.chat = chat
+        self.classic = classic
+        self.viewport = viewport
+    }
+
+    let chat: TGChat
+    var classic = false
+    var viewport: CGSize?
+    @State private var nextBefore: Int64 = 0
+    @State private var requestedBefore: Int64?
+    @State private var loadingFailed = false
+    @State private var unavailable = false
+    @State private var nearStart = false
+    @State private var readingBack = false
+    @State private var initialAttempt = 0
+    @Namespace private var transcriptSpace
+    @State private var themeMemo = TGChatThemeMemo()
+    @State private var messages: [TGMessage] = []
+    @State private var pinned: TGMessage?
+    @State private var pinText = ""
+    @State private var subtitle = ""
+    @State private var account: String?
+    @Environment(\.horizontalSizeClass) private var widthClass
+
+    private var theme: TGTheme {
+        themeMemo.theme(store.theme, store.wallpapers.look.palette(chat.id, dark: store.theme.dark))
+    }
+    private var visible: Bool {
+        !store.locked && account != nil && account == store.account
+    }
+    // The preview is sized from this scene, not the physical display. Leave space below it
+    // for the original system menu. On an iPad the narrow column need not fill the display.
+    private var bounds: CGSize {
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        let size = (windows.first(where: \.isKeyWindow) ?? windows.first)?.bounds.size ?? CGSize(width: 390, height: 844)
+        let width = min(max(1, size.width - 18), widthClass == .regular ? 438 : 402)
+        let height = max(100, min(width * 1.21, size.height * (size.width > size.height ? 0.62 : 0.54)))
+        return CGSize(width: width, height: height)
+    }
+    var body: some View {
+        let size = viewport ?? bounds
+        let space = transcriptSpace
+        ZStack(alignment: .bottom) {
+            theme.background
+            if visible {
+                TGChatBackdropView(store: store, wallpapers: wallpapers, peer: chat.id)
+            }
+        }
+        .frame(width: classic ? nil : size.width, height: classic ? min(226, size.height) : size.height, alignment: .bottom)
+        .overlay(alignment: .bottom) {
+            if visible {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        if !unavailable && !chat.protected && (nextBefore > 0 || loadingFailed) {
+                            pageControl
+                        }
+                        if let notice = loadNotice, !unavailable {
+                            Text(verbatim: notice)
+                                .font(.footnote).multilineTextAlignment(.center).lineLimit(3)
+                                .padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        transcript.allowsHitTesting(false)
+                    }
+                    .padding(.top, classic ? 4 : (pinned == nil ? 58 : 112))
+                    .onGeometryChange(for: Bool.self) { proxy in
+                        proxy.frame(in: .named(space)).minY > -96
+                    } action: { atStart in
+                        if #unavailable(iOS 18.0) { startChanged(atStart) }
+                    }
+                }
+                .coordinateSpace(name: space)
+                .defaultScrollAnchor(.bottom)
+                .scrollBounceBehavior(.basedOnSize)
+                .modifier(TGPeekScrollTracking(changed: startChanged, dragged: dragStarted))
+                .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { drag in
+                    if drag.translation.height > 4 { dragStarted() }
+                })
+                .accessibilityIdentifier("TGPeekTranscript")
+                .task(id: requestedBefore) {
+                    if let before = requestedBefore { await loadOlder(before) }
+                }
+            }
+        }
+        .clipped()
+        .overlay {
+            if loadingFirst && messages.isEmpty && !chat.protected && chat.kind != "secret" {
+                ProgressView().padding(12).background(.regularMaterial, in: Circle())
+            }
+        }
+        .overlay(alignment: .top) {
+            if visible && !classic { header.allowsHitTesting(false) }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: classic ? 12 : 26, style: .continuous))
+        .environment(\.tgTheme, theme)
+        .environment(\.tgMenuPreview, true)
+        .environment(\.colorScheme, theme.dark ? .dark : .light)
+        .task(id: initialAttempt) { await load() }
+        .onChange(of: store.connection) { _, state in
+            guard state == "online", visible, !unavailable, loadingFailed, !loadingFirst,
+                  requestedBefore == nil else { return }
+            if nextBefore == 0 { initialAttempt += 1 } else { requestOlder() }
+        }
+        .onChange(of: chat.protected) { _, protected in if protected { discard() } }
+    }
+
+    private var header: some View {
+        VStack(spacing: 8) {
+            VStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    TGInlineLabel(store: store, text: chat.isSelf ? store.t("Saved Messages") : chat.name,
+                                  emoji: chat.nameEmoji, status: chat.emojiStatus)
+                        .font(theme.ems(1, px: 16 * theme.barFontScale)).fontWeight(.semibold)
+                        .foregroundStyle(.primary).lineLimit(1)
+                    if chat.muted {
+                        Image(systemName: "speaker.slash.fill").font(.caption2).foregroundStyle(.primary.opacity(0.82))
+                    }
+                }
+                if !chat.isSelf && !subtitle.isEmpty {
+                    Text(verbatim: subtitle).font(theme.ems(1, px: 12 * theme.barFontScale))
+                        .foregroundStyle(.primary.opacity(0.82)).lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 44)
+            .tgGlass(theme, in: Capsule())
+            .background((theme.dark ? Color.black : Color.white).opacity(0.46), in: Capsule())
+            if let pinned {
+                HStack(spacing: 9) {
+                    Rectangle().fill(theme.accentFill(theme.strong)).frame(width: 2, height: 30)
+                    if pinned.visual && store.inlineMedia {
+                        TGMediaPreview(store: store, peer: chat.id, message: pinned, side: 34,
+                                       shape: AnyShape(RoundedRectangle(cornerRadius: 5)),
+                                       fill: theme.panel, ink: theme.text, modern: true, tile: CGSize(width: 34, height: 34))
+                            .frame(width: 34, height: 34)
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(store.t("Pinned messages")).font(theme.font(.footnote, bold: true))
+                            .foregroundStyle(.primary)
+                        TGInlineLabel(store: store, text: pinText, emoji: pinned.emoji)
+                            .font(theme.font(.footnote)).foregroundStyle(.primary.opacity(0.88))
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "pin.fill").font(.footnote).foregroundStyle(.primary.opacity(0.82))
+                }
+                .padding(.horizontal, 14).padding(.vertical, 6)
+                .tgGlass(theme, in: Capsule())
+                .background((theme.dark ? Color.black : Color.white).opacity(0.46), in: Capsule())
+                .padding(.horizontal, 10)
+            }
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .padding(.top, 8).padding(.horizontal, 3)
+    }
+
+    private var pageControl: some View {
+        Button {
+            if nextBefore == 0 { initialAttempt += 1 } else { requestOlder() }
+        } label: {
+            Group {
+                if requestedBefore != nil || loadingFirst { ProgressView() }
+                else if loadingFailed { Text(store.t("Reintentar")) }
+                else { Image(systemName: "chevron.up") }
+            }
+            .padding(.horizontal, 12).frame(minWidth: 44, minHeight: 44)
+            .background(.regularMaterial, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(requestedBefore != nil || loadingFirst)
+        .accessibilityLabel(store.t(loadingFailed ? "Reintentar" : "Mensajes anteriores"))
+    }
+
+    private func startChanged(_ value: Bool) {
+        nearStart = value
+        if value && readingBack && !loadingFailed { requestOlder() }
+    }
+
+    private func dragStarted() {
+        if !readingBack { readingBack = true }
+        if nearStart && !loadingFailed { requestOlder() }
+    }
+
+    private func requestOlder() {
+        guard visible, !unavailable, !chat.protected, nextBefore > 0, requestedBefore == nil else { return }
+        requestedBefore = nextBefore
+    }
+
+    private func discard() {
+        unavailable = true
+        partialIDs = []
+        loadingFirst = false
+        loadNotice = nil
+        nextBefore = 0
+        requestedBefore = nil
+        pinned = nil
+        pinText = ""
+        messages = []
+    }
+
+    @MainActor private func loadOlder(_ before: Int64) async {
+        guard visible, let owner = account, !unavailable, !chat.protected, chat.kind != "secret" else { return }
+        let client = store.client.bound(to: owner)
+        let result: JSONValue
+        do {
+            result = try await client.telegramPanel(account: .string(owner), page: "chat_preview",
+                peer: .number(Double(chat.id)), args: ["before": .number(Double(before))])
+        } catch {
+            guard !Task.isCancelled, visible, requestedBefore == before, !unavailable else { return }
+            requestedBefore = nil
+            loadingFailed = true
+            loadNotice = store.t("No se pudo completar esta acción. Vuelve a intentarlo.")
+            return
+        }
+        guard !Task.isCancelled, store.account == owner, !store.locked,
+              requestedBefore == before, !unavailable else { return }
+        defer { requestedBefore = nil }
+        guard result["unavailable"]?.bool != true else { discard(); return }
+        loadNotice = nil
+        loadingFailed = result["partial"]?.bool == true
+        let cursor = result["next_before"]?.int ?? 0
+        nextBefore = loadingFailed ? before : (cursor > 0 && cursor < before ? cursor : 0)
+        // A sparse local page is provisional. Replace it, including any removed or edited rows,
+        // with the authoritative result from the SAME cursor before allowing another page.
+        if !partialIDs.isEmpty { messages.removeAll { partialIDs.contains($0.id) } }
+        var known = Set(messages.map(\.id))
+        let earlier = TGMessage.list(result["messages"]).filter { $0.id < before && known.insert($0.id).inserted }
+        partialIDs = loadingFailed ? Set(earlier.map(\.id)) : []
+        // The bottom anchor keeps the same messages under the finger when a page is prepended.
+        // Never chain requests through filtered pages without another explicit gesture.
+        messages.insert(contentsOf: earlier, at: 0)
+        readingBack = false
+    }
+
+    private var transcript: some View {
+        let rows = TGChatRows(messages: messages, pending: [])
+        return VStack(spacing: 4) {
+            if messages.isEmpty {
+                if !loadingFirst && !loadingFailed && !unavailable && nextBefore == 0 &&
+                   !chat.protected && chat.kind != "secret" {
+                    Text(store.t("No hay mensajes en este chat.")).font(.footnote)
+                        .padding(8).background(.regularMaterial, in: Capsule())
+                }
+            } else {
+                // Materialize the visible tail so that photo heights are known at first layout.
+                // Keep older rows lazy, including when scrolling back through long conversations.
+                if rows.count > 12 {
+                    LazyVStack(spacing: 4) {
+                        ForEach(rows.dropLast(12)) { row in messageRow(row, in: rows) }
+                    }
+                }
+                ForEach(rows.suffix(12)) { row in messageRow(row, in: rows) }
+            }
+        }
+        .padding(.horizontal, 8).padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder private func messageRow(_ row: TGChatRows.Row, in rows: TGChatRows) -> some View {
+        if case .message(let message) = rows.line(row) {
+            if let day = rows.dayStart(row, fromStart: nextBefore == 0 && (!classic || messages.count < 12)) {
+                TGHistoryEdge(text: TGClock.day(day, store), busy: false)
+            }
+            let run = rows.run(message.id)
+            let reply = message.replyTo.flatMap { id -> TGMessage? in
+                let i = TGChatRows.lowerBound(messages, id)
+                return i < messages.count && messages[i].id == id ? messages[i] : nil
+            }
+            TGModernMessageView(store: store, chat: chat, message: message, replied: reply,
+                                look: TGRowLook(store), top: run.top, bottom: run.bottom)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: message.formats.contains { $0.style == "spoiler" }
+                    ? store.t("Spoiler") : message.sender + " " + message.quote(store)))
+        }
+    }
+
+    private func adoptPin(_ value: JSONValue?) {
+        guard let pin = TGMessage.list(value).first, !pin.protected else { return }
+        pinText = value?.array?.first?["preview_text"]?.string ?? pin.quote(store)
+        pinned = pin
+    }
+
+    @MainActor private func load() async {
+        guard let owner = store.account, !store.locked, account == nil || account == owner else {
+            discard(); return
+        }
+        account = owner
+        guard !chat.protected, chat.kind != "secret", !unavailable else { discard(); return }
+        loadingFirst = true
+        loadNotice = nil
+        readingBack = false
+        nextBefore = 0
+        partialIDs = []
+        subtitle = chat.online ? store.t("Online") : ""
+        let client = store.client.bound(to: owner)
+        let result: JSONValue
+        do {
+            result = try await client.telegramPanel(account: .string(owner), page: "chat_preview",
+                peer: .number(Double(chat.id)), args: classic ? [:] : ["header": .bool(true)])
+        } catch {
+            guard !Task.isCancelled, visible, !unavailable else { return }
+            loadingFirst = false
+            loadingFailed = true
+            loadNotice = store.t("No se pudo completar esta acción. Vuelve a intentarlo.")
+            messages = []
+            pinned = nil
+            return
+        }
+        guard !Task.isCancelled, store.account == owner, !store.locked else { return }
+        guard !unavailable, result["unavailable"]?.bool != true else { discard(); return }
+        loadingFirst = false
+        loadingFailed = result["partial"]?.bool == true
+        pinned = nil
+        messages = TGMessage.list(result["messages"])
+        nextBefore = result["next_before"]?.int ?? 0
+        guard !classic else { return }
+        if let status = result["status"]?.string, !status.isEmpty { subtitle = status }
+        adoptPin(result["pinned"])
+        // Delay the one-row pinned lookup until the preview has actually stayed open.
+        guard pinned == nil, !messages.isEmpty, result["check_pin"]?.bool == true else { return }
+        try? await Task.sleep(for: .milliseconds(260))
+        guard !Task.isCancelled, store.account == owner, !store.locked else { return }
+        let detail = try? await client.telegramPanel(account: .string(owner), page: "chat_preview_pin",
+                                                     peer: .number(Double(chat.id)), args: [:])
+        guard !Task.isCancelled, store.account == owner, !store.locked else { return }
+        if !unavailable { adoptPin(detail?["pinned"]) }
+    }
+}
+
+// The list owns the presentation. Its lifetime must not depend on a recycled row.
+// Commands execute only after UIKit has finished dismissing this controller. This also
+// lets an action present its own confirmation, sheet or navigation destination.
+@available(iOS 17.0, *)
+@MainActor final class TGPeekPresentation: ObservableObject {
+    struct Request: Identifiable {
+        let id = UUID()
+        let chat: TGChat
+        let account: String
+        let revision: Int
+    }
+    @Published var request: Request?
+    private var active: Request?
+    private var pending: (() -> Void)?
+    var blocking: Bool { active != nil }
+
+    func show(_ chat: TGChat, in store: TGStore) {
+        guard !blocking, let owner = store.account, !store.locked else { return }
+        let target = Request(chat: chat, account: owner, revision: store.revision)
+        active = target
+        TGHaptics.tap()
+        present(target)
+    }
+
+    private func present(_ item: Request?) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { request = item }
+    }
+
+    func close(then action: (() -> Void)? = nil) {
+        guard request != nil else { return }
+        pending = action
+        present(nil)
+    }
+
+    func finished(_ store: TGStore, chats: TGChatList) {
+        let command = pending
+        pending = nil
+        let target = active
+        active = nil
+        guard let target, !store.locked, store.account == target.account, store.revision == target.revision,
+              chats.chat(target.chat.id) != nil else { return }
+        command?()
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGPeekActionKey: EnvironmentKey {
+    static let defaultValue: TGPeekPresentation? = nil
+}
+
+@available(iOS 17.0, *)
+private extension EnvironmentValues {
+    var tgPeekActions: TGPeekPresentation? {
+        get { self[TGPeekActionKey.self] }
+        set { self[TGPeekActionKey.self] = newValue }
+    }
+}
+
+/// A normal SwiftUI Button everywhere, including accessibility actions and nested menus.
+/// Only the overlay defers its command until the preview has disappeared.
+@available(iOS 17.0, *)
+struct TGPeekButton<Content: View>: View {
+    @Environment(\.tgPeekActions) private var presentation
+    private let role: ButtonRole?
+    private let action: () -> Void
+    private let label: Content
+
+    init(role: ButtonRole? = nil, action: @escaping () -> Void, @ViewBuilder label: () -> Content) {
+        self.role = role
+        self.action = action
+        self.label = label()
+    }
+    var body: some View {
+        Button(role: role) {
+            if let presentation { presentation.close(then: action) } else { action() }
+        } label: { label }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGPeekMenuLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 12) {
+            configuration.icon.foregroundStyle(.tint).frame(width: 24)
+            configuration.title.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGPeekRowStyle: ButtonStyle {
+    @Environment(\.tgTheme) private var theme
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(configuration.role == .destructive ? Color.red : Color.primary)
+            .tint(configuration.role == .destructive ? Color.red : theme.strong)
+            .background(Color.primary.opacity(configuration.isPressed ? 0.13 : 0))
+            .contentShape(Rectangle())
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGChatPeekOverlay<Actions: View>: View {
+    @ObservedObject var store: TGStore
+    @ObservedObject var chats: TGChatList
+    let presentation: TGPeekPresentation
+    let target: TGPeekPresentation.Request
+    @ViewBuilder let actions: (TGChat) -> Actions
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var type
+    @State private var appeared = false
+
+    private var current: TGChat? {
+        guard !store.locked, store.account == target.account, store.revision == target.revision,
+              phase != .background else { return nil }
+        return chats.chat(target.chat.id)
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial).opacity(0.55)
+                    .background(Color.black.opacity(0.22))
+                    .ignoresSafeArea().contentShape(Rectangle())
+                    .onTapGesture { presentation.close() }
+                    .accessibilityLabel(store.t("Cerrar"))
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { presentation.close() }
+                if let chat = current {
+                    panels(chat, proxy.size)
+                        .scaleEffect(appeared || reduceMotion ? 1 : 0.94)
+                        .opacity(appeared ? 1 : 0)
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+        }
+        .environment(\.tgTheme, store.theme)
+        .tint(store.theme.strong)
+        .preferredColorScheme(store.theme.dark ? .dark : .light)
+        .presentationBackground(.clear)
+        .accessibilityAction(.escape) { presentation.close() }
+        .onChange(of: current == nil, initial: true) { _, expired in
+            if expired { presentation.close() }
+        }
+        .onAppear {
+            withAnimation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.12)) { appeared = true }
+        }
+        .background {
+            Button(store.t("Cerrar")) { presentation.close() }
+                .keyboardShortcut(.cancelAction).frame(width: 0, height: 0).hidden()
+        }
+    }
+
+    @ViewBuilder private func panels(_ chat: TGChat, _ size: CGSize) -> some View {
+        // Work in this scene's safe rectangle, including a split window or a rotated phone.
+        // On short screens the two independently scrollable regions sit side by side.
+        let width = max(1, size.width - 32)
+        let height = max(1, size.height - 26)
+        let across = height < 510 && width >= 514
+        let gap: CGFloat = across ? 14 : 16
+        let menuWidth = min(width, type.isAccessibilitySize ? 310 : 250, across ? width * 0.43 : width)
+        let cardWidth = max(1, min(440, across ? width - menuWidth - gap : width))
+        let cardHeight = max(1, min(across ? height : height * 0.59, cardWidth * 1.21))
+        let menuHeight = max(1, min(across ? height : height - cardHeight - gap, 394))
+        let layout = across ? AnyLayout(HStackLayout(alignment: .top, spacing: gap))
+                            : AnyLayout(VStackLayout(alignment: .leading, spacing: gap))
+        layout {
+            TGReadOnlyChatPeek(store: store, chat: chat, viewport: CGSize(width: cardWidth, height: cardHeight))
+                .shadow(color: .black.opacity(0.24), radius: 16, y: 6)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 0) { actions(chat) }
+                    .buttonStyle(TGPeekRowStyle())
+                    .labelStyle(TGPeekMenuLabel())
+                    .font(.body)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .environment(\.tgPeekActions, presentation)
+            .frame(width: menuWidth, height: menuHeight)
+            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .tgGlass(store.theme, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .accessibilityIdentifier("TGPeekActions")
+        }
+    }
+}
+
+// A trackpad or secondary mouse click should use the same presentation as the touch gesture.
+@available(iOS 18.0, *)
+private struct TGPeekSecondaryClick: UIGestureRecognizerRepresentable {
+    let perform: () -> Void
+    func makeUIGestureRecognizer(context: Context) -> UITapGestureRecognizer {
+        let recognizer = UITapGestureRecognizer()
+        recognizer.buttonMaskRequired = .secondary
+        return recognizer
+    }
+    func handleUIGestureRecognizerAction(_ recognizer: UITapGestureRecognizer, context: Context) {
+        if recognizer.state == .ended { perform() }
+    }
+}
+
+// A List row with reorder and swipe actions already has UIKit recognizers. A SwiftUI
+// long-press attached after those actions loses to them, even on an entirely still hold.
+@available(iOS 18.0, *)
+private struct TGPeekHold: UIGestureRecognizerRepresentable {
+    let perform: () -> Void
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    }
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let hold = UILongPressGestureRecognizer()
+        hold.minimumPressDuration = 0.41
+        hold.allowableMovement = 12
+        hold.delegate = context.coordinator
+        return hold
+    }
+    func handleUIGestureRecognizerAction(_ hold: UILongPressGestureRecognizer, context: Context) {
+        if hold.state == .began { perform() }
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGPeekGesture: ViewModifier {
+    let show: () -> Void
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.gesture(TGPeekHold(perform: show)).gesture(TGPeekSecondaryClick(perform: show))
+        } else {
+            content.highPriorityGesture(
+                LongPressGesture(minimumDuration: 0.41, maximumDistance: 12).onEnded { _ in show() }
+            )
+        }
+    }
+}
+
+
+@available(iOS 17.0, *)
+private struct TGPeekScrollTracking: ViewModifier {
+    let changed: (Bool) -> Void
+    let dragged: () -> Void
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.visibleRect.minY <= max(96, geometry.visibleRect.height * 0.6)
+                } action: { _, value in changed(value) }
+                .onScrollPhaseChange { _, phase in if phase == .interacting { dragged() } }
+        } else {
+            content
+        }
+    }
+}

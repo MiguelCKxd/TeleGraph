@@ -17,6 +17,15 @@ function response(name,p) {
 verify(response,async({page,calls,panel,tap,last,fits,controls})=>{
   assert.ok(await page.evaluate(()=>['telegram_panel','mentions'].every(k=>NO_RETRY.has(k))));
   await page.evaluate(()=>{state.list=state.view='chats';render();drawChatList();});
+  for (const [key, premium] of [['b',false],['a',true],['b',false],['a',false],['a',true]]) {
+    await page.evaluate(([key, premium])=>{
+      state.account=key;
+      EVENTS.accounts(['a','b'].map(k=>({key:k,current:k===key,premium:k===key?premium:!premium})));
+    }, [key,premium]);
+    assert.equal(await page.locator('#public-posts').count(),premium?1:0);
+    assert.equal(await page.locator('#cloud-filter').count(),1);
+  }
+  assert.ok(!calls.some(x=>x.args.page==='posts'||x.args.page==='post_results'));
   await page.locator('#public-posts').click();
   await panel.locator('input').fill('Example topic');
   assert.equal(last('telegram_panel').page,'posts');

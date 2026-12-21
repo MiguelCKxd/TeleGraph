@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -493,10 +494,11 @@ fun TGSheetTitle(text: String) {
 /** A sheet's item (`.sheet .item`): «> Text» over a dashed line; danger items in red. */
 @Composable
 fun TGSheetItem(text: String, danger: Boolean = false, onClick: () -> Unit) =
-    TGSheetItem(text, danger, null, emptyList(), onClick)
+    TGSheetItem(text, danger, null, emptyList(), onClick = onClick)
 
 @Composable
-fun TGSheetItem(text: String, danger: Boolean = false, store: TGStore?, emoji: List<TGDraftEmoji>, onClick: () -> Unit) {
+fun TGSheetItem(text: String, danger: Boolean = false, store: TGStore?, emoji: List<TGDraftEmoji>,
+                account: TGAccount? = null, onClick: () -> Unit) {
     val theme = LocalTGTheme.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -510,10 +512,15 @@ fun TGSheetItem(text: String, danger: Boolean = false, store: TGStore?, emoji: L
             .padding(horizontal = theme.emDp(0.6f), vertical = theme.emDp(0.5f)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TGInlineLabel(store, buildAnnotatedString {
+        if (account != null && store != null) {
+            TGAccountPortrait(store, account.key, 0, 30)
+            Spacer(Modifier.width(8.dp))
+            TGMenuAccountLabel(store, account, text, Modifier.weight(1f), classic = true)
+        } else TGInlineLabel(store, buildAnnotatedString {
             if (theme.decorated) withStyle(SpanStyle(color = theme.muted)) { append("> ") }
             append(text)
-        }, emoji, style = theme.style(TGTextStyle.BODY, color = if (danger) theme.danger else theme.control))
+        }, emoji,
+            style = theme.style(TGTextStyle.BODY, color = if (danger) theme.danger else theme.control))
     }
 }
 

@@ -14,7 +14,9 @@ class Tools(IsolatedAsyncioTestCase):
     def setUp(self):
         self.client=AsyncMock()
         self.client._self_id=17
-        self.backend=NS(client=self.client)
+        from tg_ascii.account_profile import AccountProfile
+        self.backend=NS(client=self.client,account_profile=AccountProfile(self.client))
+        self.backend.account_profile.remember(t.User(17,premium=True))
         self.client.get_input_entity.return_value=t.InputPeerChannel(9,53)
         self.client.get_entity.return_value=t.User(5,first_name='Test',access_hash=3)
 
@@ -62,6 +64,34 @@ class Tools(IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await self.call(save,dict(args,**params))
         self.assertEqual(len(self.requests()),2)
+
+    async def test_posts_follow_verified_subscription_without_querying_or_spending(self):
+        async def visible():
+            return any(row['action']['page']=='posts' for row in (await self.call('home'))['rows'])
+        for premium in (True, False, True, False):
+            self.backend.account_profile.remember(t.User(17,premium=premium))
+            self.assertEqual(await visible(),premium)
+            if not premium:
+                for page in ('posts','post_results','post_paid'):
+                    with self.assertRaises(PermissionError):
+                        await self.call(page,{'query':'example'})
+        self.backend.account_profile.remember(t.User(17,premium=True))
+        self.client._self_id=22
+        self.assertFalse(await visible())
+        self.client._self_id=17
+        self.backend.account_profile.invalidate()
+        self.assertFalse(await visible())
+        self.client.assert_not_awaited()
+
+    async def test_change_during_quota_check_cannot_start_search(self):
+        async def check(request):
+            self.backend.account_profile.remember(t.User(17,premium=False))
+            return t.SearchPostsFlood(5,3,7)
+        self.client.side_effect=check
+        with self.assertRaises(PermissionError):
+            await self.call('post_results',dict(query='demo'))
+        self.assertEqual(len(self.requests()),1)
+        self.assertIsInstance(self.requests()[0],f.channels.CheckSearchPostsFloodRequest)
 
     async def test_no_search_on_entry_or_automatic_spend(self):
         data=await self.call('posts')

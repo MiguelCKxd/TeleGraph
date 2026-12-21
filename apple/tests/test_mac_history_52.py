@@ -14,7 +14,8 @@ class MacNavigation(unittest.TestCase):
         surface = source('TGListSurface').split('struct TGListNavigationSurface:', 1)[1].split('struct TGFolderPill:', 1)[0]
         self.assertIn('.toolbarBackground(visibility, for: .navigationBar)', surface)
         self.assertEqual(surface.split('func body(content:', 1)[1].count('content'), 1)
-        self.assertIn('pins || theme.presentation.topGradient || theme.presentation.telegramBlur', surface)
+        self.assertIn('pins || theme.presentation.telegramBlur', surface)
+        self.assertNotIn('presentation.topGradient', surface)
 
     def test_mac_keeps_the_tab_controller_when_search_moves_out(self):
         stacks = source('TGWide')

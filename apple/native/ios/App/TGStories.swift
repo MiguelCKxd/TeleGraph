@@ -4,6 +4,7 @@
 // private reply, sharing, the link, hiding someone's stories and reporting; on your own, who saw it, keeping it
 // on your profile and deleting it. Publishing a photo or a video too. The model of both designs;
 // TGStoriesViews.swift draws it. As native/android/App/TGStories.kt.
+import Combine
 import SwiftUI
 import UIKit
 
@@ -173,10 +174,22 @@ final class TGStories: ObservableObject {
     /// Stories marked seen in this screen, so each is marked once.
     private var seen = Set<String>()
     private var turns = 0
+    /// The stories tab and the list have independent viewers. Mirror read
+    /// positions without requesting the entire feed again when changing tabs.
+    private static let viewed = PassthroughSubject<(account: String, peer: Int64, id: Int64), Never>()
+    private var observation: AnyCancellable?
 
     init(store: TGStore) {
         self.store = store
         account = store.account
+        observation = Self.viewed.sink { [weak self] event in
+            guard let self, event.account == self.account, self.current(),
+                  let index = self.groups?.firstIndex(where: { $0.peer == event.peer }),
+                  var group = self.groups?[index], !group.own, event.id > group.readMax else { return }
+            group.readMax = event.id
+            group.unread = group.stories.contains { $0.id > event.id }
+            self.groups?[index] = group
+        }
     }
 
     private var api: TGClient { store.client }
@@ -204,7 +217,7 @@ final class TGStories: ObservableObject {
     // MARK: the list
 
     /// Asks for the stories again, the hidden ones or not (the list stays while the same kind is asked for).
-    func refresh(hidden: Bool? = nil) async {
+    func refresh(hidden: Bool? = nil, passive: Bool = false) async {
         guard let account, current() else { return }
         let wanted = hidden ?? self.hidden
         feed += 1
@@ -214,12 +227,14 @@ final class TGStories: ObservableObject {
         problem = nil
         do {
             let value = try await api.stories(account: .string(account), hidden: .bool(wanted))
-            guard current(), feed == asked else { return }
+            // The chat list can begin playing a story while a background
+            // request is in flight. Its indices belong to the current feed.
+            guard current(), feed == asked, !passive || !viewing else { return }
             let fresh = value.array?.compactMap(TGStoryGroup.init) ?? []
             // 5.1: a list asked for again moves its rows with the theme's spring instead of jumping.
             if groups != nil, !viewing { withAnimation(motion ? store.theme.spring : nil) { groups = fresh } } else { groups = fresh }
         } catch {
-            guard current(), feed == asked, !(error is CancellationError) else { return }
+            guard current(), feed == asked, !passive, !(error is CancellationError) else { return }
             problem = store.failureText(error) ?? t("Error")
             groups = nil
         }
@@ -407,9 +422,8 @@ final class TGStories: ObservableObject {
         let key = "\(group.peer)/\(story.id)"
         guard let account, current(), !seen.contains(key) else { return }
         seen.insert(key)
-        if !group.own, story.id > group.readMax, let index = groups?.firstIndex(where: { $0.peer == group.peer }) {
-            groups?[index].readMax = story.id
-            groups?[index].unread = group.stories.contains { $0.id > story.id }
+        if !group.own, story.id > group.readMax {
+            Self.viewed.send((account, group.peer, story.id))
         }
         Task { _ = await call { try await api.storyRead(account: .string(account), peer: Self.number(group.peer), id: Self.number(story.id)) } }
     }

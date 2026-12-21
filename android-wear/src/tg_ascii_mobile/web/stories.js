@@ -1,4 +1,4 @@
-// Stories (3.5 build 11). Active stories are fetched only when the section is opened. Accounts
+// Stories (3.5 build 11). The chat list shares the active story metadata. Accounts
 // are grouped with what is new first, as Telegram shows them; every action Telegram allows on a
 // story (reactions, reply, share, link, hide, report, and on your own: viewers, profile, delete)
 // is in the viewer.
@@ -14,7 +14,7 @@ async function refreshStories(hidden = state.storyFeed?.hidden || false) {
   const revision = state.accountRevision;
   const feed = state.storyFeed = { revision, hidden, groups: null };
   render();
-  try { feed.groups = await api('stories', { account: state.account, hidden }); }
+  try { feed.groups = hidden ? await api('stories', { account: state.account, hidden }) : await chatStories.request(); }
   catch (error) { feed.error = error.message; }
   if (state.view === 'stories' && state.storyFeed === feed && state.accountRevision === revision) render();
 }
@@ -84,7 +84,8 @@ function storyGroupActions(group) {
     const run = () => attempt(() => api('story_hide', { account, peer: group.peer, hidden: !group.hidden }), () => {
       if (revision !== state.accountRevision) return;
       toast(group.hidden ? t('Stories shown again.') : t('Stories hidden.'));
-      refreshStories(state.storyFeed?.hidden || false);
+      chatStories.invalidate();
+      if (state.view === 'stories') refreshStories(state.storyFeed?.hidden || false);
     });
     if (group.hidden) run();
     else confirmThen(t('Hide stories from {name}? You can see them again under Hidden stories.').replace('{name}', group.name), run, '');
@@ -128,19 +129,28 @@ function storyViewer(groups, groupIndex, storyIndex = null) {
     const video = story.kind === 'video';
     const url = '/story?' + resourceAuth() + '&' + new URLSearchParams({ account, peer: group.peer, id: story.id, view: crypto.getRandomValues(new Uint32Array(4)).join('-') });
     const read = () => {
-      if (!current() || !media.isConnected || seen.has(identity)) return;
-      seen.add(identity);
-      if (!group.own && story.id > group.read_max) {
-        group.read_max = story.id;
-        group.unread = group.stories.some(item => item.id > story.id);
+      if (!current() || !media.isConnected) return;
+      if (document.hidden) {
+        document.addEventListener('visibilitychange', read, {once:true});
+        return;
       }
       if (!video) schedule(STORY_PHOTO_SECONDS);
-      attempt(() => api('story_read', {account, peer: group.peer, id: story.id}));
+      if (group.own || seen.has(identity)) return;
+      seen.add(identity);
+      const viewed = group;
+      attempt(() => api('story_read', {account, peer:viewed.peer, id:story.id}), result => {
+        if (result === false || state.locked || account !== state.account || revision !== state.accountRevision) return;
+        viewed.read_max = Math.max(viewed.read_max || 0, story.id);
+        viewed.unread = viewed.stories.some(item => item.id > viewed.read_max);
+        chatStories.seen(viewed.peer, story.id);
+        if (!layer.open && state.view === 'stories') render();
+      });
     };
     const media = video ? h('video', { src: url, controls: true, playsinline: true, autoplay: true, onplaying: read,
       onended: () => !paused && move(1) })
       : h('img', { src: url, alt: story.caption || group.name, onload: read });
     release = () => {
+      document.removeEventListener('visibilitychange', read);
       if (video) media.pause();
       media.removeAttribute('src');
       if (video) media.load();
@@ -228,8 +238,9 @@ function storyViewer(groups, groupIndex, storyIndex = null) {
       items.push([t('Delete story'), () => confirmThen(t('Delete this story for everyone?'), () => attempt(
         () => api('story_delete', {account, id: story.id}), () => {
           toast(t('Story deleted.'));
+          chatStories.invalidate();
           group.stories.splice(group.stories.indexOf(story), 1);
-          if (!group.stories.length || !current()) { layer.close(); refreshStories(); }
+          if (!group.stories.length || !current()) { layer.close(); if (state.view === 'stories') refreshStories(); }
           else { index = Math.min(index, group.stories.length - 1); reload(); }
         })), 'danger']);
     } else {
@@ -311,6 +322,7 @@ function composeStory(camera = false) {
         return false;
       }
       if (revision === state.accountRevision && state.view === origin) {
+        chatStories.invalidate();
         toast(t('Story published.'));
         if (state.view === 'stories') refreshStories();
       }
@@ -320,3 +332,190 @@ function composeStory(camera = false) {
     panel.onDismiss = () => { if (!submitting) api('discard_files', {keys: [file.key]}).catch(() => {}); };
   }});
 }
+
+// The chat list and active stories share one account-bound request. It returns
+// metadata only. The viewer remains the only consumer of /story and story_read.
+const chatStories = (() => {
+  let index;
+  const allowed = () => state.account && !state.locked && state.stage === 'ready' && feature('stories');
+  const current = entry => !!entry && index === entry && entry?.account === state.account &&
+    entry.revision === state.accountRevision && allowed();
+
+  function context() {
+    if (!current(index)) index = {account:state.account, revision:state.accountRevision,
+      groups:[], peers:new Map(), expires:0, refresh:0};
+    return index;
+  }
+
+  function replace(entry, groups) {
+    const now = Date.now(), peers = new Map(), active = [];
+    let expires = 0;
+    for (const group of groups) {
+      if (!group || group.hidden || !Array.isArray(group.stories) || peers.has(group.peer)) continue;
+      const stories = group.stories.filter(story => {
+        if (!story.expires) return true;
+        const expiry = story.expires * 1000;
+        if (expiry <= now) return false;
+        if (!expires || expiry < expires) expires = expiry;
+        return true;
+      });
+      if (!stories.length) continue;
+      // An older request may finish after a receipt from the open viewer.
+      const read_max = Math.max(group.read_max || 0, entry.peers.get(group.peer)?.read_max || 0);
+      const item = {...group, stories, read_max, unread:!group.own && stories.some(story => story.id > read_max)};
+      peers.set(item.peer, item);
+      active.push(item);
+    }
+    Object.assign(entry, {expires, groups:active, peers});
+  }
+
+  function request() {
+    const entry = context();
+    if (entry.pending) return entry.pending;
+    entry.pending = api('stories', {account:entry.account, hidden:false}).then(groups => {
+      if (!current(entry)) return [];
+      replace(entry, Array.isArray(groups) ? groups : []);
+      entry.refresh = Date.now() + 180000;
+      return entry.groups;
+    }).finally(() => {
+      if (!current(entry)) return;
+      entry.pending = null;
+      if (entry.refresh <= Date.now()) entry.refresh = Date.now() + 45000;
+      if (document.getElementById('chatlist')) queueChatList();
+    });
+    return entry.pending;
+  }
+
+  function snapshot(mode) {
+    if (!allowed()) { index = null; return null; }
+    const p = state.appearance?.presentation || {};
+    if (mode === 'forward' || (p.list_avatars === false && !p.header_stories)) return null;
+    const entry = context(), now = Date.now();
+    if (entry.expires && now >= entry.expires) replace(entry, entry.groups);
+    const visible = !document.hidden && state.connection !== 'offline' && (state.chats.length || p.header_stories);
+    if (visible && now >= entry.refresh && !entry.pending) request().catch(() => {});
+    const next = visible && !entry.pending ? entry.refresh : 0;
+    entry.wake = next && entry.expires ? Math.min(next, entry.expires) : next || entry.expires;
+    return entry;
+  }
+
+  function show(entry, peer) {
+    if (!current(entry)) return;
+    if (entry.expires && Date.now() >= entry.expires) { replace(entry, entry.groups); queueChatList(); }
+    const i = entry.groups.findIndex(group => group.peer === peer);
+    if (i !== -1) storyViewer(entry.groups, i);
+  }
+
+  function seen(peer, id) {
+    if (!index || !current(index)) return;
+    const group = index.peers.get(peer);
+    if (!group) return;
+    group.read_max = Math.max(group.read_max || 0, id);
+    group.unread = group.stories.some(story => story.id > group.read_max);
+    index.changed = true;
+    if (document.getElementById('chatlist')) queueChatList();
+  }
+
+  function invalidate() {
+    index = null;
+    if (document.getElementById('chatlist')) queueChatList();
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && document.getElementById('chatlist')) queueChatList();
+  });
+
+  // Keep the search, shelf, tabs and pinned rows in one scrolling surface. The
+  // miniature button also works with a mouse or keyboard and stays in the title.
+  function install(scroll, title) {
+    const strip = h('div', {class:'chat-story-strip chat-list-header', id:'chat-story-strip',
+      'aria-label':t('Stories'), 'aria-hidden':'true', role:'group'});
+    const toggle = h('button', {class:'story-stack', type:'button', 'aria-controls':strip.id,
+      'aria-label':t('Stories'), 'aria-expanded':'false', onclick:() => expand(!expanded || scroll.scrollTop > strip.offsetHeight)});
+    scroll.prepend(strip);
+    let entry, expanded = false, rendered, previous, origin;
+    const face = (group, small) => h('span', {class:'story-ring' + (group.unread ? ' unread' : '')},
+      avatar(group.peer, group.name, small ? 'small' : 'big', group.own ? state.account : null));
+    const fill = () => {
+      if (rendered === entry.groups) return;
+      rendered = entry.groups;
+      const left = strip.scrollLeft;
+      strip.replaceChildren(...entry.groups.map(group => {
+        const name = group.own ? t('Your stories') : group.name;
+        return h('button', {class:'chat-story-item', type:'button',
+          'aria-label':[name, storyCount(group.stories.length), group.unread ? t('New') : t('Seen')].join(', '),
+          onclick:() => show(entry, group.peer)}, face(group, false), h('span',{dir:'auto'}, name));
+      }));
+      strip.scrollLeft = left;
+      watchImages(strip);
+    };
+    function expand(on) {
+      if (on && (!entry || !current(entry) || !entry.groups.length || !toggle.isConnected)) return;
+      if (on) { fill(); scroll.scrollTop = 0; }
+      expanded = on;
+      strip.classList.toggle('expanded', on);
+      strip.setAttribute('aria-hidden', String(!on));
+      toggle.setAttribute('aria-expanded', String(on));
+      for (const child of strip.children) child.tabIndex = on ? 0 : -1;
+    }
+    const begin = point => {
+      origin = scroll.scrollTop <= 0 && toggle.isConnected ? {x:point.clientX, y:point.clientY} : null;
+    };
+    const drag = point => {
+      if (!origin) return;
+      const dy = point.clientY - origin.y;
+      if (Math.abs(point.clientX - origin.x) > 24 || dy < -8) origin = null;
+      else if (dy > 46) { origin = null; if (!expanded) expand(true); }
+    };
+    scroll.addEventListener('touchstart', event => {
+      if (event.touches.length === 1) begin(event.touches[0]); else origin = null;
+    }, {passive:true});
+    scroll.addEventListener('touchmove', event => {
+      if (event.touches.length === 1) drag(event.touches[0]); else origin = null;
+    }, {passive:true});
+    scroll.addEventListener('wheel', event => {
+      if (!expanded && scroll.scrollTop <= 0 && event.deltaY < -12 && !event.ctrlKey) expand(true);
+    }, {passive:true});
+    scroll.addEventListener('scroll', () => {
+      if (!expanded || !strip.offsetHeight || scroll.scrollTop < strip.offsetHeight) return;
+      // The strip has scrolled out completely. Collapse it offscreen without
+      // changing the position of the first row or the sticky folder buttons.
+      const offset = scroll.scrollTop - strip.offsetHeight;
+      strip.classList.add('instant');
+      expand(false);
+      // A same-frame class toggle can otherwise animate from the old height.
+      scroll.scrollTop = offset;
+      requestAnimationFrame(() => strip.classList.remove('instant'));
+    }, {passive:true});
+    strip.addEventListener('keydown', event => {
+      if (event.key === 'Escape') { expand(false); toggle.focus({preventScroll:true}); }
+    });
+    const observer = new ResizeObserver(items => {
+      for (const item of items) {
+        if (item.target !== title) continue;
+        toggle.classList.toggle('narrow', item.contentRect.width < 136);
+        toggle.classList.toggle('short', item.contentRect.width < 75);
+      }
+    });
+    observer.observe(title);
+    function draw(next) {
+      entry = next;
+      if (!entry?.groups.length || !state.appearance?.presentation?.header_stories || state.search.trim() || state.chatSelection) {
+        if (expanded) expand(false);
+        if (previous) { strip.replaceChildren(); toggle.replaceChildren(); rendered = previous = null; }
+        title.classList.remove('with-story-stack');
+        toggle.remove();
+        return;
+      }
+      if (!toggle.isConnected) { title.classList.add('with-story-stack'); title.prepend(toggle); }
+      if (previous === entry.groups && !entry.changed) return;
+      previous = entry.groups;
+      entry.changed = false;
+      toggle.replaceChildren(...entry.groups.slice(0,3).map(group => face(group, true)));
+      watchImages(toggle);
+      rendered = null;
+      if (expanded) fill();
+    }
+    return {strip, draw};
+  }
+  return {install, snapshot, show, seen, invalidate, request};
+})();

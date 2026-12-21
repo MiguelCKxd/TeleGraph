@@ -93,6 +93,8 @@ data class TGPresentation(
     val peerColors: Boolean = true,
     val tabStyle: String = "current",
     val tabOrder: String = "",
+    val headerStories: Boolean = false,
+    val accountMenuStatus: String = "badge",
     val headerLeft: String = "",
     val headerRight: String = "",
     val tabSearch: Boolean = false,
@@ -134,7 +136,8 @@ data class TGPresentation(
             return TGPresentation(
                 controls = string("controls", base.controls), primaryAction = string("primary_action", base.primaryAction),
                 listTitleMode = string("list_title_mode", if (string("list_title", "").isEmpty()) "app" else "custom"),
-                listStatus = flag("list_status", true),
+                listStatus = flag("list_status", true), headerStories = flag("header_stories", false),
+                accountMenuStatus = string("account_menu_status", "badge"),
                 listTitle = string("list_title", ""), headerAlignment = string("header_alignment", base.headerAlignment),
                 showOnline = flag("show_online", true), textDecoration = flag("text_decoration", true),
                 separators = string("separators", base.separators), separatorInset = number("separator_inset", 0),

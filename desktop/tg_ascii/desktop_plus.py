@@ -299,8 +299,14 @@ class DesktopPlus(DesktopModern):
 
     def show_avatar(self,widget,peer,photo):
         key=(self.ui_account,peer)
+        shelf = getattr(self, 'story_shelf', None)
+        if photo and shelf and shelf.tree is widget and peer in shelf.groups:
+            photo = shelf.ring(peer, photo, self._avatar_px)
         if self._avatar_displayed.get(key)==(widget,str(photo)):return
         widget.item(str(peer),image=photo or '')
+        overlay = getattr(widget, '_row_overlay', None)
+        if overlay:
+            overlay.refresh()
         self._avatar_displayed[key]=(widget,str(photo))
         while len(self._avatar_displayed)>256:
             self._avatar_displayed.pop(next(iter(self._avatar_displayed)))
@@ -1039,6 +1045,8 @@ class DesktopPlus(DesktopModern):
         if kind=='premium':
             self.update_account_picker()
             if account == self.ui_account and self.stage == 'ready':
+                from .desktop_cloud import refresh_posts_access
+                refresh_posts_access(self)
                 self.update_chat_capabilities()
                 self.render_messages(False)
                 self.refresh_bot_keyboard(force=True)

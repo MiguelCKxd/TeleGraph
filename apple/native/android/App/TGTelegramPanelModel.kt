@@ -1,6 +1,8 @@
 package org.tgas.nativeui
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
@@ -97,12 +99,45 @@ internal fun tgCalendarDays(days: List<JSONObject>): Map<Int, JSONObject> =
 
 internal data class TGPanelQuery(val page: String, val args: JSONObject = JSONObject())
 
+/** The whole contact list is local to this visit. Only visible rows observe their own switch. */
+internal class TGPanelFriend(val key: String, val label: String, selected: Boolean) {
+    val name = tgSearchWords(label).joinToString(" ")
+    val checked = MutableStateFlow(selected)
+}
+
+internal class TGPanelFriends(fields: List<JSONObject>) {
+    private val byKey = fields.associate { field ->
+        val key = field.panelText("key")
+        require(key.toLongOrNull()?.let { it > 0L && it.toString() == key } == true)
+        require(field.panelText("kind") == "toggle" && field.opt("value") is Boolean)
+        key to TGPanelFriend(key, field.panelText("label").ifBlank { key }, field.getBoolean("value"))
+    }
+    val contacts = byKey.values.toList()
+
+    init {
+        require(contacts.size == fields.size)
+    }
+
+    fun matching(query: String): List<TGPanelFriend> {
+        val wanted = tgSearchWords(query).joinToString(" ")
+        return if (wanted.isEmpty()) contacts else contacts.filter { wanted in it.name }
+    }
+
+    fun choose(key: String?, checked: Boolean) {
+        if (key == null) contacts.forEach { it.checked.value = checked }
+        else byKey[key]?.checked?.value = checked
+    }
+
+    fun selected() = JSONArray(contacts.mapNotNull { if (it.checked.value) it.key else null })
+}
+
 internal data class TGPanelPage(
     val query: TGPanelQuery,
     val body: JSONObject,
     val rows: List<JSONObject> = body.panelList("rows"),
     val fields: List<JSONObject> = body.panelList("fields"),
-    val values: Map<String, Any> = fields.associate {
+    val friends: TGPanelFriends? = if (query.page == "friends") TGPanelFriends(fields) else null,
+    val values: Map<String, Any> = if (friends != null) emptyMap() else fields.associate {
         val key = it.getString("key")
         key to if (it.panelText("kind") == "toggle") it.optBoolean("value")
             else if (it.isNull("value")) "" else it.optString("value")
@@ -147,6 +182,12 @@ internal class TGPanelMachine(
             else -> value is String
         }
         if (allowed) mutable.value = old.copy(history = old.history.dropLast(1) + top.copy(values = top.values + (key to value)), error = null)
+    }
+
+    fun chooseFriends(page: TGPanelPage, checked: Boolean, key: String? = null) {
+        val old = mutable.value
+        if (!current() || old.busy || old.prompt != null || page !== old.top) return
+        page.friends?.choose(key, checked)
     }
 
     private fun end(destination: JSONObject? = null) {
@@ -196,8 +237,17 @@ internal class TGPanelMachine(
     private suspend fun runAction(page: TGPanelPage, prompt: TGPanelPrompt) {
         val action = prompt.action
         val name = action.panelText("page").takeIf { it.isNotBlank() } ?: return
-        val args = action.optJSONObject("args")?.let { JSONObject(it.toString()) } ?: JSONObject()
-        if (prompt.submit) page.values.forEach { (key, value) -> args.put(key, value) }
+        val args = if (name == "friends_set" || page.friends != null) {
+            // Never send the search, unchecked IDs or arbitrary action fields with a contact list.
+            val picker = page.friends ?: return
+            if (!prompt.submit || name != "friends_set" || picker.contacts.isEmpty()) return
+            val token = action.optJSONObject("args")?.panelText("token")?.takeIf(String::isNotBlank) ?: return
+            JSONObject().put("token", token).put("selected", picker.selected())
+        } else {
+            val fields = action.optJSONObject("args")?.let { JSONObject(it.toString()) } ?: JSONObject()
+            if (prompt.submit) page.values.forEach { (key, value) -> fields.put(key, value) }
+            fields
+        }
         execute(TGPanelQuery(name, args), prompt)
     }
 
@@ -214,6 +264,11 @@ internal class TGPanelMachine(
             val history = old.history
             val top = old.top
             val next = when {
+                query.page == "friends_set" && result.optBoolean("done") -> {
+                    // A nested story editor may contain unsaved changes. Keep its exact page and scroll state.
+                    if (history.size < 2) return end()
+                    history.dropLast(1)
+                }
                 result.optBoolean("done") || action?.optBoolean("refresh") == true -> {
                     val parent = if (action?.optBoolean("refresh") == true) history else history.dropLast(1)
                     val target = parent.lastOrNull() ?: return end()
@@ -235,13 +290,18 @@ internal class TGPanelMachine(
                     history.dropLast(1) + top.copy(body = body, rows = top.rows + result.panelList("rows"),
                         more = result.optJSONObject("more"))
                 }
+                query.page == "friends" -> {
+                    val position = ++serial
+                    // Build the accent-insensitive index once, off the UI thread, even for large address books.
+                    history + withContext(Dispatchers.Default) { TGPanelPage(query, result, position = position) }
+                }
                 query.page == "forum_order" || query.page == "forum_move" ->
                     history.dropLast(1) + TGPanelPage(TGPanelQuery("forum_view"), result, position = ++serial)
                 action?.optBoolean("replace") == true || result.optBoolean("replace") ->
                     history.dropLast(1) + TGPanelPage(query, result, position = ++serial)
                 else -> history + TGPanelPage(query, result, position = ++serial)
             }
-            mutable.value = TGPanelState(next)
+            if (current()) mutable.value = TGPanelState(next)
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             if (current()) mutable.value = mutable.value.copy(busy = false, error = problem(error))

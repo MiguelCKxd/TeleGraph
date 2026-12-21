@@ -4,6 +4,7 @@ import calendar
 import io
 import time
 import tkinter as tk
+import unicodedata
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from tkinter import ttk
@@ -11,6 +12,7 @@ from tkinter.font import nametofont
 
 from .app_dialogs import Choice, messagebox, popup_menu, scrollable
 from .app_lock import is_locked
+from .cloud_panel import public_posts_enabled
 from .desktop_discovery import account_current
 from .i18n import tr
 from .interface_layout import telegram_caption as caption
@@ -48,6 +50,67 @@ def title(page):
     return caption(*TITLES[page])
 
 
+POST_PAGES = {'posts', 'post_results', 'post_paid'}
+
+
+def posts_available(view):
+    """Only the live backend of this window. Never open a session from a keypress."""
+    account = getattr(view, 'ui_account', None)
+    if not account or getattr(view, 'demo', False) or getattr(view, '_switching_account', False):
+        return False
+    registry = getattr(getattr(view, 'app', view).service, 'services', None)
+    service = registry.get(account) if registry is not None else view.service
+    backend = getattr(service, 'backend', None)
+    return bool(backend is not None and account_current(view, account, backend)
+                and public_posts_enabled(backend))
+
+
+def posts_dialog_button(view, window, before, query, pady):
+    """Keep the original tab order and query when Premium changes in an open dialog."""
+    account, backend = view.ui_account, view.service.backend
+
+    def open_posts():
+        if account_current(view, account, backend) and posts_available(view):
+            show(view, 'posts', prefill=query.get().strip())
+
+    button = ttk.Button(before.master, text=title('posts'), command=open_posts)
+
+    def refresh():
+        if account_current(view, account, backend) and posts_available(view):
+            button.pack(fill='x', pady=pady, before=before)
+        else:
+            button.pack_forget()
+
+    window._refresh_posts = refresh
+    refresh()
+
+
+def refresh_posts_sidebar(view):
+    button = getattr(view, '_public_posts', None)
+    if button is not None and button.winfo_exists():
+        if view.search.get().strip() and posts_available(view):
+            button.pack(fill='x', before=view.chat_list.master, pady=3)
+        else:
+            button.pack_forget()
+
+
+def refresh_posts_access(view):
+    """The account or plan changed. Never re-run a user's search."""
+    refresh_posts_sidebar(view)
+    for window in getattr(view, 'popups', ()):
+        if hasattr(window, '_refresh_posts') and window.winfo_exists():
+            window._refresh_posts()
+    cached = getattr(view, '_cloud_return', None)
+    if cached and cached[0][0] in POST_PAGES:
+        del view._cloud_return
+    panel = getattr(view, '_cloud_panel', None)
+    if panel and not panel.closed:
+        if not panel.valid() and panel.searching_posts():
+            panel.window.destroy()
+        elif panel.stack and not panel.busy and panel.stack[-1].request['page'] == 'home':
+            panel.invoke(panel.stack[-1].request, mode='reload')
+
+
 def direct_button(parent, app, page, peer=0, topic=None, *, valid=None, **options):
     def open_page():
         if valid is None or valid():
@@ -59,6 +122,7 @@ def show(view, page, peer=0, topic=None, *, prefill='', scoped=False, initial=No
     from .secret_chats import is_secret_peer
     app = getattr(view, 'app', view)
     if (getattr(view, 'demo', False) or getattr(view, 'busy', False) or is_locked(app)
+            or page in POST_PAGES and not posts_available(view)
             or not view.ui_account or not account_current(view, view.ui_account, view.service.backend)
             or peer and is_secret_peer(peer) or scoped and view.active != peer):
         return
@@ -115,6 +179,104 @@ def thumbnail(row, size, master):
         return None
 
 
+def contact_search_key(text):
+    folded = unicodedata.normalize('NFKD', text.casefold())
+    return ' '.join(''.join(c for c in folded if not unicodedata.combining(c)).split())
+
+
+class FriendsPicker(ttk.Frame):
+    """Keep the contact IDs independent of which names match the local search."""
+    def __init__(self, parent, data):
+        super().__init__(parent)
+        fields = data.get('fields', ())
+        self.names = {f['key']: ' '.join(f['label'].split()) for f in fields}
+        self.index = {key: contact_search_key(name) for key, name in self.names.items()}
+        self.selected = {f['key'] for f in fields if f['value'] is True}
+        if data.get('info'):
+            info = ttk.Label(self, text=data['info'], wraplength=560, style='Muted.TLabel')
+            info.pack(fill='x', pady=(0, 6))
+            self.bind('<Configure>', lambda event: info.configure(wraplength=max(80, event.width-12)))
+        bar = ttk.Frame(self)
+        bar.pack(fill='x')
+        ttk.Label(bar, text=tr('Search')).pack(side='left', padx=(0, 8))
+        self.query = tk.StringVar(self)
+        self.search = ttk.Entry(bar, textvariable=self.query)
+        self.search.pack(fill='x', expand=True)
+        actions = FlowFrame(self)
+        actions.pack(fill='x', pady=6)
+        self.bulk = ttk.Button(actions, text=tr('Select all'), command=lambda: self.toggle_all(True), width=-4)
+        self.bulk.pack(side='left')
+        self.clear = ttk.Button(actions, text=tr('Deselect all'), command=lambda: self.toggle_all(False), width=-4)
+        self.clear.pack(side='left')
+        self.count = ttk.Label(actions, style='Muted.TLabel')
+        self.count.pack(side='right')
+        self.empty = ttk.Label(self, text=tr('No results.'), anchor='center')
+        self.rows = ttk.Frame(self)
+        self.listing = ttk.Treeview(self.rows, show='tree', selectmode='none')
+        self.listing.column('#0', minwidth=40, stretch=True)
+        scroll = ttk.Scrollbar(self.rows, command=self.listing.yview)
+        scroll.pack(side='right', fill='y')
+        self.listing.configure(yscrollcommand=scroll.set)
+        self.listing.pack(fill='both', expand=True)
+        # A single native list uses the same checkbox marks as CheckList, without
+        # allocating an individual Tk control per contact in large address books.
+        for key in self.names:
+            self.listing.insert('', 'end', iid=key, text=self.row_text(key))
+        self.listing.bind('<Button-1>', self.toggle)
+        self.listing.bind('<space>', self.toggle)
+        self.listing.bind('<Return>', self.toggle)
+        self.trace = self.query.trace_add('write', self.filter)
+        self.filter()
+        self.update_actions()
+        if not self.names:
+            self.bulk.state(['disabled'])
+            self.clear.state(['disabled'])
+
+    def destroy(self):
+        self.query.trace_remove('write', self.trace)
+        super().destroy()
+
+    def values(self):
+        return [key for key in self.names if key in self.selected]
+
+    def filter(self, *_):
+        needle = contact_search_key(self.query.get())
+        keys = [key for key, name in self.index.items() if needle in name]
+        self.listing.set_children('', *keys)
+        if keys:
+            self.empty.pack_forget()
+            self.rows.pack(fill='both', expand=True)
+            self.listing.focus(keys[0])
+            self.listing.yview_moveto(0)
+        else:
+            self.rows.pack_forget()
+            self.empty.pack(fill='both', expand=True)
+
+    def row_text(self, key):
+        return ('☑  ' if key in self.selected else '☐  ') + self.names[key]
+
+    def update_actions(self):
+        total, count = len(self.names), len(self.selected)
+        self.count.configure(text=f'{count} / {total}')
+
+    def toggle(self, event):
+        key = self.listing.identify_row(event.y) if event.num == 1 else self.listing.focus()
+        if key and self.listing.bbox(key) and not self.listing.instate(['disabled']):
+            self.listing.focus_set()
+            self.listing.focus(key)
+            self.selected.symmetric_difference_update((key,))
+            self.listing.item(key, text=self.row_text(key))
+            self.update_actions()
+        return 'break'
+
+    def toggle_all(self, checked):
+        previous = self.selected
+        self.selected = set(self.names) if checked else set()
+        for key in previous ^ self.selected:
+            self.listing.item(key, text=self.row_text(key))
+        self.update_actions()
+
+
 class CloudPanel:
     """Only explicit actions supplied by the account's own service are dispatched."""
     def __init__(self, view, page, peer, topic, scoped):
@@ -129,16 +291,19 @@ class CloudPanel:
         self.window.bind('<Escape>', self.back)
         self.window.bind('<Alt-Left>', self.back)
         self.window.bind('<Destroy>', self.close, add='+')
-        self.window.protocol('WM_DELETE_WINDOW', self.window.destroy)
+        self.friends = self.save_friends = None
+        self.window.protocol('WM_DELETE_WINDOW', lambda: self.back() if self.friends else self.window.destroy())
         header = ttk.Frame(self.frame)
         header.pack(fill='x', pady=(0, 6))
         self.previous = ttk.Button(header, text='‹ ' + tr('Back'), command=self.back, width=-4)
         self.heading = ttk.Label(header, text=title(page), style='Title.TLabel', wraplength=480)
         self.heading.pack(side='left', fill='x', expand=True)
-        header.bind('<Configure>', lambda event: self.heading.configure(wraplength=max(120, event.width-120)))
+        self.heading.bind('<Configure>', lambda event: self.heading.configure(wraplength=max(80, event.width)))
         self.status = ttk.Label(self.frame, style='Muted.TLabel', wraplength=560)
         self.status.pack(fill='x', side='bottom', pady=4)
-        self.body = scrollable(self.frame)
+        self.content = ttk.Frame(self.frame)
+        self.content.pack(fill='both', expand=True)
+        self.body = scrollable(self.content)
         self.canvas = self.body._scroll_target
 
     def start(self, prefill, initial):
@@ -154,9 +319,14 @@ class CloudPanel:
             return
         self.invoke(dict(page=self.scope[0], args=initial), mode='first')
 
+    def searching_posts(self):
+        return (self.scope[0] in POST_PAGES
+                or any(entry.request['page'] in POST_PAGES for entry in self.stack))
+
     def valid(self):
         return (not self.closed and not is_locked(self.app)
                 and account_current(self.view, self.account, self.backend)
+                and (not self.searching_posts() or public_posts_enabled(self.backend))
                 and (not self.scoped or (self.view.active == self.scope[1] and
                                          getattr(self.view, 'topic_id', None) == self.scope[2])))
 
@@ -223,6 +393,8 @@ class CloudPanel:
     def invoke(self, action, mode='push'):
         if not action or self.busy or not self.valid():
             return
+        if action['page'] in POST_PAGES and not public_posts_enabled(self.backend):
+            return
         if not self.stack:
             self.editors = []
         self.remember()
@@ -242,7 +414,7 @@ class CloudPanel:
         self.lock(True)
 
         def validate():
-            if not self.valid():
+            if not self.valid() or request['page'] in POST_PAGES and not public_posts_enabled(self.backend):
                 raise ValueError('The active account changed.')
 
         async def run():
@@ -269,7 +441,7 @@ class CloudPanel:
             if self.closed:
                 return
             self.lock(False)
-            if self.valid():
+            if self.valid() and (request['page'] not in POST_PAGES or public_posts_enabled(self.backend)):
                 self.accept(reply, action, request, mode)
             else:
                 self.window.destroy()
@@ -312,6 +484,10 @@ class CloudPanel:
                 self.window.destroy()
                 return
             self.draw()
+            # Editing the audience does not invalidate the unsent story. A fresh
+            # story_editor request here would replace the user's draft fields.
+            if request['page'] == 'friends_set':
+                return
             # Search consumes a quota, and paid search requires a fresh confirmation.
             if self.stack[-1].request['page'] not in ('post_paid', 'post_results', 'compose', 'inline_search', 'inline_more'):
                 self.invoke(self.stack[-1].request, mode='reload')
@@ -344,13 +520,38 @@ class CloudPanel:
             child.destroy()
         entry = self.stack[-1]
         data = entry.data
+        if entry.request['page'] == 'home' and not public_posts_enabled(self.backend):
+            # A tools page can stay below another panel while the subscription expires.
+            data['rows'] = [row for row in data['rows'] if row.get('action', {}).get('page') not in POST_PAGES]
         self.status.configure(text='')
-        if len(self.stack) > 1:
+        if self.friends:
+            self.friends.destroy()
+            self.save_friends.destroy()
+            self.friends = self.save_friends = None
+            self.content.pack(fill='both', expand=True)
+        picking = entry.request['page'] == 'friends'
+        if len(self.stack) > 1 or picking:
+            self.previous.configure(text=tr('Cancel') if picking else '‹ ' + tr('Back'))
             self.previous.pack(side='left', before=self.heading, padx=(0, 8))
         else:
             self.previous.pack_forget()
         self.window.title(data['title'])
         self.heading.configure(text=data['title'])
+        if picking:
+            self.content.pack_forget()
+            self.friends = FriendsPicker(self.frame, data)
+            self.friends.pack(fill='both', expand=True)
+            self.inputs['selected'] = self.friends.values
+            submit = data.get('submit') or {}
+            self.save_friends = self.action_button(self.heading.master, dict(submit, title=tr('Save')), 'submit')
+            self.save_friends.configure(width=-4)
+            self.save_friends.pack(side='right', before=self.heading, padx=(8, 0))
+            if not self.friends.names or submit.get('page') != 'friends_set' or not submit.get('args', {}).get('token'):
+                self.save_friends.state(['disabled'])
+            self.editors = [self.friends.search, self.friends.bulk, self.friends.clear,
+                            self.friends.listing, self.save_friends]
+            self.restore_job = self.window.after_idle(lambda: self.restore(entry))
+            return
         if data.get('info'):
             ttk.Label(self.body, text=data['info'], wraplength=560, justify='left').pack(fill='x', pady=6)
         if data.get('animation_id') and data.get('_documents'):

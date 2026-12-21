@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from telethon import types
 from tg_ascii import desktop_cloud as cloud, desktop_mentions as mentions
+from tg_ascii.account_profile import AccountProfile
 from tg_ascii.backend import Chat, Message
 from tg_ascii.desktop_forums import topic_label
 from tg_ascii.scrolling import FlowFrame
@@ -47,7 +48,9 @@ class NativeTools(unittest.TestCase):
         self.errors = []
         self.root.report_callback_exception = lambda kind, exc, trace: self.errors.append(exc)
         self.addCleanup(self.close)
-        self.backend = NS(account_profile=NS(user_id=8, premium=True))
+        client = NS(_self_id=8, get_me=AsyncMock())
+        self.backend = NS(client=client, account_profile=AccountProfile(client))
+        self.backend.account_profile.remember(types.User(8, premium=True))
         self.chat = Chat(PEER, 'Group', kind='group', entity=types.Channel(
             id=38220, title='Group', photo=types.ChatPhotoEmpty(), date=None, megagroup=True, creator=True))
         self.app = NS(root=self.root, ui_account='a', active=PEER, service=NS(backend=self.backend), busy=False,
@@ -87,6 +90,88 @@ class NativeTools(unittest.TestCase):
                 self.root.update()
                 return
         self.fail(f'Missing button {text}')
+
+    def test_posts_sidebar_requires_live_plan_even_when_cached_account_was_premium(self):
+        app = self.app
+        app.chat_list = NS(master=ttk.Frame(self.root))
+        app.chat_list.master.pack()
+        app._public_posts = ttk.Button(self.root)
+        app.search = tk.StringVar(self.root)
+        app.service.entries = {'a': dict(premium=True), 'b': dict(premium=True)}
+        app.service.services = {'a': NS(backend=self.backend)}
+
+        def visible():
+            cloud.refresh_posts_sidebar(app)
+            return bool(app._public_posts.winfo_manager())
+
+        self.assertFalse(visible())
+        for i in range(24):
+            app.search.set('term' + str(i))
+            self.assertTrue(visible())
+        app._switching_account = True
+        self.assertFalse(visible())
+        app._switching_account = False
+        app.service.current = 'b'
+        self.assertFalse(visible())
+        app.ui_account = 'b'
+        self.assertFalse(visible())
+        client = NS(_self_id=9, get_me=AsyncMock())
+        other = NS(client=client, account_profile=AccountProfile(client))
+        app.service.backend = other
+        app.service.services['b'] = NS(backend=other)
+        other.account_profile.remember(types.User(9, premium=False))
+        self.assertFalse(visible())
+        for page in cloud.POST_PAGES:
+            self.assertIsNone(cloud.show(app, page))
+        other.account_profile.remember(types.User(9, premium=True))
+        self.assertTrue(visible())
+        other.account_profile.invalidate()
+        self.assertFalse(visible())
+        self.backend.client.get_me.assert_not_awaited()
+        other.client.get_me.assert_not_awaited()
+        self.panel.assert_not_awaited()
+
+    def test_public_search_dialog_and_results_follow_plan_without_resubmitting(self):
+        app = self.app
+        window, frame = self.dialog('Search','')
+        app.popups = [window]
+        before = ttk.Button(frame, text='Open chat')
+        before.pack()
+        query = tk.StringVar(window, value='  text  ')
+        cloud.posts_dialog_button(app, window, before, query, 4)
+        button = frame.pack_slaves()[0]
+        self.assertEqual(button.cget('text'), cloud.title('posts'))
+        self.panel.return_value = dict(title='Posts', fields=[dict(label='Query', key='query')])
+        button.invoke()
+        ui = app._cloud_panel
+        self.assertEqual(ui.inputs['query'](), 'text')
+        app._cloud_return = (ui.scope, ui.account, ui.backend)
+        self.backend.account_profile.remember(types.User(8, premium=False))
+        cloud.refresh_posts_access(app)
+        self.assertTrue(ui.closed)
+        self.assertFalse(hasattr(app, '_cloud_return'))
+        self.assertEqual(frame.pack_slaves(), [before])
+        button.invoke()
+        self.backend.account_profile.remember(types.User(8, premium=True))
+        cloud.refresh_posts_access(app)
+        self.assertEqual(frame.pack_slaves(), [button, before])
+        self.assertEqual(query.get(), '  text  ')
+        self.assertEqual(self.panel.await_count, 1)
+
+    def test_tools_rejects_late_posts_after_plan_change(self):
+        rows = [dict(title='Public', action=dict(page='posts', title='Find'))]
+        self.panel.return_value = dict(title='Tools', rows=rows)
+        ui = cloud.show(self.app, 'home')
+        self.app.worker = Mock()
+        ui.invoke(rows[0]['action'])
+        job, done, failed = self.app.worker.submit.call_args.args
+        self.backend.account_profile.remember(types.User(8, premium=False))
+        with self.assertRaises(ValueError):
+            asyncio.run(job)
+        done(dict(open=dict(peer=19, id=35)))
+        self.app.jump_message.assert_not_called()
+        self.assertTrue(ui.closed)
+        self.assertEqual(self.panel.await_count, 1)
 
     def test_explicit_free_search_appends_page_and_recovers_position(self):
         search = dict(title='Posts', fields=[dict(label='Query', key='query')], submit=dict(page='lookup', title='Find'))

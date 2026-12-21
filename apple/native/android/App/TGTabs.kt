@@ -23,6 +23,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
@@ -215,6 +216,74 @@ private fun TGTabMenu(store: TGStore, tab: TGTab, open: Boolean, close: () -> Un
     }
 }
 
+/** Emoji equivalence, never account labels or photos. The store drops this map at lock/account changes. */
+private class TGMenuEmojiCache {
+    val answers = LinkedHashMap<String, String>()
+    val lock = kotlinx.coroutines.sync.Mutex()
+}
+
+@Composable
+private fun menuEmoji(store: TGStore, status: TGEmojiStatus?): String {
+    val active = status?.active() ?: return ""
+    val owner by store.rememberShell { if (it.locked || it.asciiText) null else it.account }
+    val current = owner ?: return ""
+    val cache = remember(store, current) { store.tabModel("menu_emoji") { TGMenuEmojiCache() } }
+    return androidx.compose.runtime.key(active, current) {
+        val equivalent by androidx.compose.runtime.produceState(cache.answers[active.id].orEmpty()) {
+            fun valid() = store.state.value.let { !it.locked && it.account == current && !it.asciiText }
+            try {
+                value = cache.lock.withLock {
+                    if (!valid()) return@withLock ""
+                    cache.answers[active.id] ?: run {
+                        val row = store.client.forAccount(current).callOnce("telegram_panel",
+                            mapOf("account" to current, "page" to "account_emoji",
+                                "args" to org.json.JSONObject().put("id", active.id))) as? org.json.JSONObject
+                        if (!valid() || row == null) return@withLock ""
+                        val text = (row.opt("emoji") as? String).orEmpty().trim()
+                        if (cache.answers.size >= 64) cache.answers.remove(cache.answers.keys.first())
+                        cache.answers[active.id] = text
+                        text
+                    }
+                }
+                active.until?.let {
+                    kotlinx.coroutines.delay((it * 1000 - System.currentTimeMillis()).coerceAtLeast(0))
+                    value = ""
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                value = ""
+            }
+        }
+        equivalent
+    }
+}
+
+/** Measure the status before the alias. Neither it nor the number should disappear behind ellipsis. */
+@Composable
+internal fun TGMenuAccountLabel(store: TGStore, account: TGAccount, fullName: String,
+                                modifier: Modifier = Modifier, classic: Boolean = false) {
+    val theme = LocalTGTheme.current
+    val mode = theme.presentation.accountMenuStatus
+    // Resolve public status documents through the active session only. Inactive windows cannot fetch media.
+    val owner by store.rememberShell { if (it.locked) null else it.account }
+    val badge = if (mode == "unicode" || mode == "photo") null else account.emojiStatus
+    val emoji = if (mode == "unicode") menuEmoji(store, account.emojiStatus) else ""
+    val number = if (account.alias.isEmpty()) "" else " (" + account.label.ifEmpty { "…" } + ")"
+    val style = theme.style(TGTextStyle.BODY, color = if (classic) theme.control else theme.text)
+    Column(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val prefix = if (classic && theme.decorated) "> " else ""
+            Text(prefix + fullName.removeSuffix(number), style = style, maxLines = 1,
+                modifier = Modifier.weight(1f, fill = false), overflow = TextOverflow.Ellipsis)
+            if (badge != null && owner != null) TGInlineLabel(store, "", status = badge, account = owner, style = style,
+                maxLines = 1, matchEmojiSize = true)
+            if (emoji.isNotEmpty()) Text(" $emoji", style = style, maxLines = 1)
+        }
+        if (number.isNotEmpty()) Text(number.trim(), style = theme.style(TGTextStyle.CAPTION, color = theme.secondary),
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
 @Composable
 private fun TGTabItems(store: TGStore, tab: TGTab, choose: (TGTab) -> Unit, chosen: TGTab, editFolders: () -> Unit,
                        classic: Boolean, pick: (() -> Unit) -> Unit) {
@@ -227,20 +296,23 @@ private fun TGTabItems(store: TGStore, tab: TGTab, choose: (TGTab) -> Unit, chos
             color = theme.line)
     }
     @Composable
-    fun item(text: String, on: Boolean = false, danger: Boolean = false, note: String? = null, run: () -> Unit) {
+    fun item(text: String, on: Boolean = false, danger: Boolean = false, note: String? = null, account: TGAccount? = null, run: () -> Unit) {
         if (classic) {
             val label = (if (on) "✓ " else "") + text + (note?.let { " ($it)" } ?: "")
-            TGSheetItem(label, danger) { pick(run) }
+            if (account == null) TGSheetItem(label, danger) { pick(run) }
+            else TGSheetItem(label, danger, store, emptyList(), account) { pick(run) }
             return
         }
         androidx.compose.material3.DropdownMenuItem(
             text = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(text, style = theme.style(TGTextStyle.BODY, color = if (danger) theme.danger else theme.text),
+                    if (account != null) TGMenuAccountLabel(store, account, text, Modifier.weight(1f, fill = false))
+                    else Text(text, style = theme.style(TGTextStyle.BODY, color = if (danger) theme.danger else theme.text),
                         modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     note?.let { Text("  $it", style = theme.style(TGTextStyle.CAPTION, color = theme.muted)) }
                 }
             },
+            leadingIcon = if (account == null) null else ({ TGAccountPortrait(store, account.key, 0, 30) }),
             trailingIcon = if (on) ({ Icon(Icons.Filled.Check, null, tint = theme.strong) }) else null,
             onClick = { pick(run) },
         )
@@ -251,8 +323,9 @@ private fun TGTabItems(store: TGStore, tab: TGTab, choose: (TGTab) -> Unit, chos
             item(t("Edit folders"), run = editFolders)
             divider()
             item(t("Todos los chats"), on = state.folder == null) { go(TGTab.Chats); store.chats.selectFolder(null) }
+            val badges = remember(state.folders, state.chats, state.archived) { tgFolderBadges(state) }
             state.folders.forEach { folder ->
-                val count = folder.unreadChats(state.chats)
+                val count = badges[folder.id]?.count ?: 0
                 item(folder.title, on = state.folder == folder.id, note = count.takeIf { it > 0 }?.toString()) {
                     go(TGTab.Chats); store.chats.selectFolder(folder.id)
                 }
@@ -281,12 +354,13 @@ private fun TGTabItems(store: TGStore, tab: TGTab, choose: (TGTab) -> Unit, chos
                     }
                 }
             }
-            val accounts = store.state.collectAsState().value.accounts
+            val accounts by store.rememberShell { if (it.locked) emptyList() else it.accounts }
             if (!classic || accounts.isNotEmpty()) divider()
             accounts.forEach { account ->
-                item(tgAccountName(account), on = account.current) {
-                    // 5.1: the other account opens on this same tab, not at the chats.
-                    if (!account.current) store.launch { store.switchKeepingPlace(account) }
+                androidx.compose.runtime.key(account.key) {
+                    item(tgAccountName(account), on = account.current, account = account) {
+                        if (!account.current) store.launch { store.switchKeepingPlace(account) }
+                    }
                 }
             }
         }

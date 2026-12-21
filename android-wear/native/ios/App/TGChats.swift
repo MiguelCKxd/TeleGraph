@@ -115,6 +115,11 @@ public struct TGChat: Identifiable, Hashable, Sendable {
     public var emojiStatus: TGEmojiStatus?
     public var nameEmoji: [TGDraftEmoji] = []
     public var draftEmoji: [TGDraftEmoji] = []
+    public var previewID: Int64?
+    public var previewRevision = ""
+    public var previewKind = ""
+    public var previewThumb = false
+    public var previewFormats: [TGFormat] = []
     public var previewEmoji: [TGDraftEmoji] = []
     public var preview = ""
     public var out = false
@@ -206,6 +211,11 @@ public struct TGChat: Identifiable, Hashable, Sendable {
         preview = value["preview"]?.string ?? ""
         emojiStatus = TGEmojiStatus(value)
         nameEmoji = TGDraftEmoji.placed(value["name_emojis"], in: name)
+        previewID = value["preview_id"]?.int
+        previewRevision = value["preview_revision"]?.string ?? ""
+        previewKind = value["preview_media"]?.string ?? ""
+        previewThumb = value["preview_thumb"]?.bool == true
+        previewFormats = TGFormat.list(value["preview_formats"])
         previewEmoji = TGDraftEmoji.placed(value["emojis"], in: preview)
         out = value["out"]?.bool ?? false
         date = value["date"]?.double
@@ -441,15 +451,19 @@ public final class TGChatList: ObservableObject {
 
     /// 5.1: the unread chats of each folder, counted once per change of the list (each tab counted them again at
     /// every redraw, folder by folder, over the whole list).
-    private var folderCounts: (revision: Int, counts: [Int64: Int])?
+    private typealias FolderCount = (total: Int, unmuted: Bool)
+    private var folderCounts: (revision: Int, counts: [Int64: FolderCount])?
 
-    public func unread(in folder: TGFolder) -> Int {
-        if let memo = folderCounts, memo.revision == rowsRevision { return memo.counts[folder.id] ?? 0 }
-        var counts: [Int64: Int] = [:]
+    private func badge(in folder: TGFolder) -> FolderCount {
+        if let memo = folderCounts, memo.revision == rowsRevision { return memo.counts[folder.id] ?? (0, false) }
+        var counts: [Int64: FolderCount] = [:]
         for item in folders { counts[item.id] = item.unreadChats(in: chats) }
         folderCounts = (rowsRevision, counts)
         return counts[folder.id] ?? folder.unreadChats(in: chats)
     }
+
+    public func unread(in folder: TGFolder) -> Int { badge(in: folder).total }
+    func hasUnmutedUnread(in folder: TGFolder) -> Bool { badge(in: folder).unmuted }
 
     private func refreshSignals() {
         signals.update(unread: unreadChats, quiet: query.isEmpty && selection.isEmpty, selecting: !selection.isEmpty,
@@ -900,6 +914,11 @@ public final class TGChatList: ObservableObject {
         guard var known = chat(item.peer) else { return TGChat(found: item) }
         known.preview = item.text
         known.previewEmoji = item.emoji
+        known.previewID = nil
+        known.previewRevision = ""
+        known.previewThumb = false
+        known.previewKind = ""
+        known.previewFormats = []
         known.date = item.date
         known.draft = ""
         known.draftEmoji = []

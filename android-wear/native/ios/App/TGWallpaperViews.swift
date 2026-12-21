@@ -63,6 +63,48 @@ struct TGMessageBody: View {
 
 // MARK: the background behind a chat's messages
 
+/// Use the actual image already displayed by this conversation. The upper
+/// edge shares its bitmap and parallax source, with no second download,
+/// decoding pass, wallpaper refresh or motion subscription.
+@available(iOS 17.0, *)
+struct TGChatHeaderArt: PreferenceKey {
+    struct Sample {
+        let image: UIImage
+        let dim: Color
+        let pattern: Bool
+        let tilt: TGTilt?
+        let bounds: Anchor<CGRect>
+    }
+    static var defaultValue: Sample? { nil }
+    static func reduce(value: inout Sample?, nextValue: () -> Sample?) {
+        if let sample = nextValue() { value = sample }
+    }
+}
+
+@available(iOS 17.0, *)
+extension EnvironmentValues {
+    @Entry var tgShareChatArt = false
+}
+
+@available(iOS 17.0, *)
+struct TGHeaderArtLayer: View {
+    let sample: TGChatHeaderArt.Sample
+    let size: CGSize
+
+    private var photo: some View {
+        Image(uiImage: sample.image).resizable().scaledToFill()
+            .frame(width: size.width, height: size.height)
+            .overlay(sample.dim)
+    }
+    var body: some View {
+        if let tilt = sample.tilt {
+            TGTiltLayer(tilt: tilt, size: size, moving: true) { photo }
+        } else {
+            photo
+        }
+    }
+}
+
 /// The picture or pattern files already read, by address (the last few).
 @available(iOS 17.0, *)
 @MainActor
@@ -85,6 +127,48 @@ private enum TGWallpaperCache {
         cache.totalCostLimit = 64 * 1024 * 1024
         return cache
     }()
+
+    enum Result: Sendable {
+        case photo(UIImage), pattern(TGPattern), retry, invalid
+    }
+
+    // Only the decoded cache may survive a change of local token or port.
+    // In-flight requests must belong to the exact same account and transport.
+    private static var loading: [URL: Task<Result, Never>] = [:]
+
+    static func fetch(_ url: URL, vector: Bool, pixels: Int) async -> Result {
+        let key = asset(url)
+        if vector, let known = patterns.object(forKey: key) { return .pattern(known.pattern) }
+        if !vector, let known = pictures.object(forKey: key) { return .photo(known) }
+        if let pending = loading[url] { return await pending.value }
+        let task = Task.detached(priority: .userInitiated) { () -> Result in
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 5
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                  let http = response as? HTTPURLResponse, http.statusCode < 500 else { return .retry }
+            guard http.statusCode == 200 else { return .invalid }
+            if vector {
+                guard data.count <= TGPattern.limit, let read = TGPattern.parse(data) else { return .invalid }
+                return .pattern(read)
+            }
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return .invalid }
+            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: pixels]
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return .invalid }
+            return .photo(UIImage(cgImage: image))
+        }
+        loading[url] = task
+        let result = await task.value
+        loading[url] = nil
+        switch result {
+        case .photo(let image):
+            pictures.setObject(image, forKey: key, cost: image.cgImage.map { $0.height * $0.bytesPerRow } ?? 0)
+        case .pattern(let value): patterns.setObject(TGPatternBox(value), forKey: key)
+        case .retry, .invalid: break
+        }
+        return result
+    }
 
     // The local server can reopen on a different port with a new token after suspension.
     // Keep the account, window, file and preview flag in the key, never the temporary transport.
@@ -152,6 +236,7 @@ struct TGWallpaperPicture: View {
     @State private var drawnKey: NSString?
     /// 5.1: kept, not observed: only the tilt's own layer follows the sensor, not the whole picture 30 times a second.
     @State private var tilt = TGTilt()
+    @Environment(\.tgShareChatArt) private var shareHeader
 
     private var moving: Bool { motion && !theme.reduceMotion }
 
@@ -163,6 +248,10 @@ struct TGWallpaperPicture: View {
             }
             .frame(width: size.width, height: size.height)
             .clipped()
+            .anchorPreference(key: TGChatHeaderArt.self, value: .bounds) { bounds in
+                guard shareHeader, let image = bitmap(size) else { return nil }
+                return .init(image: image, dim: .clear, pattern: vector, tilt: moving ? tilt : nil, bounds: bounds)
+            }
             .task(id: vector ? "\(TGWallpaperCache.drawnKey(url, size, scale))|\(loadedAsset == TGWallpaperCache.asset(url))" : "") { await draw(size) }
         }
         .allowsHitTesting(false)
@@ -179,20 +268,24 @@ struct TGWallpaperPicture: View {
 
     /// 5.1: what is already in the cache shows in the first frame (read in the task, the screen's own colour showed
     /// for a frame on every chat opened, then the background).
-    @ViewBuilder
-    private func content(_ size: CGSize) -> some View {
+    private func bitmap(_ size: CGSize) -> UIImage? {
         let asset = TGWallpaperCache.asset(url)
         if vector {
             let key = TGWallpaperCache.drawnKey(url, size, scale)
-            if let image = TGWallpaperCache.drawn.object(forKey: key) ?? (drawnKey?.hasPrefix((asset as String) + "|") == true ? drawn : nil) {
-                // While a new size is drawn, the last drawing stretched over it (as the web's SVG slice).
-                Image(uiImage: image).resizable().scaledToFill().frame(width: size.width, height: size.height)
-            } else if let pattern = (loadedAsset == asset ? pattern : nil) ?? TGWallpaperCache.patterns.object(forKey: asset)?.pattern {
+            return TGWallpaperCache.drawn.object(forKey: key) ?? (drawnKey?.hasPrefix((asset as String) + "|") == true ? drawn : nil)
+        }
+        return (loadedAsset == asset ? picture : nil) ?? TGWallpaperCache.pictures.object(forKey: asset)
+    }
+
+    @ViewBuilder
+    private func content(_ size: CGSize) -> some View {
+        if let image = bitmap(size) {
+            Image(uiImage: image).resizable().scaledToFill().frame(width: size.width, height: size.height)
+        } else if vector {
+            let asset = TGWallpaperCache.asset(url)
+            if let pattern = (loadedAsset == asset ? pattern : nil) ?? TGWallpaperCache.patterns.object(forKey: asset)?.pattern {
                 TGPatternCanvas(pattern: pattern)
             }
-        } else if let image = (loadedAsset == asset ? picture : nil) ?? TGWallpaperCache.pictures.object(forKey: asset) {
-            Image(uiImage: image).resizable().scaledToFill()
-                .frame(width: size.width, height: size.height)
         }
     }
 
@@ -217,50 +310,23 @@ struct TGWallpaperPicture: View {
         drawnKey = key
     }
 
-    /// Rebinding to the local server must not clear a decoded wallpaper. Only retry
-    /// transient failures while this particular chat or preview is still visible.
+    /// Only a live consumer schedules retries. A transient rebuild of the
+    /// navigation stack can reuse a request even when its first view is gone.
     private func load() async {
         let key = TGWallpaperCache.asset(url)
         if loadedAsset == key && (vector ? pattern != nil : picture != nil) { return }
-        if vector, let known = TGWallpaperCache.patterns.object(forKey: key) {
-            pattern = known.pattern
-            loadedAsset = key
-            return
-        }
-        if !vector, let known = TGWallpaperCache.pictures.object(forKey: key) {
-            picture = known
-            loadedAsset = key
-            return
-        }
+        let side = max(UIScreen.main.bounds.width, UIScreen.main.bounds.height)
+        let pixels = min(3072, max(1440, Int(side * scale * 1.15)))
         for delay in [0, 250, 950] {
             if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
             guard !Task.isCancelled else { return }
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 5
-            guard let (data, response) = try? await URLSession.shared.data(for: request),
-                  let http = response as? HTTPURLResponse else { continue }
-            if http.statusCode >= 500 { continue }
-            guard http.statusCode == 200, !Task.isCancelled else { return }
-            if vector {
-                guard data.count <= TGPattern.limit else { return }
-                let read = await Task.detached(priority: .userInitiated) { TGPattern.parse(data) }.value
-                guard let read, !Task.isCancelled else { return }
-                TGWallpaperCache.patterns.setObject(TGPatternBox(read), forKey: key)
-                pattern = read
-            } else {
-                // Bound decoding at source. A high-resolution photo should not allocate its full bitmap.
-                let pixels = min(3072, max(1440, Int(max(UIScreen.main.bounds.width, UIScreen.main.bounds.height) * scale * 1.15)))
-                let ready = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-                    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-                    let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true,
-                        kCGImageSourceThumbnailMaxPixelSize: pixels]
-                    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0) }
-                }.value
-                guard let ready, !Task.isCancelled else { return }
-                let bytes = ready.cgImage.map { $0.height * $0.bytesPerRow } ?? 0
-                TGWallpaperCache.pictures.setObject(ready, forKey: key, cost: bytes)
-                picture = ready
+            let result = await TGWallpaperCache.fetch(url, vector: vector, pixels: pixels)
+            guard !Task.isCancelled else { return }
+            switch result {
+            case .retry: continue
+            case .invalid: return
+            case .photo(let image): picture = image
+            case .pattern(let value): pattern = value
             }
             loadedAsset = key
             return

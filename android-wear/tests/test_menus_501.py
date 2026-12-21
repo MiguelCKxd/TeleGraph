@@ -59,7 +59,9 @@ class IOSMenus(unittest.TestCase):
     def test_mute_durations_are_a_submenu_where_menus_can_nest(self):
         modern = read(IOS / 'TGModern.swift')
         self.assertIn('if nested && !chat.muted {', modern)
-        self.assertIn('TGDeferred { menu(chat, nested: true) }', modern)
+        overlay = modern.split('TGChatPeekOverlay(store:', 1)[1].split('.confirmationDialog', 1)[0]
+        self.assertIn('menu(chat, nested: true)', overlay)
+        self.assertIn('Menu { muteDurations(chat) } label:', modern)
 
     def test_modern_tab_bar_offers_the_tab_actions_before_ios_26(self):
         wide = read(IOS / 'TGWide.swift')

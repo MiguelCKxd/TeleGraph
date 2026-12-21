@@ -321,6 +321,86 @@ final class TGHomeRouter: ObservableObject {
     }
 }
 
+/// During a split change the navigation stacks exchange the chat. The old
+/// history, including its rotation view, disappears before the new one lays
+/// out. Keep the current home visible only for this UIKit transition.
+@available(iOS 17.0, *)
+private struct TGPaneTransfer: UIViewControllerRepresentable {
+    let owner: String?
+    let backdrop: Color
+    let route: TGRoute?
+    let changesColumns: (CGFloat) -> Bool
+
+    final class Bridge: UIViewController {
+        var config: TGPaneTransfer?
+        private var page: UIView?
+
+        override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+            defer { super.viewWillTransition(to: size, with: coordinator) }
+            finish()
+            guard let config, config.owner != nil, let route = config.route,
+                  coordinator.isAnimated, !UIAccessibility.isReduceMotionEnabled,
+                  config.changesColumns(size.width), let window = viewIfLoaded?.window,
+                  window.windowScene?.activationState == .foregroundActive,
+                  let home = parent?.viewIfLoaded, home.window === window,
+                  !view.bounds.isEmpty, !home.bounds.isEmpty else { return }
+            switch route {
+            case .chat, .topic: break
+            default: return
+            }
+            let area = view.convert(view.bounds, to: home).intersection(home.bounds)
+            guard !area.isEmpty, let page = home.resizableSnapshotView(
+                from: area, afterScreenUpdates: false, withCapInsets: .zero
+            ) else { return }
+            self.page = page
+            page.frame = home.convert(area, to: view)
+            page.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin]
+            view.backgroundColor = UIColor(config.backdrop)
+            view.addSubview(page)
+            let accepted = coordinator.animate(alongsideTransition: nil) { [weak self, weak page] _ in
+                guard let self, self.page === page else { return }
+                self.finish()
+            }
+            if !accepted { finish() }
+        }
+
+        func finish() {
+            viewIfLoaded?.backgroundColor = .clear
+            page?.removeFromSuperview()
+            page = nil
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            finish()
+            super.viewWillDisappear(animated)
+        }
+
+        @objc func inactive() { finish() }
+    }
+
+    func makeUIViewController(context: Context) -> Bridge {
+        let bridge = Bridge()
+        bridge.view.isUserInteractionEnabled = false
+        bridge.view.accessibilityElementsHidden = true
+        bridge.view.clipsToBounds = true
+        bridge.view.backgroundColor = .clear
+        NotificationCenter.default.addObserver(bridge, selector: #selector(Bridge.inactive),
+                                               name: UIApplication.willResignActiveNotification, object: nil)
+        return bridge
+    }
+
+    func updateUIViewController(_ bridge: Bridge, context: Context) {
+        if bridge.config?.owner != owner || bridge.config?.route != route { bridge.finish() }
+        bridge.config = self
+    }
+
+    static func dismantleUIViewController(_ bridge: Bridge, coordinator: ()) {
+        NotificationCenter.default.removeObserver(bridge)
+        bridge.finish()
+        bridge.config = nil
+    }
+}
+
 /// The home's stacks: one, or two side by side. `list` is the list's root, `destination` every screen,
 /// `floating` the floating button (over the list only).
 @available(iOS 17.0, *)
@@ -345,6 +425,28 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
     @State private var editingFolders = false
     /// 4.0.2: the account's own photo, round, for the «Settings» tab (nil: the gear).
     @State private var myPhoto: UIImage?
+    @State private var menuArtwork: [String: TGAccountMenuArt] = [:]
+    private var menuRevision: TGAccountMenuRevision {
+        TGAccountMenuRevision(owner: store.account, accounts: store.accounts, generation: store.revision,
+                              visible: !store.locked && tabs.contains(.settings),
+                              mode: theme.presentation.accountMenuStatus, accent: theme.strong, gradient: theme.accentPaint)
+    }
+
+    private func loadMenuArtwork() async {
+        guard !store.locked, let owner = store.account, tabs.contains(.settings) else {
+            menuArtwork = [:]
+            return
+        }
+        let mode = theme.presentation.accountMenuStatus
+        var next: [String: TGAccountMenuArt] = [:]
+        for account in store.accounts {
+            if let art = await TGAccountMenuArt.load(store, account: account, mode: mode) {
+                next[account.key] = art
+            }
+            guard !Task.isCancelled, !store.locked, store.account == owner else { return }
+        }
+        menuArtwork = next
+    }
     private var settingsPhoto: UIImage? { store.locked ? nil : TGAccountPhotos.last[store.account ?? ""] ?? myPhoto }
     /// 4.0.2: the tab bar's height, so the end of every tab's screen can scroll clear of it.
     @State private var barHeight: CGFloat = 0
@@ -618,7 +720,13 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
         case .settings:
             sections.append([TGTabAction(t("Añadir cuenta"), "plus") { Task { _ = try? await store.client.accountAdd() } }])
             sections.append(store.accounts.map { account in
-                TGTabAction(tgAccountName(account), "person.crop.circle", on: account.current) {
+                let art = menuArtwork[account.key].flatMap {
+                    !store.locked && $0.account == account && $0.mode == theme.presentation.accountMenuStatus ? $0 : nil
+                }
+                let expired = (account.emojiStatus?.until ?? .infinity) <= Date().timeIntervalSince1970
+                let suffix = expired ? "" : (art?.suffix ?? "")
+                return TGTabAction(tgAccountName(account) + suffix, "person.crop.circle", on: account.current,
+                                   photo: expired ? art?.photo : art?.image) {
                     if !account.current { Task { await store.select(account) } }
                 }
             })
@@ -648,7 +756,7 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
         guard !sections.isEmpty else { return nil }
         func action(_ item: TGTabAction) -> UIAction {
             let run = item.run
-            let action = UIAction(title: item.title, image: item.symbol.flatMap { UIImage(systemName: $0) },
+            let action = UIAction(title: item.title, image: item.photo ?? item.symbol.flatMap { UIImage(systemName: $0) },
                                   attributes: item.danger ? .destructive : [], state: item.on ? .on : .off) { _ in
                 MainActor.assumeIsolated { run() }
             }
@@ -737,12 +845,24 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
             }
             .tgNavigation(router, detail: true)
         }
+        .overlay {
+            if !TGMac.running && windows.layout != "single" {
+                TGPaneTransfer(owner: store.locked ? nil : store.account, backdrop: theme.background,
+                               route: (router.wide ? router.main : router.path).last) { [wide = router.wide] width in
+                    wide != (canBeWide(width) && !coversAll(width))
+                }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
         .environment(\.tgChatProfileSpace, router.wide ? nil : chatProfileSpace)
         .environment(\.tgChatProfileIDs, Set((router.wide ? router.main : router.path).compactMap { route -> Int64? in
             guard case .profile(let chat, true) = route else { return nil }
             return chat.id
         }))
         .environment(\.tgComposerFocus, router.composerFocus)
+        .task(id: menuRevision) { await loadMenuArtwork() }
         .background { TGHomeKeys(store: store, router: router, tabs: tabs, compose: compose) }
         .onChange(of: router.tab, initial: true) { _, tab in
             if !visited.contains(tab) { visited.append(tab) }
@@ -862,11 +982,12 @@ struct TGTabAction {
     var on = false
     var danger = false
     var note: String?
+    var photo: UIImage?
     let run: @MainActor () -> Void
 
-    init(_ title: String, _ symbol: String?, on: Bool = false, danger: Bool = false, note: String? = nil,
+    init(_ title: String, _ symbol: String?, on: Bool = false, danger: Bool = false, note: String? = nil, photo: UIImage? = nil,
          run: @escaping @MainActor () -> Void) {
-        self.title = title; self.symbol = symbol; self.on = on; self.danger = danger; self.note = note; self.run = run
+        self.title = title; self.symbol = symbol; self.on = on; self.danger = danger; self.note = note; self.photo = photo; self.run = run
     }
 }
 
@@ -932,13 +1053,16 @@ struct TGTabBar: View {
                             if index > 0 { Rectangle().fill(theme.line).frame(height: 1).padding(.vertical, theme.emLength(0.3)) }
                             ForEach(sections[index].indices, id: \.self) { row in
                                 let item = sections[index][row]
-                                TGSheetItem((item.on ? "✓ " : "") + item.title + (item.note.map { " (\($0))" } ?? ""),
+                                HStack(spacing: 6) {
+                                    if let photo = item.photo { Image(uiImage: photo).accessibilityHidden(true) }
+                                    TGSheetItem((item.on ? "✓ " : "") + item.title + (item.note.map { " (\($0))" } ?? ""),
                                             danger: item.danger) {
                                     // The sheet goes first, so what the action opens is not hidden under it.
                                     picked = TGAfterMenu(run: item.run)
                                     held = nil
                                 }
-                                .accessibilityAddTraits(item.on ? .isSelected : [])
+                                    .accessibilityAddTraits(item.on ? .isSelected : [])
+                                }
                             }
                         }
                         TGSheetItem(store.t("Cancelar")) { held = nil }
@@ -1075,7 +1199,11 @@ struct TGTabBar: View {
                                                                                       set: { if !$0 { held = nil } }),
                             titleVisibility: .visible, presenting: held) { tab in
             ForEach(Array(actions(tab).joined().enumerated()), id: \.offset) { _, action in
-                Button((action.on ? "✓ " : "") + action.title, role: action.danger ? .destructive : nil) { action.run() }
+                Button(role: action.danger ? .destructive : nil) { action.run() } label: {
+                    if let image = action.photo {
+                        Label { Text((action.on ? "✓ " : "") + action.title) } icon: { Image(uiImage: image) }
+                    } else { Text((action.on ? "✓ " : "") + action.title) }
+                }
             }
             Button(store.t("Cancelar"), role: .cancel) {}
         }
@@ -1447,6 +1575,8 @@ struct TGConversationHold: ViewModifier {
     let covered: Bool
     let open: () -> Void
     let close: () -> Void
+    @Environment(\.tgComposerFocus) private var layout
+    @State private var appearanceLayout: Int?
     @State private var id = UUID()
     /// 5.1: when this screen first appeared; a later one stands above it in its stack.
     @State private var order: Int?
@@ -1492,6 +1622,7 @@ struct TGConversationHold: ViewModifier {
         content
             .onAppear {
                 life.ended = nil
+                appearanceLayout = layout?.layoutRevision
                 let rank: Int
                 if let order { rank = order } else {
                     Self.appeared += 1
@@ -1509,7 +1640,16 @@ struct TGConversationHold: ViewModifier {
                 Self.holders[key]?.remove(id)
                 if Self.holders[key]?.isEmpty == true { Self.holders[key] = nil }
                 if opened, Self.holders[key] == nil {
-                    if !covered { close() } else {
+                    if !covered, let layout, appearanceLayout != layout.layoutRevision {
+                        // A split transition can remove the source before the destination
+                        // appears. Let the new stack claim this *same* session first.
+                        let key = key, session = conversation.readingSession, close = close
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(350))
+                            guard conversation.readingSession == session, Self.holders[key] == nil else { return }
+                            close()
+                        }
+                    } else if !covered { close() } else {
                         // 5.1: covered (its profile or a viewer over it): closed when the screen itself goes.
                         let key = key, close = close
                         life.ended = { if Self.holders[key] == nil { close() } }

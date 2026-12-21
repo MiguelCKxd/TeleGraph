@@ -140,6 +140,59 @@ struct TGChat {
             while compose.busy { await Task.yield() }
         }
         precondition(compose.finish && compose.completed?["peer"] == 20 && app.sent.count == 3)
+
+        // The entire eligible list arrives in one request. Preserve decimal identifiers,
+        // refuse partial lists and never flatten contacts into page arguments.
+        var rows: [JSONValue] = []
+        for i in 1...140 {
+            let uid = String(9_007_199_254_740_992 + i)
+            let row: JSONValue = ["key": .string(uid), "label": .string("Ágata " + String(i)),
+                                  "kind": "toggle", "value": .bool(i == 140)]
+            rows.append(row)
+        }
+        let picker: JSONValue = ["fields": .array(rows), "submit": ["page":"friends_set", "title":"Save",
+                               "args":["token":"restricted","extra":"ignored"]]]
+        let data = TGCloseFriends(picker)!
+        precondition(data.contacts.count == 140 && data.selected == ["9007199254741132"])
+        precondition(data.saving([])?.args == ["token":"restricted","selected":[]])
+        precondition(data.saving(["forged"]) == nil)
+        precondition(TGCloseFriends(["fields":[],"submit":nil])?.canSave == false)
+        precondition(TGCloseFriends(["fields":[rows[0],rows[0]],"submit":picker["submit"]!]) == nil)
+        precondition(TGCloseFriends(["fields":[rows[0]],"buttons":[["page":"friends"]]]) == nil)
+        precondition(TGCloseFriends(["fields":[rows[0]],"submit":["page":"friends_set","title":"Save"]]) == nil)
+        let model = TGStore()
+        let edit = TGCloudSession(store:model, entry:.story_editor, peer:20, topic:7, args:[:])
+        model.answers = [["fields":[["key":"caption","value":"before"],["key":"audience","value":"everyone"]]],
+                         picker, picker, ["done":true]]
+        edit.perform(edit.initial)
+        while edit.busy { await Task.yield() }
+        edit.value("caption").set("draft")
+        edit.value("audience").set("close")
+        let saved = edit.current!.id
+        for cancel in [true,false] {
+            edit.perform(TGCloudAction(.friends,args:[:]))
+            while edit.busy { await Task.yield() }
+            precondition(edit.current?.submit == nil && edit.current?.values.isEmpty == true)
+            if cancel {
+                edit.back()
+            } else {
+                let action = edit.current!.friends!.saving(["9007199254740993"])!
+                edit.perform(action)
+                edit.perform(action)
+                while edit.busy { await Task.yield() }
+            }
+            precondition(edit.current?.id == saved && edit.current?.values == ["caption":"draft","audience":"close"])
+            precondition(edit.completed == nil && !edit.finish && edit.history.isEmpty)
+        }
+        precondition(model.sent.map { $0.0 } == ["story_editor","friends","friends","friends_set"])
+        precondition(model.sent.last?.1 == ["selected":["9007199254740993"],"token":"restricted"])
+        let direct = TGCloudSession(store:model,entry:.friends,peer:20,topic:7,args:[:])
+        model.answers = [picker,["done":true]]
+        direct.perform(direct.initial)
+        while direct.busy { await Task.yield() }
+        direct.perform(direct.current!.friends!.saving([])!)
+        while direct.busy { await Task.yield() }
+        precondition(direct.finish && model.sent.last?.1 == ["token":"restricted","selected":[]])
         var admin = TGChat()
         admin.kind = "group"
         precondition(TGCloudEntry.tools(for:admin).contains(.admin))

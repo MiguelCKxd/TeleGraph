@@ -26,7 +26,7 @@ APPEARANCE_KEYS.update(PALETTE_OVERRIDES)
 APPEARANCE_KEYS.update(GRADIENT_KEYS)
 APPEARANCE_KEYS.update(('separators', 'separator_color', 'separator_intensity', 'separator_inset'))
 APPEARANCE_KEYS.update(('bubble_in_color', 'bubble_out_color'))
-APPEARANCE_KEYS.update(('list_title', 'list_title_mode', 'list_status', 'chat_top_gradient'))
+APPEARANCE_KEYS.update(('list_title', 'list_title_mode', 'list_status', 'chat_top_gradient', 'header_stories', 'account_menu_status'))
 
 
 def write_layout(path, document):

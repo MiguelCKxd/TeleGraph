@@ -91,6 +91,10 @@ def decorative(view):
 def spoken(text):
     """TalkBack's reading of a caption with the watch's markers, or None when the caption reads well."""
     text = str(text)
+    if '\n' in text:
+        heading, details = text.split('\n', 1)
+        if title := spoken(heading):
+            return title + ', ' + details
     words = text
     offline = words.endswith('  ○')
     if offline:
@@ -888,6 +892,31 @@ def leave_topic(app, save=True):
         draft.detach(save)
 
 
+def watch_list_excerpt(chat):
+    """Only show a server-sanitized list preview. Older caches don't declare spoilers."""
+    if (chat.get('protected') or chat.get('kind') == 'secret' or chat.get('restricted')
+            or not isinstance(chat.get('preview_formats'), list)):
+        return ''
+    for span in chat['preview_formats']:
+        if not isinstance(span, (list, tuple)) or len(span) < 3 or span[2] == 'spoiler':
+            return '•••'
+    text = ' '.join((chat.get('preview') or '').split())
+    if not text:
+        return ''
+    return text if len(text) <= 28 else text[:27].rstrip() + '…'
+
+
+def watch_stories_title(app):
+    """Only the existing Stories button advertises stories, and only while its snapshot is fresh."""
+    title = tr('Stories')
+    if (not getattr(app, 'active_account', None) or getattr(app, 'stage', None) != 'ready'
+            or getattr(app, '_stories_owner', None) != app.active_account
+            or time.monotonic() - getattr(app, '_stories_time', 0) >= 60 or app.core.locked):
+        return title
+    fresh = sum(len(app.fresh_stories(group)) for group in getattr(app, 'story_groups', ()))
+    return (title + ' · ' + tr('{count} new').format(count=fresh)) if fresh else title
+
+
 def chat_rows(chats):
     rows = []
     for chat in chats[:40]:
@@ -898,7 +927,8 @@ def chat_rows(chats):
             title += ' · ' + audience
         title += f'  [{unread}]' if unread else ''
         badges = pending_badges(chat)
-        rows.append((chat['id'], title + badges, bool(unread or badges)))
+        excerpt = watch_list_excerpt(chat)
+        rows.append((chat['id'], title + badges + ('\n' + excerpt if excerpt else ''), bool(unread or badges)))
     return rows
 
 
@@ -1212,6 +1242,7 @@ class TgAsciiWatch(toga.App):
         self.news_page_data = {}
         self.navigation += 1
         self.active_account = self.open_peer = self.topic = self.forum_chat = None
+        self._stories_owner, self.story_groups = None, []
         self.chats, self.messages, self.translations, self.chat_draft = [], [], {}, ''
         self.pending_open = None
         if getattr(self, 'voice', None) is not None:
@@ -1641,12 +1672,16 @@ class TgAsciiWatch(toga.App):
     def wrap_button(self, widget, text, size):
         # Use the same round-screen width for a new button and a changed unread count.
         caption = round_wrap(text, size * self.look.get('scale', 1), BUTTON_INSET)
-        if caption != text:
+        if caption != text or '\n' in text:
             try:
                 # toga.Button drops everything after a line break, and Wear OS's button style
                 # shows one line: set the wrapped caption natively and let Toga measure it again.
                 # Give badges room on the smallest round screens at larger font sizes.
                 lines = max(4, caption.count('\n') + 1) if re.search(r'  [♡@☑]\d+$', text) else 4
+                if '\n' in text and getattr(self, 'screen', None) == 'chats':
+                    # Reserve at most two lines below the complete title and unread counters.
+                    first = round_wrap(text.split('\n', 1)[0], size * self.look.get('scale', 1), BUTTON_INSET)
+                    lines = first.count('\n') + 3
                 widget._impl.native.setMaxLines(lines)
                 widget._impl.native.setText(caption)
                 widget.refresh()
@@ -1744,7 +1779,7 @@ class TgAsciiWatch(toga.App):
 
     def chat_list_context(self):
         from tg_ascii.i18n import get_language
-        presentation = (self.active_account, self.display_name, get_language(), self.colour(STRONG))
+        presentation = (self.active_account, self.display_name, get_language(), self.colour(STRONG), watch_stories_title(self))
         offline = self.core.connection in ('offline', 'reconnecting') or self.stage != 'ready'
         return presentation, offline
 
@@ -1811,7 +1846,7 @@ class TgAsciiWatch(toga.App):
             describe(heading, spoken(self.display_name + '  ○'))
         children = [self.logo_row(), heading,
                     self.button(tr('Noticias'), self.open_news),
-                    self.button(tr('Stories'), self.open_stories),
+                    self.button(watch_stories_title(self), self.open_stories),
                     self.button(tr('App logos'), self.show_logos),
                     self.button(tr('Accent color'), self.show_accents)]
         if not self.chats:
@@ -2028,6 +2063,7 @@ class TgAsciiWatch(toga.App):
             if self.navigation != navigation or self.active_account != owner:
                 return
             self.story_groups = groups
+            self._stories_owner, self._stories_time = owner, time.monotonic()
             self.draw_stories()
         self.loop.create_task(load())
 

@@ -291,7 +291,7 @@ private fun tgAnnotated(theme: TGTheme, text: String, block: TGTextBlock, ink: C
 }
 
 /** The look of [styles] over text of colour [ink]. */
-private fun tgSpan(styles: Collection<String>, ink: Color): SpanStyle {
+internal fun tgSpan(styles: Collection<String>, ink: Color): SpanStyle {
     val lines = listOfNotNull(TextDecoration.Underline.takeIf { "underline" in styles }, TextDecoration.LineThrough.takeIf { "strike" in styles })
     return SpanStyle(
         fontWeight = if ("bold" in styles) FontWeight.Bold else null,

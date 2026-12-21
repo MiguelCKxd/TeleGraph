@@ -536,6 +536,7 @@ struct TGInlineLabel: View {
     var prefix = Text("")
     var account: String?
     var glyphSize: CGFloat?
+    var formats: [TGFormat] = []
     @Environment(\.tgTheme) private var theme
     @State private var pictures: [String: UIImage] = [:]
     @State private var expired: TGEmojiStatus?
@@ -544,8 +545,10 @@ struct TGInlineLabel: View {
         let badge = status.flatMap { value in
             value == expired || (value.until ?? .infinity) <= Date().timeIntervalSince1970 ? nil : value
         }
-        if store.asciiText || (emoji.isEmpty && badge == nil) {
+        if store.asciiText || (emoji.isEmpty && badge == nil && formats.isEmpty) {
             prefix + Text(text)
+        } else if emoji.isEmpty && badge == nil {
+            label()
         } else if let badge {
             // Keep the status in its own view even with custom emoji in the name.
             // Repainting a status frame must not re-layout or tint the name.
@@ -580,11 +583,37 @@ struct TGInlineLabel: View {
                 range = source.range(of: item.alt, options: .literal, range: NSRange(location: start, length: source.length - start))
             }
             guard range.location != NSNotFound else { continue }
-            result = result + Text(source.substring(with: NSRange(location: start, length: range.location - start)))
+            result = result + segment(source, start, range.location)
             result = result + glyph(item.id, item.alt)
             start = NSMaxRange(range)
         }
-        result = result + Text(source.substring(from: start))
+        result = result + segment(source, start, source.length)
+        return result
+    }
+
+    private func segment(_ source: NSString, _ start: Int, _ end: Int) -> Text {
+        if formats.isEmpty { return Text(source.substring(with: NSRange(location: start, length: end-start))) }
+        var bounds: Set<Int> = [start, end]
+        for format in formats {
+            for i in [format.start,format.end] where i > start && i < end { bounds.insert(i) }
+        }
+        var result = Text("")
+        let cuts = bounds.sorted()
+        for (a,b) in zip(cuts, cuts.dropFirst()) {
+            var run = Text(verbatim: source.substring(with: NSRange(location: a, length: b-a)))
+            for format in formats where format.start <= a && format.end >= b {
+                switch format.style {
+                case "bold": run = run.bold()
+                case "italic", "quote", "collapsed_quote": run = run.italic()
+                case "strike": run = run.strikethrough()
+                case "underline": run = run.underline()
+                case "pre", "code": run = run.monospaced()
+                case "link": run = run.foregroundColor(theme.strong)
+                default: break
+                }
+            }
+            result = result + run
+        }
         return result
     }
 
@@ -597,7 +626,7 @@ struct TGInlineLabel: View {
 /// Cache the Telegram document flag, never a rendered colour. Light/dark
 /// and accent changes are therefore reflected immediately, including animations.
 @available(iOS 17.0, *)
-@MainActor private enum TGStatusTint {
+@MainActor enum TGStatusTint {
     static let cache: NSCache<NSString, NSNumber> = {
         let cache = NSCache<NSString, NSNumber>()
         cache.countLimit = 384

@@ -166,19 +166,27 @@ struct TGHeaderButtons: View {
 struct TGListStoryPicker: View {
     let store: TGStore
     @Binding var presented: Bool
+    let deck: TGListStoryDeck
+    let showHeader: Bool
+    let openChat: (TGChat) -> Void
     @StateObject private var stories: TGStories
     @State private var item: PhotosPickerItem?
     @State private var captured: URL?
 
-    init(store: TGStore, presented: Binding<Bool>) {
+    init(store: TGStore, presented: Binding<Bool>, deck: TGListStoryDeck,
+         showHeader: Bool, openChat: @escaping (TGChat) -> Void) {
         self.store = store
+        self.deck = deck
+        self.showHeader = showHeader
+        self.openChat = openChat
         _presented = presented
         _stories = StateObject(wrappedValue: TGStories(store: store))
     }
 
     var body: some View {
         let camera = UIImagePickerController.isSourceTypeAvailable(.camera)
-        Color.clear.frame(width: 0, height: 0)
+        TGListStorySource(store: store, deck: deck, stories: stories, showHeader: showHeader, openChat: openChat)
+            .frame(width: 0, height: 0)
             .tgStorySheets(store, stories, modern: store.theme.modern, inViewer: false)
             .fullScreenCover(isPresented: camera ? $presented : .constant(false), onDismiss: {
                 guard let file = captured else { return }

@@ -161,6 +161,7 @@ const state = {
 // Calls that create something are not repeated (a lost answer could mean done).
 const NO_RETRY = new Set(['mini_app_open', 'mini_app_session', 'business_intro', 'profile_music_save', 'story_react', 'story_reply', 'story_share', 'story_hide', 'story_pin', 'story_delete', 'story_report', 'reply_to_notice', 'delete', 'delete_many', 'news_page', 'news_ad_event', 'native_dialog', 'download_open', 'download_cancel', 'download_retry', 'react', 'window_send', 'send_article', 'send_checklist', 'save_to_saved', 'share_contacts', 'bot_button', 'forum_create', 'forum_manage', 'contact_photo', 'suggest_birthday', 'forum_send', 'forum_forward', 'move_pin', 'scheduled_action', 'account.add', 'login.qr', 'restart', 'reset_settings', 'report_message', 'apply_chat_wallpaper', 'publish_story', 'voice_start', 'voice_stop', 'notify_reset', 'group_call_action', 'group_call_manage', 'send', 'send_files', 'send_voice', 'send_sticker', 'send_poll', 'poll_answer', 'poll_close', 'send_contact', 'forward', 'forward_many', 'create_group', 'create_community', 'member_admin', 'member_restrict', 'members_add', 'set_discussion', 'group_change', 'call_action', 'secret_start', 'secret_ttl', 'secret_rekey', 'secret_screenshot', 'secret_discard']);
 NO_RETRY.add('scheduled_edit');
+NO_RETRY.add('story_read');
 for (const method of ['telegram_panel', 'mentions', 'tone_change', 'poll_votes', 'business_hours', 'business_location']) NO_RETRY.add(method);
 for (const method of ['save_folder', 'delete_folder', 'reorder_folders', 'set_folder_tags', 'save_folder_link',
   'delete_folder_link', 'join_folder_link', 'answer_folder_updates']) NO_RETRY.add(method);
@@ -652,6 +653,7 @@ const EVENTS = {
   saved_changed() { savedChanged(); },
   accounts(list) {
     state.accounts = list;
+    syncPublicPostSearch();
     if (state.view === 'settings') render();
     else if (document.getElementById('chat-list-title')) queueChatList();
   },
@@ -982,6 +984,7 @@ function adopt(snapshot) {
     language: snapshot.language, rtl: snapshot.rtl, locked: snapshot.locked, lock_enabled: snapshot.lock_enabled,
     appearance: snapshot.appearance || {}, lock: snapshot.lock || {},
   });
+  syncPublicPostSearch();
   if (downloadContextChanged) downloads.reset();
   if (snapshot.downloads) downloads.update(snapshot.downloads);
   applySettings();
@@ -1433,6 +1436,24 @@ function updateListHeading(node) {
   return status ? until : 0;
 }
 
+function canSearchPublicPosts() {
+  return !state.locked && state.stage === 'ready' && state.account &&
+    state.accounts?.some(item => item.current && item.key === state.account && item.premium === true);
+}
+
+function syncPublicPostSearch(search = document.getElementById('cloud-filter')?.parentElement) {
+  if (!search) return;
+  const previous = search.querySelector('#public-posts');
+  if (!canSearchPublicPosts()) {
+    previous?.remove();
+    return;
+  }
+  if (!previous) search.querySelector('#cloud-filter')?.before(h('button',{
+    class:'btn',id:'public-posts',type:'button',
+    onclick:()=>{ if (canSearchPublicPosts()) telegramTools('posts'); },
+    title:t('Public posts'),'aria-label':t('Public posts')},'⌕'));
+}
+
 function chatListView(forwarding = false, archived = false) {
   const title = forwarding ? (state.forwarding?.people ? t('Share contact') : t('Reenviar a...')) : archived ? t('Archivados') : '';
   const search = h('div', { class: 'search' }, h('input', {
@@ -1442,11 +1463,10 @@ function chatListView(forwarding = false, archived = false) {
   const main = !forwarding && !archived;
   if (main) {
     search.classList.add('cloud-search');
-    search.append(h('button',{class:'btn',id:'public-posts',type:'button',onclick:()=>telegramTools('posts'),
-      title:t('Public posts'),'aria-label':t('Public posts')},'⌕'));
     search.append(h('button',{class:'btn',id:'cloud-filter',type:'button',onclick:filterSearch,
       'aria-pressed':String(!!globalFilters().kind),title:t('Search filters'),'aria-label':t('Search filters')},'☷'));
   }
+  if (main) syncPublicPostSearch(search);
   const tabs = main ? h('div', { class: 'tabs', id: 'tabs', role: 'tablist', 'aria-label': t('Carpetas') }) : null;
   const list = h('div', { id: 'chatlist' });
   // Only reconcile the rows. Search keeps its focus, and the folder strip docks
@@ -1475,25 +1495,45 @@ function chatListView(forwarding = false, archived = false) {
   }
   if (archived && state.archived === null) attempt(fetchArchived);
   // Only these controls belong to this list. The conversation beside it keeps its own header.
-  const surfaces = [bar, selectionBar, search, tabs].filter(Boolean);
+  const shelf = main ? chatStories.install(scroll, bar.querySelector('#chat-list-title')) : null;
+  list.storyShelf = shelf;
+  const surfaces = [bar, selectionBar, search, tabs, shelf?.strip].filter(Boolean);
   for (const node of surfaces) node.classList.add('chat-list-header');
   list.pinFraction = 0;
+  let coverage = 0, fade = 0, height = 0;
   list.refreshEdge = () => {
-    if (list.edgeFrame || (!list.pinnedEnd && !list.pinFraction)) return;
+    if (list.edgeFrame) return;
     list.edgeFrame = requestAnimationFrame(() => {
       list.edgeFrame = 0;
       if (!list.isConnected) return;
-      const end = list.pinnedEnd;
-      // Stop shading exactly when the last pinned row leaves the visible
-      // list. A proportional fade would create two shades on either side of the tabs.
-      const edge = tabs?.offsetHeight ? tabs.getBoundingClientRect().bottom : scroll.getBoundingClientRect().top;
-      const fraction = end?.isConnected && end.getBoundingClientRect().bottom > edge ? 1 : 0;
-      if (fraction === list.pinFraction) return;
-      list.pinFraction = fraction;
-      for (const node of surfaces) node.style.setProperty('--pin-coverage', String(fraction));
+      const origin = scroll.getBoundingClientRect().top;
+      const tab = tabs?.getBoundingClientRect(), end = list.pinnedEnd;
+      const edge = tab?.height ? tab.bottom : origin;
+      const bottom = end?.isConnected ? end.getBoundingClientRect().bottom : origin;
+      const clamp = value => Math.max(0, Math.min(1, value));
+      const overlay = document.documentElement.hasAttribute('data-list-gradient') ||
+        document.documentElement.hasAttribute('data-list-blur');
+      // Keep exactly one grey across the bar, search and tabs. Only fade to
+      // the normal surface while the last pin actually passes behind them.
+      const transition = Math.min(24, tab?.height || 0);
+      const tone = transition ? clamp((bottom - edge + transition) / transition)
+        : overlay ? clamp((bottom - edge) / 22) : Number(bottom > edge);
+      const depth = overlay ? clamp((edge - list.getBoundingClientRect().top) / 22) : 0;
+      list.pinFraction = bottom > edge ? 1 : 0;
+      if (height !== (tab?.height || 0)) {
+        height = tab?.height || 0;
+        list.style.setProperty('--folder-height', height + 'px');
+      }
+      if (coverage !== tone) {
+        coverage = tone;
+        for (const node of [...surfaces, list]) node.style.setProperty('--pin-coverage', String(tone));
+      }
+      if (fade !== depth) { fade = depth; list.style.setProperty('--list-fade', String(depth)); }
     });
   };
-  scroll.addEventListener('scroll', () => { if (list.pinnedEnd) list.refreshEdge(); }, {passive:true});
+  scroll.addEventListener('scroll', list.refreshEdge, {passive:true});
+  const geometry = new ResizeObserver(list.refreshEdge);
+  for (const item of [scroll, tabs, shelf?.strip, search]) if (item) geometry.observe(item);
   return [bar, selectionBar, main ? null : search, scroll];
 }
 
@@ -1532,7 +1572,7 @@ function drawFolderTabs() {
   const tabs = document.getElementById('tabs');
   if (!tabs) return;
   if (!state.folders.some(folder => folder.id === state.folder)) state.folder = null;
-  if (!state.folders.length) { tabs.replaceChildren(); return; }
+  if (!state.folders.length) { tabs.folderPeers = null; tabs.replaceChildren(); return; }
   const restoreFocus = tabs.contains(document.activeElement);
   const tab = (id, label) => h('button', { class: 'tab' + (state.folder === id ? ' on' : ''),
     role: 'tab', 'aria-controls': 'chatlist', 'aria-selected': String(state.folder === id), tabindex: state.folder === id ? 0 : -1,
@@ -1555,6 +1595,7 @@ function drawFolderTabs() {
       target.focus(); target.click();
     } }, label);
   tabs.replaceChildren(tab(null, t('Todos los chats')), ...state.folders.map((folder) => tab(folder.id, folderTitle(folder))));
+  tabs.folderPeers = state.folders.map(folder => new Set(folder.chats));
   if (restoreFocus) tabs.querySelector('[aria-selected="true"]').focus({preventScroll: true});
 }
 
@@ -1650,13 +1691,40 @@ function verificationBadge(id) {
   const label = t('Third-party verification');
   return h('span', {class:'verification-icon', role:'img', title:label, 'aria-label':label}, customEmoji(id, '', false));
 }
+// Count peers, not messages. The All Chats tab has no counter. Reuse
+// existing buttons so a read event cannot move keyboard focus or restart emoji.
+function updateFolderCounts(pending) {
+  const tabs = document.getElementById('tabs');
+  if (!tabs?.childElementCount || !tabs.folderPeers) return;
+  tabs.folderPeers.forEach((peers, i) => {
+    const node = tabs.children[i + 1];
+    if (!node) return;
+    let count = 0, unmuted = false;
+    for (const peer of peers) {
+      if (!pending.has(peer)) continue;
+      count++;
+      if (pending.get(peer)) unmuted = true;
+    }
+    const value = count > 999 ? '999+' : String(count);
+    if (!count) { node.counter?.remove(); node.counter = null; return; }
+    if (!node.counter) { node.counter = h('span', {class:'folder-unread'}); node.append(node.counter); }
+    if (node.counter.textContent !== value) node.counter.textContent = value;
+    node.counter.classList.toggle('muted', !unmuted);
+  });
+}
+
 function chatRow(chat, mode, selecting, formats) {
   const actions = !selecting && mode !== 'forward';
   const hold = holdContextMenu(() => { if (mode !== 'forward') chatMenu(chat); }, 550);
   const mark = selecting ? h('span', {class: 'mark'}) : null;
-  let picture = listAvatar(chat);
+  let picture = listAvatar(chat), storyEntry;
   const avatarButton = actions ? h('button', {type:'button', class:'chat-avatar-button',
-    onclick: event => { event.stopPropagation(); if (!hold.fired) chatMenu(chat); }}, picture) : null;
+    onclick: event => {
+      event.stopPropagation();
+      if (hold.fired) return;
+      if (storyEntry) chatStories.show(storyEntry, chat.id);
+      else chatMenu(chat);
+    }}, picture) : null;
   const name = nameWithStatus(chat.name, null, true);
   const label = name.firstElementChild;
   const when = h('span', {class:'when'}), preview = h('span', {class:'preview'});
@@ -1744,9 +1812,18 @@ function chatRow(chat, mode, selecting, formats) {
       last.hasApp = hasApp;
     }
     if (last.name !== chat.name) label.textContent = chat.name;
-    if (avatarButton && last.avatarLabel !== chat.name) {
-      avatarButton.setAttribute('aria-label', t('Menú del chat') + ' · ' + chat.name);
-      last.avatarLabel = chat.name;
+    if (avatarButton) {
+      const group = !chat.self && dates?.stories?.peers.get(chat.id);
+      storyEntry = group ? dates.stories : null;
+      const ring = !group ? '' : group.unread ? 'new' : 'seen';
+      if (last.ring !== ring || last.avatarLabel !== chat.name) {
+        avatarButton.setAttribute('aria-label', (group ? t('Stories') + ' · ' + t(group.unread ? 'New' : 'Seen') :
+          t('Menú del chat')) + ' · ' + chat.name);
+        avatarButton.classList.toggle('story-avatar', !!group);
+        avatarButton.classList.toggle('unread', !!group?.unread);
+        last.avatarLabel = chat.name;
+        last.ring = ring;
+      }
     }
     last.name = chat.name; last.color = chat.color;
     const status = chat.emoji_status_until && chat.emoji_status_until * 1000 <= now ? null : chat.emoji_status;
@@ -1763,10 +1840,13 @@ function chatRow(chat, mode, selecting, formats) {
     }
     const draft = (state.drafts[chat.id] ? state.drafts[chat.id].text : chat.draft) || '';
     const emojis = chat.emojis?.length && !draft ? JSON.stringify(chat.emojis) : '';
-    if (last.draft !== draft || (!draft && (last.preview !== chat.preview || last.out !== chat.out || last.emojis !== emojis))) {
+    const detail = draft?'':[chat.author,chat.preview_id,chat.preview_revision,chat.preview_thumb,chat.preview_media,
+      chat.preview_formats?.length ? JSON.stringify(chat.preview_formats):''].join('|');
+    if (last.detail !== detail || last.draft !== draft || (!draft && (last.preview !== chat.preview || last.out !== chat.out || last.emojis !== emojis))) {
       preview.classList.toggle('draft', !!draft);
       if (draft) preview.textContent = t('Draft') + ': ' + draft;
-      else preview.replaceChildren(chat.out ? t('Tu') + ': ' : '', ...richText(chat.preview || '', chat.emojis || [], false));
+      else preview.replaceChildren(...previewParts(chat));
+      last.detail = detail;
       last.draft = draft; last.preview = chat.preview; last.out = chat.out; last.emojis = emojis;
     }
     if (last.tick !== chat.status) {
@@ -1808,10 +1888,13 @@ function drawChatList() {
   const query = state.search.trim().toLowerCase();
   const mode = listMode();
   let source = mode === 'archived' ? (state.archived || []) : state.chats;
+  const pending = mode === 'chats' && state.folders.length ? new Map() : null;
   for (const chat of source) {
+    if (pending && (chat.unread > 0 || chat.unread_mark)) pending.set(chat.id, !chat.muted);
     if (chat.photo != null) photoIds.set(chat.id, chat.photo);
     else photoIds.delete(chat.id);
   }
+  if (pending) updateFolderCounts(pending);
   const folder = mode === 'chats' && state.folder !== null ? state.folders.find((item) => item.id === state.folder) : null;
   list.listScope = JSON.stringify([state.accountRevision, state.account, mode, folder?.id, query]);
   if (folder) {
@@ -1829,6 +1912,9 @@ function drawChatList() {
   const chats = filtered && remote ? [] : source.filter((chat) => !query || chat.name.toLowerCase().includes(query));
   state.visibleChats = chats.map(chat => chat.id);
   let nextExpiry = updateListHeading(document.getElementById('chat-list-title'));
+  const stories = chatStories.snapshot(mode);
+  list.storyShelf?.draw(stories);
+  if (stories?.wake && (!nextExpiry || stories.wake < nextExpiry)) nextExpiry = stories.wake;
   if (!chats.length) {
     chatRows.rows.clear(); setChatListExpiry(nextExpiry);
     list.pinnedEnd = null; list.refreshEdge?.();
@@ -1846,7 +1932,7 @@ function drawChatList() {
     state.settings?.ascii_text, animationEnabled()].join('|');
   if (context !== chatRows.context) { chatRows.context = context; chatRows.rows.clear(); }
   // Date formatters share the current language and time zone for this draw only.
-  const now = Date.now(), kept = new Map(), formats = {tags:tagsForChatList(mode)};
+  const now = Date.now(), kept = new Map(), formats = {tags:tagsForChatList(mode), stories};
   const rows = chats.map(chat => {
     const typingUntil = state.listTyping?.[chat.id];
     if (typingUntil && typingUntil <= now) delete state.listTyping[chat.id];
@@ -1928,7 +2014,7 @@ function chatsMenu() {
     ...(state.appearance?.presentation?.archive_row === false ? [[t('Show archived chats'), () => showArchiveRow(true)]] : []),
     [t('Ajustes'), () => go('settings')],
     ...state.accounts.filter((item) => !item.current && item.label).map((item) =>
-      [t('Usar') + ': ' + (item.alias || item.label), () => switchAccount(item.key)]),
+      [accountMenuLabel(item,t('Usar') + ': ' + (item.alias || item.label)), () => switchAccount(item.key)]),
     [t('Añadir cuenta'), async () => { if (await flushOpenDrafts()) await attempt(() => api('account.add')); }],
     ...appLifeItems(),
   ]);
@@ -1968,7 +2054,72 @@ function pinMoves(chat) {
     })]);
 }
 
+// The preview stays inside the existing sheet and never opens a conversation.
+// Keep message links, keyboards, view counters and players out of this surface.
+function summaryText(text,formats,emojis) {
+  const safe=(formats||[]).map(([a,b,k])=>[a,b, k==='pre'?'code':k==='quote'||k==='collapsed_quote'?'italic':k]);
+  return formatText(text||'',safe,emojis||[],false);
+}
+function rowMedia(chat) {
+  if(!chat.preview_thumb || !chat.preview_id || chat.protected || chat.kind==='secret')return null;
+  const image=h('img',{class:'summary-photo',decoding:'async',loading:'lazy',alt:'',
+    onerror:event=>{event.currentTarget.style.visibility='hidden';}});
+  const url='/media?'+resourceAuth()+'&account_key='+encodeURIComponent(state.account)+'&peer='+chat.id+
+    '&id='+chat.preview_id+'&thumb=1'+(chat.preview_revision?'&v='+encodeURIComponent(chat.preview_revision):'');
+  return lazySrc(image,url);
+}
+function previewParts(chat) {
+  const author=chat.out?t('Tu'):chat.author;
+  const image=rowMedia(chat);
+  return [author&&chat.preview?h('span',{class:'summary-author'},author+': '):null,image,
+    ...summaryText(chat.preview,chat.preview_formats,chat.emojis)].filter(v=>v!=null);
+}
+async function peekChat(chat,panel) {
+  if(!panel||chat.kind==='secret'||chat.protected||state.locked)return;
+  const account=state.account, revision=state.accountRevision;
+  const live=()=>panel===currentSheetPanel&&state.accountRevision===revision&&state.account===account&&!state.locked;
+  const tail=h('div',{class:'chat-peek bubbles',inert:true});
+  if(chat.preview)tail.append(h('div',{class:'msg'+(chat.out?' out':''),dir:'auto'},previewParts(chat)));
+  panel.querySelector('h3')?.after(tail);
+  try {
+    const data=await api('telegram_panel',{page:'chat_preview',peer:chat.id,account,args:{}});
+    if(!live()||!data?.messages?.length)return;
+    const visible=data.messages.slice(-5).filter(m=>!m.protected);
+    if(!visible.length)return;
+    const nodes=visible.map(m=>{
+      const text=m.visual?m.caption:m.text;
+      const photo=m.visual&&m.id ? h('img',{alt:'',decoding:'async',class:'peek-photo',loading:'lazy',
+        src:'/media?'+resourceAuth()+'&account_key='+encodeURIComponent(account)+'&peer='+chat.id+'&id='+m.id+'&thumb=1',
+        onerror:event=>event.currentTarget.remove()}) : null;
+      return h('div',{class:'msg'+(m.out?' out':'')+(m.service?' service':''),dir:'auto'},
+        !m.out&&chat.kind==='group'?h('b',{},m.sender||''):null,photo,
+        h('span',{class:'peek-text'},summaryText(text,m.formats,m.custom_emojis)),
+        h('small',{},m.time||''));
+    });
+    if(live()) tail.replaceChildren(...nodes);
+  } catch(_) { /* The local last message is still useful offline. */ }
+}
+function accountMenuLabel(item,label) {
+  const mode=state.appearance?.presentation?.account_menu_status||'badge';
+  const picture=avatar(item.user_id||0,item.label||item.alias,'small',item.key);
+  const title=h('span',{class:'account-menu-name',dir:'auto'},label);
+  const row=h('span',{class:'account-menu-line'},picture,title);
+  const until=Number(item.emoji_status_until||0)*1000;
+  if(item.emoji_status && (!until||until>Date.now()) && mode!=='photo' && !state.locked) {
+    if(mode==='badge') row.append(emojiStatusBadge(item.emoji_status));
+    else {
+      const account=state.account, revision=state.accountRevision;
+      api('telegram_panel',{account,page:'account_emoji',args:{id:item.emoji_status}}).then(value=>{
+        if(row.isConnected&&revision===state.accountRevision&&account===state.account&&!state.locked&&value?.emoji)
+          title.append(' '+value.emoji);
+      }).catch(()=>{});
+    }
+  }
+  return row;
+}
+
 function chatMenu(chat) {
+  const previous=currentSheetPanel;
   const read = chat.unread || chat.unread_mark;
   sheet(nameWithStatus(chat.name, chat.emoji_status), [
     [t('Preview'), () => openChat(chat.id, true, chat, true)],
@@ -1987,6 +2138,7 @@ function chatMenu(chat) {
     ...chatTools(chat, false),
     ...leaveItems(chat, false),
   ]);
+  if(currentSheetPanel!==previous) peekChat(chat,currentSheetPanel);
 }
 
 // Tools of a chat shared by the list menu and the in-chat ⋯ menu (desktop: chat_menus.in_chat_entries).
@@ -10021,7 +10173,7 @@ function settingsView() {
     account: (searching = false) => [
       section(t('Telegram tools'),button(t('Telegram tools'),()=>telegramTools()),
         button(t('Blocked users'),()=>telegramTools('privacy')),button(t('Connected websites'),()=>telegramTools('websites')),
-        button(t('Story albums'),()=>telegramTools('stories'))),
+        button(t('Close friends'),()=>telegramTools('friends')),button(t('Story albums'),()=>telegramTools('stories'))),
       section('Telegram Business',button(t('Telegram Business'),()=>telegramTools('business')), button(t('Business hours'),()=>businessPanel('hours')),
         button(t('Business location'),()=>businessPanel('location'))),
       searching ? searchLinks('account', 'My profile', ['First name', 'Last name', 'Username', 'Bio']) : myProfileSection(), accountsSection(toggle), lockSection(),

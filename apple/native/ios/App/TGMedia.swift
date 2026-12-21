@@ -199,7 +199,7 @@ struct TGMediaPreview: View {
     /// is 840 pixels on a 3× screen): nil for the small ones (a reply's square, a small album tile).
     private func sharpPixels(_ url: URL) -> Int? {
         // 5.1: the core calls a photo «image» (media_kind): with «photo» only, no photo ever asked for its sharp copy.
-        guard message.kind == "image" || message.kind == "photo", tile == nil else { return nil }
+        guard !menuPreview, message.kind == "image" || message.kind == "photo", tile == nil else { return nil }
         let r = ratio(url)
         let longest = tiled ? side : max(widthClass == .regular ? 440 : 380, side * min(1, r) / r)
         let pixels = Int((longest * scale).rounded(.up))

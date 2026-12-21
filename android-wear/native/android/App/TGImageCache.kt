@@ -31,13 +31,14 @@ internal class TGImageCache(mib: Int, entries: Int) : LruCache<String, ImageBitm
 
 private val avatarCache = TGImageCache(12, 160)
 internal val pictureCache = TGImageCache(16, 4)
+internal val listThumbnailCache = TGImageCache(2, 64)
 internal val logoCache = TGImageCache(2, 4)
 
 @Composable
 internal fun TGImageMemory() {
     val context = LocalContext.current.applicationContext
     DisposableEffect(context) {
-        val caches = listOf(avatarCache, pictureCache, logoCache, mediaCache)
+        val caches = listOf(avatarCache, pictureCache, logoCache, mediaCache, listThumbnailCache)
         val callback = object : ComponentCallbacks2 {
             override fun onConfigurationChanged(newConfig: Configuration) = Unit
             @Deprecated("Legacy Android memory callback")
