@@ -486,6 +486,10 @@ class DesktopSettings:
             'Updates':[('Updates',self.update_dialog),('Quit TeleGraph',self.close)]}
         from .app_lock import open_lock_settings
         actions['Cuenta'].insert(0,('App lock',lambda:open_lock_settings(self)))
+        if not self.demo:
+            from .desktop_cloud import direct_button
+            for page in ('home', 'business', 'stories'):
+                direct_button(account, self, page).pack(fill='x', pady=4)
         for section,entries in actions.items():
             for label,action in entries:ttk.Button(sections[section],text=tr(label),command=action).pack(fill='x',pady=4)
         for parent,label in [(chats,'Local pins affect only this app. Turning them off restores Telegram order.'),(account,'Las cuentas permanecen conectadas al alternar. Cerrar la app conserva las sesiones.'),(sections['Notifications'],'Quit stops notifications. Closing the window keeps the app running.')]:

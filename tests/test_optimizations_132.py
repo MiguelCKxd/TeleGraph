@@ -165,6 +165,10 @@ class DownloadMediaCacheTests(unittest.IsolatedAsyncioTestCase):
 class TkImageGuardTests(unittest.TestCase):
     def test_worker_thread_finalizer_is_deferred_to_tk_thread(self):
         tk_safety.install()
+        # Prior tests may leave destroyed Tk roots in reference cycles. Their
+        # interpreters belong to this thread even after the windows closed.
+        # Collect them here before deliberately forcing GC on the worker.
+        gc.collect()
         try:
             root = tk.Tk()
         except tk.TclError:
@@ -205,6 +209,7 @@ class DraftRejectionTests(unittest.IsolatedAsyncioTestCase):
         records = {'acc': {'1': record('channel'), '2': record('friend')}}
         synced = []
         store = SimpleNamespace(pending_records=lambda account=None: {k: dict(v) for k, v in records.items()},
+                                get=lambda owner, peer: dict(records[owner][peer]),
                                 mark_synced=lambda owner, peer, rec: synced.append(peer), flush=lambda: None)
         backend = SimpleNamespace(save_draft=AsyncMock(side_effect=lambda peer, *a: (_ for _ in ()).throw(
             errors.ChatAdminRequiredError(request=None)) if peer == 1 else True))
@@ -225,6 +230,7 @@ class DraftRejectionTests(unittest.IsolatedAsyncioTestCase):
         from tg_ascii.drafts import DraftManager
         record = {'text': 'x', 'formats': [], 'custom': [], 'reply': None, 'pending': True, 'unsupported': False}
         store = SimpleNamespace(pending_records=lambda account=None: {'acc': {'1': dict(record), '2': dict(record)}},
+                                get=lambda owner, peer: dict(record),
                                 mark_synced=Mock(), flush=lambda: None)
         backend = SimpleNamespace(save_draft=AsyncMock(side_effect=ConnectionError()))
         app = SimpleNamespace(demo=False, service=SimpleNamespace(entries={'acc': {}}, services={'acc': SimpleNamespace(backend=backend)}))

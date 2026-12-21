@@ -80,6 +80,10 @@ SOURCE_MODULES += ['bot_apps.py', 'bot_webkit.py', 'desktop_greeting.py', 'messa
 SOURCE_MODULES += ['translations_v521.py']  # 5.2.1
 SOURCE_MODULES += ['chat_separators.py', 'color_gradients.py', 'desktop_list_heading.py', 'reaction_navigation.py',
                    'translations_v53.py', 'unread_reactions.py', 'video_quality.py']
+SOURCE_MODULES += ['desktop_saved.py', 'desktop_saved_tags.py', 'saved_dialogs.py', 'account_tools.py', 'unread_poll_votes.py', 'desktop_topic_drafts.py', 'desktop_discovery.py', 'desktop_ringtones.py', 'desktop_business.py', 'desktop_poll_votes.py', 'translations_v531.py', 'translations_cloud_531.py']
+SOURCE_MODULES += ['desktop_composition.py', 'cloud_compose.py', 'cloud_groups.py', 'cloud_personal.py']
+SOURCE_MODULES += ['desktop_cloud.py', 'desktop_mentions.py', 'cloud_panel.py', 'cloud_admin.py',
+                   'cloud_stories.py', 'cloud_business.py', 'send_as.py', 'mentions.py', 'translations_tools_531.py']
 # 1.4.1 / 1.5. A test checks that every tg_ascii module is listed.
 SOURCE_MODULES += ['outbox.py', 'read_visibility.py', 'composer_keys.py', 'message_window.py', 'line_breaking.py',
                    'translations_v15.py', 'resources.py', 'preload.py', 'tree_fit.py', 'row_emoji.py', 'pane_memory.py', 'menu_style.py', 'app_menus.py', 'translations_v151.py', 'custom_menus.py', 'tl_codec.py', 'offline_store.py', 'pending_actions.py', 'app_data.py', 'translations_v153.py', 'autostart.py', 'saved_windows.py', 'window_settings.py', 'translations_v154.py', 'spanish_latam.py', 'linux_runtime.py', 'decode_pool.py', 'translations_v155.py', 'gpu_video.py', 'translations_v155_gpu.py', 'translations_v155_archive.py', 'translations_v156.py', 'devices.py', 'desktop_devices.py', 'emoji_usage.py', 'service_messages.py', 'translations_v30.py', 'secret_tl.py', 'secret_chats.py', 'translations_v3002.py']

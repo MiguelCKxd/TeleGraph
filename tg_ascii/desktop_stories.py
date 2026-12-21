@@ -26,9 +26,14 @@ class StoriesTab:
         self.groups, self.rows = [], {}
         self.show_hidden = tk.BooleanVar(value=False)
         self.loaded, self.account = False, None
-        top = ttk.Frame(page)
+        from .scrolling import FlowFrame
+        top = FlowFrame(page)
         top.pack(fill='x', pady=(0, 6))
         ttk.Button(top, text=tr('Publish story'), command=app.new_story).pack(side='left')
+        if not getattr(app, 'demo', False):
+            from .desktop_cloud import direct_button
+            for tool in ('stories', 'friends', 'story_editor'):
+                direct_button(top, app, tool).pack(side='left')
         ttk.Button(top, text='↻ ' + tr('Refresh'), command=self.load).pack(side='left', padx=6)
         ttk.Checkbutton(top, text=tr('Hidden stories'), variable=self.show_hidden,
                         command=self.load).pack(side='left', padx=6)
@@ -194,6 +199,12 @@ class StoriesTab:
         self.tree.selection_set(item)
         enabled = self.update_actions()
         menu = tk.Menu(self.tree, tearoff=False)
+        row = self.selected()
+        if row and row[0]['own'] and row[1]:
+            from .desktop_cloud import show, title
+            story_id = row[1]['id']
+            menu.add_command(label=title('story_editor'), command=lambda: show(self.app, 'story_editor',
+                             initial={'story_id': story_id}) if self.account == self.app.ui_account else None)
         if self.react_button.instate(['!disabled']):
             menu.add_cascade(label=tr('React'), menu=self.react_menu)
         for key, _ in self.button_specs():

@@ -3,6 +3,7 @@
 Drives the real desktop window with the demo account and a simulated forum
 (the published forum contract only). Data goes to a temporary folder.
 """
+import gc
 import os
 import tempfile
 import time
@@ -33,10 +34,13 @@ class ForumPaneWindowTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        gc.collect()
         cls.env.stop()
         cls.data.cleanup()
 
     def setUp(self):
+        # Drop prior demo interpreters on their owner thread before starting a worker.
+        gc.collect()
         try:
             self.root = tk.Tk()
         except tk.TclError:
@@ -169,6 +173,126 @@ class ForumPaneWindowTests(unittest.TestCase):
         if not bottom:  # only when the page is taller than the area
             self.assertAlmostEqual(again.view_position()[0], top, places=2)
 
+    def test_heading_released_when_pane_destroyed(self):
+        self.app.open_resolved(self.chat)
+        pane = self.app._forum_pane
+        self.wait(lambda: pane.browser is not None and pane.browser.rows)
+        name = str(pane.heading)
+        pane.frame.destroy()
+        self.assertIsNone(pane.heading._tk)
+        self.assertFalse(self.root.getboolean(self.root.tk.call('info', 'exists', name)))
+
+    def test_topic_cloud_push_live_editor_and_concurrent_local_typing(self):
+        backend, account = self.app.service.backend, self.app.ui_account
+        backend.save_draft = mock.AsyncMock(return_value=True)
+        backend.chat_header = mock.AsyncMock(return_value=dict(status='', mini=False, commands=[], emoji=None))
+        self.app.open_resolved(self.chat)
+        view = self.open_topic(2)
+        def receive(topic, text):
+            self.app.account_change((account, 'topic_draft', (FORUM, topic, dict(text=text))))
+        receive(2, 'server')
+        self.assertEqual(view.editor.get('1.0', 'end-1c'), 'server')
+        self.assertIn('server', self.app._forum_pane.browser.tree.item('2', 'text'))
+        receive(3, 'other')
+        self.assertEqual(view.editor.get('1.0', 'end-1c'), 'server')
+        view.editor.insert('end-1c', ' local')
+        view.editor.edit_modified(True)
+        receive(2, 'stale')
+        self.assertEqual(view.editor.get('1.0', 'end-1c'), 'server local')
+        self.wait(lambda: backend.save_draft.await_count)
+        backend.save_draft.assert_awaited_once_with(FORUM, 'server local', [], [], None, topic_id=2)
+        self.app._forum_pane.back()
+        other = self.open_topic(3)
+        self.assertEqual(other.editor.get('1.0', 'end-1c'), 'other')
+        receive(3, '')
+        self.assertEqual(other.editor.get('1.0', 'end-1c'), '')
+        self.assertIsNone(self.app.draft_manager.store.get(account, FORUM))
+        self.assertEqual(backend.save_draft.await_count, 1)
+        self.assertFalse(self.errors)
+
+    def start_send(self):
+        backend, account = self.app.service.backend, self.app.ui_account
+        backend.chat_header = mock.AsyncMock(return_value=dict(status='', mini=False, commands=[], emoji=None))
+        backend.save_draft = mock.AsyncMock(return_value=True)
+        self.app.open_resolved(self.chat)
+        view = self.open_topic(2)
+        view.editor.insert('1.0', 'outgoing')
+        view.persist_draft()
+        self.wait(lambda: backend.save_draft.await_count == 1)
+        backend.save_draft.reset_mock()
+        requests = []
+        def capture(operation, success, failure, **_):
+            operation.close()
+            requests.append((success, failure))
+        with mock.patch.object(view, 'call', capture):
+            view.send()
+        self.assertTrue(view.busy)
+        return view, requests[0]
+
+    def test_topic_send_does_not_clear_new_remote_draft(self):
+        view, (sent, _) = self.start_send()
+        account = self.app.ui_account
+        def receive(text):
+            self.app.account_change((account, 'topic_draft', (FORUM, 2, dict(text=text, reply=34))))
+        receive('first')
+        receive('newer')
+        self.assertEqual(view.editor.get('1.0', 'end-1c'), 'outgoing')
+        with mock.patch.object(self.app, 'account_event'):
+            sent(Message(220, 'You', 'outgoing', '11:02', topic_id=2))
+        self.assertEqual(view.editor.get('1.0', 'end-1c'), 'newer')
+        self.assertEqual(view.reply_to, 34)
+        self.settle(0.7)
+        record = self.app.draft_manager.store.get(f'topic:{account}:2', FORUM)
+        self.assertEqual(record['text'], 'newer')
+        self.assertFalse(record['pending'])
+        self.app.service.backend.save_draft.assert_not_called()
+
+    def test_topic_send_failure_keeps_local_text_and_remote_protection(self):
+        view, (_, failed) = self.start_send()
+        account = self.app.ui_account
+        self.app.account_change((account, 'topic_draft', (FORUM, 2, dict(unsupported=True))))
+        failed(ConnectionError('offline'))
+        self.assertEqual(view.editor.get('1.0', 'end-1c'), 'outgoing')
+        self.app._forum_pane.back()
+        record = self.app.draft_manager.store.get(f'topic:{account}:2', FORUM)
+        self.assertTrue(record['unsupported'])
+        self.assertEqual(record['text'], 'outgoing')
+        self.app.service.backend.save_draft.assert_not_called()
+
+    def test_nontext_draft_badges_and_protection_survive_topic_changes(self):
+        from tg_ascii.i18n import tr
+        backend, account = self.app.service.backend, self.app.ui_account
+        backend.save_draft = mock.AsyncMock(return_value=True)
+        store = self.app.draft_manager.store
+        store.put(f'topic:{account}:1', FORUM, dict(files=['private-local-filename']), pending=False)
+        self.app.open_resolved(self.chat)
+        view = self.open_topic(2)
+        pane = self.app._forum_pane
+        label = lambda topic: pane.browser.tree.item(str(topic), 'text')
+        def receive(topic, **data):
+            self.app.account_change((account, 'topic_draft', (FORUM, topic, data)))
+        self.assertIn(tr('Draft'), label(1))
+        self.assertNotIn('private-local-filename', label(1))
+        receive(3, reply=27)
+        self.assertIn(tr('Draft'), label(3))
+        receive(2, unsupported=True)
+        self.assertIn(tr('Draft'), label(2))
+        self.assertTrue(view._draft_warning.winfo_manager())
+        pane.back()
+        view = self.open_topic(2)
+        self.assertTrue(view._draft_warning.winfo_ismapped())
+        self.assertIn(tr('Draft'), label(2))
+        receive(2)
+        self.assertFalse(view._draft_warning.winfo_manager())
+        self.assertNotIn(tr('Draft'), label(2))
+        view.editor.insert('1.0', 'local')
+        receive(2, text='rich', unsupported=True)
+        self.assertTrue(view._draft_warning.winfo_manager())
+        self.assertEqual(view.editor.get('1.0', 'end-1c'), 'local')
+        record = store.get(f'topic:{account}:2', FORUM)
+        self.assertTrue(record['unsupported'] and record['pending'])
+        backend.save_draft.assert_not_called()
+
     def test_other_chat_or_account_closes_the_forum_views(self):
         self.app.open_resolved(self.chat)
         view = self.open_topic(2)
@@ -188,9 +312,12 @@ class ForumPaneWindowTests(unittest.TestCase):
     def test_message_jump_and_narrow_window(self):
         self.app.open_resolved(self.chat)
         pane = self.app._forum_pane
-        self.wait(lambda: pane.browser is not None and pane.browser.rows)
+        # Topic rows and the chat's known messages arrive independently.
+        # A jump before history arrives would ask the demo for a live peer.
+        self.wait(lambda: pane.browser is not None and pane.browser.rows
+                  and any(m.id == 102 for m in self.app.messages))
         self.app.jump_message(102, FORUM)  # message 102 belongs to topic 3
-        self.wait(lambda: pane.view is not None and pane.view.topic_id == 3)
+        self.wait(lambda: pane.view is not None and pane.view.topic_id == 3 and pane.view.messages)
         self.assertIn(('history', FORUM, 3, 102), self.calls)
         self.root.geometry('560x700')
         self.settle(0.5)
@@ -200,6 +327,30 @@ class ForumPaneWindowTests(unittest.TestCase):
         pane.back()
         self.settle(0.2)
         self.assertLessEqual(pane.browser.tree.winfo_width(), self.root.winfo_width())
+
+    def test_global_search_opens_the_matching_topic_from_another_chat(self):
+        backend = self.app.service.backend
+        message = next(m for m in backend.messages[FORUM] if m.id == 102)
+        # The initial demo refresh may finish after install_forum and replace its chat list.
+        self.wait(lambda: not self.app._refresh_pending)
+        if self.chat not in self.app.chats:
+            self.app.chats.append(self.chat)
+        self.chat.archived = True
+        self.app.render_chats()
+        backend.chat_header = mock.AsyncMock(return_value=dict(status='', mini=False, commands=[], emoji=None))
+        backend.global_messages = mock.AsyncMock(return_value=([(FORUM, 'Club', message)], None))
+        self.app.search_filters = dict(scope='groups', archived=True)
+        self.app.search.set('mensaje')
+        self.app.run_global_search()
+        key = f'm{FORUM}:102'
+        self.wait(lambda: self.app.global_results.exists(key) and not self.app.busy)
+        self.app.global_results.selection_set(key)
+        self.app.open_search_result()
+        self.wait(lambda: ('history', FORUM, 3, 102) in self.calls)
+        self.assertEqual(self.app._forum_pane.view.topic_id, 3)
+        self.assertNotIn(('history', FORUM, 3, None), self.calls)
+        self.assertTrue(self.app.archive_view)
+        self.assertFalse(self.errors)
 
     def test_view_as_messages_and_topics_button(self):
         self.app.open_resolved(self.chat)

@@ -86,7 +86,18 @@ class MessagingFeatures:
                 'existing':existing}
 
     async def react(self, peer, ident, value):
+        profile = getattr(self, 'account_profile', None)
+        if peer and peer == getattr(profile, 'user_id', None) and await self.premium_enabled():
+            from .saved_dialogs import toggle_tag
+            updated = await toggle_tag(self, peer, ident, value)
+            await self.resolve_missing_senders([updated])
+            return self.message(updated)
         original=await self.checked_message(peer,ident)
+        if (peer and peer == getattr(profile, 'user_id', None)
+                and getattr(getattr(original, 'reactions', None), 'reactions_as_tags', False)):
+            # An expired subscription must never turn existing tags into regular reactions.
+            from .saved_dialogs import PREMIUM
+            raise ValueError(tr(PREMIUM))
         chosen=sorted((r for r in getattr(getattr(original,'reactions',None),'results',[])
                        if r.chosen_order is not None and reaction_id(r.reaction) is not None),key=lambda r:r.chosen_order)
         selected=[r.reaction for r in chosen]
@@ -192,18 +203,22 @@ class MessagingFeatures:
         await self.resolve_missing_senders(result)
         return sorted([self.message(m) for m in result if isinstance(m,t.Message)], key=lambda m:m.id)
 
-    async def global_messages(self, query, offset=None):
+    async def global_messages(self, query, offset=None, kind='all', scope='all', min_date=0, max_date=0, archived=False):
+        from .account_tools import search_request
         rate, peer, ident = offset or (0, t.InputPeerEmpty(), 0)
-        response = await self.client(f.messages.SearchGlobalRequest(query, t.InputMessagesFilterEmpty(),
-            None, None, rate, peer, ident, 50))
+        response = await self.client(search_request(query, kind, scope, min_date, max_date, archived, rate, peer, ident))
         entities = {utils.get_peer_id(e):e for e in response.users + response.chats}
-        for ident,entity in entities.items():self.cache_name(ident,utils.get_display_name(entity))
+        for entity_id,entity in entities.items():self.cache_name(entity_id,utils.get_display_name(entity))
         await self.resolve_missing_senders(response.messages)
         found = []
         for message in response.messages:
             if not isinstance(message,t.Message): continue
             pid = utils.get_peer_id(message.peer_id)
             entity = entities.get(pid)
+            # General has no reply header. Use the forum flag in the result,
+            # even before the first visit to this chat populates capabilities.
+            if entity is not None:
+                message._chat = entity
             # Bind senders supplied with the search response for display.
             sender = entities.get(utils.get_peer_id(message.from_id)) if message.from_id else entity
             if sender is not None: message._sender = sender
@@ -211,7 +226,9 @@ class MessagingFeatures:
         more = None
         if response.messages and getattr(response,'next_rate',None) is not None:
             last = response.messages[-1]
-            more = (response.next_rate, await self.client.get_input_entity(last.peer_id), last.id)
+            if getattr(last, 'peer_id', None) and (last.id != ident or response.next_rate != rate or
+                    isinstance(peer, t.InputPeerEmpty) or utils.get_peer_id(peer) != utils.get_peer_id(last.peer_id)):
+                more = (response.next_rate, await self.client.get_input_entity(last.peer_id), last.id)
         return found, more
 
     async def chat_header(self, peer):

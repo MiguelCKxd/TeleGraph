@@ -64,7 +64,8 @@ def engine():
 def exportable(app, peer):
     from .chat_capabilities import chat_capabilities
     caps = chat_capabilities(app, peer)
-    return caps.kind != 'secret' and caps.allows('forward')
+    from .desktop_media_lifetime import restricted
+    return caps.kind != 'secret' and caps.allows('forward') and not restricted(None, app, peer)
 
 
 def menu_entry(app, peer):

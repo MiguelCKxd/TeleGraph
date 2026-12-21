@@ -21,6 +21,9 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
         from .advanced_features import feature_enabled
         caps = chat_capabilities(self)
         demo = bool(getattr(self, 'demo', False))
+        if not demo and hasattr(self, '_sender_button'):
+            from .desktop_cloud import sync_sender
+            sync_sender(self)
         media = any(caps.allows('send_' + kind) for kind in ('photos', 'videos', 'docs', 'audios','gifs'))
         optional = any(feature_enabled(self, feature) and caps.allows(action) for feature, action in (
             ('polls', 'poll'), ('checklists', 'checklist'), ('locations', 'location'),
@@ -143,6 +146,8 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
         caption=self.field(frame,'Caption')
         audience=Choice(frame,values=[tr('Contacts only'),tr('Everyone'),tr('Close friends')]); audience.current(0); audience.pack(fill='x',pady=8)
         ttk.Label(frame,text=tr('Visible for 24 hours. Telegram applies your account’s posting limits.'),wraplength=480).pack(pady=8)
+        from .desktop_cloud import direct_button
+        direct_button(frame, self, 'friends', valid=lambda: window.winfo_exists() and self.service.backend is backend).pack(fill='x')
         def publish():
             if self.busy or not path[0]: return
             if not messagebox.askyesno(tr('Publish story'),tr('Publish {file} to {audience}?').format(file=path[0].name,audience=audience.get()),parent=window): return
@@ -357,6 +362,7 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
                 if not chat_capabilities(self,chat.id,chat=chat).writable:return
                 if not messagebox.askyesno(tr('Forward message'), tr('Forward to {name}?').format(name=chat.name), parent=target): return
                 if account!=self.ui_account or backend is not self.service.backend:return
+                if blocked(self, message, peer): return
                 # 3.3: a forum asks which topic receives the message.
                 from .desktop_forums import forward_to
                 if forward_to(self, account, backend, chat, peer, [message.id], lambda _: target.destroy() if target.winfo_exists() else None): return
@@ -364,7 +370,9 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
             ttk.Button(body,text=tr('Enviar >'),command=send).pack(fill='x',pady=8)
         def edit():
             close(); self.edit_message_dialog(backend,account,peer,message)
+        from .desktop_composition import blocked, message_entries
         for label, action, permission in [('Reply',reply,'reply'),('Reactions',lambda:(close(),self.reaction_picker(message)),'react'),('Pinned messages',lambda:(close(),self.pin_message_dialog(message)),'pin'),('Forward message',forward,'forward'),('Edit message',edit,'edit'),('Delete for me',lambda:remove(False),'delete_self'),('Delete for everyone',lambda:remove(True),'delete'),('Translation / AI',lambda:(close(),DesktopTools.message_actions(self,message)),None)]:
+            if permission == 'forward' and blocked(self,message):continue
             if label=='Translation / AI' and not self.message_tool_kinds(message):continue
             allowed = caps.kind in ('self','user','bot','group','secret') if permission == 'delete_self' else permission is None or caps.allows_message(permission,message)
             if not allowed: continue
@@ -375,18 +383,28 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
                 callback()
             entries.append((tr(label),scoped))
         entries.insert(0,(tr('Select'),lambda:self.toggle_message_selection(message)))
-        entries.insert(1,(tr('Copy text'),lambda:self.copy_message_text(message)))
+        if not blocked(self, message):
+            entries.insert(1,(tr('Copy text'),lambda:self.copy_message_text(message)
+                           if (account, peer, backend) == (self.ui_account, self.active, self.service.backend) else None))
+        entries[1:1] = message_entries(self, message, caps)
         def open_windows():
             # 1.4.1: with several messages selected, one window per message.
             from .message_window import open_message_windows
             selected=sorted(getattr(self,'selected_messages',()) or ()) if self.message_selected(message.id) else []
             chosen=[m for m in self.messages if m.id in selected] if selected else [message]
             open_message_windows(self,chosen,peer)
-        entries.insert(2,(tr('Open in new window'),open_windows))
-        if caps.allows_message('forward',message):
+        if not blocked(self, message):
+            entries.insert(2,(tr('Open in new window'),open_windows))
+        if caps.allows_message('forward',message) and not blocked(self, message):
             entries.insert(2,(tr('Save to Saved Messages'),lambda:self.save_message_to_self(message,backend,account,peer)))
+        if caps.kind == 'self' and caps.premium and caps.allows_message('react', message):
+            from .desktop_saved import tag_message
+            entries.insert(2, (tr('Tag message'), lambda: tag_message(self, message, (account, peer, backend))))
         entries.extend(self.advanced_message_actions(message))
-        if caps.kind != 'secret' and message.media_kind == 'audio' and caps.allows_message('forward',message):
+        if caps.kind != 'secret' and message.media_kind == 'audio' and caps.allows_message('forward',message) and not blocked(self, message):
+            from .desktop_ringtones import message_option
+            message_option(self, message, peer, entries, lambda: self.active == peer and
+                           chat_capabilities(self, peer).allows_message('forward', message))
             from telethon import types
             document=getattr(message.media,'document',None)
             if any(isinstance(a,types.DocumentAttributeAudio) and not a.voice for a in getattr(document,'attributes',())):
@@ -774,6 +792,9 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
         query.entry.bind('<Return>', lambda _: find(), add='+')
         RecentStrip(self, frame, query, 'global', pick=lambda _: find(), suggestions=suggestions, before=listing)
         ttk.Button(frame, text=tr('Search Telegram'), command=find).pack(fill='x', pady=4)
+        from .desktop_cloud import show, title
+        ttk.Button(frame, text=title('posts'), command=lambda: valid() and
+                   show(self, 'posts', prefill=query.get().strip())).pack(fill='x', pady=4)
         ttk.Button(frame, text=tr('Abrir chat'), command=open_chat).pack(fill='x', pady=4)
         def join():
             if valid() and not self.busy and listing.curselection():

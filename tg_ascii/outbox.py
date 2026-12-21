@@ -29,12 +29,14 @@ import time
 from telethon import errors
 
 from .i18n import tr
+from . import send_as
 
 TEXT_TIMEOUT = 25
 MAX_BACKOFF = 30
 CLOCK = '◷'
 FAILED = '⚠'
 
+_ABOVE = contextvars.ContextVar('caption_above', default=False)
 _IDS = contextvars.ContextVar('tg_ascii_outbox_random_ids', default=None)
 _installed = False
 
@@ -59,11 +61,18 @@ def install():
     if _installed:
         return
     from telethon.tl import functions, types
-    for cls in (functions.messages.SendMessageRequest, functions.messages.SendMediaRequest, types.InputSingleMedia):
+    for cls in (functions.messages.SendMessageRequest, functions.messages.SendMediaRequest, types.InputSingleMedia,
+                functions.messages.SendMultiMediaRequest, functions.messages.ForwardMessagesRequest):
         original = cls.__init__
 
         def patched(self, *args, __original=original, **kwargs):
             __original(self, *args, **kwargs)
+            if not isinstance(self, types.InputSingleMedia):
+                send_as.attach(self)
+            if _ABOVE.get() and isinstance(self, (functions.messages.SendMediaRequest, functions.messages.SendMultiMediaRequest)):
+                self.invert_media = True
+            if isinstance(self, (functions.messages.SendMultiMediaRequest, functions.messages.ForwardMessagesRequest)):
+                return
             ids = _IDS.get()
             if ids is not None and kwargs.get('random_id') is None:
                 self.random_id = ids.next()
@@ -123,6 +132,9 @@ class Pending:
     # A mobile writing preference is snapshotted at enqueue time. Ordinary messages have no style.
     ai_style: dict | None = None
     video_quality: str | None = None
+    sender_id: int | None = None
+    sender_name: str = ''
+    caption_above: bool = False
 
     def reserve_ids(self):
         """Allocate before persisting, including before the first upload/RPC."""
@@ -145,6 +157,8 @@ class Pending:
 
 def transient(error):
     """Retry alone only what says nothing about the message itself."""
+    if isinstance(error, PermissionError):
+        return False  # Permission revocation cannot be repaired by reconnecting.
     if isinstance(error, errors.FloodWaitError):
         return True
     if isinstance(error, errors.RPCError):
@@ -248,6 +262,10 @@ class Outbox:
     # -- queue -------------------------------------------------------------
     def add(self, item, *, require_persistence=True):
         item.reserve_ids()
+        service = getattr(getattr(self.app, 'service', None), 'services', {}).get(item.account)
+        backend = getattr(service, 'backend', None)
+        if item.sender_id is None:
+            item.sender_id, item.sender_name = send_as.selection(backend, item.peer)
         self.items.append(item)
         try:
             if require_persistence:
@@ -257,6 +275,7 @@ class Outbox:
         except Exception:
             self.items.pop()
             raise
+        send_as.consume(backend, item.peer, item.sender_id)
         self.changed(item.account, item.peer)
         self.kick()
         return item
@@ -381,9 +400,21 @@ class Outbox:
                 # A client without a writer must fail closed instead of posting the unmodified draft.
                 await self.prepare_delivery(item, backend)
             operation = build_operation(backend, item, progress if item.paths else None, demo=app.demo)
-            coroutine = with_random_ids(item.random_ids, operation)
+            def still_queued():
+                if item not in self.items or self.inflight.get(scope) is not item:
+                    return False
+                current = self.backend_for(item.account)
+                return current is not None and (current is backend or current is getattr(backend, '_backend', None)
+                                                or current is getattr(backend, 'backend', None))
+
+            coroutine = send_as.deliver(backend, item.peer, item.sender_id, operation, item.random_ids,
+                                         valid=still_queued)
             if item.paths:
-                return await coroutine  # transfer_timeout already bounds inactivity.
+                token = _ABOVE.set(bool(item.caption_above and item.text and not item.voice))
+                try:
+                    return await coroutine  # transfer_timeout already bounds inactivity.
+                finally:
+                    _ABOVE.reset(token)
             return await asyncio.wait_for(coroutine, TEXT_TIMEOUT)
 
         def done(message):
