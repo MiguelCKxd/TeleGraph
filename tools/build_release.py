@@ -61,6 +61,9 @@ SOURCE_MODULES += ['forum_topics.py', 'translations_forums.py', 'translations_v3
 SOURCE_MODULES += ['community_management.py', 'desktop_community.py', 'timestamps.py', 'call_outcomes.py', 'notification_history.py', 'history_retention.py', 'history_tools.py', 'conference_invitations.py', 'desktop_conference.py', 'push_macos.py']
 SOURCE_MODULES += ['desktop_call_pip.py', 'mac_call_pip.py']
 SOURCE_MODULES += ['flood_control.py', 'media_cache.py', 'tk_safety.py', 'media_quality.py']
+SOURCE_MODULES += ['color_gradients.py', 'unread_reactions.py', 'video_quality.py', 'saved_dialogs.py', 'account_tools.py', 'unread_poll_votes.py', 'translations_saved.py']
+SOURCE_MODULES += ['send_as.py', 'mentions.py', 'cloud_panel.py', 'cloud_business.py', 'cloud_stories.py',
+                   'cloud_admin.py', 'cloud_compose.py', 'cloud_groups.py', 'cloud_personal.py', 'translations_tools_531.py']
 SOURCE_MODULES += ['desktop_media_lifetime.py', 'desktop_downloads.py']
 SOURCE_MODULES += ['desktop_news.py', 'news_feed.py']
 SOURCE_MODULES += ['day_separators.py', 'gift_preview.py', 'native_open.py', 'device_contacts.py', 'contact_sync.py',

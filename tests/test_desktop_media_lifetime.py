@@ -1,4 +1,5 @@
 import asyncio
+import gc
 from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
@@ -11,6 +12,11 @@ from telethon.errors import FileReferenceExpiredError
 from tg_ascii.desktop_media_lifetime import ViewerMedia, private_preview, revoke, mark_contents, export_blocked, source_message
 from tg_ascii.media_gallery import GalleryItem, MediaGallery, open_chat_gallery
 from tg_ascii.desktop_modern import DesktopModern
+
+
+def tearDownModule():
+    # Collect cycles retaining the test Tcl interpreters on their creating thread.
+    gc.collect()
 
 
 class MediaLifetimeTests(unittest.IsolatedAsyncioTestCase):
@@ -212,8 +218,12 @@ class MediaLifetimeTests(unittest.IsolatedAsyncioTestCase):
             play=next(widget for widget in frame.winfo_children()
                       if widget.winfo_class()=='TButton' and widget.cget('text')==tr('Play'))
             play.invoke()
+            status=next(w.cget('textvariable') for w in frame.winfo_children()
+                        if w.winfo_class()=='TLabel' and w.cget('textvariable'))
+            self.assertTrue(self.root.tk.call('info', 'exists', status))
             timers=set(self.root.tk.call('after','info'))
             window.destroy()
+            self.assertFalse(self.root.tk.call('info', 'exists', status))
         job.stop.assert_called_once()
         self.assertFalse(path.exists())
         self.assertFalse(timers.intersection(self.root.tk.call('after','info')))

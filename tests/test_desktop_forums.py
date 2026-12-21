@@ -1,11 +1,18 @@
+import gc
 import tkinter as tk
 import unittest
+import weakref
 from types import SimpleNamespace as NS
 from unittest import mock
 
 from tg_ascii import desktop_forums as forums
 from tg_ascii.interface_windows import LinkedChatWindow
 from tg_ascii import transitions
+
+
+def tearDownModule():
+    # Collect cycles retaining the test Tcl interpreters on their creating thread.
+    gc.collect()
 
 
 def row(ident, **values):
@@ -91,6 +98,15 @@ class TopicBrowserTests(unittest.TestCase):
 
     def tearDown(self):
         self.root.destroy()
+
+    def test_destroy_releases_search_trace_and_status_before_next_collection(self):
+        browser = forums.TopicBrowser(self.app, 'a', -100, 'Grupo')
+        browser.query.set('texto')
+        query, status = weakref.ref(browser.query), weakref.ref(browser.status)
+        browser.window.destroy()
+        self.assertIsNone(query())
+        self.assertIsNone(status())
+        self.assertIsNone(browser._search_job)
 
     def test_pages_search_and_change_events(self):
         browser = forums.TopicBrowser(self.app, 'a', -100, 'Grupo')
@@ -448,7 +464,19 @@ class TopicPickerTests(unittest.TestCase):
 
     class Deferred:
         def __init__(self): self.jobs = []
-        def submit(self, operation, success, failure): self.jobs.append((operation, success, failure))
+        def submit(self, operation, success, failure):
+            operation.close()  # Synthetic pages are delivered by the callbacks below.
+            self.jobs.append((operation, success, failure))
+
+    def test_closed_picker_releases_variables_while_request_is_pending(self):
+        worker = self.Deferred()
+        _, _, picker, _ = self.picker(worker)
+        query, status = weakref.ref(picker.query), weakref.ref(picker.status)
+        picker.window.destroy()
+        self.assertIsNone(query())
+        self.assertIsNone(status())
+        worker.jobs[-1][1]({'topics': [row(3)]})
+        self.assertFalse(picker.rows)
 
     def test_second_page_is_reachable_deduplicated_and_forwardable(self):
         worker = self.Deferred()
@@ -516,3 +544,8 @@ class TopicSearchOrderTests(unittest.TestCase):
         listing = next(w for w in top.winfo_children() if isinstance(w, tk.Listbox))
         self.assertEqual(listing.size(), 1)
         self.assertIn('dos', listing.get(0))
+        status = next(w.cget('textvariable') for w in top.winfo_children() if isinstance(w, tk.ttk.Label))
+        self.assertTrue(self.root.tk.call('info', 'exists', status))
+        top.destroy()
+        self.assertFalse(self.root.tk.call('info', 'exists', status))
+        second([msg(3, 'late')])

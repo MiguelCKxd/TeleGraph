@@ -119,6 +119,8 @@ class TopicBrowser:
     def forget(self):
         cancel_topic_timers(self)
         self.requests.close()
+        # Release the variable trace on the Tk thread, even with callbacks in flight.
+        self.query = self.status = None
         browsers = getattr(self.app, '_topic_browsers', [])
         if self in browsers:
             browsers.remove(self)
@@ -422,6 +424,7 @@ class TopicPicker:
     def closed(self):
         cancel_topic_timers(self)
         self.requests.close()
+        self.query = self.status = None
 
     def schedule_search(self):
         if self._search_job is not None:
@@ -508,6 +511,11 @@ def topic_search(window):
     listing.pack(fill='both', expand=True, padx=8, pady=4)
     status = tk.StringVar(master=top)
     ttk.Label(top, textvariable=status).pack(fill='x', padx=8)
+    def destroyed(event):
+        nonlocal status
+        if event.widget is top:
+            status = None
+    top.bind('<Destroy>', destroyed, add='+')
     found = []
     serial = [0]  # only the newest search may fill the list
 

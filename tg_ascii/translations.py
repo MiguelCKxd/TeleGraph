@@ -601,3 +601,48 @@ for _language, _accent_label in {
 
 from .translations_contact_facts import install as install_contact_facts
 install_contact_facts(CATALOGUES)
+
+# Labels shared by peer_activity and the profile media preview.
+_peer_labels = ('{count} monthly users', 'Media unavailable.', 'Error')
+for _language, _labels in {
+    'es': ('{count} usuarios al mes', 'Contenido no disponible.', 'Error'),
+    'ru': ('{count} пользователей в месяц', 'Материал недоступен.', 'Ошибка'),
+    'pl': ('{count} użytkowników miesięcznie', 'Treść niedostępna.', 'Błąd'),
+    'ca': ('{count} usuaris al mes', 'Contingut no disponible.', 'Error'),
+    'uk': ('{count} користувачів на місяць', 'Матеріал недоступний.', 'Помилка'),
+    'ca-valencia': ('{count} usuaris al mes', 'Contingut no disponible.', 'Error'),
+    'zh-Hans': ('{count} 名月活跃用户', '内容不可用。', '出错了'),
+    'ko': ('월간 사용자 {count}명', '콘텐츠를 사용할 수 없습니다.', '오류'),
+    'ja': ('月間ユーザー{count}人', 'コンテンツを利用できません。', 'エラー'),
+    'it': ('{count} utenti mensili', 'Contenuto non disponibile.', 'Errore'),
+    'pt': ('{count} utilizadores por mês', 'Conteúdo indisponível.', 'Erro'),
+    'el': ('{count} χρήστες τον μήνα', 'Το περιεχόμενο δεν είναι διαθέσιμο.', 'Σφάλμα'),
+    'eu': ('{count} erabiltzaile hilean', 'Edukia ez dago erabilgarri.', 'Errorea'),
+    'gl': ('{count} usuarios ao mes', 'Contido non dispoñible.', 'Erro'),
+    'oc-aran': ('{count} usatgèrs ath mes', 'Contengut non disponible.', 'Error'),
+    'an': ('{count} usuarios a lo mes', 'Conteniu no disponible.', 'Error'),
+    'de': ('{count} monatliche Nutzer', 'Inhalt nicht verfügbar.', 'Fehler'),
+    'fr': ('{count} utilisateurs par mois', 'Contenu indisponible.', 'Erreur'),
+    'ar': ('{count} مستخدم شهريًا', 'المحتوى غير متاح.', 'خطأ'),
+    'nl': ('{count} gebruikers per maand', 'Inhoud niet beschikbaar.', 'Fout'),
+    'fi': ('{count} käyttäjää kuukaudessa', 'Sisältö ei ole saatavilla.', 'Virhe'),
+    'be': ('{count} карыстальнікаў у месяц', 'Матэрыял недаступны.', 'Памылка'),
+    'ro': ('{count} utilizatori lunar', 'Conținut indisponibil.', 'Eroare'),
+    'sv': ('{count} användare per månad', 'Innehållet är inte tillgängligt.', 'Fel'),
+    'nb': ('{count} brukere per måned', 'Innholdet er ikke tilgjengelig.', 'Feil'),
+    'hi': ('{count} मासिक उपयोगकर्ता', 'सामग्री उपलब्ध नहीं है।', 'त्रुटि'),
+    'th': ('ผู้ใช้ {count} คนต่อเดือน', 'เนื้อหาไม่พร้อมใช้งาน', 'ข้อผิดพลาด'),
+    'bn': ('মাসে {count} জন ব্যবহারকারী', 'বিষয়বস্তু উপলভ্য নয়।', 'ত্রুটি'),
+    'fil': ('{count} gumagamit bawat buwan', 'Hindi available ang nilalaman.', 'Error'),
+    'ur': ('{count} ماہانہ صارفین', 'مواد دستیاب نہیں۔', 'خرابی'),
+    'vi': ('{count} người dùng hàng tháng', 'Nội dung không khả dụng.', 'Lỗi'),
+    'he': ('{count} משתמשים בחודש', 'התוכן אינו זמין.', 'שגיאה'),
+    'es-x-chileno': ('{count} usuarios al mes', 'Contenido no disponible.', 'Error'),
+    'es-x-andaluz': ('{count} usuarios al mes', 'Contenido no disponible.', 'Error'),
+    'es-419': ('{count} usuarios al mes', 'Contenido no disponible.', 'Error'),
+}.items():
+    for _label, _translated in zip(_peer_labels, _labels, strict=True):
+        CATALOGUES[_language].setdefault(_label, _translated)
+
+from .translations_saved import install as install_saved_errors
+install_saved_errors(CATALOGUES)

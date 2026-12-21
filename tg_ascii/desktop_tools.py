@@ -399,7 +399,9 @@ class DesktopTools:
                     except OSError as exc: self.show_error(exc)
             ttk.Button(frame, text=tr('Save'), command=save_audio,state='disabled' if media_lease is not None and media_lease.export_blocked else 'normal').pack(fill='x', pady=4)
         def destroyed(event):
+            nonlocal status
             if event.widget == window:
+                status = None
                 if poll_timer[0] is not None:window.after_cancel(poll_timer[0]);poll_timer[0]=None
                 stop()
         window.bind('<Destroy>', destroyed,add='+')

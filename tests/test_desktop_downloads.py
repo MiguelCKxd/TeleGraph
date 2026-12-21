@@ -1,4 +1,5 @@
 import asyncio
+import gc
 from pathlib import Path
 import queue
 import tempfile
@@ -11,6 +12,11 @@ from unittest.mock import AsyncMock, Mock, patch
 from telethon.errors import FileReferenceExpiredError
 from telethon import types
 from tg_ascii.desktop_downloads import DownloadCenter, DownloadQueue, enqueue, stop_account, MAX_JOBS
+
+
+def tearDownModule():
+    # Collect cycles retaining the test Tcl interpreters on their creating thread.
+    gc.collect()
 
 
 class Worker:

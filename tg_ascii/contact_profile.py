@@ -12,7 +12,7 @@ from .ui_work import FrameJob
 
 SECTIONS={'info':'Informacion','photos':'Photos','files':'Files','audio':'Audio','voice':'Voice messages','links':'Links',
           'gifs':'GIF', 'polls':'Encuestas', 'posts':'Publicaciones', 'gifts':'Regalos',
-          'profile_music':'Música del perfil', 'similar':'Canales similares','settings':'Ajustes'}
+          'saved':'Saved', 'profile_music':'Música del perfil', 'similar':'Canales similares','settings':'Ajustes'}
 PROFILE_TABS = ('posts', 'gifts', 'profile_music', 'similar')
 
 
