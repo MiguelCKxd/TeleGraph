@@ -1440,11 +1440,8 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         if hasattr(self, 'global_results'):
             self.global_results.pack_forget()
             self.search_records = {}
-            if hasattr(self, '_public_posts') and self._public_posts.winfo_exists():
-                if self.search.get().strip():
-                    self._public_posts.pack(fill='x', before=self.chat_list.master, pady=3)
-                else:
-                    self._public_posts.pack_forget()
+            from .desktop_cloud import refresh_posts_sidebar
+            refresh_posts_sidebar(self)
         self._search_timer=self.root.after(500,self.run_global_search)
     def run_global_search(self,more=False):
         query=self.search.get().strip()

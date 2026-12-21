@@ -139,6 +139,9 @@ class StoriesTab:
         if not groups:
             self.tree.insert('', 'end', iid='empty', text=tr('No active stories.'))
         self.summary.configure(text=tr('{count} new').format(count=new) if new else '')
+        shelf = getattr(self.app, 'story_shelf', None)
+        if shelf and not self.show_hidden.get():
+            shelf.show(groups)
         if keep:
             target = f's{keep[0]}:{keep[1]}' if keep[1] else f'g{keep[0]}'
             if self.tree.exists(target):
@@ -225,22 +228,35 @@ class StoriesTab:
 
     # -- actions ---------------------------------------------------------------------------
     def view(self):
-        row, client = self.selected(), self.client()
-        if not row or client is None:
+        row = self.selected()
+        if row and row[1]:
+            self.view_item(*row)
+
+    def view_item(self, group, story):
+        client = self.client()
+        if client is None:
             return
-        group, story = row
+        context = self.context()
 
         def fetched(item):
             from telethon import types
             kind = 'image' if isinstance(item.media, types.MessageMediaPhoto) else 'video'
             document = getattr(item.media, 'document', None)
             seen = None if group['own'] else SimpleNamespace(peer=group['peer'], id=story['id'])
+            def viewed():
+                if not self.valid(context):
+                    return
+                shelf = getattr(self.app, 'story_shelf', None)
+                if shelf:
+                    shelf.read(group['peer'], story['id'])
+                current = next((g for g in self.groups if g['peer'] == group['peer']), None)
+                if current and story['id'] > current['read_max']:
+                    current['read_max'] = story['id']
+                    current['unread'] = any(s['id'] > story['id'] for s in current['stories'])
+                    self.show(self.groups)
             self.app.media_dialog(item.media, tr('Historia'), kind, group['name'] + '\n' + (item.caption or ''),
-                                  getattr(document, 'size', 0) or 0, story=seen, peer=group['peer'])
-            if seen is not None and story['id'] > group['read_max']:
-                group['read_max'] = story['id']
-                group['unread'] = any(s['id'] > story['id'] for s in group['stories'])
-                self.show(self.groups)
+                                  getattr(document, 'size', 0) or 0, story=seen, peer=group['peer'],
+                                  story_item=item, viewed=viewed)
         self.run(actions.story_item(client, group['peer'], story['id']), fetched, tr('Cargando...'))
 
     def react(self, emoji):

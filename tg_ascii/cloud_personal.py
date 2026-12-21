@@ -113,43 +113,48 @@ async def ttl(c,page):
                 fields=[choices('period',title,options,period)],submit=action(c,s('Save','Guardar'),'ttl_set',period,confirm=scope))
 
 
-async def friends(c,page):
-    title = s('Close friends','Mejores amigos')
-    data = await c.rpc(f.contacts.GetContactsRequest(hash=0))
-    if not isinstance(data,t.contacts.Contacts):
-        raise stale()
-    users = {u.id:u for u in data.users if isinstance(u,t.User) and u.id!=c.me}
-    if any(x.user_id not in users and x.user_id!=c.me for x in data.contacts):
-        raise stale()
-    old = frozenset(u.id for u in users.values() if u.close_friend)
-    if page=='friends':
-        offset,chosen,before = c.take(page) if 'token' in c.args else (0,set(old),old)
-    elif page=='friends_set':
-        offset,chosen,before,ids = c.take(page,once=True)
-        if before!=old or not set(ids)<=users.keys():
-            raise stale()
-        for uid in ids:
-            val = c.args.get(str(uid))
-            if type(val) is not bool:
-                raise stale()
-            chosen.add(uid) if val else chosen.discard(uid)
-        if chosen!=old:
-            await c.rpc(f.contacts.EditCloseFriendsRequest(sorted(chosen)))
-        return done()
-    else:
+async def friends(c, page):
+    import asyncio
+    title = s('Close friends', 'Mejores amigos')
+    if page not in ('friends', 'friends_set'):
         raise denied()
-    if before!=old:
-        raise stale()
-    show = [u for u in users.values() if not (u.deleted or u.bot or c.restricted(None,u,u.id))]
-    show.sort(key=lambda x:(x.id not in old,title_of(x).casefold(),x.id))
-    items = show[offset:offset+35]
-    buttons = []
-    for step,label in ((-35,s('Previous','Anterior')),(35,s('Next','Siguiente'))):
-        if 0<=offset+step<len(show):
-            buttons.append(action(c,label,page,(offset+step,chosen,old)))
-    fields = [field(str(u.id),title_of(u),u.id in chosen,'toggle') for u in items]
-    return view(title,fields=fields,buttons=buttons,info=s('Save each page before moving on.','Guarda cada página antes de pasar a la siguiente.'),
-                submit=action(c,s('Save','Guardar'),'friends_set',(offset,chosen,old,[u.id for u in items]),confirm=title) if items else None)
+    # Telegram replaces the entire list. Serialise the read / compare / write
+    # cycle per account, including a retry after a transient connection error.
+    lock = c.backend.__dict__.setdefault('_friends_lock', asyncio.Lock())
+    async with lock:
+        if page == 'friends_set':
+            before, available = c.take(page)
+            selected = c.args.get('selected')
+            if not isinstance(selected, list) or len(selected) > len(available):
+                raise stale()
+            valid = {str(uid): uid for uid in available}
+            if any(type(uid) is not str or uid not in valid for uid in selected) or len(set(selected)) != len(selected):
+                raise stale()
+        data = await c.rpc(f.contacts.GetContactsRequest(hash=0))
+        if not isinstance(data, t.contacts.Contacts):
+            raise stale()
+        users = {u.id: u for u in data.users if isinstance(u, t.User) and u.id != c.me}
+        contacts = {x.user_id for x in data.contacts if x.user_id != c.me}
+        if not contacts <= users.keys():
+            raise stale()
+        old = frozenset(u.id for u in users.values() if u.close_friend)
+        eligible = frozenset(uid for uid in contacts if not (users[uid].deleted or users[uid].bot
+                             or c.restricted(None, users[uid], uid)))
+        if page == 'friends_set':
+            if before != old or available != eligible:
+                raise stale()
+            chosen = (old - eligible) | {valid[uid] for uid in selected}
+            if chosen != old:
+                await c.rpc(f.contacts.EditCloseFriendsRequest(sorted(chosen)))
+            c.backend._panel_tokens.pop(c.args['token'], None)
+            return done()
+        show = sorted((users[uid] for uid in eligible),
+                      key=lambda u: (u.id not in old, title_of(u).casefold(), u.id))
+        fields = [field(str(u.id), title_of(u), u.id in old, 'toggle') for u in show]
+        return view(title, fields=fields,
+                    info=s('Choose who can see stories you share with close friends.',
+                           'Elige quién puede ver las historias que compartes con tus mejores amigos.'),
+                    submit=action(c, s('Save','Guardar'), 'friends_set', (old, eligible)) if fields else None)
 
 
 async def story(c,page):

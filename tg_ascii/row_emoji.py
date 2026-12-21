@@ -43,6 +43,7 @@ class RowEmoji:
         self.job = None
         self.apps = {}
         self.buttons = {}
+        self.previews = {}
         self.app_width = 0
         tree._row_overlay = self
 
@@ -90,8 +91,17 @@ class RowEmoji:
 
     def text_offset(self, row, bbox):
         """Pixels from the cell's left edge to where the row text starts."""
-        has_image = bool(self.tree.item(row, 'image'))
-        key = (has_image, getattr(self.tree, '_avatar_px', 30))
+        image = self.tree.item(row, 'image')
+        has_image = bool(image)
+        width = getattr(self.tree, '_avatar_px', 30)
+        if has_image:
+            # A status glyph can make the composite wider than a plain avatar.
+            try:
+                name = image[0] if isinstance(image, (tuple, list)) else image
+                width = int(self.tree.tk.call('image', 'width', name))
+            except (tk.TclError, AttributeError, ValueError):
+                pass
+        key = (has_image, width)
         if key in self.offsets:
             return self.offsets[key]
         y = bbox[1] + bbox[3] // 2
@@ -130,9 +140,21 @@ class RowEmoji:
         width = tree.winfo_width()
         used = set()
         buttons = set()
+        from .chat_list_size import metrics
+        from .desktop_list_preview import RowPreview
+        from .appearance import app_palette
+        prefs = self.app.preferences.values
+        backend = getattr(getattr(self.app, 'service', None), 'backend', None)
+        details = getattr(backend, 'chat_fragments', None)
+        if prefs.get('ascii_text') or not isinstance(details, dict):
+            details = {}
+        lines_count = metrics(prefs, bool(getattr(backend, 'folder_tags_enabled', False)))['lines']
+        color = app_palette(prefs)['text']
+        visible_previews = set()
         for row in visible_tree_rows(tree, overscan=0):
             docs = self.docs.get(row)
-            if (not docs and row not in self.apps) or not tree.exists(row):
+            detail = details.get(int(row)) if details and row.lstrip('-').isdigit() else None
+            if (not docs and row not in self.apps and not detail) or not tree.exists(row):
                 continue
             bbox = tree.bbox(row, '#0')
             if not bbox:
@@ -140,12 +162,28 @@ class RowEmoji:
             if row in self.apps and self.app_account == self.app.ui_account:
                 self.place_app(row, bbox)
                 buttons.add(row)
-            if not docs:
+            if not docs and not detail:
                 continue
             text = tree.item(row, 'text')
             lines = text.split('\n')
             left = bbox[0] + self.text_offset(row, bbox)
             top = bbox[1] + (bbox[3] - len(lines) * line) // 2
+            if detail:
+                fill = tree._tg_pin_fill if row in getattr(tree, '_tg_pins', ()) else background
+                fill = selected if row in chosen else fill
+                right = min(width, bbox[0]+bbox[2]) - (self.app_width+6 if row in buttons else 4)
+                preview = self.previews.get(row)
+                if preview and (preview.detail != detail or preview.face != face):
+                    preview.destroy()
+                    preview = None
+                if not preview:
+                    self.previews[row] = preview = RowPreview(self, row, detail, face, fill, color, max(8, line-3))
+                elif preview.cget('bg') != fill:
+                    preview.configure(bg=fill)
+                preview.place(x=left, y=top+line, width=max(1, right-left), height=line*lines_count)
+                visible_previews.add(row)
+            if not docs:
+                continue
             index = 0
             for number, part in enumerate(lines):
                 start = 0
@@ -175,6 +213,8 @@ class RowEmoji:
                     used.add(key)
         for row in self.buttons.keys() - buttons:
             self.buttons.pop(row).destroy()
+        for row in self.previews.keys() - visible_previews:
+            self.previews.pop(row).destroy()
         for key, label in list(self.labels.items()):
             if key not in used:
                 try:
